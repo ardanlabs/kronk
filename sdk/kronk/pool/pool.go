@@ -400,6 +400,14 @@ func catalogModelID(key string) string {
 	if strings.Count(key, "/") < 3 {
 		return key
 	}
+	// Skip the provider separator so a model named training stays intact.
+	providerEnd := strings.IndexByte(key, '/') + 1
+	if before, suffix, found := strings.Cut(key[providerEnd:], "/training/"); found && !strings.Contains(before, "/playground/") {
+		if suffix == "" {
+			return key
+		}
+		return key[:providerEnd] + before
+	}
 	if modelID, found := strings.CutSuffix(key, "/custom/accuracy"); found {
 		return modelID
 	}
