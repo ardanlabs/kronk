@@ -3054,6 +3054,71 @@ Highest   Explicit kronk server start flags`}</code></pre>
               </tr>
             </tbody>
           </table>
+          <h4 id="moxie-fine-tuning">Moxie fine-tuning</h4>
+          <table className="flags-table">
+            <thead>
+              <tr>
+                <th>Flag</th>
+                <th>Environment variable</th>
+                <th>Default</th>
+                <th>Purpose</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>--moxie-enabled</code></td>
+                <td><code>KRONK_MOXIE_ENABLED</code></td>
+                <td><code>false</code></td>
+                <td>Enable Moxie fine-tuning storage and Temporal workers</td>
+              </tr>
+              <tr>
+                <td><code>--moxie-address</code></td>
+                <td><code>KRONK_MOXIE_ADDRESS</code></td>
+                <td><code>127.0.0.1:7233</code></td>
+                <td>Temporal server address</td>
+              </tr>
+              <tr>
+                <td><code>--moxie-namespace</code></td>
+                <td><code>KRONK_MOXIE_NAMESPACE</code></td>
+                <td><code>default</code></td>
+                <td>Temporal namespace</td>
+              </tr>
+              <tr>
+                <td><code>--moxie-models</code></td>
+                <td><code>KRONK_MOXIE_MODELS</code></td>
+                <td>unset</td>
+                <td>Comma-separated approved training model IDs</td>
+              </tr>
+              <tr>
+                <td><code>--moxie-root</code></td>
+                <td><code>KRONK_MOXIE_ROOT</code></td>
+                <td><code>~/.moxie</code></td>
+                <td>Moxie storage directory</td>
+              </tr>
+              <tr>
+                <td><code>--moxie-database-url</code></td>
+                <td><code>KRONK_MOXIE_DATABASE_URL</code></td>
+                <td>unset</td>
+                <td>Optional PostgreSQL connection URL; empty uses file storage</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>Moxie is disabled by default. Disabled Moxie does not initialize its storage or dataset catalog, connect to its database, or start Temporal workers. Other Kronk inference services remain available.</p>
+          <p>To enable it with an approved training model:</p>
+          <pre className="code-block"><code className="language-shell">{`kronk server start --moxie-enabled --moxie-models=ggml-org/gemma-3-1b-it-Q8_0`}</code></pre>
+          <p>The Temporal server must be reachable at <code>--moxie-address</code> and the configured namespace must exist. Moxie also requires a nonempty approved-model list. Missing model downloads do not block startup or empty dashboard histories; the model must be downloaded before submitting training that uses it.</p>
+          <p>The equivalent <code>model_config.yaml</code> settings are all under <code>kms.moxie</code>:</p>
+          <pre className="code-block"><code className="language-yaml">{`kms:
+  moxie:
+    enabled: true
+    address: 127.0.0.1:7233
+    namespace: default
+    models:
+      - ggml-org/gemma-3-1b-it-Q8_0
+    root: ""
+    database-url: ""`}</code></pre>
+          <p>An empty <code>root</code> uses <code>~/.moxie</code>. To use PostgreSQL, provide the connection URL through <code>KRONK_MOXIE_DATABASE_URL</code> and initialize its schema with <code>make tuning-up</code> from the repository before starting Kronk. Keep database credentials out of shared command lines and configuration files.</p>
+          <p>There is no separate <code>kms.training</code> configuration block or training enable switch. Move older <code>kms.training</code> settings into <code>kms.moxie</code>, and change the environment-variable prefix from <code>KRONK_TRAINING_</code> to <code>KRONK_MOXIE_</code>.</p>
           <h3 id="84-model-pool-and-resource-budgets">8.4 Model Pool and Resource Budgets</h3>
           <p>The catalog records where to get a model. Downloading installs its files on disk. Loading makes the model available in memory. An active model is serving requests; an idle model can stay loaded to speed up the next request.</p>
           <pre className="code-block"><code className="language-diagram">{` Catalog entry ── pull ──▶ Downloaded files
