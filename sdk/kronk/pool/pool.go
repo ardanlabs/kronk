@@ -414,6 +414,9 @@ func catalogModelID(key string) string {
 	if modelID, found := strings.CutSuffix(key, "/custom/efficiency"); found {
 		return modelID
 	}
+	if modelID, found := strings.CutSuffix(key, "/custom/preparation"); found {
+		return modelID
+	}
 	if modelID, _, found := strings.CutLast(key, "/playground/"); found {
 		return modelID
 	}

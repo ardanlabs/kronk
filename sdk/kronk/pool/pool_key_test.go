@@ -26,6 +26,7 @@ func TestCustomModelID(t *testing.T) {
 	}{
 		{name: "accuracy", key: "owner/model/custom/accuracy", want: "owner/model"},
 		{name: "efficiency profile", key: "owner/model/profile/custom/efficiency", want: "owner/model/profile"},
+		{name: "preparation", key: "owner/model/custom/preparation", want: "owner/model"},
 		{name: "playground", key: "owner/model/playground/session", want: "owner/model"},
 		{name: "playground profile", key: "owner/model/profile/playground/session", want: "owner/model/profile"},
 		{name: "playground model", key: "owner/playground/profile/playground/session", want: "owner/playground/profile"},
