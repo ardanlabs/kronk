@@ -3013,7 +3013,9 @@ Highest   Explicit kronk server start flags`}</code></pre>
           <p>Moxie is disabled by default. Disabled Moxie does not initialize its storage or dataset catalog, connect to its database, or start Temporal workers. Other Kronk inference services remain available.</p>
           <p>To enable it with an approved training model:</p>
           <pre className="code-block"><code className="language-shell">{`kronk server start --moxie-enabled --moxie-models=ggml-org/gemma-3-1b-it-Q8_0`}</code></pre>
-          <p>The Temporal server must be reachable at <code>--moxie-address</code> and the configured namespace must exist. Moxie also requires a nonempty approved-model list. Missing model downloads do not block startup or empty dashboard histories; the model must be downloaded before submitting training that uses it.</p>
+          <p>Fine-tuning requires Temporal at <code>--moxie-address</code>, an existing configured namespace, and a nonempty approved-model list. Missing model downloads do not block startup or empty dashboard histories; the model must be downloaded before submitting training that uses it.</p>
+          <p>Kronk can start before PostgreSQL or Temporal is available. Enabled Moxie connects and starts its workers on the first authorized fine-tuning API request. If this fails, the request returns <code>503 Service Unavailable</code>; a later request tries again. After starting the dependencies, select <strong>Refresh</strong> on the dashboard. Restarting Kronk is not required. Workers do not start until fine-tuning is first used.</p>
+          <p>Once connected, Moxie retains its database pool and Temporal clients through ordinary service outages and reconnects when the services return. Requests that need an unavailable service can fail with <code>503</code>, or <code>504</code> if their deadline expires. Requests have a one-minute limit, or the caller's earlier deadline. The SQL-backed run list can still show saved observations while Temporal is unavailable. No failed submission is automatically replayed by an HTTP request. Other Kronk inference services remain available throughout these outages.</p>
           <p>The equivalent <code>model_config.yaml</code> settings are all under <code>kms.moxie</code>:</p>
           <pre className="code-block"><code className="language-yaml">{`kms:
   moxie:
@@ -3024,7 +3026,7 @@ Highest   Explicit kronk server start flags`}</code></pre>
       - ggml-org/gemma-3-1b-it-Q8_0
     root: ""
     database-url: ""`}</code></pre>
-          <p>An empty <code>root</code> uses <code>~/.moxie</code>. To use PostgreSQL, provide the connection URL through <code>KRONK_MOXIE_DATABASE_URL</code> and initialize its schema with <code>make tuning-up</code> from the repository before starting Kronk. Keep database credentials out of shared command lines and configuration files.</p>
+          <p>An empty <code>root</code> uses <code>~/.moxie</code>. To use PostgreSQL, provide the connection URL through <code>KRONK_MOXIE_DATABASE_URL</code> and initialize its schema with <code>make moxie-up</code> from the repository before using fine-tuning. Keep database credentials out of shared command lines and configuration files.</p>
           <p>There is no separate <code>kms.training</code> configuration block or training enable switch. Move older <code>kms.training</code> settings into <code>kms.moxie</code>, and change the environment-variable prefix from <code>KRONK_TRAINING_</code> to <code>KRONK_MOXIE_</code>.</p>
           <h3 id="84-model-pool-and-resource-budgets">8.4 Model Pool and Resource Budgets</h3>
           <p>The catalog records where to get a model. Downloading installs its files on disk. Loading makes the model available in memory. An active model is serving requests; an idle model can stay loaded to speed up the next request.</p>
