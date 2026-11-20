@@ -337,6 +337,13 @@ The Docker Compose stack in `zarf/docker/compose.yaml` provides a Kronk
 dashboard and preconfigured Grafana data sources. It runs separately from
 the model server.
 
+Runtime data persists under `~/.kronk/docker/`, in the `grafana`, `prometheus`,
+`tempo`, `loki`, and `alloy` subdirectories. Startup prepares directory ownership
+for the containers' users. Configuration and dashboards remain read-only mounts
+from `zarf/docker/`. Stopping or removing containers does not delete host data.
+Existing container data and named volumes are not migrated automatically; back
+them up and copy required history before switching to these directories.
+
 ```text
 Prometheus :9090 ── scrapes ──▶ Kronk :11445/metrics
 Kronk ── OTLP gRPC :4317 ─────▶ Tempo :3200
