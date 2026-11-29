@@ -25,9 +25,14 @@ conversation in the smaller window. Inkling requests brief reviews without word
 or paragraph counts; its concurrent survivor requests a detailed review to sustain
 overlap with cancellation and recovery. This avoids spending the generation budget
 counting and revising prose. Completed, nonempty answers are still required.
-These prompts use the `operations-inkling-v2` and
-`operations-inkling-concurrent-v2` workload identities, distinct from the earlier
-count-constrained workloads. The existing MTP prompts, limits and timing references
+Inkling's two-slot cancellation handshake treats streamed reasoning as generation
+progress and can cancel the peer before answer content arrives. The survivor must
+still deliver answer content after cancellation, and recovery must execute on the
+cancelled slot while the survivor remains active. A reasoning-only cancellation
+records `first_output_seconds` instead of an unavailable `first_content_seconds`.
+Serial Inkling uses `operations-inkling-v2`; two-slot Inkling uses
+`operations-inkling-concurrent-v3` to distinguish the earlier cancellation point
+from previous workloads. The existing MTP prompts, limits and timing references
 are unchanged. DSpark currently
 supports text drafting only, so image fallbacks are not counted as DSpark cells.
 

@@ -42,7 +42,7 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 	imcStableInputTokens := len(s.job.imcNewCachedTokens)
 	imcReusedTokens := s.job.reusedPromptTokens
 	imcSystemBoundaryTokens := s.job.imcSystemBoundaryTokens
-	mtpResumeSource := s.mtp.ResumeSource
+	draftResumeSource := s.draftResumeSource
 	stageStarted := s.prefillStart
 
 	var elapsed time.Duration
@@ -129,9 +129,9 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 		if e.model.draft != nil {
 			switch {
 			case disableReason != "":
-				mtpResumeSource = "disabled"
-			case mtpResumeSource == "":
-				mtpResumeSource = "fresh-prefill"
+				draftResumeSource = "disabled"
+			case draftResumeSource == "":
+				draftResumeSource = "fresh-prefill"
 			}
 			var rate float64
 			if draftTokens > 0 {
@@ -146,7 +146,7 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 				"draft_accepted_tokens", draftAcceptedTokens,
 				"draft_acceptance_rate", fmt.Sprintf("%.2f", rate),
 				"draft_coverage", fmt.Sprintf("%.2f", coverage),
-				"draft_resume_source", mtpResumeSource,
+				"draft_resume_source", draftResumeSource,
 				"draft_target_rollbacks", targetRollbacks,
 			)
 			if disableReason != "" {

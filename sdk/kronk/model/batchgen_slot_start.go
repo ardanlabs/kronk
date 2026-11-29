@@ -923,7 +923,7 @@ func (e *batchEngine) startSlotText(s *slot, job *chatJob, cacheIdx llama.Pos) b
 		// guaranteed token-v2 tail captures pendingH before drafting.
 		if mtpUsesSharedKV(e.model.draft) && job.imcCacheHit {
 			s.draftNPast = cacheIdx
-			s.mtp.ResumeSource = "shared-target-kv"
+			s.draftResumeSource = "shared-target-kv"
 			e.model.log(job.ctx, "speculative", "status", "mtp-resume", "slot", s.id,
 				"resume_source", "shared-target-kv", "cached_tokens", cacheIdx,
 				"tail_tokens", len(tokens))

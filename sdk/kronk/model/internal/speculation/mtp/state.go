@@ -12,7 +12,6 @@ type SlotState struct {
 	HasTargetRows bool
 	Disabled      bool
 	DisableReason string
-	ResumeSource  string
 }
 
 // Reset begins a new request while retaining reusable buffer capacity.
@@ -24,7 +23,6 @@ func (s *SlotState) Reset() {
 	s.HasTargetRows = false
 	s.Disabled = false
 	s.DisableReason = ""
-	s.ResumeSource = ""
 }
 
 // TrackTargetRange records target rows awaiting synchronization.
@@ -54,7 +52,6 @@ func (s *SlotState) RestoreCheckpoint(state []float32, width int) bool {
 		return false
 	}
 	s.PendingHidden = append(s.PendingHidden[:0], state...)
-	s.ResumeSource = "restored-draft-kv"
 	return true
 }
 

@@ -38,6 +38,7 @@ type result struct {
 	Phase           string             `json:"phase"`
 	TraceID         string             `json:"trace_id"`
 	Content         string             `json:"content"`
+	FirstOutput     float64            `json:"first_output_seconds,omitempty"`
 	FinishReason    string             `json:"finish_reason"`
 	Usage           usage              `json:"usage"`
 	Started         time.Time          `json:"started_at"`
@@ -93,17 +94,18 @@ type execution struct {
 }
 
 type client struct {
-	cell        string
-	model       string
-	ctx         context.Context
-	host, token string
-	http        http.Client
-	timeout     time.Duration
-	traces      map[string]string
-	events      *json.Encoder
-	eventMu     *sync.Mutex
-	onContent   func(context.Context) error
-	repetition  int
+	cell              string
+	model             string
+	ctx               context.Context
+	host, token       string
+	http              http.Client
+	timeout           time.Duration
+	traces            map[string]string
+	events            *json.Encoder
+	eventMu           *sync.Mutex
+	onOutput          func(context.Context) error
+	reasoningProgress bool
+	repetition        int
 }
 
 func (c *client) encodeEvent(event any) error {
@@ -213,7 +215,8 @@ func (c *client) chat(phase string, messages []message, limit int, cancelAfterCo
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
-					Content string `json:"content"`
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
 				} `json:"delta"`
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
@@ -238,22 +241,28 @@ func (c *client) chat(phase string, messages []message, limit int, cancelAfterCo
 			if choice.FinishReason != "" {
 				r.FinishReason = choice.FinishReason
 			}
+			if r.FirstOutput == 0 && (choice.Delta.Content != "" || choice.Delta.ReasoningContent != "") {
+				r.FirstOutput = time.Since(r.Started).Seconds()
+			}
 			if choice.Delta.Content != "" {
 				r.LastContentAt = time.Now().UTC()
 				if r.FirstContent == 0 {
 					r.FirstContent = time.Since(r.Started).Seconds()
 				}
 				r.Content += choice.Delta.Content
-				if c.onContent != nil {
-					if err := c.onContent(ctx); err != nil {
-						return r, err
-					}
+			}
+			if choice.Delta.Content == "" && (!c.reasoningProgress || choice.Delta.ReasoningContent == "") {
+				continue
+			}
+			if c.onOutput != nil {
+				if err := c.onOutput(ctx); err != nil {
+					return r, err
 				}
-				if cancelAfterContent {
-					r.Cancelled = true
-					cancel()
-					return r, nil
-				}
+			}
+			if cancelAfterContent {
+				r.Cancelled = true
+				cancel()
+				return r, nil
 			}
 		}
 	}

@@ -256,7 +256,11 @@ func (r report) measurements() map[string]map[string]measurement {
 		}
 		for _, res := range repetition.Results {
 			add(res.Phase, "elapsed_seconds", res.Elapsed)
-			add(res.Phase, "first_content_seconds", res.FirstContent)
+			metric, first := "first_content_seconds", res.FirstContent
+			if res.Cancelled && first == 0 && res.FirstOutput > 0 {
+				metric, first = "first_output_seconds", res.FirstOutput
+			}
+			add(res.Phase, metric, first)
 			if !res.Cancelled && res.Usage.CompletionTokens > 0 {
 				add(res.Phase, "server_output_tokens_per_second", res.Usage.ServerTPS)
 			}

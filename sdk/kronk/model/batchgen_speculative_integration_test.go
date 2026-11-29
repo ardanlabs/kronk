@@ -298,9 +298,30 @@ func TestDSparkCachedConversation(t *testing.T) {
 	if err := kronk.Init(); err != nil {
 		t.Fatal(err)
 	}
+	var resumeMu sync.Mutex
+	var resumes []string
+	log := func(_ context.Context, msg string, args ...any) {
+		if msg != "batch-engine" {
+			return
+		}
+		var status, source string
+		for i := 0; i+1 < len(args); i += 2 {
+			switch args[i] {
+			case "status":
+				status, _ = args[i+1].(string)
+			case "draft_resume_source":
+				source, _ = args[i+1].(string)
+			}
+		}
+		if status == "slot-finished" {
+			resumeMu.Lock()
+			resumes = append(resumes, source)
+			resumeMu.Unlock()
+		}
+	}
 	krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithDrafterFile(path.DraftFile),
 		model.WithContextWindow(2048), model.WithNSeqMax(2), model.WithPrefillBatchSize(128),
-		model.WithPhysicalBatchSize(32), model.WithIncrementalCache(true), model.WithCacheMinTokens(1))
+		model.WithPhysicalBatchSize(32), model.WithIncrementalCache(true), model.WithCacheMinTokens(1), model.WithLog(log))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,6 +351,16 @@ func TestDSparkCachedConversation(t *testing.T) {
 			if name != "fresh" && usage.PromptTokensDetails.CachedTokens == 0 {
 				t.Error("request did not reuse the target prefix")
 			}
+			want := "fresh-prefill"
+			if name != "fresh" {
+				want = "restored-draft-kv"
+			}
+			resumeMu.Lock()
+			defer resumeMu.Unlock()
+			if len(resumes) != 1 || resumes[0] != want {
+				t.Errorf("draft resume summaries: got %v, want [%s]", resumes, want)
+			}
+			resumes = resumes[:0]
 		})
 		if name == "repeat" {
 			messages = append(messages, model.TextMessage(model.RoleAssistant, "COPPER VIOLET"),

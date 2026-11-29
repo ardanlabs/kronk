@@ -196,6 +196,7 @@ type slot struct {
 	specAcceptedTotal   int               // Total draft tokens accepted across all speculative steps
 	specCoveredTotal    int               // Emitted output tokens processed through speculative verification
 	specTargetRollbacks map[string]uint64 // Successful target recoveries by strategy for this request
+	draftResumeSource   string            // How this request resumed draft state, independent of backend
 	processingSpecToken bool              // True while an accepted draft or bonus token is being processed
 	samplingSeeds       samplingSeeds     // Derived native and Go RNG seeds for this request
 	specRNG             *rand.Rand        // Request-local RNG for speculative acceptance and manual sampling
@@ -306,6 +307,7 @@ func (s *slot) reset() {
 	s.specAcceptedTotal = 0
 	s.specCoveredTotal = 0
 	s.specTargetRollbacks = nil
+	s.draftResumeSource = ""
 	s.processingSpecToken = false
 	s.classic.Reset()
 	s.samplingSeeds = samplingSeeds{}
