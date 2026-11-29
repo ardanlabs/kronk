@@ -272,10 +272,14 @@ func (m *Model) imcFindStoredSession(ctx context.Context, tokens []llama.Token, 
 		return nil
 	}
 	destination.reserved = true
+	destination.replacing = true
 	m.cacheMu.Unlock()
 	loaded, err := m.imcLoadStoredSession(ctx, tokens, units, matches)
 	m.cacheMu.Lock()
-	defer func() { destination.reserved = false }()
+	defer func() {
+		destination.replacing = false
+		destination.reserved = false
+	}()
 	if err != nil {
 		m.log(ctx, "imc-storage", "status", "find-failed", "err", err)
 		return nil

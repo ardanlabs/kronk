@@ -1060,14 +1060,13 @@ func TestIMCCommitDoesNotPublishUntilSnapshot(t *testing.T) {
 	m.imcSessions[0] = &imcSession{cache: &imcPrefix{cachedTokens: []llama.Token{9}, totalTokensCached: 1}, kvState: &imcCheckpoint{}, seqID: imcSeqIDUnbound, id: 0, reserved: true}
 	publishTestIMCPrefixes(m)
 	session := m.imcSessions[0]
-	oldPrefixLen, oldPrefixHash := session.prefixLen, session.prefixHash
 
-	m.imcCommitSession(context.Background(), m.imcSessions[0], "hash", 500, 2, []llama.Token{1, 2}, false, nil, "")
+	m.imcCommitSession(t.Context(), m.imcSessions[0], "hash", 2, 2, []llama.Token{1, 2}, false, nil, "")
 	if !m.imcSessions[0].reserved {
 		t.Fatal("committed session must remain reserved before publish")
 	}
-	if session.prefixLen != oldPrefixLen || session.prefixHash != oldPrefixHash {
-		t.Fatal("commit changed prefix hash identity before snapshot publication")
+	if session.prefixLen != 0 {
+		t.Fatal("commit left a discoverable prefix before snapshot publication")
 	}
 
 	buf := prepareTestStore(t, m.imcSessions[0].kvState, 3)
@@ -1077,7 +1076,7 @@ func TestIMCCommitDoesNotPublishUntilSnapshot(t *testing.T) {
 	if m.imcSessions[0].reserved {
 		t.Fatal("published session must be unreserved")
 	}
-	hashes := m.imcCandidateHashes([]llama.Token{1, 2, 3}, nil)
+	hashes := m.imcCandidateHashes([]llama.Token{1, 2, 3}, nil, false)
 	if session.prefixLen != 2 || !session.matchesPrefixHash(hashes) {
 		t.Fatal("published prefix hash does not discover the new prefix")
 	}

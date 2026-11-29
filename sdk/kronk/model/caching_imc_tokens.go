@@ -43,7 +43,7 @@ func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, sy
 	}
 
 	m.cacheMu.Lock()
-	hashes := m.imcCandidateHashes(target, nil)
+	hashes := m.imcCandidateHashes(target, nil, false)
 
 	matches := func(session *imcSession) bool {
 		return imcTextPrefixMatches(session, target, renderFingerprint, fingerprintOK)
@@ -107,9 +107,11 @@ func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, sy
 			return result
 		}
 		selected.reserved = true
+		selected.replacing = true
 		m.cacheMu.Unlock()
 		resetErr := resetSessionForRequest(ctx, selected, messageCount(d))
 		m.cacheMu.Lock()
+		selected.replacing = false
 		resetSessionMetadata(selected)
 		m.imcNewStoredIdentity(selected)
 		selected.reserved = true
@@ -165,6 +167,36 @@ func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, sy
 		"request_age", fmtDur(time.Since(requestStart)))
 
 	return result
+}
+
+// borrowIMCTextCheckpoint is called only by the batch loop. Its guard excludes
+// request-side victim selection while the loop restores the target and draft.
+// In-loop writers cannot run until this synchronous borrow has been released.
+func (m *Model) borrowIMCTextCheckpoint(target []llama.Token, fingerprint string) *imcSession {
+	if len(target) < m.cfg.CacheMinTokens() {
+		return nil
+	}
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	hashes := m.imcCandidateHashes(target, nil, true)
+	var best *imcSession
+	for _, session := range m.imcSessions {
+		if !session.replacing && session.matchesPrefixHash(hashes) &&
+			imcTextPrefixMatches(session, target, fingerprint, fingerprint != "") &&
+			(best == nil || session.prefixLen > best.prefixLen) {
+			best = session
+		}
+	}
+	if best != nil {
+		best.restoring = true
+	}
+	return best
+}
+
+func (m *Model) releaseIMCTextCheckpoint(session *imcSession) {
+	m.cacheMu.Lock()
+	session.restoring = false
+	m.cacheMu.Unlock()
 }
 
 func imcTextPrefixMatches(session *imcSession, target []llama.Token, fingerprint string, fingerprintOK bool) bool {

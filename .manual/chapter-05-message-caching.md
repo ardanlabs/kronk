@@ -6,6 +6,7 @@
   - [5.1.1 Quick Semantic Understanding](#511-quick-semantic-understanding)
 - [5.2 How Kronk Reuses a Text Prefix](#52-how-kronk-reuses-a-text-prefix)
   - [5.2.1 System Cache Lifecycle and Template Behavior](#521-system-cache-lifecycle-and-template-behavior)
+  - [5.2.2 Read-only side requests](#522-read-only-side-requests)
 - [5.3 Sessions, Slots, and Snapshots](#53-sessions-slots-and-snapshots)
 - [5.4 Media Requests](#54-media-requests)
 - [5.5 Configuration and Storage](#55-configuration-and-storage)
@@ -382,6 +383,17 @@ with the System-only recovery path used when every Current cache diverges.
 System never advances to a user, assistant, tool, or computed token boundary.
 The pool has the same number of entries as the working-session pool, and one
 immutable entry can preload multiple conversation branches.
+
+### 5.2.2 Read-only side requests
+
+Set `cache_read_only: true` on a text side request such as a title, summary,
+or suggested reply. The request can reuse a complete cached conversation
+prefix without publishing its own branch. Multiple requests can reuse the same
+prefix in separate execution slots. Reuse is decided when the slot starts: a
+side request can miss if a normal turn has already replaced the prefix.
+
+On a miss, the side request prefills normally without creating, importing, or
+evicting a session. See [Chapter 10](https://www.kronkai.com/manual#108-cache-control).
 
 ## 5.3 Sessions, Slots, and Snapshots
 

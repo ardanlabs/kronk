@@ -22,6 +22,7 @@ type cacheResult struct {
 	// token sequence at the stable-render boundary. The tail is consumed
 	// directly by startSlot; it is never rendered or tokenized independently.
 	imcTokenPlan           bool
+	imcReadTarget          int // Maximum prefix length for a read-only lookup at slot startup.
 	imcSamplerPromptTokens []llama.Token
 	imcMediaSamplerTokens  []llama.Token
 	imcTailTokens          []llama.Token

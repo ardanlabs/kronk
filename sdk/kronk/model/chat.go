@@ -213,7 +213,7 @@ func (m *Model) prepareChat(ctx context.Context, d D, streaming bool, requestSta
 		return preparedChat{}, err
 	}
 
-	prompt, media, cache, err := m.prepareCacheAndPrompt(ctx, d, object, requestStart)
+	prompt, media, cache, err := m.prepareCacheAndPrompt(ctx, d, object, requestStart, params.CacheReadOnly)
 	prepared := preparedChat{
 		d:      cache.modifiedD,
 		object: object,
@@ -420,7 +420,7 @@ func (m *Model) prepareContext(ctx context.Context, d D) (D, string, error) {
 
 // prepareCacheAndPrompt handles cache processing and prompt creation. Returns
 // the prompt, media bytes, cache result, and any error.
-func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, requestStart time.Time) (string, [][]byte, cacheResult, error) {
+func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, requestStart time.Time, readOnly bool) (string, [][]byte, cacheResult, error) {
 	var cache cacheResult
 
 	// Deserialize tool call arguments from JSON strings to maps so Jinja
@@ -431,7 +431,7 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 
 	// IMC caches through media messages using the mtmd pipeline —
 	// images and audio remain in the KV cache across requests.
-	cachingEnabled := m.cfg.IncrementalCache() && (object == ObjectChatText || (object == ObjectChatMedia && m.projFile != ""))
+	cachingEnabled := m.cfg.IncrementalCache() && (object == ObjectChatText || (object == ObjectChatMedia && m.projFile != "" && !readOnly))
 
 	// IMC uses complete-conversation token planning. Render from two
 	// independent top-level maps because the Jinja path injects request
@@ -449,6 +449,20 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 		stablePrompt, stableMedia, err := m.createPrompt(ctx, stableD)
 		if err != nil {
 			return "", nil, cache, fmt.Errorf("chat-streaming: render complete stable prompt: %w", err)
+		}
+
+		if readOnly {
+			actual := llama.Tokenize(m.vocab, actualPrompt, m.addBOSToken, true)
+			stable := llama.Tokenize(m.vocab, stablePrompt, m.addBOSToken, true)
+			cache.modifiedD = d
+			if len(actualMedia) == 0 && len(stableMedia) == 0 && len(actual) > 0 && tokensHavePrefix(actual, stable) {
+				cache.imcReadTarget = min(len(stable), len(actual)-1)
+				cache.imcExpectedRenderHash, _ = m.imcRenderFingerprint(d, dMessages(d))
+				cache.imcTokenPlan = true
+				cache.imcSamplerPromptTokens = actual
+				cache.imcTailTokens = actual
+			}
+			return actualPrompt, actualMedia, cache, nil
 		}
 
 		systemTokens := m.imcSystemTokens(ctx, stableD)
@@ -527,6 +541,7 @@ func (m *Model) submitToBatchEngine(ctx context.Context, ch chan ChatResponse, i
 		samplerPromptTokens: cache.imcSamplerPromptTokens,
 		tailTokens:          cache.imcTailTokens,
 		imcTokenPlan:        cache.imcTokenPlan,
+		imcReadTarget:       cache.imcReadTarget,
 		imcMatchKind:        cache.imcMatchKind,
 		imcPromptPlan:       cache.imcPromptPlan,
 

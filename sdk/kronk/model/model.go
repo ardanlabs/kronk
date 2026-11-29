@@ -74,6 +74,8 @@ type imcSession struct {
 	pendingH         []float32      // Algorithm-owned checkpoint vector (MTP hidden or DSpark Markov state). Legacy name retained in persisted metadata; interpreted only by the drafter.
 	lastUsed         time.Time      // Last access time (for eviction)
 	reserved         bool           // True when a build/extend is in-flight on this session — protects kvState from concurrent writers.
+	replacing        bool           // Under cacheMu: a request goroutine may reset or replace the checkpoint outside the batch loop.
+	restoring        bool           // Under cacheMu: the batch loop is borrowing this checkpoint; planners must not recycle it.
 	allocatedContext int            // Largest physical KV-cell count allocated for this session.
 	snapshotBytes    int            // Reported target, compatible draft, and algorithm-state snapshot capacity in bytes.
 	highWaterContext int            // Largest current context published for this session across reuse and snapshot ownership changes.
@@ -166,7 +168,6 @@ type draftCore struct {
 	batch            *extendedBatch
 	graphAllocations graphAllocationLog
 	nDraft           int
-	promptBuf        []llama.Token // Reusable buffer for assembling draft prompt tokens
 	draftBuf         []llama.Token // Reusable buffer for generateDraftTokens output
 
 	// Pre-allocated buffers for speculative sampling to avoid per-round

@@ -9,6 +9,7 @@
 - [10.5 Generation and Reasoning](#105-generation-and-reasoning)
 - [10.6 Structured Output](#106-structured-output)
 - [10.7 Token Log Probabilities](#107-token-log-probabilities)
+- [10.8 Cache Control](#108-cache-control)
 
 ---
 
@@ -265,3 +266,16 @@ Streaming responses attach logprob data to individual delta chunks.
 Non-streaming responses collect the entries in the final choice. This data is
 useful for token-level diagnostics and comparative scoring; it does not alter
 sampling after generation has occurred.
+
+## 10.8 Cache Control
+
+`cache_read_only` is a request boolean (default `false`) for Chat Completions,
+Responses, and SDK chat. With IMC enabled, `true` allows a text request to
+reuse a matching resident conversation prefix without advancing it or saving
+the side request's history. Other requests can reuse the same checkpoint in
+their own slots. If no prefix matches when the slot starts, the request
+prefills in full without changing the cache.
+
+This option does not reuse the System cache, load durable-only checkpoints,
+or reuse media prefixes. Media requests with the flag bypass IMC. The option
+has no effect on generation when IMC is disabled.

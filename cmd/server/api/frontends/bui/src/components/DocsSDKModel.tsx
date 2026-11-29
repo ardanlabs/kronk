@@ -1001,6 +1001,10 @@ export default function DocsSDKModel() {
 	// DryBase is the base for exponential penalty growth in DRY. Default is 1.75.
 	DryBase float32 \`json:"dry_base"\`
 
+	// CacheReadOnly lets a text request reuse a resident IMC checkpoint without
+	// changing or replacing it. On a miss the request prefills normally.
+	CacheReadOnly bool \`json:"cache_read_only,omitempty"\`
+
 	// DryMultiplier controls the DRY (Don't Repeat Yourself) sampler which
 	// penalizes n-gram pattern repetition. 0.8 - Light repetition penalty,
 	// 1.0–1.5 - Moderate (typical starting point), 2.0–3.0 - Aggressive.

@@ -494,6 +494,14 @@ layer owns when a snapshot is read, prepared, committed, reset, and closed. Pref
 metadata and the committed snapshot must describe the same prefix. Do not update
 one independently and call the session valid.
 
+Read-only text requests borrow a committed checkpoint synchronously on the batch
+loop. The restore guard under `cacheMu` excludes request-side reset/import while
+the loop restores into a private sequence under `decodeMu`. Do not hold both
+locks or carry the borrow into generation. An in-loop writer may publish only
+after the borrow returns, and must hide any mismatched metadata and bytes until
+publication. A future output-token checkpoint must follow the same rule; an
+off-loop publisher would need explicit ownership against outstanding borrows.
+
 Store slices are borrowed rather than transferred. Treat `Bytes` results as read-only,
 and do not retain a `Bytes` or `Prepare` result across the next prepare, commit, reset,
 or close operation. `Prepare` invalidates the committed length until `Commit` succeeds;

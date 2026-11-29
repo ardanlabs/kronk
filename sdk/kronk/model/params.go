@@ -165,6 +165,10 @@ type Params struct {
 	// DryBase is the base for exponential penalty growth in DRY. Default is 1.75.
 	DryBase float32 `json:"dry_base"`
 
+	// CacheReadOnly lets a text request reuse a resident IMC checkpoint without
+	// changing or replacing it. On a miss the request prefills normally.
+	CacheReadOnly bool `json:"cache_read_only,omitempty"`
+
 	// DryMultiplier controls the DRY (Don't Repeat Yourself) sampler which
 	// penalizes n-gram pattern repetition. 0.8 - Light repetition penalty,
 	// 1.0–1.5 - Moderate (typical starting point), 2.0–3.0 - Aggressive.
@@ -337,6 +341,9 @@ func AddParams(params Params, d D) {
 	if params.FrequencyPenalty != 0 {
 		d["frequency_penalty"] = params.FrequencyPenalty
 	}
+	if params.CacheReadOnly {
+		d["cache_read_only"] = true
+	}
 	if params.Grammar != "" {
 		d["grammar"] = params.Grammar
 	}
@@ -458,6 +465,14 @@ func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
 			return Params{}, err
 		}
 		p.FrequencyPenalty = fp
+	}
+
+	if val, exists := d["cache_read_only"]; exists {
+		readOnly, err := parseBool("cache_read_only", val)
+		if err != nil {
+			return Params{}, err
+		}
+		p.CacheReadOnly = readOnly
 	}
 
 	if val, exists := d["enable_thinking"]; exists {
