@@ -267,11 +267,21 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 			w.(http.Flusher).Flush()
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		chunk(answer)
+		if dspark && (phase == "survivor" || phase == "cancel") {
+			// Inkling can reason until after its peer's answer has ended.
+			// Cancellation must not wait for this request's answer content.
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Reviewing the current handover.\"}}]}\n\n")
+			w.(http.Flusher).Flush()
+		} else {
+			chunk(answer)
+		}
 		if phase == "survivor" {
 			select {
 			case <-recoveryStarted:
 				if defect != "no-survivor-progress" {
+					if dspark {
+						chunk(answer)
+					}
 					chunk(" Additional checks preserve this conversation.")
 				}
 			case <-req.Context().Done():
@@ -341,8 +351,23 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		if passing && !dspark && cell.Measurements["workload"]["reference_seconds"].Median <= 0 {
 			t.Fatal("calibrated two-slot cell must publish Normalized", string(data))
 		}
-		if dspark && (cell.Model != "ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-2S" || cell.MTPBackend != "dspark" || cell.ReferenceTokens != (normalizationReference{})) {
+		if dspark && (cell.Model != "ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-2S" || cell.MTPBackend != "dspark" || cell.ReferenceTokens != (normalizationReference{}) || cell.Workload != "operations-inkling-concurrent-v3") {
 			t.Fatalf("incorrect two-slot DSpark fixture identity: %+v", cell)
+		}
+		if dspark {
+			metrics := cell.Measurements["cancel"]
+			if metrics["first_output_seconds"].Median <= 0 || metrics["first_content_seconds"].Samples != 0 {
+				t.Fatalf("reasoning-only cancellation must aggregate output timing, not answer timing: %+v", metrics)
+			}
+			for _, phase := range cell.Repetitions[0].Results {
+				if phase["phase"] != "cancel" {
+					continue
+				}
+				first, _ := phase["first_output_seconds"].(float64)
+				if first <= 0 || phase["first_content_seconds"] != nil {
+					t.Fatalf("reasoning-only cancellation must report output timing, not answer timing: %+v", phase)
+				}
+			}
 		}
 		if strings.HasPrefix(defect, "arbitrary-output") {
 			if len(cell.Repetitions) != 1 || len(cell.Repetitions[0].Results) != 8 || (cell.Measurements != nil) != passing {

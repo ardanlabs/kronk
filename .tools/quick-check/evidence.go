@@ -283,8 +283,8 @@ func validateExecution(r *report) {
 		if res.Phase == "cancel" {
 			terminal = "cancel"
 			cancelledAt = e.Finished
-			if !res.Cancelled || res.Content == "" {
-				fail(res.Phase, "client did not cancel after content")
+			if !res.Cancelled || (res.Content == "" && !(r.isDSpark() && r.TwoSlots && res.FirstOutput > 0)) {
+				fail(res.Phase, "client did not cancel after required output")
 			}
 		}
 		if e.TerminalStatus != terminal {

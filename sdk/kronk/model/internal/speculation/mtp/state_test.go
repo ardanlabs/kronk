@@ -16,7 +16,6 @@ func TestSlotStateResetRetainsBuffersAndClearsLifecycle(t *testing.T) {
 		HasTargetRows: true,
 		Disabled:      true,
 		DisableReason: "test",
-		ResumeSource:  "test",
 	}
 	pendingCapacity := cap(state.PendingHidden)
 
@@ -28,7 +27,7 @@ func TestSlotStateResetRetainsBuffersAndClearsLifecycle(t *testing.T) {
 	if len(state.DraftHidden) != 0 || len(state.VerifyHidden) != 0 {
 		t.Fatalf("transient hidden buffers not reset")
 	}
-	if state.HasTargetRows || state.TargetRange.Count != 0 || state.Disabled || state.DisableReason != "" || state.ResumeSource != "" {
+	if state.HasTargetRows || state.TargetRange.Count != 0 || state.Disabled || state.DisableReason != "" {
 		t.Fatalf("lifecycle state not reset: %+v", state)
 	}
 }

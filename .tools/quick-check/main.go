@@ -237,6 +237,10 @@ func (r report) phaseSummary(res result) map[string]any {
 		"draft_accepted_tokens": res.Execution.DraftAccepted,
 	}
 
+	if res.Cancelled && res.FirstContent == 0 && res.FirstOutput > 0 {
+		delete(phase, "first_content_seconds")
+		phase["first_output_seconds"] = res.FirstOutput
+	}
 	if res.StartupTimings != nil {
 		phase["startup_timings"] = res.StartupTimings
 	}
@@ -626,7 +630,7 @@ func run(o options) (runErr error) {
 		if cr.isDSpark() {
 			cr.Workload = "operations-inkling-v2"
 			if cr.TwoSlots {
-				cr.Workload = "operations-inkling-concurrent-v2"
+				cr.Workload = "operations-inkling-concurrent-v3"
 			}
 			// Uncalibrated: retain wall-clock timings without borrowing another
 			// fixture's token volumes or inventing normalized measurements.

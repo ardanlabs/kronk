@@ -63,6 +63,7 @@ func (e *batchEngine) restoreDraftCheckpoint(ctx context.Context, ext draftKVExt
 		}
 	}
 	if restoreErr == nil {
+		s.draftResumeSource = "restored-draft-kv"
 		e.model.log(ctx, "start-slot", "status", "imc-draft-restore-done",
 			"slot", s.id, "seq", s.seqID, "cached_tokens", position,
 			"restored_bytes", fmtBytes(uint64(len(data))), "state_values", len(state))

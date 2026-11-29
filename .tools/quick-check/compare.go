@@ -362,7 +362,11 @@ func comparisonIdentity(dir string, input comparisonInput) comparisonRun {
 		results = append(results, repetition.Results...)
 	}
 	for _, res := range results {
-		if res.Elapsed <= 0 || res.FirstContent <= 0 || res.FirstContent > res.Elapsed {
+		first := res.FirstContent
+		if res.Cancelled && input.report.isDSpark() && input.report.TwoSlots && first == 0 {
+			first = res.FirstOutput
+		}
+		if res.Elapsed <= 0 || first <= 0 || first > res.Elapsed {
 			run.Problems = append(run.Problems, res.Phase+": invalid or missing client timing")
 		}
 		for _, metric := range []string{"admission_seconds", "prepare_seconds", "queue_wait_seconds", "slot_execution_seconds", "slot_prefill_ttft_seconds", "generation_seconds"} {
@@ -574,7 +578,11 @@ func comparisonMetrics(r report) map[string][]float64 {
 	add := func(key string, value float64) { metrics[key] = append(metrics[key], value) }
 	request := func(prefix string, res result) {
 		add(prefix+".elapsed_seconds", res.Elapsed)
-		add(prefix+".first_content_seconds", res.FirstContent)
+		if res.Cancelled && res.FirstContent == 0 && res.FirstOutput > 0 {
+			add(prefix+".first_output_seconds", res.FirstOutput)
+		} else {
+			add(prefix+".first_content_seconds", res.FirstContent)
+		}
 		for key, value := range res.ServerTimings {
 			add(prefix+".server."+key, value)
 		}

@@ -96,16 +96,20 @@ func runConcurrent(c *client, r *report, system string, log func(string, ...any)
 		return err
 	}
 
-	// Delay B's disconnect until A has delivered content. Server timestamps
-	// below must still prove overlap and A's progress after that disconnect.
+	// Delay B's disconnect until A has delivered output. Inkling may spend
+	// most of its generation reasoning, so include reasoning for its handshake
+	// and cancellation rather than waiting for an answer that can arrive too
+	// late. Still require A's answer content after B disconnects below.
 	survivorReady, survivorDone := make(chan struct{}), make(chan result, 1)
 	survivorClient, cancelClient := base, base
+	survivorClient.reasoningProgress = r.isDSpark()
+	cancelClient.reasoningProgress = r.isDSpark()
 	var ready sync.Once
-	survivorClient.onContent = func(context.Context) error {
+	survivorClient.onOutput = func(context.Context) error {
 		ready.Do(func() { close(survivorReady) })
 		return nil
 	}
-	cancelClient.onContent = func(ctx context.Context) error {
+	cancelClient.onOutput = func(ctx context.Context) error {
 		select {
 		case <-survivorReady:
 			return nil
