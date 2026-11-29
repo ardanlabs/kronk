@@ -210,6 +210,28 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 	var restoredPhysicalKVCells int
 
 	switch {
+	case job.imcReadTarget > 0:
+		var err error
+		cacheIdx, err = e.restoreReadOnlyIMC(s, job)
+		if err != nil {
+			e.finishSlot(s, err)
+			return
+		}
+		if cacheIdx > 0 {
+			job.imcCacheHit = true
+			job.imcSnapshotReused = true
+			job.imcPhysicalCached = int(cacheIdx)
+			job.reusedPromptTokens = int(cacheIdx)
+			s.reusedPromptTokens = int(cacheIdx)
+			job.tailTokens = job.samplerPromptTokens[cacheIdx:]
+			job.imcMatchKind = "read-only-hit"
+		} else {
+			job.imcMatchKind = "read-only-miss"
+		}
+		e.model.log(job.ctx, "imc", "status", "plan-ready", "read_only", true,
+			"match_kind", job.imcMatchKind, "imc_cache_entry", job.imcSessionID,
+			"slot", s.id, "seq", s.seqID, "reusable_tokens", cacheIdx)
+
 	case e.model.cfg.IncrementalCache() && job.imcCacheHit:
 		// Snapshot the session's store reference and committed length under
 		// lock. The reservation prevents another request from modifying that
@@ -472,7 +494,9 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 		}
 		s.mediaPrefilling = false
 
-	default:
+	}
+
+	if !job.imcCacheHit {
 		// Non-IMC mode: clear the slot's sequence. Held under decodeMu to
 		// serialize with the batch engine's llama.Decode and IMC decode
 		// paths, matching the lock discipline used elsewhere in this file
@@ -483,6 +507,46 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 	}
 
 	e.finishStartSlot(s, job, cacheIdx, sessionUpdateDisabled, sessionWasCommitted, buf)
+}
+
+// restoreReadOnlyIMC never binds the source to the job or invalidates it on
+// failure. The guard is released before the caller starts prefill or cleanup.
+func (e *batchEngine) restoreReadOnlyIMC(s *slot, job *chatJob) (llama.Pos, error) {
+	job.imcSessionID = -1
+	source := e.model.borrowIMCTextCheckpoint(job.samplerPromptTokens[:job.imcReadTarget], job.imcExpectedRenderHash)
+	if source == nil {
+		return 0, nil
+	}
+	defer e.model.releaseIMCTextCheckpoint(source)
+
+	pos := llama.Pos(source.prefixLen)
+	data, err := source.kvState.Bytes(job.ctx)
+	if err != nil {
+		return 0, fmt.Errorf("start-slot: read IMC checkpoint: %w", err)
+	}
+	s.imcRestoring = true
+	defer func() { s.imcRestoring = false }()
+	e.publishDiagnostics(true)
+	e.model.decodeMu.Lock()
+	n := llama.StateSeqSetData(e.model.lctx, data, s.seqID)
+	e.model.decodeMu.Unlock()
+	if n != uint64(len(data)) {
+		return 0, fmt.Errorf("start-slot: read-only IMC restore for seq %d consumed %d of %d bytes", s.seqID, n, len(data))
+	}
+	if ext, ok := e.model.draft.(draftKVExternalizer); ok {
+		var length int
+		if source.draftKVState != nil {
+			length = source.draftKVState.Len()
+		}
+		if err := e.restoreDraftCheckpoint(job.ctx, ext, s, source.draftKVState, length, source.pendingH, pos); err != nil {
+			return 0, err
+		}
+	}
+	if err := job.ctx.Err(); err != nil {
+		return 0, err
+	}
+	job.imcSessionID = source.id
+	return pos, nil
 }
 
 // finishStartSlot snapshots and publishes any prepared IMC prefix, then stages
@@ -836,8 +900,7 @@ func (e *batchEngine) startSlotText(s *slot, job *chatJob, cacheIdx llama.Pos) b
 
 	// Store full prompt tokens for draft model prefill if speculative decoding
 	// is enabled. The draft model needs all tokens (cached + new suffix) to
-	// build its KV cache after the target's prefill completes. Reuses the
-	// pre-allocated promptBuf to avoid per-request allocations.
+	// build its KV cache after the target's prefill completes.
 	// Skip when the slot has media cached — cachedTokens can't represent
 	// image/audio embeddings, so the draft model can't reconstruct the prompt.
 	draftSlotHasMedia := job.imcCacheHit && job.imcSessionMedia
@@ -886,39 +949,11 @@ func (e *batchEngine) startSlotText(s *slot, job *chatJob, cacheIdx llama.Pos) b
 		}
 	}
 	if _, classic := e.model.draft.(*classicDrafter); classic && !draftSlotHasMedia {
-		draft := e.model.draft.core()
-		var needed int
-		var cachedLen int
-
-		switch {
-		case job.imcCacheHit && len(job.imcNewCachedTokens) > 0:
-			cached := job.imcNewCachedTokens
-			cachedLen = len(cached)
-			needed = cachedLen + len(tokens)
-
-			if cap(draft.promptBuf) >= needed {
-				draft.promptBuf = draft.promptBuf[:needed]
-			} else {
-				draft.promptBuf = make([]llama.Token, needed)
-			}
-			copy(draft.promptBuf, cached)
-			copy(draft.promptBuf[cachedLen:], tokens)
-
-		default:
-			needed = len(tokens)
-
-			if cap(draft.promptBuf) >= needed {
-				draft.promptBuf = draft.promptBuf[:needed]
-			} else {
-				draft.promptBuf = make([]llama.Token, needed)
-			}
-			copy(draft.promptBuf, tokens)
-		}
-
-		s.draftPromptTokens = draft.promptBuf
+		// The draft prefills later, after other slots may have started.
+		s.draftPromptTokens = samplerTokens
 
 		e.model.log(job.ctx, "speculative", "status", "draft-prompt-assembled",
-			"slot", s.id, "imc_cached", cachedLen, "new_suffix", len(tokens),
+			"slot", s.id, "imc_cached", cacheIdx, "new_suffix", len(tokens),
 			"total_draft_tokens", len(s.draftPromptTokens))
 
 		s.draftPrefillNeeded = true

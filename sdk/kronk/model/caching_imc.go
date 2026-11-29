@@ -358,6 +358,11 @@ func (m *Model) imcCommitSession(ctx context.Context, session *imcSession, hash 
 
 	m.cacheMu.Lock()
 	cache := session.cache
+	// The old digest must not advertise the new metadata if startup aborts
+	// before publishing the corresponding checkpoint. Slot-start readers may
+	// inspect a reserved session on a subsequent batch iteration.
+	session.prefixLen = 0
+	session.prefixHash = [32]byte{}
 	cache.cachedMsgsHash = hash
 	cache.totalTokensCached = totalCached
 	cache.cachedMsgCount = cachedMsgCount

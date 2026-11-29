@@ -12,6 +12,82 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
+func TestIMCReadOnlyCheckpointOwnership(t *testing.T) {
+	for _, writerFirst := range []bool{false, true} {
+		name := "reader-first"
+		if writerFirst {
+			name = "writer-first"
+		}
+		t.Run(name, func(t *testing.T) {
+			prefix := []llama.Token{1, 2}
+			s := &imcSession{cache: &imcPrefix{cachedTokens: prefix, totalTokensCached: 2}, kvState: populatedTestSessionStore(t)}
+			m := Model{cfg: Config{PtrCacheMinTokens: new(1)}, log: applog.DiscardLogger, imcSessions: []*imcSession{s}}
+			publishTestIMCPrefixes(&m)
+			write := func() {
+				d := D{"messages": []D{{"role": "user", "content": "main"}}}
+				p := m.processIMCTokenPlan(t.Context(), d, []llama.Token{1, 2, 8, 9}, []llama.Token{1, 2, 8}, nil, time.Now())
+				if p.err != nil || p.imcSession != s || p.cacheIdx != 2 {
+					t.Errorf("writer did not reuse the original checkpoint: %+v", p)
+				}
+			}
+			if writerFirst {
+				write()
+			}
+			for i := range 4 {
+				if got := m.borrowIMCTextCheckpoint([]llama.Token{1, 2, llama.Token(i + 10)}, ""); got != s {
+					t.Fatal("reader did not reuse the original checkpoint")
+				}
+				if i == 0 && !writerFirst {
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						m.cacheMu.Lock()
+						victim := m.imcRebuildSession()
+						m.cacheMu.Unlock()
+						if victim != nil {
+							t.Error("replacement could take a borrowed checkpoint")
+						}
+						write()
+					}()
+					<-done
+				}
+				m.releaseIMCTextCheckpoint(s)
+			}
+			m.imcCommitSession(t.Context(), s, "next", 3, 2, []llama.Token{1, 2, 8}, false, nil, "writer")
+			if got := m.borrowIMCTextCheckpoint([]llama.Token{1, 2, 8, 9}, ""); got != nil {
+				t.Fatal("unpublished metadata was accepted over the previous bytes")
+			}
+			m.imcPublishSession(s)
+			if got := m.borrowIMCTextCheckpoint([]llama.Token{1, 2, 10}, ""); got != nil {
+				t.Fatal("late sibling hit after the writer advanced the checkpoint")
+			}
+		})
+	}
+}
+
+func TestIMCReadOnlyCanceledRestorePreservesCheckpoint(t *testing.T) {
+	s := &imcSession{cache: &imcPrefix{cachedTokens: []llama.Token{1, 2}, totalTokensCached: 2}, kvState: populatedTestSessionStore(t)}
+	m := Model{cfg: Config{PtrCacheMinTokens: new(1)}, log: applog.DiscardLogger, imcSessions: []*imcSession{s}}
+	publishTestIMCPrefixes(&m)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	e := batchEngine{model: &m}
+	job := chatJob{ctx: ctx, samplerPromptTokens: []llama.Token{1, 2, 3, 4}, imcReadTarget: 3}
+	if _, err := e.restoreReadOnlyIMC(nil, &job); !errors.Is(err, context.Canceled) {
+		t.Fatalf("restore error = %v, want canceled", err)
+	}
+	m.cacheMu.Lock()
+	victim := m.imcRebuildSession()
+	m.cacheMu.Unlock()
+	if victim != s {
+		t.Fatal("canceled reader left a restore guard")
+	}
+	if got := m.borrowIMCTextCheckpoint([]llama.Token{1, 2, 5}, ""); got != s {
+		t.Fatal("canceled restore invalidated the healthy checkpoint")
+	}
+	m.releaseIMCTextCheckpoint(s)
+}
+
 func TestTokensHavePrefix(t *testing.T) {
 	tests := []struct {
 		name   string

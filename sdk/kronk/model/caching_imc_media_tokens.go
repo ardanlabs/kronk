@@ -44,7 +44,7 @@ func (m *Model) processIMCMediaPlans(ctx context.Context, d, stableD D, actual, 
 	renderFingerprint, fingerprintOK := m.imcRenderFingerprint(d, dMessages(d))
 
 	m.cacheMu.Lock()
-	hashes := m.imcCandidateHashes(nil, stable.units)
+	hashes := m.imcCandidateHashes(nil, stable.units, false)
 
 	matches := func(session *imcSession) bool {
 		return imcMediaPrefixMatches(session, actual, stable, renderFingerprint, fingerprintOK)
@@ -125,9 +125,11 @@ func (m *Model) processIMCMediaPlans(ctx context.Context, d, stableD D, actual, 
 			return result
 		}
 		selected.reserved = true
+		selected.replacing = true
 		m.cacheMu.Unlock()
 		resetErr := resetSessionForRequest(ctx, selected, messageCount(d))
 		m.cacheMu.Lock()
+		selected.replacing = false
 		resetSessionMetadata(selected)
 		m.imcNewStoredIdentity(selected)
 		selected.reserved = true

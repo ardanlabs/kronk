@@ -98,9 +98,9 @@ func TestIMCPrefixHashCollision(t *testing.T) {
 			publishTestIMCPrefixes(m)
 			var hashes map[int][32]byte
 			if media {
-				hashes = m.imcCandidateHashes(nil, plan.units)
+				hashes = m.imcCandidateHashes(nil, plan.units, false)
 			} else {
-				hashes = m.imcCandidateHashes(stable, nil)
+				hashes = m.imcCandidateHashes(stable, nil, false)
 			}
 			s.prefixHash = hashes[2]
 			if !s.matchesPrefixHash(hashes) {
@@ -167,7 +167,7 @@ func BenchmarkIMCPrefixLookup(b *testing.B) {
 						b.ReportAllocs()
 						hits := 0
 						for b.Loop() {
-							hashes := m.imcCandidateHashes(input, nil)
+							hashes := m.imcCandidateHashes(input, nil, false)
 							for _, s := range m.imcSessions {
 								if s.matchesPrefixHash(hashes) && tokensHavePrefix(input, s.cache.cachedTokens) {
 									hits++

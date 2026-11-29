@@ -40,6 +40,7 @@ type chatJob struct {
 	samplerPromptTokens []llama.Token // Complete logical text-token prompt used to prime the request sampler.
 	tailTokens          []llama.Token // Non-empty inference tail after the stable cached target.
 	imcTokenPlan        bool          // True when samplerPromptTokens/tailTokens are authoritative.
+	imcReadTarget       int           // Maximum prefix length for a read-only lookup at slot startup.
 	imcMatchKind        string        // exact, append, anchor, media-append, or rebuild; used for diagnostics.
 	imcPromptPlan       promptPlan    // Logical stable prefix committed with the session.
 

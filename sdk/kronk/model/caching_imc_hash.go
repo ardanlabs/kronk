@@ -80,14 +80,14 @@ func (s *imcSession) updatePrefixHash() {
 // imcCandidateHashes computes only the saved prefix lengths, in a single
 // forward pass. Complete resident verification remains mandatory after a hit.
 // The caller holds cacheMu, keeping publication stable.
-func (m *Model) imcCandidateHashes(tokens []llama.Token, units []promptUnit) map[int][sha256.Size]byte {
+func (m *Model) imcCandidateHashes(tokens []llama.Token, units []promptUnit, readOnly bool) map[int][sha256.Size]byte {
 	length := len(tokens)
 	if units != nil {
 		length = len(units)
 	}
 	lengths := make([]int, 0, len(m.imcSessions))
 	for _, s := range m.imcSessions {
-		if !s.reserved && s.prefixLen > 0 && s.prefixLen <= length {
+		if !s.replacing && (!s.reserved || readOnly) && s.prefixLen > 0 && s.prefixLen <= length {
 			lengths = append(lengths, s.prefixLen)
 		}
 	}
@@ -101,11 +101,12 @@ func (s *imcSession) matchesPrefixHash(hashes map[int][sha256.Size]byte) bool {
 }
 
 // imcRebuildSession selects an empty or LRU session for rebuilding.
-// The caller reserves the result under cacheMu.
+// The caller holds cacheMu. A selected victim must be reserved and hidden
+// from slot-start readers before the caller drops the lock.
 func (m *Model) imcRebuildSession() *imcSession {
 	var lru *imcSession
 	for _, s := range m.imcSessions {
-		if s.reserved {
+		if s.reserved || s.restoring {
 			continue
 		}
 		if s.cache.totalTokensCached == 0 {
