@@ -28,8 +28,8 @@ func TestBatchEngineSnapshotPublishesSlotAndSelectorState(t *testing.T) {
 			{
 				id:      0,
 				active:  true,
-				job:     &chatJob{id: "imc-request", requestStart: now.Add(-time.Second), imcNewCacheTokens: make([]llama.Token, 100)},
-				imcPrep: &imcPreparation{nextToken: 40},
+				job:     &chatJob{id: "imc-request", requestStart: now.Add(-time.Second)},
+				imcPrep: &imcPreparation{tokens: make([]llama.Token, 100), nextToken: 40},
 			},
 			{
 				id:            1,

@@ -15,7 +15,7 @@ import (
 // cacheResult contains the results of cache processing.
 type cacheResult struct {
 	modifiedD D         // D with cached messages removed if cache was used
-	cacheIdx  llama.Pos // KV position where cached content ends; new tokens start here
+	cacheIdx  llama.Pos // Planned fallback checkpoint's next logical position; execution resolves its resume point at slot startup.
 	err       error     // Any error that occurred
 
 	// Token-v2 plans render the complete request twice and split the actual
@@ -58,8 +58,9 @@ type cacheResult struct {
 	// into the chosen slot's sequence at startSlot.
 	imcSession *imcSession
 
-	// IMC extension fields — tokens to decode on top of the cached KV state.
-	imcNewCacheTokens    []llama.Token // New tokens to extend the cache (decoded at startSlot)
+	// IMC checkpoint target and fallback extension. The complete target remains
+	// available so slot startup can choose the actual text decode suffix.
+	imcNewCacheTokens    []llama.Token // Extension from cacheIdx to the checkpoint target; also used for reservation accounting.
 	imcNewTotalCached    int           // Total cached KV positions after extension
 	imcNewCachedMsgCount int           // New cachedMsgCount after extension
 	imcNewMsgsHash       string        // New cachedMsgsHash after extension

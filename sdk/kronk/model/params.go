@@ -165,10 +165,6 @@ type Params struct {
 	// DryBase is the base for exponential penalty growth in DRY. Default is 1.75.
 	DryBase float32 `json:"dry_base"`
 
-	// CacheReadOnly lets a text request reuse a resident IMC checkpoint without
-	// changing or replacing it. On a miss the request prefills normally.
-	CacheReadOnly bool `json:"cache_read_only,omitempty"`
-
 	// DryMultiplier controls the DRY (Don't Repeat Yourself) sampler which
 	// penalizes n-gram pattern repetition. 0.8 - Light repetition penalty,
 	// 1.0–1.5 - Moderate (typical starting point), 2.0–3.0 - Aggressive.
@@ -188,6 +184,15 @@ type Params struct {
 	// When set, the model output will be forced to conform to this grammar.
 	// Use preset grammars like GrammarJSON or generate from JSON Schema.
 	Grammar string `json:"grammar"`
+
+	// IMCIgnore bypasses IMC lookup, resident reuse, checkpoint publication,
+	// and persistence for this request. It takes precedence over IMCReadOnly.
+	IMCIgnore bool `json:"imc_ignore,omitempty"`
+
+	// IMCReadOnly lets a text request reuse a RAM IMC checkpoint without
+	// changing or replacing it. On a miss the request prefills normally
+	// without creating or importing a session.
+	IMCReadOnly bool `json:"imc_readonly,omitempty"`
 
 	// IncludeUsage determines whether to include token usage information in
 	// streaming responses. Default is false.
@@ -231,11 +236,11 @@ type Params struct {
 	// sampling and becomes the session's retained seed.
 	Seed *uint32 `json:"seed,omitempty"`
 
-	// Stream determines whether to stream the response.
-	Stream bool `json:"stream"`
-
 	// Stop contains sequences that terminate generation.
 	Stop []string `json:"stop,omitempty"`
+
+	// Stream determines whether to stream the response.
+	Stream bool `json:"stream"`
 
 	// Temperature controls the randomness of the output. It rescales the
 	// probability distribution of possible next tokens. Default is 1.0.
@@ -341,8 +346,11 @@ func AddParams(params Params, d D) {
 	if params.FrequencyPenalty != 0 {
 		d["frequency_penalty"] = params.FrequencyPenalty
 	}
-	if params.CacheReadOnly {
-		d["cache_read_only"] = true
+	if params.IMCIgnore {
+		d["imc_ignore"] = true
+	}
+	if params.IMCReadOnly {
+		d["imc_readonly"] = true
 	}
 	if params.Grammar != "" {
 		d["grammar"] = params.Grammar
@@ -467,12 +475,19 @@ func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
 		p.FrequencyPenalty = fp
 	}
 
-	if val, exists := d["cache_read_only"]; exists {
-		readOnly, err := parseBool("cache_read_only", val)
+	if val, exists := d["imc_readonly"]; exists {
+		readOnly, err := parseBool("imc_readonly", val)
 		if err != nil {
 			return Params{}, err
 		}
-		p.CacheReadOnly = readOnly
+		p.IMCReadOnly = readOnly
+	}
+	if val, exists := d["imc_ignore"]; exists {
+		ignore, err := parseBool("imc_ignore", val)
+		if err != nil {
+			return Params{}, err
+		}
+		p.IMCIgnore = ignore
 	}
 
 	if val, exists := d["enable_thinking"]; exists {

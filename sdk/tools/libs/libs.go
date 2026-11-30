@@ -80,10 +80,10 @@ func WithBasePath(basePath string) Option {
 //     that file is adopted unless the caller overrides it.
 //  2. A non-empty directory without a version.json — treated as a
 //     user-managed read-only build. Mutating operations return ErrReadOnly.
-//  3. An empty or non-existent directory — treated as the libraries root.
-//     Installs land in a subfolder of the form <root>/<os>/<arch>/<processor>/.
+//  3. An empty or non-existent directory — used directly as the install location.
 //
-// An empty string falls back to the Kronk default libraries root.
+// An empty string falls back to KRONK_LIB_PATH, then the Kronk default
+// per-triple install location.
 func WithLibPath(basePath string) Option {
 	return func(o *Options) {
 		o.LibPath = basePath
@@ -163,7 +163,9 @@ type Libs struct {
 
 // New constructs a Libs with system defaults and applies any provided options.
 // It verifies that the automatically selected host runtime is compatible while
-// preserving explicit options. New resolves the install location, reads any
+// preserving explicit options. Library path options take precedence over
+// KRONK_LIB_PATH, which overrides the default base-path location.
+// New resolves the install location, reads any
 // existing version.json to back-fill the (arch, os, processor) triple for
 // fields the caller did not explicitly set.
 func New(opts ...Option) (*Libs, error) {
@@ -174,6 +176,9 @@ func New(opts ...Option) (*Libs, error) {
 
 	if err := applyDetectOverrides(&options); err != nil {
 		return nil, err
+	}
+	if options.LibPath == "" {
+		options.LibPath = os.Getenv("KRONK_LIB_PATH")
 	}
 
 	root, path, readOnly, err := resolvePaths(options.BasePath, options.LibPath)

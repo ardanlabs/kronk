@@ -283,6 +283,299 @@ func TestClassicDraftGeneratedSeedReplay(t *testing.T) {
 	}
 }
 
+// TestMTPCompletionBoundaries exercises accepted EOG, explicit stop strings, and
+// token limits on a reused slot. Finalizing a speculative stop must not emit a
+// bonus token or leave state that contaminates the next request.
+func TestMTPCompletionBoundaries(t *testing.T) {
+	if testing.Short() {
+		t.Skip("model inference skipped in short mode")
+	}
+	mdls, err := models.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"unsloth/Qwen3.8-Flash-Next-UD-Q2_K_XL", "unsloth/gemma-4-E4B-it-Q4_K_M"} {
+		t.Run(id, func(t *testing.T) {
+			path, err := mdls.FullPath(id)
+			if err != nil || len(path.ModelFiles) == 0 || path.DraftFile == "" {
+				t.Skip("matching target and MTP companion not downloaded")
+			}
+			if err := kronk.Init(); err != nil {
+				t.Fatal(err)
+			}
+			krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithDrafterFile(path.DraftFile),
+				model.WithContextWindow(2048), model.WithNSeqMax(1), model.WithPrefillBatchSize(128),
+				model.WithIncrementalCache(true), model.WithCacheMinTokens(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := krn.Unload(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
+			for _, tc := range []struct {
+				name, stop, want string
+				limit            int
+			}{
+				{"EOG", "", "COPPER VIOLET", 256},
+				{"stop-string", " VIOLET", "COPPER", 256},
+				{"one-token", "", "", 1},
+				{"EOG-after-limits", "", "COPPER VIOLET", 256},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+					defer cancel()
+					doc := model.D{
+						"messages": model.Messages(model.TextMessage(model.RoleSystem, "Follow the final instruction exactly."),
+							model.TextMessage(model.RoleUser, "Reply with exactly these words and nothing else: COPPER VIOLET")),
+						"temperature": 0, "seed": 77, "max_tokens": tc.limit, "enable_thinking": false,
+					}
+					if tc.stop != "" {
+						doc["stop"] = []string{tc.stop}
+					}
+					resp, err := krn.Chat(ctx, doc)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(resp.Choices) != 1 || resp.Choices[0].Message == nil || resp.Usage == nil {
+						t.Fatalf("incomplete response: %+v", resp)
+					}
+					if tc.limit == 1 {
+						if resp.Usage.CompletionTokens != 1 || resp.Choices[0].FinishReason() != model.FinishReasonLength {
+							t.Fatalf("token limit not respected: %+v", resp)
+						}
+						return
+					}
+					if got := strings.TrimSpace(resp.Choices[0].Message.Content); got != tc.want {
+						t.Errorf("content: got %q, want %q", got, tc.want)
+					}
+					if tc.stop == "" && (resp.Usage.DraftTokens == 0 || resp.Usage.DraftAcceptedTokens == 0 || resp.Usage.DraftDisableReason != "") {
+						t.Fatalf("MTP not active: %+v", resp.Usage)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestResidentConversation uses public conversation messages, not manufactured
+// token history. Continuation must avoid target/draft restoration and still
+// produce the correct answer with speculation active.
+func TestResidentConversation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("model inference skipped in short mode")
+	}
+	mdls, err := models.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"unsloth/Qwen3-0.6B-Q8_0", "ggml-org/Inkling-2-Mini-Q8_0",
+		"unsloth/Qwen3.8-Flash-Next-UD-Q2_K_XL", "unsloth/gemma-4-E4B-it-Q4_K_M"} {
+		t.Run(id, func(t *testing.T) {
+			path, err := mdls.FullPath(id)
+			if err != nil || len(path.ModelFiles) == 0 {
+				t.Skip("target model not downloaded")
+			}
+			if id != "unsloth/Qwen3-0.6B-Q8_0" && path.DraftFile == "" {
+				t.Skip("matching speculative companion not downloaded")
+			}
+			if err := kronk.Init(); err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			var hits, restores int
+			log := func(_ context.Context, msg string, args ...any) {
+				if msg != "start-slot" {
+					return
+				}
+				fields := make(map[string]any)
+				for i := 0; i+1 < len(args); i += 2 {
+					key, _ := args[i].(string)
+					fields[key] = args[i+1]
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				switch fields["status"] {
+				case "imc-resident-hit":
+					hits++
+					t.Logf("resident: %v", fields)
+				case "imc-restore-start", "imc-draft-restore-done":
+					restores++
+				case "imc-resident-miss":
+					t.Logf("fallback: %v", fields)
+				}
+			}
+			krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithDrafterFile(path.DraftFile),
+				model.WithContextWindow(2048), model.WithNSeqMax(2), model.WithPrefillBatchSize(128),
+				model.WithIncrementalCache(true), model.WithCacheMinTokens(1), model.WithLog(log))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := krn.Unload(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
+			messages := model.Messages(model.TextMessage(model.RoleSystem, "Follow the final instruction exactly."),
+				model.TextMessage(model.RoleUser, "Reply with exactly these words and nothing else: COPPER VIOLET"))
+			for _, phase := range []string{"fresh", "other", "append", "repeat", "shorter", "divergent"} {
+				requestMessages, want := messages, "COPPER VIOLET"
+				if phase == "other" {
+					// A speculative backend cannot rewind the first conversation
+					// into this unrelated prompt. Preserve it in the other slot,
+					// then select it again for append instead of first-available.
+					if path.DraftFile == "" {
+						continue
+					}
+					requestMessages = model.Messages(model.TextMessage(model.RoleUser,
+						"Reply with exactly these words and nothing else: SILVER GOLD"))
+					want = "SILVER GOLD"
+				}
+				mu.Lock()
+				hits, restores = 0, 0
+				mu.Unlock()
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+				resp, err := krn.Chat(ctx, model.D{"messages": requestMessages, "enable_thinking": false,
+					"temperature": 0, "seed": 77, "max_tokens": 256})
+				cancel()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(resp.Choices) != 1 || resp.Choices[0].Message == nil || strings.TrimSpace(resp.Choices[0].Message.Content) != want {
+					t.Fatalf("%s response: got %+v, want %s", phase, resp, want)
+				}
+				if path.DraftFile != "" && (resp.Usage == nil || resp.Usage.DraftAcceptedTokens == 0 || resp.Usage.DraftDisableReason != "") {
+					t.Fatalf("%s speculation inactive: %+v", phase, resp.Usage)
+				}
+				mu.Lock()
+				gotHits, gotRestores := hits, restores
+				mu.Unlock()
+				if phase == "append" && (gotHits != 1 || gotRestores != 0) {
+					t.Errorf("append execution: got %d resident hits and %d restores, want 1 and 0", gotHits, gotRestores)
+				}
+				switch phase {
+				case "fresh":
+					answer := resp.Choices[0].Message
+					assistant := model.TextMessage(model.RoleAssistant, answer.Content)
+					assistant["reasoning_content"] = answer.Reasoning
+					messages = append(messages, assistant, model.TextMessage(model.RoleUser,
+						"Again, reply with exactly these words and nothing else: COPPER VIOLET"))
+				case "repeat":
+					messages = messages[:2]
+				case "shorter":
+					messages = model.Messages(model.TextMessage(model.RoleUser,
+						"The earlier request is unrelated. Reply with exactly these words and nothing else: COPPER VIOLET"))
+				}
+			}
+
+			// Keep two streams active, cancel one, and verify that replacing
+			// its sequence does not corrupt the other conversation's state.
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+			defer cancel()
+			cancelCtx, cancelStream := context.WithCancel(ctx)
+			defer cancelStream()
+			stream, err := krn.ChatStreaming(cancelCtx, model.D{
+				"messages": model.Messages(model.TextMessage(model.RoleUser,
+					"Write a long detailed explanation about growing vegetable gardens. Include many examples and continue for at least 1000 words.")),
+				"temperature": 0, "seed": 77, "max_tokens": 1024, "enable_thinking": false,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Observe actual generated content before cancellation; reasoning
+			// alone must not accidentally turn this into a prefill-only test.
+			var generated strings.Builder
+			var cancelID string
+			for response := range stream {
+				cancelID = response.ID
+				for _, choice := range response.Choices {
+					if choice.Delta != nil {
+						generated.WriteString(choice.Delta.Content)
+					}
+				}
+				if len(strings.Fields(generated.String())) >= 12 {
+					break
+				}
+			}
+			if cancelID == "" || len(strings.Fields(generated.String())) < 12 {
+				t.Fatal("stream ended before cancellation during generation")
+			}
+			other, err := krn.ChatStreaming(ctx, model.D{
+				"messages": model.Messages(model.TextMessage(model.RoleUser,
+					strings.Repeat("SILVER GOLD is this request's unique code. ", 80)+
+						"Reply with exactly these words and nothing else: SILVER GOLD")),
+				"temperature": 0, "seed": 77, "max_tokens": 256, "enable_thinking": false,
+				"stream_options": model.D{"include_usage": true},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ticker := time.NewTicker(time.Millisecond)
+			defer ticker.Stop()
+			for {
+				snapshot, ok := krn.BatchEngineSnapshot()
+				active := 0
+				var otherDecoded bool
+				for _, slot := range snapshot.Slots {
+					if slot.Phase != "idle" {
+						active++
+						if slot.RequestID != cancelID && (slot.PrefilledTokens > 0 || slot.IMCPreparedTokens > 0) {
+							otherDecoded = true
+						}
+					}
+				}
+				if ok && active == 2 && otherDecoded {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatal("two execution slots with decoded state were not active before cancellation")
+				case <-ticker.C:
+				}
+			}
+			cancelStream()
+			for range stream {
+			}
+			var otherText strings.Builder
+			var otherUsage *model.Usage
+			for response := range other {
+				for _, choice := range response.Choices {
+					if choice.Delta != nil {
+						otherText.WriteString(choice.Delta.Content)
+					}
+					if choice.FinishReason() == model.FinishReasonError {
+						t.Fatalf("other conversation failed after cancellation: %+v", choice)
+					}
+				}
+				if response.Usage != nil {
+					otherUsage = response.Usage
+				}
+			}
+			if got := strings.TrimSpace(otherText.String()); got != "SILVER GOLD" {
+				t.Fatalf("other conversation after cancellation: got %q, want SILVER GOLD", got)
+			}
+			if otherUsage == nil || (path.DraftFile != "" && (otherUsage.DraftAcceptedTokens == 0 || otherUsage.DraftDisableReason != "")) {
+				t.Fatalf("other conversation usage: %+v", otherUsage)
+			}
+			resp, err := krn.Chat(ctx, model.D{
+				"messages": model.Messages(model.TextMessage(model.RoleUser,
+					"Reply with exactly these words and nothing else: COPPER VIOLET")),
+				"temperature": 0, "seed": 77, "max_tokens": 256, "enable_thinking": false,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(resp.Choices) != 1 || resp.Choices[0].Message == nil || strings.TrimSpace(resp.Choices[0].Message.Content) != "COPPER VIOLET" {
+				t.Fatalf("replacement after cancellation: got %+v, want COPPER VIOLET", resp)
+			}
+			if snapshot, ok := krn.BatchEngineSnapshot(); ok {
+				t.Logf("successful speculative recovery counts: %v", snapshot.SpeculativeRollbacks)
+			}
+		})
+	}
+}
+
 func TestDSparkCachedConversation(t *testing.T) {
 	if testing.Short() {
 		t.Skip("model inference skipped in short mode")

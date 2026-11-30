@@ -34,9 +34,8 @@ func (e *batchEngine) hasRunnableSlots() bool {
 
 // fillSlots assigns pending requests to available slots.
 //
-// All IMC jobs (text and media) use first-available slot — externalized KV
-// state is restored via StateSeqSetData. Non-IMC jobs also use
-// first-available.
+// Prefer the idle slot with the longest usable resident prefix. Startup checks
+// native coverage before using it; all misses retain checkpoint restoration.
 //
 // Jobs that can't be assigned yet are held in pendingJobs (engine-local
 // slice) rather than re-queued into requestQ, which would risk deadlocking
@@ -68,20 +67,24 @@ assign:
 			continue
 		}
 
-		assigned := false
-
+		var selected *slot
+		var bestPrefix int
 		for _, s := range e.slots {
 			if s.active || e.batchReleased[s.id] {
 				continue
 			}
-			e.startSlot(s, job, buf)
-			assigned = true
-			break
+			prefix, _ := e.residentResumePosition(s, job)
+			if selected == nil || prefix > bestPrefix ||
+				(prefix == 0 && bestPrefix == 0 && selected.resident != nil && s.resident == nil) {
+				selected, bestPrefix = s, prefix
+			}
 		}
 
-		if !assigned {
+		if selected == nil {
 			remaining = append(remaining, job)
+			continue
 		}
+		e.startSlot(selected, job, buf)
 	}
 	e.pendingJobs = remaining
 }

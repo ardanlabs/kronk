@@ -11,7 +11,6 @@ import (
 // state. Target output processing remains owned by the model engine.
 type Host interface {
 	speculation.Host
-	ResetDSparkSequence(slot int) error
 	WithDSparkTarget(consume func(SyncInput) []SyncResult)
 	DSparkGenerationInput(slot int) GenerationInput
 	CommitSpeculative(slot int, candidates []llama.Token, targetRange speculation.TargetRange) error
@@ -57,11 +56,13 @@ func (*Controller) BeginBatch()                                   {}
 func (*Controller) Prepare()                                      {}
 func (*Controller) TargetRowsStaged(int, speculation.TargetRange) {}
 
-// StartRequest invalidates this sequence's native prefix and Markov state.
+// StartRequest resets proposal and fallback bookkeeping, not native accepted
+// KV or Markov state. The host explicitly clears or retains that sequence before
+// beginning a request, independently of this request-local controller state.
 func (c *Controller) StartRequest(slot int) error {
 	c.reasons[slot] = ""
 	c.proposals[slot] = Proposal{}
-	return c.host.ResetDSparkSequence(slot)
+	return nil
 }
 
 // PlanGeneration proposes only supported text requests. Unsupported

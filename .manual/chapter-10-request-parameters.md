@@ -269,13 +269,31 @@ sampling after generation has occurred.
 
 ## 10.8 Cache Control
 
-`cache_read_only` is a request boolean (default `false`) for Chat Completions,
-Responses, and SDK chat. With IMC enabled, `true` allows a text request to
+`imc_ignore` and `imc_readonly` are request booleans (both default `false`)
+for Chat Completions, Responses, and SDK chat. They let one loaded model serve
+normal conversations and one-shot requests without changing its IMC configuration.
+
+Set `imc_ignore: true` for a one-shot request that should not participate in IMC.
+The request processes its complete prompt without looking up or importing an
+IMC checkpoint, reusing a live resident prefix, publishing a checkpoint, or
+saving its conversation history to configured IMC storage. Existing IMC sessions
+and persisted records remain unchanged. The request may replace disposable live
+state in its execution slot. This applies to text and media requests and takes
+precedence over `imc_readonly`.
+
+Set `imc_readonly: true` on a text side request to
 reuse a matching resident conversation prefix without advancing it or saving
 the side request's history. Other requests can reuse the same checkpoint in
 their own slots. If no prefix matches when the slot starts, the request
 prefills in full without changing the cache.
 
-This option does not reuse the System cache, load durable-only checkpoints,
-or reuse media prefixes. Media requests with the flag bypass IMC. The option
-has no effect on generation when IMC is disabled.
+Read-only requests do not reuse the System cache, load durable-only checkpoints,
+or reuse media prefixes. Media requests with `imc_readonly: true` bypass IMC.
+Both controls leave generation available when IMC is disabled on the model.
+
+The pre-release name `cache_read_only` from PR #1214 has been replaced by
+`imc_readonly`; it was not part of v1.33.3. There is no compatibility alias.
+Callers using the pre-release Go field `model.Params.CacheReadOnly` must use
+`model.Params.IMCReadOnly` instead.
+SDK callers can use `model.Params{IMCIgnore: true}` or
+`model.Params{IMCReadOnly: true}` with `model.AddParams`.

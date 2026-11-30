@@ -23,7 +23,8 @@ chapter explains how Kronk chooses reusable state and preserves it safely.
 Incremental Message Cache (IMC) reduces repeated prompt processing in
 multi-turn conversations. Without IMC, the model must prefill the complete
 conversation before generating each response. With IMC, Kronk can restore a
-previously processed prompt prefix and prefill only the new portion.
+previously processed prompt prefix or continue compatible live slot state,
+prefilling only the new portion.
 
 IMC is enabled by default for generation models. It is most useful for:
 
@@ -75,9 +76,9 @@ progressively discovered common prefix.
 
 Kronk never restores an arbitrary longest common prefix (LCP). It restores only
 a complete Current or System snapshot whose full token sequence prefixes
-the new stable rendering. If neither qualifies, Kronk rebuilds from the
-beginning. The LCP itself is not model state and is not a safe restoration
-boundary.
+the new stable rendering. Without a compatible snapshot or live slot state,
+Kronk rebuilds from the beginning. The LCP itself is not model state and is not
+a safe restoration boundary.
 
 The complete generation lifecycle is introduced in
 [Chapter 4 §4.3](https://www.kronkai.com/manual#43-the-generation-inference-lifecycle).
@@ -308,7 +309,9 @@ same stable prefix before the session can be selected again.
 
 Kronk compares the complete stable token sequence with the Current and fixed
 System sequences in available sessions. The result is one of three match
-types:
+types for the portable snapshot path. Compatible live slot state can avoid
+restoration and some of this processing, as described in
+[Sessions, Slots, and Snapshots](#53-sessions-slots-and-snapshots).
 
 - **Exact** — The new stable sequence is identical to a cached sequence. Kronk
   restores that session and processes only the generation-ready tail.
@@ -319,7 +322,7 @@ types:
   Kronk uses an empty session or replaces the least recently used available
   session and processes the stable prefix from the beginning.
 
-Only complete-prefix reuse is allowed. If an earlier message is edited,
+Only complete-prefix snapshot reuse is allowed. If an earlier message is edited,
 removed, reordered, or rendered differently, Kronk can reuse System only when
 that complete fixed state still prefixes the new rendering. Kronk
 does not turn a coincidental partial token match into cached model state.
@@ -386,14 +389,20 @@ immutable entry can preload multiple conversation branches.
 
 ### 5.2.2 Read-only side requests
 
-Set `cache_read_only: true` on a text side request such as a title, summary,
+Set `imc_readonly: true` on a text side request such as a title, summary,
 or suggested reply. The request can reuse a complete cached conversation
 prefix without publishing its own branch. Multiple requests can reuse the same
 prefix in separate execution slots. Reuse is decided when the slot starts: a
 side request can miss if a normal turn has already replaced the prefix.
 
 On a miss, the side request prefills normally without creating, importing, or
-evicting a session. See [Chapter 10](https://www.kronkai.com/manual#108-cache-control).
+evicting a session.
+
+For one-shot requests that should neither read nor write IMC, set
+`imc_ignore: true`. This bypasses IMC for text and media requests without changing
+the model's cache setting or existing sessions and persisted records. It takes
+precedence over read-only mode. See
+[Chapter 10](https://www.kronkai.com/manual#108-cache-control).
 
 ## 5.3 Sessions, Slots, and Snapshots
 
@@ -453,10 +462,26 @@ is held. If all session identities are reserved, the request returns a busy
 error and should be retried. Kronk does not evict an active session to make
 room.
 
-During a request, Kronk restores the selected snapshot into a free slot. For a
-new or appended stable prefix, it creates the updated snapshot after processing
-the stable tokens. The generation-ready tail is then processed without making
-it part of that reusable stable prefix.
+For eligible text requests, Kronk first prefers an idle slot with the longest
+usable live token prefix. A successful previous request can leave both input
+and accepted, decoded output resident. When the next rendering matches that
+history and the target and speculative state are aligned, Kronk continues
+directly without restoring target or draft snapshots. It still decodes at
+least one input token for fresh generation logits and uses the complete prompt
+for sampling history.
+
+Live reuse supports ordinary decoding, DSpark, and own-KV and shared-KV MTP.
+It excludes media, read-only side requests, and classic separate-model drafting.
+Partial-prefix rewind is limited to ordinary, non-sliding attention state;
+speculative, recurrent, and sliding-window state require a complete live-prefix
+match. Unsupported or less useful live state falls back to the selected
+portable snapshot. Cancellation and errors discard the affected live state.
+
+Whether execution resumes from live state or restores a snapshot, a new or
+appended stable prefix receives an updated portable snapshot exactly at its
+stable input boundary. The generation-ready tail is then processed without
+making it part of that snapshot. Resident continuation does not skip configured
+persistence or completed-history revisions.
 
 Repetition penalties and DRY still account for the complete prompt, including
 the restored portion. Cache reuse does not remove earlier text from sampling
@@ -475,8 +500,10 @@ not change which content is considered part of the cache.
 
 Snapshots externalize inactive session state from the model's active KV cache.
 They therefore do not permanently occupy an execution slot or pin their state
-in accelerator KV memory between requests. They do consume the configured
-session-store capacity, as described in
+in accelerator KV memory between requests. Independently, each idle execution
+slot may retain its last eligible live sequence until replacement or model
+unload; this does not reserve a session or prevent other requests using the slot.
+Snapshots consume the configured session-store capacity, as described in
 [Configuration and Storage](#55-configuration-and-storage).
 
 ## 5.4 Media Requests
@@ -646,6 +673,12 @@ System-preload append decisions. The server emits these through its Info
 logger; embedded application logging depends on the configured logger.
 Request-completion events include whether IMC participated
 and whether a prior snapshot was restored.
+
+`imc-resident-hit` identifies direct live-state reuse, including
+`reused_input_tokens`, `input_tokens_to_decode`, the fallback and stable
+positions, zero target/draft restore calls, and target restore bytes avoided.
+`imc-resident-miss` reports the fallback reason. A planning cache hit or cached
+token count alone does not establish that execution avoided restoration.
 
 Text preparation emits `imc-preparation-queued`, `imc-preparation-chunk`, and
 `imc-cache-ready` events. Chunk progress and elapsed time distinguish a large

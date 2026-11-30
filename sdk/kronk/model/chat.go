@@ -213,7 +213,7 @@ func (m *Model) prepareChat(ctx context.Context, d D, streaming bool, requestSta
 		return preparedChat{}, err
 	}
 
-	prompt, media, cache, err := m.prepareCacheAndPrompt(ctx, d, object, requestStart, params.CacheReadOnly)
+	prompt, media, cache, err := m.prepareCacheAndPrompt(ctx, d, object, requestStart, params)
 	prepared := preparedChat{
 		d:      cache.modifiedD,
 		object: object,
@@ -420,7 +420,7 @@ func (m *Model) prepareContext(ctx context.Context, d D) (D, string, error) {
 
 // prepareCacheAndPrompt handles cache processing and prompt creation. Returns
 // the prompt, media bytes, cache result, and any error.
-func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, requestStart time.Time, readOnly bool) (string, [][]byte, cacheResult, error) {
+func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, requestStart time.Time, params Params) (string, [][]byte, cacheResult, error) {
 	var cache cacheResult
 
 	// Deserialize tool call arguments from JSON strings to maps so Jinja
@@ -431,7 +431,8 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 
 	// IMC caches through media messages using the mtmd pipeline —
 	// images and audio remain in the KV cache across requests.
-	cachingEnabled := m.cfg.IncrementalCache() && (object == ObjectChatText || (object == ObjectChatMedia && m.projFile != "" && !readOnly))
+	cachingEnabled := !params.IMCIgnore && m.cfg.IncrementalCache() &&
+		(object == ObjectChatText || (object == ObjectChatMedia && m.projFile != "" && !params.IMCReadOnly))
 
 	// IMC uses complete-conversation token planning. Render from two
 	// independent top-level maps because the Jinja path injects request
@@ -451,7 +452,7 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 			return "", nil, cache, fmt.Errorf("chat-streaming: render complete stable prompt: %w", err)
 		}
 
-		if readOnly {
+		if params.IMCReadOnly {
 			actual := llama.Tokenize(m.vocab, actualPrompt, m.addBOSToken, true)
 			stable := llama.Tokenize(m.vocab, stablePrompt, m.addBOSToken, true)
 			cache.modifiedD = d
@@ -551,6 +552,7 @@ func (m *Model) submitToBatchEngine(ctx context.Context, ch chan ChatResponse, i
 		imcPhysicalCached:  cache.imcExpectedTokens,
 		imcSessionID:       cache.imcSessionID,
 		imcCacheHit:        imcCacheHit,
+		imcRestorePosition: cache.cacheIdx,
 		reusedPromptTokens: int(cache.cacheIdx),
 		imcExpectedHash:    cache.imcExpectedHash,
 

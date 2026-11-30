@@ -510,6 +510,50 @@ func TestChatStopValidationAndParsing(t *testing.T) {
 	}
 }
 
+func TestChatIMCControlParams(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		doc      D
+		defaults Params
+		ignore   bool
+		readOnly bool
+		wantErr  bool
+	}{
+		{name: "default", doc: D{}},
+		{name: "ignore", doc: D{"imc_ignore": true}, ignore: true},
+		{name: "readonly", doc: D{"imc_readonly": true}, readOnly: true},
+		{name: "ignore and readonly", doc: D{"imc_ignore": true, "imc_readonly": true}, ignore: true, readOnly: true},
+		{name: "boolean strings", doc: D{"imc_ignore": "true", "imc_readonly": "false"}, ignore: true},
+		{name: "readonly default", doc: D{}, defaults: Params{IMCReadOnly: true}, readOnly: true},
+		{name: "disable default", defaults: Params{IMCIgnore: true, IMCReadOnly: true}, doc: D{"imc_ignore": false, "imc_readonly": false}},
+		{name: "invalid ignore", doc: D{"imc_ignore": 1}, wantErr: true},
+		{name: "invalid readonly", doc: D{"imc_readonly": nil}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := Model{log: noopLog, cfg: Config{DefaultParams: tc.defaults}}
+			params, err := m.parseParams(t.Context(), tc.doc)
+			if tc.wantErr {
+				if !errors.Is(err, ErrInvalidRequest) {
+					t.Fatalf("parseParams: got %v, want ErrInvalidRequest", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if params.IMCIgnore != tc.ignore || params.IMCReadOnly != tc.readOnly {
+				t.Fatalf("controls: got ignore=%t readonly=%t, want %t/%t",
+					params.IMCIgnore, params.IMCReadOnly, tc.ignore, tc.readOnly)
+			}
+			d := D{}
+			AddParams(params, d)
+			if (d["imc_ignore"] == true) != tc.ignore || (d["imc_readonly"] == true) != tc.readOnly {
+				t.Errorf("AddParams: got %v, want ignore=%t readonly=%t", d, tc.ignore, tc.readOnly)
+			}
+		})
+	}
+}
+
 func TestParseParamsUsesDefaultStop(t *testing.T) {
 	m := Model{log: noopLog, cfg: Config{DefaultParams: Params{Stop: []string{"default"}}}}
 	d := D{"messages": []D{{"role": "user", "content": "hello"}}}

@@ -10,10 +10,8 @@ import (
 // Path returns the directory the runtime should load llama.cpp libraries
 // from. Resolution mirrors the rules used by New (see WithLibPath):
 //
-//  1. An explicit override or KRONK_LIB_PATH that already contains a
-//     version.json (or any non-empty user-managed directory) is returned
-//     as-is.
-//  2. Otherwise the path is the per-triple install directory under the
+//  1. A non-empty override or KRONK_LIB_PATH is returned as-is.
+//  2. With neither set, the path is the per-triple install directory under the
 //     libraries root: <root>/<os>/<arch>/<processor>/.
 func Path(override string) string {
 	if override == "" {

@@ -133,10 +133,11 @@ func inspectSnapshot(ctx context.Context, store imc.Store, ref imc.Ref, scenario
 // fallback from passing. These diagnostic event names are engine-specific, not
 // part of the Store contract. Keep them in step with the engine when it changes.
 type evidence struct {
-	mu     sync.Mutex
-	target bool
-	draft  bool
-	resume string
+	mu       sync.Mutex
+	target   bool
+	draft    bool
+	resident int
+	resume   string
 }
 
 func (e *evidence) log(ctx context.Context, message string, args ...any) {
@@ -155,6 +156,8 @@ func (e *evidence) log(ctx context.Context, message string, args ...any) {
 	defer e.mu.Unlock()
 
 	switch fields["status"] {
+	case "imc-resident-hit":
+		e.resident++
 	case "imc-restore-done":
 		e.target = true
 	case "imc-draft-restore-done":
@@ -188,10 +191,11 @@ func (e *evidence) check(scenario, phase string, response model.ChatResponse) er
 	defer e.mu.Unlock()
 
 	restoring := phase == "restore"
+	resident := phase == "resident"
 	cached := response.Usage.PromptTokensDetails.CachedTokens
 
-	if e.target != restoring || (cached > 0) != restoring {
-		return fmt.Errorf("restore evidence mismatch: native=%t cached=%d phase=%s", e.target, cached, phase)
+	if e.target != restoring || (e.resident > 0) != resident || (cached > 0) != (restoring || resident) {
+		return fmt.Errorf("reuse evidence mismatch: restored=%t resident=%d cached=%d phase=%s", e.target, e.resident, cached, phase)
 	}
 
 	if !strings.HasPrefix(scenario, "mtp-") {
