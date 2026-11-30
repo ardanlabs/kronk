@@ -59,6 +59,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   // Add documents opens this form for one existing dataset; otherwise it creates a new one.
   const [selectedDataset, setSelectedDataset] = useState<PreparationDataset | null>(null);
   const [datasetName, setDatasetName] = useState('');
+  const [passedSections, setPassedSections] = useState<string[]>([]);
   const [datasetLoading, setDatasetLoading] = useState(false);
   const [datasetBusy, setDatasetBusy] = useState(false);
   const [datasetError, setDatasetError] = useState('');
@@ -115,6 +116,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   // The workspace stays mounted on the dashboard; each new dataset starts unnamed.
   useEffect(() => {
     if (visible && !datasetID) setDatasetName('');
+    setPassedSections([]);
   }, [visible, datasetID]);
 
   useEffect(() => {
@@ -189,6 +191,10 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   if (instructionsTooLong) readinessIssues.push({ message: 'Keep preparation instructions within 2000 characters.', field: 'fine-preparation-instructions' });
   readinessIssues.push(...pageIssues);
   if (busy) readinessIssues.push({ message: 'Wait for the current operation to finish.' });
+  const visibleIssues = readinessIssues.filter(({ field }) => field && passedSections.includes(
+    field === 'fine-source' || field.startsWith('fine-page-') ? 'fine-source'
+      : field === 'fine-dataset-name' || field === 'fine-destination-section' ? 'fine-destination-section' : 'fine-settings',
+  ));
   const previews = uploaded.length > 1 ? `${uploaded.length} previews` : 'preview';
   const goToField = (id: string) => {
     const field = document.getElementById(id);
@@ -294,15 +300,25 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
       </div>
       <div className="fine-setup-wrapper">
         <form className="fine-configure-view" onSubmit={start}>
-          <div className="fine-preparation-fields">
+          <div className="fine-preparation-fields" onBlurCapture={(event) => {
+            const section = event.target.closest('section');
+            if (section && event.relatedTarget instanceof HTMLElement && !section.contains(event.relatedTarget)) {
+              setPassedSections((current) => current.includes(section.id) ? current : [...current, section.id]);
+            }
+          }} onScroll={(event) => {
+            const scroller = event.currentTarget;
+            const top = scroller.getBoundingClientRect().top;
+            const sections = [...scroller.querySelectorAll<HTMLElement>(':scope > section')];
+            const passed = sections.filter((section) => section.getBoundingClientRect().bottom <= top).map((section) => section.id);
+            if (scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1) passed.push(...sections.map((section) => section.id));
+            setPassedSections((current) => passed.every((id) => current.includes(id)) ? current : [...new Set([...current, ...passed])]);
+          }}>
           <section className="fine-panel fine-configure-intro" id="fine-source" tabIndex={-1}>
             <div className="fine-panel-heading">
-              <div><span>Step 1</span><h3>Source documents</h3></div>
-              <span className={`fine-status ${uploaded.length && !documentsUploading ? 'fine-status-completed' : 'fine-status-stopped'}`}>{documentsUploading ? 'Uploading…' : uploaded.length ? count(uploaded.length, 'document') : 'Document needed'}</span>
+              <div><span>Step 1</span><h3><FieldLabel htmlFor="fine-prepared-dataset" tooltipKey="fineTuningSource">Source documents</FieldLabel><span className={`fine-status ${uploaded.length && !documentsUploading ? 'fine-status-completed' : 'fine-status-stopped'}`}>{documentsUploading ? 'Uploading…' : uploaded.length ? count(uploaded.length, 'document') : 'Document needed'}</span></h3></div>
             </div>
             <p className="fine-panel-copy">Choose one or more PDF, DOCX, Markdown, or text documents to turn into grounded records. Each document is prepared as its own run, with its own preview to review.</p>
             <div className="form-group fine-file-field">
-              <FieldLabel htmlFor="fine-prepared-dataset" tooltipKey="fineTuningSource">Source documents (at least one)</FieldLabel>
               <input ref={preparedInput} className="fine-hidden-input" id="fine-prepared-dataset" type="file" multiple accept=".pdf,.docx,.md,.txt" disabled={busy} onChange={(event) => {
                 const files = [...(event.target.files ?? [])];
                 if (files.length) {
@@ -313,6 +329,10 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
               }} />
             </div>
             <>
+              <div className="fine-actions">
+                <button className={`btn ${documents.length ? 'btn-secondary' : 'btn-primary'}`} type="button" disabled={busy} onClick={() => preparedInput.current?.click()}>{documents.length ? 'Add documents' : 'Choose documents'}</button>
+                {documentsUploading && <button className="btn btn-danger" type="button" onClick={cancelPreparation}>Cancel uploads</button>}
+              </div>
               {documents.length > 0 && <ul className="fine-doc-list" aria-label="Source documents">
                 {documents.map((item, index) => {
                   const range = ranges[item.key] ?? { use: false, start: '', end: '' };
@@ -346,20 +366,13 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
                 })}
               </ul>}
               {pdfs.length > 0 && <p className="fine-action-note">Use PDF viewer page numbers, not printed labels. The original files are unchanged.</p>}
-              <div className="fine-actions">
-                <button className={`btn ${documents.length ? 'btn-secondary' : 'btn-primary'}`} type="button" disabled={busy} onClick={() => preparedInput.current?.click()}>{documents.length ? 'Add another document' : 'Choose documents'}</button>
-                {documentsUploading && <button className="btn btn-danger" type="button" onClick={cancelPreparation}>Cancel uploads</button>}
-              </div>
-              <p className="fine-action-note">PDF/DOCX need a server-side document extractor. Text and Markdown can be read directly.</p>
             </>
           </section>
 
           <section className="fine-panel" id="fine-destination-section" tabIndex={-1} aria-label="Save to dataset">
-              <div className="fine-panel-heading"><div><span>Step 2</span><h3>{datasetID ? 'Adding to dataset' : 'Name your dataset'}</h3></div></div>
+              <div className="fine-panel-heading"><div><span>Step 2</span><h3>{datasetID ? 'Adding to dataset' : <FieldLabel htmlFor="fine-dataset-name" tooltipKey="fineTuningDatasetName">Name your dataset</FieldLabel>}</h3></div></div>
               {!datasetID && <div className="form-group">
-                <FieldLabel htmlFor="fine-dataset-name" tooltipKey="fineTuningDatasetName">Dataset name (required)</FieldLabel>
-                <input id="fine-dataset-name" className="form-input" required value={datasetName} disabled={busy || creationUncertain} aria-invalid={!!datasetName && !datasetName.trim()} aria-describedby="fine-name-feedback" placeholder="Give this dataset a name" onChange={(event) => setDatasetName(event.target.value)} />
-                <p id="fine-name-feedback" className="fine-action-note">{datasetName.trim() ? 'The dataset is created when you generate the preview. To add to an existing dataset, open it from the dashboard and choose Add documents.' : 'Enter a dataset name to generate previews.'}</p>
+                <input id="fine-dataset-name" className="form-input" required placeholder="Enter a dataset name" value={datasetName} disabled={busy || creationUncertain} aria-invalid={!!datasetName && !datasetName.trim()} onChange={(event) => setDatasetName(event.target.value)} />
               </div>}
               {datasetID && selectedDataset && <div className="fine-dataset-ready">
                 <div><strong>{selectedDataset.name}</strong><span>{count(selectedDataset.documents.length, 'document')} · {count(selectedDataset.record_count, 'record')} · version {selectedDataset.version}</span></div>
@@ -389,22 +402,20 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
               </div>}
           </section>
 
-          <section className="fine-panel fine-preparation-settings" aria-label="Preparation settings">
+          <section className="fine-panel fine-preparation-settings" id="fine-settings" aria-label="Preparation settings">
               <div className="fine-panel-heading"><div><span>Step 3</span><h3>Preparation settings</h3></div></div>
-              <p className="fine-panel-copy">Choose an installed model to generate and verify records.</p>
               {catalogError && <div className="fine-error" role="alert">Could not load preparation models: {catalogError} <button className="btn btn-secondary" type="button" onClick={() => setCatalogAttempt((attempt) => attempt + 1)}>Retry Catalog</button></div>}
               {catalogLoading && <p role="status">Loading preparation models…</p>}
               {!catalogLoading && !catalogError && preparationModels.length === 0 && <p role="status">No installed, validated chat models were reported by the Catalog. Multimodal chat models are supported; standalone MTP drafters, projectors, embedding, reranking, speech, and decision models are excluded. Whisper and Stable Diffusion models are not chat models. Check model installation and validation in the Catalog, then select Refresh Catalog.</p>}
               <div className="form-group" id="fine-model-section" tabIndex={-1}>
                 <FieldLabel htmlFor="fine-preparation-model" tooltipKey="fineTuningPreparationModel">Preparation model (required)</FieldLabel>
                 <div className="fine-model-picker">
-                <select id="fine-preparation-model" className="form-input" required value={preparationModelInstalled ? preparation.model : ''} disabled={busy || catalogLoading || !!catalogError} aria-describedby="fine-model-feedback" onChange={(event) => setPreparation((current) => ({ ...current, model: event.target.value }))}>
+                <select id="fine-preparation-model" className="form-input" required value={preparationModelInstalled ? preparation.model : ''} disabled={busy || catalogLoading || !!catalogError} onChange={(event) => setPreparation((current) => ({ ...current, model: event.target.value }))}>
                   <option value="">Select a preparation model</option>
                   {preparationModels.map((model) => <option key={model.id} value={model.id}>{model.id} · Installed</option>)}
                 </select>
                 <button className="btn btn-secondary" type="button" disabled={busy || catalogLoading} onClick={() => setCatalogAttempt((attempt) => attempt + 1)}>Refresh Catalog</button>
                 </div>
-                <p id="fine-model-feedback" className="fine-action-note">{preparationModelInstalled ? 'This model generates records; it does not select the training base model.' : 'Select an installed, validated chat model to enable Generate preview. Multimodal chat models can also prepare text records.'}</p>
               </div>
               <div className="fine-preparation-options">
               <div className="form-group">
@@ -424,7 +435,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
               </div>
               </div>
               <div className="form-group">
-                <FieldLabel htmlFor="fine-example-limit" tooltipKey="fineTuningMaxQuestions">Record target (optional)</FieldLabel>
+                <FieldLabel htmlFor="fine-example-limit" tooltipKey="fineTuningRecordTarget">Record target (optional)</FieldLabel>
                 <select id="fine-example-limit" className="form-input" value={limitExamples ? 'limit' : 'unlimited'} disabled={busy} onChange={(event) => setLimitExamples(event.target.value === 'limit')}>
                   <option value="unlimited">Unlimited</option>
                   <option value="limit">Set record count</option>
@@ -434,14 +445,12 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
                   <input id="fine-max-questions" className="form-input" type="text" inputMode="numeric" autoComplete="off" data-lpignore="true" required value={maxQuestions} disabled={busy} aria-invalid={!!capError} aria-describedby={`fine-cap-help${capError ? ' fine-cap-error' : ''}`} onChange={(event) => setMaxQuestions(event.target.value)} />
                   {capError && <p id="fine-cap-error" className="fine-error">{capError}</p>}
                 </>}
-                <p id="fine-cap-help" className="fine-action-note">Counts verified records from each document, including reviewed records and evaluation questions. Preparation makes additional passes to reach your count and replaces rejected candidates. A passage can supply more than three records, including different questions about supported facts. If three passes add no verified records, preparation saves the available records with a warning instead of failing for a shortfall. Unlimited makes one pass.</p>
-                <p className="fine-action-note">Training needs at least 20 training records. Kronk also adds evaluation questions that check the trained model against the base model: test questions for 5% of the training records (16 to 128) and half as many validation questions (at least 8). Evaluation questions count toward the target, so a new dataset needs a target of at least 44 to get both; with less room it trains without that check. Preparation does not start training.</p>
+                <p id="fine-cap-help" className="fine-action-note">Training needs at least 20 training records. A new dataset needs at least 44 total records to include validation and test questions.</p>
               </div>
 
               <div className="form-group fine-preparation-instructions">
                 <FieldLabel htmlFor="fine-preparation-instructions" tooltipKey="fineTuningDatasetInstructions">Preparation instructions</FieldLabel>
-                <textarea id="fine-preparation-instructions" className="form-input" rows={7} value={preparation.instructions} disabled={busy || instructionsLoading || instructionsSaving || savedInstructions === null} aria-describedby="fine-instructions-help fine-instructions-status" aria-invalid={instructionsTooLong} onChange={(event) => setPreparation((current) => ({ ...current, instructions: event.target.value }))} />
-                <p id="fine-instructions-help" className="fine-action-note">These instructions guide generation and verification; source-grounding and JSON rules remain enforced. Saved instructions are shared across browsers using this server, not stored in your browser. Each run retains its own copy. Clear and save to restore the built-in instructions.</p>
+                <textarea id="fine-preparation-instructions" className="form-input" rows={7} value={preparation.instructions} disabled={busy || instructionsLoading || instructionsSaving || savedInstructions === null} aria-describedby="fine-instructions-status" aria-invalid={instructionsTooLong} onChange={(event) => setPreparation((current) => ({ ...current, instructions: event.target.value }))} />
                 <div className="fine-actions">
                   <button className="btn btn-secondary" type="button" disabled={busy || instructionsLoading || instructionsSaving || savedInstructions === null || !instructionsDirty || instructionsTooLong} onClick={() => void saveInstructions()}>{instructionsSaving ? 'Saving…' : 'Save instructions'}</button>
                   <span id="fine-instructions-status" className="fine-action-note" role="status">{instructionsLoading ? 'Loading instructions…' : instructionsDirty && savedInstructions !== null ? 'Unsaved changes; generating a preview saves them first.' : instructionsNotice}</span>
@@ -451,21 +460,13 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
               </div>
             </section>
 
-          <section className="fine-panel fine-preview-readiness" id="fine-preview-readiness" tabIndex={-1} aria-label="Preview readiness">
-              <h3>{ready && !busy ? `Ready to generate ${previews}` : `Before you generate ${previews}`}</h3>
-              {startNotice && <p className="fine-action-note" role="status">{startNotice}</p>}
-              <p className="fine-action-note">Review generated examples first. Accept and build dataset continues preparation after review; it does not start training.{uploaded.length > 1 ? ' Each document has its own preview to review, and each saves its own dataset version.' : ''}</p>
-              {readinessIssues.length > 0 && <ul className="fine-readiness">
-                {readinessIssues.map((issue) => <li key={issue.message}>{issue.field ? <button type="button" className="fine-readiness-link" onClick={() => goToField(issue.field!)}>{issue.message}</button> : issue.message}</li>)}
-              </ul>}
-            </section>
-            <p className="fine-action-note">New records are saved after verification. Existing records are unchanged. No training starts, and Gemma is not required.</p>
+            {startNotice && <p className="fine-action-note" role="status">{startNotice}</p>}
           </div>
           <div className="fine-preview-action-bar" aria-label="Generate preview">
-              <div aria-live="polite"><strong>{ready && !busy ? `Ready to generate ${previews}` : `${readinessIssues.length} ${readinessIssues.length === 1 ? 'requirement' : 'requirements'} remaining`}</strong>
-                {readinessIssues[0] && (readinessIssues[0].field ? <button className="fine-readiness-link" type="button" onClick={() => goToField(readinessIssues[0].field!)}>{readinessIssues[0].message}</button> : <span>{readinessIssues[0].message}</span>)}
+              <div id="fine-preview-requirements" className={visibleIssues.length ? 'fine-preview-requirements' : undefined} aria-live="polite"><strong>{ready && !busy ? `Ready to generate ${previews}` : visibleIssues.length ? `${visibleIssues.length} ${visibleIssues.length === 1 ? 'requirement' : 'requirements'} remaining` : 'Complete the steps to generate a preview.'}</strong>
+                {visibleIssues.map((issue) => <button key={issue.message} className="fine-readiness-link" type="button" onClick={() => goToField(issue.field!)}>{issue.message}</button>)}
               </div>
-              <button className="btn btn-primary" type="submit" aria-describedby="fine-preview-readiness" disabled={!ready || busy}>{submitting ? 'Submitting…' : `Generate ${previews}`}</button>
+              <button className="btn btn-primary" type="submit" aria-describedby="fine-preview-requirements" disabled={!ready || busy}>{submitting ? 'Submitting…' : `Generate ${previews}`}</button>
             </div>
         </form>
       </div>
