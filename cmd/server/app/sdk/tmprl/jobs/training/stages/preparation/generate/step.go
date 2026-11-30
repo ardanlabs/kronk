@@ -168,13 +168,10 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 				}
 			}
 		}
+		var batch []training.Record
 		for _, decision := range state.GenerationDecisions {
-			records := decision.Records
-			if target > 0 {
-				records = records[:min(len(records), max(0, target-len(state.Records)))]
-			}
 			if p.Input.Kind == preparation.PreparationFull {
-				state.Records = append(state.Records, records...)
+				batch = append(batch, decision.Records...)
 			}
 			switch {
 			case !decision.Complete:
@@ -185,6 +182,28 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 				state.Result.Exclusions = append(state.Result.Exclusions, preparation.SourceExclusion{Reference: decision.Reference, Reason: decision.Reason})
 			}
 		}
+		if limit > 0 && p.Input.Request.Goal == preparation.GoalQuestionAnswer {
+			// Spend capped capacity on new answer identities before additional
+			// wordings of an answer already represented in this run or batch.
+			seen := make(map[string]bool)
+			for _, record := range state.Records {
+				seen[record.FactID] = true
+			}
+			var fresh, variants []training.Record
+			for _, record := range batch {
+				if seen[record.FactID] {
+					variants = append(variants, record)
+					continue
+				}
+				fresh = append(fresh, record)
+				seen[record.FactID] = true
+			}
+			batch = append(fresh, variants...)
+		}
+		if target > 0 {
+			batch = batch[:min(len(batch), max(0, target-len(state.Records)))]
+		}
+		state.Records = append(state.Records, batch...)
 		state.Next = end
 		state.GenerationAttempts = 0
 		state.GenerationRejections, state.GenerationRejectedPrompt, state.GenerationRejectionReason, state.GenerationLastRejected = 0, "", "", false
