@@ -61,8 +61,10 @@ func TestDSparkSelectionCompatibility(t *testing.T) {
 		nDraft, wantNDraft int
 		wantErr            string
 	}{
-		{"terminal layer is valid", "", nil, 0, 7, ""},
+		{"terminal layer and default count", "", nil, 0, 3, ""},
+		{"default capped at trained limit", "dflash.block_size", uint32(3), 0, 2, ""},
 		{"override below trained limit", "", nil, 2, 2, ""},
+		{"override above default", "", nil, 5, 5, ""},
 		{"override capped at trained limit", "", nil, 12, 7, ""},
 		{"trained limit is metadata driven", "dflash.block_size", uint32(5), 12, 4, ""},
 		{"not an MTP head", "general.architecture", "qwen35", 0, 0, "unsupported target/DSpark architectures"},
@@ -110,6 +112,13 @@ func TestDSparkSelectionCompatibility(t *testing.T) {
 			}
 			if tt.wantErr == "" && plan.NDraft != tt.wantNDraft {
 				t.Errorf("NDraft = %d, want %d", plan.NDraft, tt.wantNDraft)
+			}
+			if tt.wantErr == "" && tt.nDraft == 0 {
+				cfg.PtrDraftModel = &DraftModelConfig{}
+				zero, err := resolveSpeculationPlan(t.Context(), nil, cfg)
+				if err != nil || zero.NDraft != tt.wantNDraft {
+					t.Errorf("zero override: got %d, %v, want %d", zero.NDraft, err, tt.wantNDraft)
+				}
 			}
 			for _, mode := range []SpeculationMode{SpeculationAuto, SpeculationDisabled, SpeculationMTP, SpeculationDSpark, SpeculationClassic} {
 				cfg.Speculation = mode

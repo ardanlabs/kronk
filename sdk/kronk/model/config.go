@@ -100,14 +100,14 @@ func float32Or(p *float32, def float32) float32 {
 //
 //  2. Companion/embedded nDraft override (ModelFiles empty): this block sets
 //     the proposal count for MTP or DSpark without supplying a classic draft
-//     model. MTP defaults to 3; DSpark defaults to its trained block size minus
-//     the anchor and caps overrides at that trained limit.
+//     model. Both default to 3; DSpark caps the count at its trained block size
+//     minus the anchor.
 //
 // A model can have at most one drafter. If ModelFiles is set, the
 // separate-GGUF drafter wins even on a target that also has an MTP head.
 type DraftModelConfig struct {
 	ModelFiles    []string  // Path to classic draft GGUF file(s); empty means companion/embedded nDraft override
-	NDraft        int       // Proposal count (classic default 5, MTP default 3, DSpark trained limit)
+	NDraft        int       // Proposal count (classic default 5, MTP and DSpark default 3)
 	PtrNGpuLayers *int      // GPU layers for draft model (nil = all layers on GPU)
 	Devices       []string  // Devices for draft model (e.g., ["CUDA0"])
 	PtrMainGPU    *int      // Primary GPU index for draft model

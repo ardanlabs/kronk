@@ -500,3 +500,63 @@ func TestNewDoesNotMoveRootInstall(t *testing.T) {
 		t.Errorf("canonical library: got %v, want file not moved", err)
 	}
 }
+
+func TestNewLibraryPathEnvironment(t *testing.T) {
+	scrubKronkEnv(t)
+	t.Setenv("KRONK_ARCH", "amd64")
+	t.Setenv("KRONK_OS", "linux")
+	t.Setenv("KRONK_PROCESSOR", "cpu")
+	basePath := t.TempDir()
+	missing := filepath.Join(t.TempDir(), "libraries")
+	empty := t.TempDir()
+	bundle := writeInstalled(t, t.TempDir(), "b100")
+	explicit := writeInstalled(t, t.TempDir(), "b200")
+	managed := t.TempDir()
+	marker := filepath.Join(managed, "libllama.so")
+	if err := os.WriteFile(marker, []byte("user-managed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name     string
+		envPath  string
+		opts     []Option
+		wantPath string
+		readOnly bool
+	}{
+		{name: "unset uses base path", wantPath: filepath.Join(basePath, localFolder, "linux", "amd64", "cpu")},
+		{name: "missing directory", envPath: missing, wantPath: missing},
+		{name: "empty directory", envPath: empty, wantPath: empty},
+		{name: "versioned bundle", envPath: bundle, wantPath: bundle},
+		{name: "user-managed build", envPath: managed, wantPath: managed, readOnly: true},
+		{name: "explicit option wins", envPath: bundle, opts: []Option{WithLibPath(explicit)}, wantPath: explicit},
+		{name: "detection override wins", envPath: bundle,
+			opts: []Option{WithDetectOverrides(t.Context(), nil, explicit, "", "", "")}, wantPath: explicit},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("KRONK_LIB_PATH", tt.envPath)
+			opts := append([]Option{WithBasePath(basePath)}, tt.opts...)
+			lib, err := New(opts...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := lib.LibsPath(); got != tt.wantPath {
+				t.Fatalf("LibsPath: got %q, want %q", got, tt.wantPath)
+			}
+			if got := Path(""); len(tt.opts) == 0 && got != tt.wantPath && tt.envPath != "" {
+				t.Errorf("runtime path: got %q, want installer path %q", got, tt.wantPath)
+			}
+			if got := lib.ReadOnly(); got != tt.readOnly {
+				t.Fatalf("ReadOnly: got %t, want %t", got, tt.readOnly)
+			}
+			if tt.readOnly {
+				if _, err := lib.Download(t.Context(), nil); !errors.Is(err, ErrReadOnly) {
+					t.Errorf("Download: got %v, want %v", err, ErrReadOnly)
+				}
+				if data, err := os.ReadFile(marker); err != nil || string(data) != "user-managed" {
+					t.Errorf("user-managed library changed: got %q, %v", data, err)
+				}
+			}
+		})
+	}
+}

@@ -1,10 +1,8 @@
 package pool_test
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -32,14 +30,10 @@ func Test_FailedLoadReleasesReservation(t *testing.T) {
 	modelID := findAvailableModel(t, "")
 	key := fmt.Sprintf("%s/playground/failed-load-test", modelID)
 
-	var logBuf bytes.Buffer
-	captureLog := func(ctx context.Context, msg string, args ...any) {
-		sl := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
-		sl.InfoContext(ctx, msg, args...)
-	}
+	var logBuf syncBuffer
 
 	cfg := pool.Config{
-		Log:          captureLog,
+		Log:          newTestLogger(&logBuf),
 		ModelsInPool: 2,
 		TTL:          5 * time.Minute,
 	}

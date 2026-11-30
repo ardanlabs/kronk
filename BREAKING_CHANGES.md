@@ -80,6 +80,13 @@ algorithm. Use `SpeculationMTP` or `SpeculationDSpark` to require a particular
 algorithm, or `SpeculationDisabled` to disable drafting. Conventional
 separate-model configuration remains in `DraftModelConfig`.
 
+DSpark now defaults to 3 proposals, matching llama-server, rather than the
+companion's trained maximum (7 for the qualified Inkling pair). Set
+`draft-model.ndraft: 7` to retain the previous proposal ceiling. Omitted and
+zero counts use 3, capped by the trained limit. Count-only overrides no longer
+bypass physical-batch tuning: Inkling retains its preferred batch size of 512.
+Set `physical-batch-size: 2048` explicitly to retain the larger physical batch.
+
 ### v1.33.4: Generic Draft Pull Options
 
 `kronk model pull --mtp-draft URL` is replaced by
