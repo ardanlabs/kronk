@@ -27,7 +27,7 @@ func (e *batchEngine) tracksResidentText(s *slot) bool {
 }
 
 func (e *batchEngine) residentTextEligible(j *chatJob) bool {
-	return j.imcTokenPlan && j.imcCacheHit && !j.params.CacheReadOnly &&
+	return j.imcTokenPlan && j.imcCacheHit && !j.params.IMCIgnore && !j.params.IMCReadOnly &&
 		j.object == ObjectChatText && len(j.media) == 0 && !j.imcSessionMedia &&
 		!e.model.modelInfo.profile.NoPersistentCache &&
 		(e.model.draft == nil || e.model.draft.mtp() || e.model.draft.kind() == draftDSpark)

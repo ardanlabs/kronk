@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -76,11 +80,129 @@ func TestResidentStorage(t *testing.T) {
 							t.Error(err)
 						}
 					}()
+					verifyReadOnly := func(cold bool) {
+						// Read the public record and complete target/draft payloads,
+						// so a changed checkpoint cannot hide behind an unchanged ref.
+						checkpoint := func() [3][sha256.Size]byte {
+							page, err := store.List(ctx, imc.ListQuery{Limit: 2})
+							if err != nil || len(page.Sessions) != 1 {
+								t.Fatalf("read-only history: %+v, err %v", page, err)
+							}
+							handle, err := store.Open(ctx, page.Sessions[0].Ref)
+							if err != nil {
+								t.Fatal(err)
+							}
+							targetSize, draftSize, media := handle.Sizes()
+							if len(media) != 0 {
+								t.Fatal("unexpected media in text checkpoint")
+							}
+							target, draft := make([]byte, targetSize), make([]byte, draftSize)
+							metadata, encodeErr := json.Marshal([]any{page, handle.Record()})
+							readErr := handle.Read(ctx, target, draft, nil)
+							if err := errors.Join(encodeErr, readErr, handle.Close()); err != nil {
+								t.Fatal(err)
+							}
+							return [3][sha256.Size]byte{sha256.Sum256(metadata), sha256.Sum256(target), sha256.Sum256(draft)}
+						}
+						before, saved := krn.IMCSessions(), checkpoint()
+						if cold {
+							for _, session := range before {
+								if !session.State.Equal(model.IMCSessionStateEmpty) {
+									t.Fatalf("cold model already has a populated RAM session: %+v", session)
+								}
+							}
+						}
+						cases := []string{"ignore", "ignore-readonly", "hit", "miss", "cancel"}
+						if cold {
+							cases = []string{"ignore", "disk-only-miss"}
+						}
+						for _, name := range cases {
+							reader := maps.Clone(request)
+							model.AddParams(model.Params{IMCReadOnly: true}, reader)
+							switch name {
+							case "ignore":
+								delete(reader, "imc_readonly")
+								model.AddParams(model.Params{IMCIgnore: true}, reader)
+							case "ignore-readonly":
+								model.AddParams(model.Params{IMCIgnore: true}, reader)
+							case "miss":
+								reader["messages"] = model.Messages(model.TextMessage(model.RoleUser,
+									"Reply with only the number 829."))
+							case "cancel":
+								messages := slices.Clone(request["messages"].([]model.D))
+								messages[len(messages)-1] = model.TextMessage(model.RoleUser,
+									"Write a long detailed explanation of vegetable gardening. Include many examples and continue for at least 1000 words.")
+								reader["messages"] = messages
+							}
+							if name == "cancel" {
+								cancelCtx, cancelReader := context.WithCancel(ctx)
+								stream, err := krn.ChatStreaming(cancelCtx, reader)
+								if err != nil {
+									cancelReader()
+									t.Fatal(err)
+								}
+								var text strings.Builder
+								for response := range stream {
+									for _, choice := range response.Choices {
+										if choice.Delta != nil {
+											text.WriteString(choice.Delta.Content)
+										}
+									}
+									if len(strings.Fields(text.String())) >= 12 {
+										break
+									}
+								}
+								cancelReader()
+								for range stream {
+								}
+								if len(strings.Fields(text.String())) < 12 {
+									t.Fatal("read-only stream ended before cancellation during generation")
+								}
+							} else {
+								response, err := krn.Chat(ctx, reader)
+								if err != nil {
+									t.Fatal(err)
+								}
+								want := "713"
+								if tc.name != "text" {
+									want = repeatedCode
+								}
+								if name == "miss" {
+									want = "829"
+								}
+								if len(response.Choices) != 1 || response.Choices[0].Message == nil ||
+									strings.Join(strings.Fields(response.Choices[0].Message.Content), " ") != want || response.Usage == nil {
+									t.Fatalf("read-only %s response: %+v, want %q", name, response, want)
+								}
+								if cached := response.Usage.PromptTokensDetails.CachedTokens; (cached > 0) != (name == "hit") {
+									t.Fatalf("read-only %s cached tokens: got %d", name, cached)
+								}
+								if tc.name != "text" && (response.Usage.DraftAcceptedTokens == 0 || response.Usage.DraftDisableReason != "") {
+									t.Fatalf("read-only %s speculation inactive: %+v", name, response.Usage)
+								}
+							}
+							if after := krn.IMCSessions(); !reflect.DeepEqual(before, after) {
+								t.Fatalf("read-only %s changed RAM sessions: before=%+v after=%+v", name, before, after)
+							}
+							if checkpoint() != saved {
+								t.Fatalf("read-only %s changed persisted metadata or checkpoint bytes", name)
+							}
+							t.Logf("read-only %s: RAM sessions, persisted history/revision and target/draft payloads unchanged", name)
+						}
+					}
+					if phase == "reopen" {
+						verifyReadOnly(true)
+					}
 					turns := 1
 					if phase == "resident" {
-						turns = 2
+						turns = 3
 					}
-					for range turns {
+					for turn := range turns {
+						if turn == 2 {
+							// The next writer must recover the same RAM checkpoint
+							// after readers replaced/cancelled its live slot state.
+							verifyReadOnly(false)
+						}
 						resp, err := krn.Chat(ctx, request)
 						if err != nil {
 							t.Fatal(err)

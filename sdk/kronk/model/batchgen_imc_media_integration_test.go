@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -91,6 +92,7 @@ func TestIMCSystemCacheAcrossMediaRequests(t *testing.T) {
 		prompt   string
 		wantText string
 		reuse    string
+		ignore   bool
 	}{
 		{name: "first image", system: system, image: imageA, prompt: "Name the animal.", wantText: "giraffe"},
 		{name: "different image", system: system, image: imageB, prompt: "Describe the subject.", wantText: "suit", reuse: "system"},
@@ -98,6 +100,9 @@ func TestIMCSystemCacheAcrossMediaRequests(t *testing.T) {
 		{name: "media after text", system: system, image: imageA, prompt: "Describe the animal's neck.", wantText: "neck", reuse: "system"},
 		{name: "changed system", system: "Use one short sentence. " + system, image: imageB, prompt: "Describe the subject.", wantText: "suit"},
 		{name: "exact media replay", system: "Use one short sentence. " + system, image: imageB, prompt: "Describe the subject.", wantText: "suit", reuse: "complete"},
+		{name: "ignored media replay", system: "Use one short sentence. " + system, image: imageB, prompt: "Describe the subject.", wantText: "suit", ignore: true},
+		{name: "ignored text", system: system, prompt: "Say hello.", wantText: "hello", ignore: true},
+		{name: "media after ignored requests", system: "Use one short sentence. " + system, image: imageB, prompt: "Describe the subject.", wantText: "suit", reuse: "complete"},
 	}
 	coldPromptTokens := make([]int, len(tests))
 	for _, caching := range []bool{false, true} {
@@ -129,7 +134,8 @@ func TestIMCSystemCacheAcrossMediaRequests(t *testing.T) {
 					} else {
 						messages = append(messages, model.TextMessage(model.RoleUser, tt.prompt))
 					}
-					response, err := krn.Chat(ctx, model.D{"messages": messages,
+					sessionsBefore, systemBefore := krn.IMCSessions(), krn.IMCSystemCaches()
+					response, err := krn.Chat(ctx, model.D{"messages": messages, "imc_ignore": tt.ignore,
 						"max_tokens": 24, "temperature": 0.0, "top_k": 1, "enable_thinking": false})
 					if err != nil {
 						t.Fatal(err)
@@ -148,6 +154,9 @@ func TestIMCSystemCacheAcrossMediaRequests(t *testing.T) {
 					}
 					if got, want := response.Usage.PromptTokens, coldPromptTokens[i]; got != want {
 						t.Errorf("prompt tokens: got %d, want uncached %d", got, want)
+					}
+					if tt.ignore && (!reflect.DeepEqual(sessionsBefore, krn.IMCSessions()) || !reflect.DeepEqual(systemBefore, krn.IMCSystemCaches())) {
+						t.Error("ignored request changed working sessions or System caches")
 					}
 					caches := krn.IMCSystemCaches()
 					if len(caches) != 1 || caches[0].Tokens == 0 || caches[0].SnapshotBytes == 0 || caches[0].ActiveRestores != 0 {

@@ -389,14 +389,20 @@ immutable entry can preload multiple conversation branches.
 
 ### 5.2.2 Read-only side requests
 
-Set `cache_read_only: true` on a text side request such as a title, summary,
+Set `imc_readonly: true` on a text side request such as a title, summary,
 or suggested reply. The request can reuse a complete cached conversation
 prefix without publishing its own branch. Multiple requests can reuse the same
 prefix in separate execution slots. Reuse is decided when the slot starts: a
 side request can miss if a normal turn has already replaced the prefix.
 
 On a miss, the side request prefills normally without creating, importing, or
-evicting a session. See [Chapter 10](https://www.kronkai.com/manual#108-cache-control).
+evicting a session.
+
+For one-shot requests that should neither read nor write IMC, set
+`imc_ignore: true`. This bypasses IMC for text and media requests without changing
+the model's cache setting or existing sessions and persisted records. It takes
+precedence over read-only mode. See
+[Chapter 10](https://www.kronkai.com/manual#108-cache-control).
 
 ## 5.3 Sessions, Slots, and Snapshots
 
