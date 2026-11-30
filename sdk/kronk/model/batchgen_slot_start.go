@@ -17,6 +17,8 @@ import (
 // startSlot initializes a generation slot with a new request.
 func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 	s.reset()
+	e.slotUseCounter++
+	s.lastUsed = e.slotUseCounter
 	s.active = true
 	s.job = job
 	s.stopGate = newStopGate(job.params.Stop)
@@ -843,7 +845,7 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 	// Calculate current KV usage for diagnostics.
 	var kvUsed llama.Pos
 	for _, slot := range e.slots {
-		if slot.active {
+		if slot.active || len(slot.residentTokens) > 0 {
 			if posMax, err := llama.MemorySeqPosMax(e.model.mem, slot.seqID); err == nil && posMax >= 0 {
 				kvUsed += posMax + 1
 			}

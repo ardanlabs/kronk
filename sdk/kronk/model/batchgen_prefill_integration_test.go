@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -268,6 +269,185 @@ func TestResidentTextReuse(t *testing.T) {
 			t.Errorf("answer after cancellation: got %q, want %q", fresh.Choices[0].Message.Content, cold.Choices[0].Message.Content)
 		}
 	})
+}
+
+func TestResidentSlotSelection(t *testing.T) {
+	if testing.Short() {
+		t.Skip("model inference skipped in short mode")
+	}
+	mdls, err := models.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := mdls.FullPath("unsloth/Qwen3-0.6B-Q8_0")
+	if err != nil || len(path.ModelFiles) == 0 {
+		t.Skip("Qwen3-0.6B model not downloaded")
+	}
+	if err := kronk.Init(); err != nil {
+		t.Fatal(err)
+	}
+	for _, busyMatch := range []bool{false, true} {
+		t.Run(fmt.Sprintf("busy_match=%t", busyMatch), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			events := make(chan map[string]any, 32)
+			paused := make(chan struct{}, 1)
+			release := make(chan struct{})
+			var pauseNext atomic.Bool
+			krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithContextWindow(2048),
+				model.WithNSeqMax(2), model.WithPrefillBatchSize(64), model.WithIncrementalCache(false),
+				model.WithLog(func(_ context.Context, msg string, args ...any) {
+					if msg != "request-lifecycle" && msg != "batch-engine" && msg != "resident-reuse" {
+						return
+					}
+					fields := make(map[string]any)
+					for i := range len(args) / 2 {
+						fields[args[2*i].(string)] = args[2*i+1]
+					}
+					if msg == "request-lifecycle" && fields["stage_name"] == "schedule-job" &&
+						fields["status"] == "complete" && pauseNext.Swap(false) {
+						paused <- struct{}{}
+						select {
+						case <-release:
+						case <-ctx.Done():
+						}
+					}
+					if msg == "resident-reuse" || fields["status"] == "slot-started" || fields["status"] == "slot-finished" {
+						fields["event"] = msg
+						events <- fields
+					}
+				}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := krn.Unload(context.Background()); err != nil {
+					t.Errorf("unload: %v", err)
+				}
+			})
+			userB := strings.Repeat("This warehouse holds green crates.\n", 40) +
+				"The secret code is VIOLET-739. Reply with only the secret code."
+			doc := func(user string) model.D {
+				return model.D{"messages": model.Messages(
+					model.TextMessage(model.RoleSystem, "Follow the user's instruction without commentary."),
+					model.TextMessage(model.RoleUser, user)),
+					"max_tokens": 24, "temperature": 0.0, "top_k": 1, "seed": 42, "enable_thinking": false,
+					"stream_options": model.D{"include_usage": true}}
+			}
+			seed, err := krn.Chat(ctx, doc(userB))
+			if err != nil {
+				t.Fatal(err)
+			}
+			userA := "A pier holds amber boats. The secret code is AMBER-482. Reply with only the secret code."
+			wantA, wantASlot, wantBSlot := "AMBER-482", 1, 0
+			if busyMatch {
+				userA, wantA, wantASlot, wantBSlot = userB, "VIOLET-739", 0, 1
+			}
+
+			// Pause A after assignment but before native preparation. Enqueue B
+			// before releasing A, so it can claim the other slot by the next
+			// batch iteration, independently of client scheduling/model speed.
+			pauseNext.Store(true)
+			a, err := krn.ChatStreaming(ctx, doc(userA))
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-paused:
+			case <-ctx.Done():
+				t.Fatal("scheduler did not reach queue barrier:", ctx.Err())
+			}
+			b, err := krn.ChatStreaming(ctx, doc(userB))
+			if err != nil {
+				t.Fatal(err)
+			}
+			close(release)
+			type result struct {
+				id, answer string
+				usage      *model.Usage
+				err        error
+			}
+			read := func(stream <-chan model.ChatResponse) result {
+				var r result
+				for resp := range stream {
+					r.id = resp.ID
+					if resp.Usage != nil {
+						r.usage = resp.Usage
+					}
+					for _, choice := range resp.Choices {
+						if choice.FinishReason() == model.FinishReasonError {
+							r.err = fmt.Errorf("stream error: %+v", choice)
+						}
+						if choice.Delta != nil {
+							r.answer += choice.Delta.Content
+						}
+					}
+				}
+				return r
+			}
+			aDone := make(chan result, 1)
+			go func() { aDone <- read(a) }()
+			br, ar := read(b), <-aDone
+			if ar.err != nil || br.err != nil || strings.TrimSpace(ar.answer) != wantA ||
+				strings.TrimSpace(br.answer) != "VIOLET-739" || br.usage == nil || seed.Usage == nil {
+				t.Fatalf("isolated answers: A %+v, B %+v, seed usage %+v", ar, br, seed.Usage)
+			}
+			wantCached := seed.Usage.PromptTokens - 1
+			if busyMatch {
+				wantCached = 0
+			}
+			if br.usage.PromptTokensDetails.CachedTokens != wantCached || br.usage.PromptTokens != seed.Usage.PromptTokens {
+				t.Errorf("B usage: got %+v, want %d reused of %d", br.usage, wantCached, seed.Usage.PromptTokens)
+			}
+			aStarted, aFinished, bStarted, bSummary := false, false, false, false
+			for len(events) > 0 {
+				event := <-events
+				if event["id"] == ar.id && event["status"] == "slot-finished" {
+					aFinished = true
+				}
+				if event["id"] == ar.id && event["status"] == "slot-started" {
+					aStarted = true
+					if event["slot"] != wantASlot {
+						t.Errorf("A slot: got %v, want %d", event, wantASlot)
+					}
+				}
+				if event["id"] == br.id && event["status"] == "slot-started" {
+					bStarted = true
+					if !aStarted || aFinished || event["slot"] != wantBSlot {
+						t.Errorf("B did not use available slot while A active: %v, A finished %t", event, aFinished)
+					}
+				}
+				if event["id"] == br.id && event["event"] == "resident-reuse" {
+					bSummary = true
+					if event["input_counts_valid"] != true || event["reused_input_tokens"] != wantCached ||
+						event["restore_bytes"] != uint64(0) || event["snapshot_bytes"] != uint64(0) {
+						t.Errorf("B resident accounting: %v", event)
+					}
+				}
+			}
+			if !bStarted || !bSummary {
+				t.Error("missing B startup or summary event")
+			}
+			if !busyMatch {
+				// A read-only request overwrites first-available slot 0. The
+				// next B must prefer that now-empty slot over A's weak prefix.
+				overwrite := doc(userA)
+				overwrite["cache_read_only"] = true
+				if _, err := krn.Chat(ctx, overwrite); err != nil {
+					t.Fatal(err)
+				}
+				fresh, err := krn.Chat(ctx, doc(userB))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if fresh.Usage == nil || fresh.Usage.PromptTokensDetails.CachedTokens != 0 ||
+					len(fresh.Choices) != 1 || fresh.Choices[0].Message == nil ||
+					strings.TrimSpace(fresh.Choices[0].Message.Content) != "VIOLET-739" {
+					t.Errorf("B after overwrite did not safely prefill: %+v", fresh)
+				}
+			}
+		})
+	}
 }
 
 func TestGrammarLogprobsHTTP(t *testing.T) {

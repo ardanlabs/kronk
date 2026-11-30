@@ -1,5 +1,7 @@
 package model
 
+import "github.com/hybridgroup/yzma/pkg/llama"
+
 // hasActiveSlots returns true if any generation slot is currently processing.
 func (e *batchEngine) hasActiveSlots() bool {
 	for _, s := range e.slots {
@@ -34,9 +36,8 @@ func (e *batchEngine) hasRunnableSlots() bool {
 
 // fillSlots assigns pending requests to available slots.
 //
-// All IMC jobs (text and media) use first-available slot — externalized KV
-// state is restored via StateSeqSetData. Non-IMC jobs also use
-// first-available.
+// Eligible IMC-off text prefers useful idle resident state. Other requests
+// keep first-available assignment and their existing restore/prefill paths.
 //
 // Jobs that can't be assigned yet are held in pendingJobs (engine-local
 // slice) rather than re-queued into requestQ, which would risk deadlocking
@@ -68,20 +69,50 @@ assign:
 			continue
 		}
 
-		assigned := false
-
-		for _, s := range e.slots {
-			if s.active || e.batchReleased[s.id] {
-				continue
-			}
-			e.startSlot(s, job, buf)
-			assigned = true
-			break
+		var tokens []llama.Token
+		if e.residentBypassReason(job) == "" {
+			tokens = job.textTokens
 		}
-
-		if !assigned {
+		s := e.selectIdleSlot(tokens)
+		if s == nil {
 			remaining = append(remaining, job)
+			continue
 		}
+		e.startSlot(s, job, buf)
 	}
 	e.pendingJobs = remaining
+}
+
+// selectIdleSlot ranks completed prefix matches above empty sequences, then
+// partial matches, then LRU replacement. Equal matches prefer the oldest use,
+// with slot order breaking ties. No tokens means ordinary first-available
+// assignment. Native coverage is revalidated at startup, not during selection.
+func (e *batchEngine) selectIdleSlot(tokens []llama.Token) *slot {
+	var best *slot
+	bestRank, bestReuse := -1, 0
+	for _, s := range e.slots {
+		if s.active || e.batchReleased[s.id] {
+			continue
+		}
+		if len(tokens) == 0 {
+			return s
+		}
+
+		prefix := commonTokenPrefixLen(tokens, s.residentTokens)
+		reuse := min(prefix, len(tokens)-1)
+		rank := 0 // No useful prefix: replace the oldest idle sequence.
+		switch {
+		case reuse > 0 && prefix == min(len(tokens), len(s.residentTokens)):
+			rank = 3 // Complete continuation, identical input, or shorter repeat.
+		case len(s.residentTokens) == 0:
+			rank = 2 // Preserve resident conversations over incidental overlap.
+		case reuse > 0:
+			rank = 1
+		}
+		if rank > bestRank || (rank == bestRank && reuse > bestReuse) ||
+			(rank == bestRank && reuse == bestReuse && s.lastUsed < best.lastUsed) {
+			best, bestRank, bestReuse = s, rank, reuse
+		}
+	}
+	return best
 }

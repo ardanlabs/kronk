@@ -24,7 +24,7 @@ chapter explains how Kronk chooses reusable state and preserves it safely.
 Incremental Message Cache (IMC) reduces repeated prompt processing in
 multi-turn conversations. With IMC, Kronk can restore a previously processed
 prompt prefix and prefill only the new portion. With IMC disabled, most
-configurations prefill the complete conversation; eligible one-slot text
+configurations prefill the complete conversation; eligible text
 models can instead reuse input state still resident in that slot, as described
 in §5.1.2.
 
@@ -309,16 +309,26 @@ same stable prefix before the session can be selected again.
 
 ### 5.1.2 Resident Reuse with IMC Disabled
 
-With `incremental-cache: false` and `nseq-max: 1`, eligible text requests can
-reuse the input prefix left in the execution slot by its previous successful
+With `incremental-cache: false`, eligible text requests can reuse the input
+prefix left in an idle execution slot by its previous successful
 request. Disabling IMC disables its sessions and checkpoint transfers, not this
 opportunistic reuse. No additional setting enables it.
 
 This initially supports ordinary causal, persistent attention models without
 sliding-window attention, a configured drafter, or special positional modes.
 Hybrid/recurrent models, media requests, and `cache_read_only: true` requests
-do not participate. IMC-enabled and multi-slot configurations retain their
-existing behavior; they do not use this fast path yet.
+do not participate. IMC-enabled configurations retain their existing
+checkpoint behavior; they do not use this fast path yet.
+
+With multiple slots, a complete continuation or identical/shorter repeat
+prefers the matching idle slot. Otherwise Kronk prefers an empty slot over a
+partial overlap, preserving other conversations that merely share template
+or system tokens. If no empty slot exists, the longest partial match wins;
+with no useful match, the least-recently-used idle slot is replaced. Matches
+are ranked by the tokens actually reusable after leaving one for fresh
+logits. Equal matches prefer the least recently assigned slot, then slot
+order. A busy matching slot never makes a request wait when another slot is
+available, and pending requests retain their order.
 
 Clients still send the complete conversation. Kronk compares rendered input
 tokens, reuses only a matching input prefix, and evaluates the remaining

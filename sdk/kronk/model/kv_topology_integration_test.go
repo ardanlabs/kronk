@@ -108,10 +108,18 @@ func TestKVCacheModesRespectRequestContext(t *testing.T) {
 	if err := kronk.Init(); err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []model.KVCacheMode{model.KVCachePartitioned, model.KVCacheShared} {
-		t.Run(mode.String(), func(t *testing.T) {
+	for _, tt := range []struct {
+		mode model.KVCacheMode
+		imc  bool
+	}{
+		{model.KVCachePartitioned, true},
+		{model.KVCacheShared, true},
+		{model.KVCachePartitioned, false},
+		{model.KVCacheShared, false},
+	} {
+		t.Run(fmt.Sprintf("%s/IMC=%t", tt.mode, tt.imc), func(t *testing.T) {
 			krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithContextWindow(256),
-				model.WithNSeqMax(3), model.WithKVCacheMode(mode), model.WithIncrementalCache(true), model.WithCacheMinTokens(1))
+				model.WithNSeqMax(3), model.WithKVCacheMode(tt.mode), model.WithIncrementalCache(tt.imc), model.WithCacheMinTokens(1))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -120,16 +128,21 @@ func TestKVCacheModesRespectRequestContext(t *testing.T) {
 					t.Errorf("unload: %v", err)
 				}
 			})
-			// Cover both concurrent request rounds on slower CI inference backends.
+			// Repeat then replace each prompt while the other sequences can
+			// retain full-context native state, including generated tokens.
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 			defer cancel()
 			results := make(chan error, 3)
 			for i := range 3 {
 				go func() {
-					for turn := range 2 {
+					for turn := range 3 {
+						start := i + 1
+						if turn == 2 {
+							start += 10
+						}
 						resp, err := krn.Chat(ctx, model.D{
 							"messages": model.Messages(model.TextMessage(model.RoleSystem, "Follow the user's counting instruction without commentary."), model.TextMessage(model.RoleUser,
-								fmt.Sprintf("Count from %d to 5000, writing every number in words, one per line. Do not stop early.", i+1))),
+								fmt.Sprintf("Count from %d to 5000, writing every number in words, one per line. Do not stop early.", start))),
 							"enable_thinking": false, "max_tokens": 1000, "temperature": 0.0,
 						})
 						if err != nil {
@@ -141,7 +154,7 @@ func TestKVCacheModesRespectRequestContext(t *testing.T) {
 							return
 						}
 						if turn == 1 && resp.Usage.PromptTokensDetails.CachedTokens == 0 {
-							results <- fmt.Errorf("request %d: repeated prompt did not restore cached tokens", i)
+							results <- fmt.Errorf("request %d: repeated prompt did not reuse cached tokens", i)
 							return
 						}
 						t.Logf("request %d: prompt=%d completion=%d total=%d cached=%d", i,

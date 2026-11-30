@@ -454,19 +454,29 @@ The main invariants are:
 - Native decode failure is attributed to affected jobs and followed by deterministic
   cleanup; it must not silently publish partly advanced session state.
 
-One-slot, IMC-off causal text can retain a completed input prefix in its idle
-sequence. Only the owned token record survives slot reset; jobs, samplers, parsers,
-and request contexts do not. Startup drains pending decode, validates native
-coverage, and checks trimming before decoding the suffix. It keeps one input token
+IMC-off causal text can retain a completed input prefix in an idle sequence.
+The owned token record and assignment-order LRU counter survive slot reset;
+jobs, samplers, parsers, and request contexts do not. Startup drains pending decode,
+validates native coverage, and checks trimming before decoding the suffix. It keeps one input token
 for fresh logits and primes the sampler from the complete logical prompt. Public
 cached usage counts only the input prefix actually reused.
 
 Publish retention after final success/delivery decisions, never from sampled output
 counts alone. Cancellation, failure, unsupported/read-only overwrite, post-decode
 released-slot cleanup, native recovery, and shutdown must invalidate it. This first
-path excludes IMC-enabled/multi-slot configurations, media, configured drafters,
+path excludes IMC-enabled configurations, media, configured drafters,
 recurrent/hybrid/SWA state, and unsupported positions. It adds no checkpoint store,
-native sequence, scheduling preference, or concurrent native work.
+native sequence, or concurrent native work.
+
+The batch loop preserves pending-job order and skips active/quarantined slots.
+Eligible text selects complete prefix continuations or identical/shorter repeats
+before empty sequences, then partial matches, then LRU replacement. Rank by reusable
+tokens after the fresh-logits cap; equal matches use assignment-order LRU and stable
+slot order. Unsupported and IMC-enabled requests retain first-available assignment.
+Selection uses prepared tokens and resident metadata only; failed native revalidation
+falls back in the assigned slot rather than rescheduling. Slot-start logical-position
+diagnostics include idle resident sequences as well as active sequences; these are not
+physical-memory byte measurements.
 
 #### 20.5.5 Generation versus embedding and reranking engines
 

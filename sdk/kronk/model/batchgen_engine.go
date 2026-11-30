@@ -41,6 +41,7 @@ type batchEngine struct {
 	batchReleased       []bool
 	batchAssembling     bool
 	batchIteration      uint64
+	slotUseCounter      uint64 // Batch-loop assignment order for idle-slot LRU.
 	imcPrepNext         int
 	prefillNext         int
 	mediaNext           int

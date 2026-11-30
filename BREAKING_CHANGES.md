@@ -74,14 +74,16 @@
 ### v1.33.4: IMC-off Resident Reuse
 
 `incremental-cache: false` no longer guarantees full prompt evaluation or zero
-`prompt_tokens_details.cached_tokens`. With `nseq-max: 1`, eligible ordinary
+`prompt_tokens_details.cached_tokens`. Eligible ordinary
 causal text requests can reuse completed input state left in the idle execution
-sequence. This does not create IMC sessions or serialize checkpoints.
+sequence. With multiple slots, eligible requests prefer a useful matching idle
+slot without waiting for a busy match. This does not create IMC sessions or
+serialize checkpoints.
 
 Update callers and monitoring that assume disabling IMC always reports zero
 cached tokens. For an explicitly cold diagnostic request, also set
 `cache_read_only: true`; with IMC off it bypasses resident reuse and discards
-the destination's retained state. IMC-enabled, multi-slot, media, configured
+the destination's retained state. IMC-enabled, media, configured
 drafter, hybrid/recurrent, and sliding-window paths retain existing behavior.
 See Chapter 5 §5.1.2 for eligibility and lifetime limits.
 
