@@ -502,11 +502,11 @@ function TrainingRunView({ run, visible, onRefresh }: { run: Run; visible: boole
           <div className="run-step-body"><div className="run-step-title"><strong>{trainingStepLabels[name]}</strong><span className="run-step-state">{stepStateLabels[state]}</span></div><span className="prep-sub">{detail}</span></div>
         </li>;
       })}</ol>}
-      {shownTab === 'settings' && <dl className="prep-facts">{([
+      {shownTab === 'settings' && <dl className="prep-facts prep-run-facts">{([
         ['Dataset', trainedOn(run)], ['Version', run.training_dataset_version ? `Version ${run.training_dataset_version}` : '—'], ['Base model', settings?.model ?? FINE_TUNING_MODEL_ID],
         ...settingFields.map(([key, label]) => [label, settings ? settings[key] : '—']),
         ['Date created', date(run.started_at)], ['Updated', date(run.updated_at)], ['Run ID', `${run.workflow_id} · ${run.run_id}`],
-      ] as [string, string | number][]).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
+      ] as [string, string | number][]).map(([label, value]) => <div key={label} className={label === 'Run ID' ? 'prep-run-id' : label === 'Date created' ? 'prep-created' : undefined}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
     </DetailTabs>
   </div>;
 }
