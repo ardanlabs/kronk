@@ -692,7 +692,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>{`type DraftModelConfig struct {
 	ModelFiles    []string  // Path to classic draft GGUF file(s); empty means companion/embedded nDraft override
-	NDraft        int       // Proposal count (classic default 5, MTP default 3, DSpark trained limit)
+	NDraft        int       // Proposal count (classic default 5, MTP and DSpark default 3)
 	PtrNGpuLayers *int      // GPU layers for draft model (nil = all layers on GPU)
 	Devices       []string  // Devices for draft model (e.g., ["CUDA0"])
 	PtrMainGPU    *int      // Primary GPU index for draft model
@@ -701,7 +701,7 @@ export default function DocsSDKModel() {
               </pre>
               <p className="doc-description">DraftModelConfig configures speculative decoding for a target model. It serves two purposes depending on whether ModelFiles is set:</p>
               <p className="doc-description">1. Separate-GGUF draft (ModelFiles set): a smaller, faster model generates candidate tokens that the target verifies in a single forward pass. Requires NSeqMax == 1 (single-slot mode) and a draft that shares the target's vocabulary (same tokenizer).</p>
-              <p className="doc-description">2. Companion/embedded nDraft override (ModelFiles empty): this block sets the proposal count for MTP or DSpark without supplying a classic draft model. MTP defaults to 3; DSpark defaults to its trained block size minus the anchor and caps overrides at that trained limit.</p>
+              <p className="doc-description">2. Companion/embedded nDraft override (ModelFiles empty): this block sets the proposal count for MTP or DSpark without supplying a classic draft model. Both default to 3; DSpark caps the count at its trained block size minus the anchor.</p>
               <p className="doc-description">A model can have at most one drafter. If ModelFiles is set, the separate-GGUF drafter wins even on a target that also has an MTP head.</p>
             </div>
 

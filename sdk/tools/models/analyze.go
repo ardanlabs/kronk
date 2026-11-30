@@ -332,6 +332,7 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 		batchConfig:         runtimeCfg,
 		generationRows:      rowsPerSlot,
 		singlePhysicalBatch: singlePhysicalBatch,
+		separateDraft:       cfg.DraftModel != nil && cfg.DraftModel.ModelID != "",
 		kvCacheOnCPU:        cfg.PtrOffloadKQV != nil && !*cfg.PtrOffloadKQV,
 		kvUnified:           runtimeCfg.KVCacheMode() == model.KVCacheShared,
 		swaFull:             runtimeCfg.SWAFull(),
@@ -440,6 +441,7 @@ type profileInput struct {
 	batchConfig         model.Config
 	generationRows      int
 	singlePhysicalBatch bool
+	separateDraft       bool
 	noPersistentCache   bool
 	decisionExecution   modelprofile.DecisionExecution
 	kvCacheOnCPU        bool
@@ -550,7 +552,7 @@ func buildProfile(name string, p profileInput, overrideSlots int64, overrideConc
 	if p.hasGPU && p.batchConfig.PtrPhysicalBatchSize == nil &&
 		p.class != "embedding" && p.class != "rerank" &&
 		p.batchConfig.DecisionProtocol.IsZero() && !p.singlePhysicalBatch &&
-		p.batchConfig.PtrDraftModel == nil {
+		!p.separateDraft {
 		preferred := int64(p.batchConfig.BatchBaseSize())
 		if p.preferredBatchSize > 0 {
 			preferred = min(preferred, p.preferredBatchSize)

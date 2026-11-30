@@ -337,6 +337,10 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 		// Validate extension slicing before choosing resident state or restore.
 		if !job.imcClearSeq && len(job.imcNewCacheTokens) > 0 {
 			expectedStart := llama.Pos(job.imcNewTotalCached - len(job.imcNewCacheTokens))
+			if job.imcMediaAnchorAdvance {
+				// M-RoPE media uses logical positions, not physical KV-cell counts.
+				expectedStart = llama.Pos(job.imcNewLogicalPosition - len(job.imcNewCacheTokens))
+			}
 			if cacheIdx != expectedStart {
 				e.model.log(job.ctx, "start-slot", "status", "imc-extend-stale", "slot", s.id, "seq", s.seqID,
 					"cache_idx", cacheIdx, "expected_start", expectedStart,

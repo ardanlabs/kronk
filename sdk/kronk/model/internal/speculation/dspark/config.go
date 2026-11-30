@@ -10,8 +10,8 @@ import (
 )
 
 // ProposalLimit validates the qualified Inkling2 Markov-DFlash metadata contract
-// and caps a positive override at the trained proposal limit. Native tensor and
-// vocabulary validation remains with the resource loader.
+// and caps the default of 3 or a positive override at the trained proposal limit.
+// Native tensor and vocabulary validation remains with the resource loader.
 func ProposalLimit(target, draft map[string]string, requested int) (int, error) {
 	profile := arch.Resolve(target)
 	draftProfile := arch.Resolve(draft)
@@ -79,9 +79,8 @@ func ProposalLimit(target, draft map[string]string, requested int) (int, error) 
 	if err != nil || block < 2 || block > 1<<31-1 {
 		return 0, fmt.Errorf("invalid DSpark trained block size %q", draft["dflash.block_size"])
 	}
-	nDraft := int(block - 1)
-	if requested > 0 {
-		nDraft = min(nDraft, requested)
+	if requested <= 0 {
+		requested = 3
 	}
-	return nDraft, nil
+	return min(int(block-1), requested), nil
 }

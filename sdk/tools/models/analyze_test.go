@@ -1002,6 +1002,28 @@ func TestAnalyzeInklingFitsWeightsButNeedsSmallerBatch(t *testing.T) {
 	}
 
 	for _, tt := range []struct {
+		name  string
+		draft *DraftModelConfig
+		want  int
+	}{
+		{"default draft count", &DraftModelConfig{}, 512},
+		{"explicit draft count", &DraftModelConfig{NDraft: 3}, 512},
+		{"separate draft", &DraftModelConfig{ModelID: "example/draft", NDraft: 3}, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := constraints
+			cfg.DraftModel = tt.draft
+			tuned, err := AutoTuneWithConfig(info, devs, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := tuned.ToKronkConfig().PhysicalBatchSize(); got != tt.want {
+				t.Errorf("physical batch: got %d, want %d", got, tt.want)
+			}
+		})
+	}
+
+	for _, tt := range []struct {
 		name     string
 		capacity *int
 		budget   *int

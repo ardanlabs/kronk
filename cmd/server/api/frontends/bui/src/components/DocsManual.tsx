@@ -1829,9 +1829,9 @@ models:
           <ul>
             <li><strong>Classic separate draft:</strong> 5</li>
             <li><strong>MTP:</strong> 3</li>
-            <li><strong>Qualified DSpark pair:</strong> 7 (trained block size 8, including one anchor)</li>
+            <li><strong>DSpark:</strong> 3, capped at the companion's trained proposal limit</li>
           </ul>
-          <p>For DSpark, an omitted or zero <code>ndraft</code> uses the trained proposal limit. A positive value caps proposals at the smaller of that value and the trained limit; asking for 10 does not turn the seven-proposal sidecar into a ten-proposal sidecar. A negative value is rejected. Context, output, and batch capacity can reduce the actual number proposed in a round. <code>ndraft: 0</code> does not disable DSpark; use <code>speculation: disabled</code> for target-only execution.</p>
+          <p>For DSpark, an omitted or zero <code>ndraft</code> uses 3, matching llama-server. A positive value caps proposals at the smaller of that value and the trained limit; asking for 10 does not turn the seven-proposal sidecar into a ten-proposal sidecar. A negative value is rejected. Context, output, and batch capacity can reduce the actual number proposed in a round. <code>ndraft: 0</code> does not disable DSpark; use <code>speculation: disabled</code> for target-only execution. The qualified Inkling companion supports up to 7 proposals (trained block size 8, including one anchor). A count-only <code>draft-model</code> override does not change Inkling's preferred physical batch size of 512; an explicit <code>physical-batch-size</code> or image-capacity floor still takes precedence.</p>
           <p>For MTP, one <strong>round</strong> is a complete speculative cycle: MTP proposes up to <code>ndraft</code> candidates, the target verifies them together, and Kronk emits the accepted prefix followed by one target-selected replacement or bonus token. A round therefore emits between 1 and <code>ndraft + 1</code> tokens; a round is not the same as a token.</p>
           <p>MTP always uses its configured <code>ndraft</code> as the per-round maximum. Kronk does not evaluate acceptance to try lower values, run calibration rounds, or select a different value at runtime. An omitted or zero value uses the MTP default of 3; an explicit positive value remains the ceiling for the loaded model. A round can propose fewer candidates near context or output limits or when drafting reaches an end condition.</p>
           <p>Prompt type, sampling settings, and output structure can change MTP acceptance and the amount of useful work produced by each round. Coding, summarization, prose, and structured output can therefore perform differently at the same <code>ndraft</code>. If a workload performs better with another value, benchmark that representative workload and configure the value explicitly. Compare end-to-end throughput and latency rather than selecting a value from acceptance rate alone.</p>
@@ -1894,13 +1894,13 @@ models:
           <p>With the server stopped, download the catalog's exact target and declared companions into Kronk's normal model store:</p>
           <pre className="code-block"><code className="language-shell">{`kronk model pull ggml-org/Inkling-2-Mini-Q8_0 --local`}</code></pre>
           <p>Omit <code>--local</code> to pull through a running server. The target is from <code>ggml-org/Inkling-2-Mini-GGUF</code>; the catalog pins the sidecar URL in <code>unsloth/Inkling-2-Mini-GGUF</code> under <code>Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf_file</code> and installs it as <code>dspark-Inkling-2-Mini-Q8_0.gguf</code>. The catalog also downloads the declared projector; its presence does not make DSpark media generation supported. See <a href="https://www.kronkai.com/manual#86-catalog-operations">Chapter 8 §8.6</a> for explicit companion URL overrides.</p>
-          <p>The qualified companion activates with the default <code>speculation: auto</code>. To require DSpark and reduce its proposal ceiling to three, use:</p>
+          <p>The qualified companion activates with the default <code>speculation: auto</code>. It defaults to three proposals without a <code>draft-model</code> block. To require DSpark and explicitly request five proposals, use:</p>
           <pre className="code-block"><code className="language-yaml">{`version: 1
 models:
   ggml-org/Inkling-2-Mini-Q8_0:
     speculation: dspark
     draft-model:
-      ndraft: 3`}</code></pre>
+      ndraft: 5`}</code></pre>
           <p>There is deliberately no <code>model-id</code> under <code>draft-model</code>: that would select a classic separate draft, not this sidecar. Change <code>speculation</code> to <code>auto</code> to allow automatic selection, or to <code>disabled</code> to turn off all drafting while keeping the same downloaded files. For a target-only control:</p>
           <pre className="code-block"><code className="language-yaml">{`version: 1
 models:

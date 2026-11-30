@@ -192,14 +192,18 @@ Defaults are:
 
 - **Classic separate draft:** 5
 - **MTP:** 3
-- **Qualified DSpark pair:** 7 (trained block size 8, including one anchor)
+- **DSpark:** 3, capped at the companion's trained proposal limit
 
-For DSpark, an omitted or zero `ndraft` uses the trained proposal limit. A
+For DSpark, an omitted or zero `ndraft` uses 3, matching llama-server. A
 positive value caps proposals at the smaller of that value and the trained
 limit; asking for 10 does not turn the seven-proposal sidecar into a
 ten-proposal sidecar. A negative value is rejected. Context, output, and batch
 capacity can reduce the actual number proposed in a round. `ndraft: 0` does
 not disable DSpark; use `speculation: disabled` for target-only execution.
+The qualified Inkling companion supports up to 7 proposals (trained block size
+8, including one anchor). A count-only `draft-model` override does not change
+Inkling's preferred physical batch size of 512; an explicit
+`physical-batch-size` or image-capacity floor still takes precedence.
 
 For MTP, one **round** is a complete
 speculative cycle: MTP proposes up to `ndraft` candidates, the target verifies
@@ -304,7 +308,8 @@ See [Chapter 8 §8.6](https://www.kronkai.com/manual#86-catalog-operations) for
 explicit companion URL overrides.
 
 The qualified companion activates with the default `speculation: auto`.
-To require DSpark and reduce its proposal ceiling to three, use:
+It defaults to three proposals without a `draft-model` block. To require
+DSpark and explicitly request five proposals, use:
 
 ```yaml
 version: 1
@@ -312,7 +317,7 @@ models:
   ggml-org/Inkling-2-Mini-Q8_0:
     speculation: dspark
     draft-model:
-      ndraft: 3
+      ndraft: 5
 ```
 
 There is deliberately no `model-id` under `draft-model`: that would select a
