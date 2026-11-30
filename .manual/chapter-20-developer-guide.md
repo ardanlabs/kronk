@@ -454,17 +454,18 @@ The main invariants are:
 - Native decode failure is attributed to affected jobs and followed by deterministic
   cleanup; it must not silently publish partly advanced session state.
 
-IMC-off causal text can retain a completed input prefix in an idle sequence.
+Eligible causal text can retain a completed input prefix in an idle sequence.
 The owned token record and assignment-order LRU counter survive slot reset;
 jobs, samplers, parsers, and request contexts do not. Startup drains pending decode,
-validates native coverage, and checks trimming before decoding the suffix. It keeps one input token
-for fresh logits and primes the sampler from the complete logical prompt. Public
+validates native coverage, and checks trimming before decoding the suffix. IMC-off
+reuse keeps one input token for fresh logits; IMC-on keeps the planner's nonempty
+tail. Both prime the sampler from the complete logical prompt. Public
 cached usage counts only the input prefix actually reused.
 
 Publish retention after final success/delivery decisions, never from sampled output
 counts alone. Cancellation, failure, unsupported/read-only overwrite, post-decode
 released-slot cleanup, native recovery, and shutdown must invalidate it. This first
-path excludes IMC-enabled configurations, media, configured drafters,
+path excludes media, configured drafters,
 recurrent/hybrid/SWA state, and unsupported positions. It adds no checkpoint store,
 native sequence, or concurrent native work.
 
@@ -472,11 +473,30 @@ The batch loop preserves pending-job order and skips active/quarantined slots.
 Eligible text selects complete prefix continuations or identical/shorter repeats
 before empty sequences, then partial matches, then LRU replacement. Rank by reusable
 tokens after the fresh-logits cap; equal matches use assignment-order LRU and stable
-slot order. Unsupported and IMC-enabled requests retain first-available assignment.
+slot order. IMC-on selection instead requires full coverage of its positive planned
+restore boundary; weak partial matches cannot bypass restore. Without a boundary
+match it prefers empty, then LRU. Rebuild/no-boundary and unsupported requests retain
+first-available assignment.
 Selection uses prepared tokens and resident metadata only; failed native revalidation
 falls back in the assigned slot rather than rescheduling. Slot-start logical-position
 diagnostics include idle resident sequences as well as active sequences; these are not
 physical-memory byte measurements.
+
+IMC checkpoints remain authoritative independently of idle residency. Validate the
+reservation, expected working-session version, and extension start before choosing
+resident state or checkpoint restoration. System coverage comes from the immutable
+System source, not the destination's former working metadata. A resident hit must
+cover that entire prefix, trim precisely to the planned boundary, and bypass both
+checkpoint `Bytes` and `StateSeqSetData`. Leave extension/tail slicing, publication,
+and cached-token credit unchanged. A failed resident validation clears the assigned
+destination and restores normally; a stale plan keeps its retryable failure.
+
+Successful IMC builds, restores, and resident hits can all publish a completed-input
+resident record. Rebuild/below-minimum plans do not consume that record to skip
+prefill. Exact snapshot skipping still validates the authoritative version and must
+not require or falsely set `imcSnapshotReused`, which denotes an actual native
+snapshot restore. Unbind completed sessions even when the slot retains KV: idle
+state is owned by the slot, not by the session's defensive eviction binding.
 
 #### 20.5.5 Generation versus embedding and reranking engines
 

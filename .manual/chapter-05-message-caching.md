@@ -5,6 +5,7 @@
 - [5.1 What IMC Does](#51-what-imc-does)
   - [5.1.1 Quick Semantic Understanding](#511-quick-semantic-understanding)
   - [5.1.2 Resident Reuse with IMC Disabled](#512-resident-reuse-with-imc-disabled)
+  - [5.1.3 Resident Reuse with IMC Enabled](#513-resident-reuse-with-imc-enabled)
 - [5.2 How Kronk Reuses a Text Prefix](#52-how-kronk-reuses-a-text-prefix)
   - [5.2.1 System Cache Lifecycle and Template Behavior](#521-system-cache-lifecycle-and-template-behavior)
   - [5.2.2 Read-only side requests](#522-read-only-side-requests)
@@ -23,7 +24,9 @@ chapter explains how Kronk chooses reusable state and preserves it safely.
 
 Incremental Message Cache (IMC) reduces repeated prompt processing in
 multi-turn conversations. With IMC, Kronk can restore a previously processed
-prompt prefix and prefill only the new portion. With IMC disabled, most
+prompt prefix and prefill only the new portion. Eligible text models can skip
+that restoration when the required prefix remains in an idle execution slot
+(§5.1.3). With IMC disabled, most
 configurations prefill the complete conversation; eligible text
 models can instead reuse input state still resident in that slot, as described
 in §5.1.2.
@@ -317,8 +320,8 @@ opportunistic reuse. No additional setting enables it.
 This initially supports ordinary causal, persistent attention models without
 sliding-window attention, a configured drafter, or special positional modes.
 Hybrid/recurrent models, media requests, and `cache_read_only: true` requests
-do not participate. IMC-enabled configurations retain their existing
-checkpoint behavior; they do not use this fast path yet.
+do not participate. IMC-enabled reuse has the same model restrictions but
+requires a complete checkpoint boundary, as described in §5.1.3.
 
 With multiple slots, a complete continuation or identical/shorter repeat
 prefers the matching idle slot. Otherwise Kronk prefers an empty slot over a
@@ -349,6 +352,50 @@ with a reason, request ID, slot/sequence IDs, actual input work, and checkpoint
 transfer timings. A hit in this IMC-off path has zero checkpoint restore and
 extraction bytes. New-input computation, queueing, and generation still take
 time; a hit does not imply zero time to first token.
+
+### 5.1.3 Resident Reuse with IMC Enabled
+
+For eligible text models, Kronk can reuse an idle slot's sequence memory
+instead of restoring an IMC checkpoint. This is automatic with
+`incremental-cache: true`; no new setting is required. Clients still send the
+complete conversation, and IMC sessions and their snapshots remain authoritative.
+
+An exact, append, or System-prefix plan can use this path only when the idle
+sequence contains the entire planned restore prefix with matching input tokens
+and valid native state. Kronk trims to that same boundary and processes the
+existing extension and inference tail. It does not reuse generated output or
+claim additional cached tokens beyond the IMC plan.
+
+With multiple slots, a full boundary match wins over an empty slot. Without a
+full match, an empty slot is preferred, then the least recently assigned idle
+slot. Partial coverage cannot bypass restoration. Kronk never waits for a busy
+matching slot when another slot is available; pending requests retain their order.
+
+If resident state was overwritten, is too short, or fails native validation or
+trimming, Kronk clears the destination and restores the planned IMC checkpoint
+as usual. A resident miss alone does not force full prefill. Rebuild and
+below-minimum/no-checkpoint plans keep their existing prefill behavior even if
+some matching tokens happen to remain resident. Stale session plans retain
+their retryable busy errors rather than executing against a changed checkpoint.
+
+Successful requests can leave input state resident for the next request. The
+slot is not reserved for that conversation. Read-only side requests still use
+their existing restore path and discard their destination's resident state;
+cancellation and failure invalidate residency. Model eligibility and lifetime
+restrictions are the same as in §5.1.2.
+
+The `resident-reuse` event reports `hit` with `reason=imc-boundary-match` only
+after resident validation and trimming succeed. Such a hit has zero
+`restore_bytes` and `restore_ms`. A `miss` can still report reused input tokens
+and positive restore bytes because those tokens came from the IMC checkpoint.
+`bypass` with `reason=imc-no-boundary` identifies rebuild or no-checkpoint plans.
+Unsupported models, media, and read-only requests have separate bypass reasons.
+
+Checkpoint publication is unchanged: append and System-prefix extensions still
+produce snapshots, while eligible exact repeats keep their existing snapshot
+skip. Restoration savings do not remove extension decoding, snapshot extraction,
+synchronization, queueing, or generation time. Compare resident hits with ordinary
+IMC restores for repeated-context workloads, not with IMC-off full prefill.
 
 ## 5.2 How Kronk Reuses a Text Prefix
 

@@ -15,6 +15,7 @@ func TestSelectIdleSlot(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		tokens   []llama.Token
+		boundary int
 		slots    []*slot
 		released []bool
 		want     int
@@ -48,6 +49,16 @@ func TestSelectIdleSlot(t *testing.T) {
 		{name: "bypass keeps first available", slots: []*slot{{active: true}, {lastUsed: 9}, {}}, want: 1},
 		{name: "all unavailable", tokens: []llama.Token{1, 2}, released: []bool{false, true},
 			slots: []*slot{{active: true}, {}}, want: -1},
+		{name: "IMC boundary match beats empty despite later divergence", tokens: []llama.Token{1, 2, 3, 8}, boundary: 3,
+			slots: []*slot{{}, {residentTokens: []llama.Token{1, 2, 3, 9}}}, want: 1},
+		{name: "IMC partial boundary cannot beat empty", tokens: []llama.Token{1, 2, 3, 8}, boundary: 3,
+			slots: []*slot{{residentTokens: []llama.Token{1, 2}}, {}}, want: 1},
+		{name: "IMC ignores partial lengths for replacement", tokens: []llama.Token{1, 2, 3, 8}, boundary: 3,
+			slots: []*slot{{residentTokens: []llama.Token{1, 2}, lastUsed: 3}, {residentTokens: []llama.Token{9}, lastUsed: 1}}, want: 1},
+		{name: "IMC does not wait for busy boundary", tokens: []llama.Token{1, 2, 3, 8}, boundary: 3,
+			slots: []*slot{{active: true, residentTokens: []llama.Token{1, 2, 3}}, {}}, want: 1},
+		{name: "IMC ranks only planned boundary", tokens: []llama.Token{1, 2, 3, 8}, boundary: 2,
+			slots: []*slot{{residentTokens: []llama.Token{1, 2}, lastUsed: 1}, {residentTokens: []llama.Token{1, 2, 3}, lastUsed: 2}}, want: 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e := batchEngine{slots: tt.slots, batchReleased: make([]bool, len(tt.slots))}
@@ -56,7 +67,7 @@ func TestSelectIdleSlot(t *testing.T) {
 				s.id = i
 			}
 			got := -1
-			if s := e.selectIdleSlot(tt.tokens); s != nil {
+			if s := e.selectIdleSlot(tt.tokens, tt.boundary); s != nil {
 				got = s.id
 			}
 			if got != tt.want {

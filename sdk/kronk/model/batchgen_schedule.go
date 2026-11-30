@@ -36,8 +36,8 @@ func (e *batchEngine) hasRunnableSlots() bool {
 
 // fillSlots assigns pending requests to available slots.
 //
-// Eligible IMC-off text prefers useful idle resident state. Other requests
-// keep first-available assignment and their existing restore/prefill paths.
+// Eligible text prefers useful idle resident state. IMC requires coverage of
+// its entire planned restore boundary; other plans keep first-available.
 //
 // Jobs that can't be assigned yet are held in pendingJobs (engine-local
 // slice) rather than re-queued into requestQ, which would risk deadlocking
@@ -70,10 +70,17 @@ assign:
 		}
 
 		var tokens []llama.Token
+		var boundary int
 		if e.residentBypassReason(job) == "" {
-			tokens = job.textTokens
+			switch {
+			case !job.imcTokenPlan:
+				tokens = job.textTokens
+			case job.imcCacheHit && !job.imcClearSeq && job.imcNewTotalCached > len(job.imcNewCacheTokens):
+				boundary = job.imcNewTotalCached - len(job.imcNewCacheTokens)
+				tokens = job.samplerPromptTokens
+			}
 		}
-		s := e.selectIdleSlot(tokens)
+		s := e.selectIdleSlot(tokens, boundary)
 		if s == nil {
 			remaining = append(remaining, job)
 			continue
@@ -86,8 +93,9 @@ assign:
 // selectIdleSlot ranks completed prefix matches above empty sequences, then
 // partial matches, then LRU replacement. Equal matches prefer the oldest use,
 // with slot order breaking ties. No tokens means ordinary first-available
-// assignment. Native coverage is revalidated at startup, not during selection.
-func (e *batchEngine) selectIdleSlot(tokens []llama.Token) *slot {
+// assignment. A positive IMC boundary permits only complete boundary matches.
+// Native coverage is revalidated at startup, not during selection.
+func (e *batchEngine) selectIdleSlot(tokens []llama.Token, boundary int) *slot {
 	var best *slot
 	bestRank, bestReuse := -1, 0
 	for _, s := range e.slots {
@@ -108,6 +116,15 @@ func (e *batchEngine) selectIdleSlot(tokens []llama.Token) *slot {
 			rank = 2 // Preserve resident conversations over incidental overlap.
 		case reuse > 0:
 			rank = 1
+		}
+		if boundary > 0 {
+			rank, reuse = 0, 0
+			switch {
+			case prefix >= boundary && boundary < len(tokens):
+				rank, reuse = 3, boundary
+			case len(s.residentTokens) == 0:
+				rank = 2
+			}
 		}
 		if rank > bestRank || (rank == bestRank && reuse > bestReuse) ||
 			(rank == bestRank && reuse == bestReuse && s.lastUsed < best.lastUsed) {

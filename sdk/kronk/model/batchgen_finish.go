@@ -203,7 +203,7 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 		}
 	}
 
-	// IMC and unsupported requests retain the existing cleanup behavior.
+	// Unsupported requests retain the existing cleanup behavior.
 	// Eligible resident text defers clearing/retention until all parsing and
 	// terminal delivery decisions are final in the deferred cleanup above.
 	e.model.decodeMu.Lock()
@@ -221,11 +221,10 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 		e.model.log(ctx, "finish-slot", "status", "seq-cleared", "slot", slotID, "seq", seqID)
 	}
 
-	// Unbind the IMC session from this slot's KV sequence. The session
-	// is now externalized in session.kvState and not resident in any
-	// model KV sequence, so the defensive
-	// KV-pressure eviction path should no longer issue MemorySeqRm
-	// against this session's seqID.
+	// Unbind the IMC session from this slot's KV sequence. The checkpoint
+	// is authoritative; any idle residency is independently owned by the
+	// slot and may be overwritten. Session eviction must not clear that
+	// slot through an obsolete session-to-sequence binding.
 	if s.job.imcSession != nil {
 		outputTokens := s.reasonTokens + s.completionTokens
 		e.model.imcRecordRequestUsage(s.job.imcSession, s.job.imcUsageVersion, messageCount(s.job.d), s.nPrompt, outputTokens, int(s.nPast))

@@ -83,7 +83,7 @@ serialize checkpoints.
 Update callers and monitoring that assume disabling IMC always reports zero
 cached tokens. For an explicitly cold diagnostic request, also set
 `cache_read_only: true`; with IMC off it bypasses resident reuse and discards
-the destination's retained state. IMC-enabled, media, configured
+the destination's retained state. Media, configured
 drafter, hybrid/recurrent, and sliding-window paths retain existing behavior.
 See Chapter 5 §5.1.2 for eligibility and lifetime limits.
 

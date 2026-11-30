@@ -106,6 +106,20 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 	switch {
 	case s.reuseReason == "":
 		s.reuseOutcome = "miss"
+		s.reuseReason = "preparation-incomplete"
+		if job.imcTokenPlan {
+			// Retain successful builds and restores too: a later request may
+			// reuse their input without reading the authoritative checkpoint.
+			s.residentInput = job.samplerPromptTokens
+			if !job.imcCacheHit || job.imcClearSeq {
+				s.reuseOutcome = "bypass"
+				s.reuseReason = "imc-no-boundary"
+				if err := e.clearResidentSequence(s); err != nil {
+					e.finishSlot(s, err)
+					return
+				}
+			}
+		}
 	case len(s.residentTokens) > 0:
 		// Unsupported and read-only paths must see the empty destination
 		// they previously inherited from completion cleanup.
@@ -201,9 +215,8 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 		return
 	}
 
-	// IMC: restore externalized KV state from session.kvState, then decode
-	// any extension tokens. The slot's sequence was cleared in the previous
-	// finishSlot, so we always restore from the configured session store.
+	// IMC: validate the authoritative checkpoint, then reuse a resident
+	// boundary or restore it before decoding the unchanged extension and tail.
 	//
 	// Read cache state from the MATCHED session (job.imcSession). The IMC
 	// session pool is at least as large as generation admission capacity, so
@@ -251,7 +264,7 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 		// lock. The reservation prevents another request from modifying that
 		// store while Bytes performs any backing I/O outside the lock.
 		//
-		// For pure-hit snapshot-skip candidates we additionally validate
+		// For pure hits and eligible resident appends we additionally validate
 		// that the live session still matches the version token-v2 planner
 		// observed. A concurrent extend/rebuild between token-v2 planner and
 		// startSlot would change cachedMsgsHash / cachedMsgCount /
@@ -261,6 +274,7 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 		// error so the caller re-runs token-v2 planner against the new boundary.
 		var restoreStore *imcCheckpoint
 		var restoreLength int
+		var restoreTokens []llama.Token
 		if job.imcSession != nil {
 			session := job.imcSession
 
@@ -269,6 +283,7 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			switch {
 			case job.imcSystemCache != nil:
 				cacheIdx = llama.Pos(len(job.imcSystemCache.cachedTokens))
+				restoreTokens = job.imcSystemCache.cachedTokens
 				restoredPhysicalKVCells = len(job.imcSystemCache.cachedTokens)
 				restoreStore = job.imcSystemCache.kvState
 				if restoreStore != nil {
@@ -277,12 +292,14 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 				sessionVersionOK = session.reserved && restoreLength > 0
 			default:
 				cacheIdx = llama.Pos(session.cache.logicalPosition())
+				restoreTokens = session.cache.cachedTokens
 				restoredPhysicalKVCells = session.cache.totalTokensCached
 				restoreStore = session.kvState
 				if restoreStore != nil {
 					restoreLength = restoreStore.Len()
 				}
-				sessionVersionOK = !(job.imcReadOnlyReservation || job.imcMediaAnchorAdvance) ||
+				sessionVersionOK = !(job.imcReadOnlyReservation || job.imcMediaAnchorAdvance ||
+					(s.residentInput != nil && !job.imcClearSeq)) ||
 					(session.cache.cachedMsgsHash == job.imcExpectedHash &&
 						session.cache.cachedMsgCount == job.imcExpectedCachedMsgs &&
 						session.cache.totalTokensCached == job.imcExpectedTokens &&
@@ -293,11 +310,10 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 						session.reserved &&
 						restoreLength > 0)
 			}
-
 			// Bind the session to this slot's KV sequence id. Sessions
 			// have no static "home" seq with the multi-session pool:
 			// the seqID is set here and reset to imcSeqIDUnbound in
-			// finishSlot after the slot's seq is cleared. This keeps
+			// finishSlot even if the slot retains its own idle state. This keeps
 			// the defensive KV-pressure eviction path (which calls
 			// MemorySeqRm with the session's seqID) consistent with
 			// the slot the session is currently resident on.
@@ -318,8 +334,29 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			}
 		}
 
+		// Validate extension slicing before choosing resident state or restore.
+		if !job.imcClearSeq && len(job.imcNewCacheTokens) > 0 {
+			expectedStart := llama.Pos(job.imcNewTotalCached - len(job.imcNewCacheTokens))
+			if cacheIdx != expectedStart {
+				e.model.log(job.ctx, "start-slot", "status", "imc-extend-stale", "slot", s.id, "seq", s.seqID,
+					"cache_idx", cacheIdx, "expected_start", expectedStart,
+					"new_total_cached", job.imcNewTotalCached)
+				e.finishSlot(s, fmt.Errorf("start-slot: imc extend stale (cache moved from %d to %d), retry request", expectedStart, cacheIdx))
+				return
+			}
+		}
+
+		residentReady := false
+		if s.residentInput != nil && !job.imcClearSeq && cacheIdx > 0 {
+			var err error
+			residentReady, err = e.prepareResidentIMC(s, int(cacheIdx), restoreTokens)
+			if err != nil {
+				e.finishSlot(s, err)
+				return
+			}
+		}
 		var kvState []byte
-		if restoreStore != nil {
+		if restoreStore != nil && !residentReady {
 			var err error
 			kvState, err = restoreStore.Bytes(job.ctx)
 			if err != nil {
@@ -334,11 +371,8 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			}
 		}
 
-		// Restore externalized KV state from session.kvState into this
-		// slot's sequence via StateSeqSetData. The slot's
-		// sequence was cleared in finishSlot, so we must restore before
-		// decoding extension tokens or processing the suffix.
-		if cacheIdx > 0 && len(kvState) == 0 && !job.imcClearSeq {
+		// A resident miss uses the same externalized checkpoint as before.
+		if cacheIdx > 0 && len(kvState) == 0 && !job.imcClearSeq && !residentReady {
 			invalidateErr := e.model.imcInvalidateReservedSession(job.ctx, job.imcSession)
 			e.finishSlot(s, errors.Join(fmt.Errorf("start-slot: imc externalized state is empty for seq %d", s.seqID), invalidateErr))
 			return
@@ -417,23 +451,6 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			return
 
 		case len(job.imcNewCacheTokens) > 0:
-			// Detect stale extension: if another request extended this slot
-			// between our scan and now, cacheIdx won't match the position
-			// these tokens were sliced from. For appends (not rebuilds), the
-			// expected start position is
-			// imcNewTotalCached - len(imcNewCacheTokens).
-			if !job.imcClearSeq {
-				expectedStart := llama.Pos(job.imcNewTotalCached - len(job.imcNewCacheTokens))
-				if cacheIdx != expectedStart {
-					e.model.log(job.ctx, "start-slot", "status", "imc-extend-stale", "slot", s.id, "seq", s.seqID,
-						"cache_idx", cacheIdx, "expected_start", expectedStart,
-						"new_total_cached", job.imcNewTotalCached)
-
-					e.finishSlot(s, fmt.Errorf("start-slot: imc extend stale (cache moved from %d to %d), retry request", expectedStart, cacheIdx))
-					return
-				}
-			}
-
 			switch {
 			case job.imcClearSeq:
 				// Rebuilding from scratch (prefix mismatch). Clear the old
@@ -605,8 +622,8 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 		// exact pure hit AND no cached-prefix mutation happened in this
 		// startSlot (no extension tokens, media build, or clear), the
 		// session's externalized kvState already contains
-		// the bytes we just restored from. Re-snapshotting would be a
-		// byte-for-byte round trip. We re-validate the live session
+		// the prefix just restored or validated in resident KV. Re-snapshotting
+		// would be a byte-for-byte round trip. We re-validate the live session
 		// version under cacheMu (a concurrent extend could have moved it
 		// forward between the restore above and here) and confirm MTP
 		// draft state was restored successfully before skipping.
@@ -648,10 +665,9 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 
 			// Fall through to suffix decode; session.kvState,
 			// draftKVState, and pendingH all remain valid because the
-			// slot was restored from them and no cached-prefix decode
-			// happened afterward. No Synchronize is needed: the
-			// restore (StateSeqSetData) completed under decodeMu above
-			// and we did not mutate KV state since.
+			// slot was restored or trimmed to the validated prefix and no
+			// cached-prefix decode happened afterward. Pending decode was
+			// drained before either preparation path.
 
 		} else {
 			e.model.log(job.ctx, "start-slot", "status", "imc-snapshot-start",
@@ -918,7 +934,7 @@ func (e *batchEngine) startSlotText(s *slot, job *chatJob, cacheIdx llama.Pos) b
 	if job.imcTokenPlan {
 		samplerTokens = job.samplerPromptTokens
 	}
-	if s.reuseOutcome == "miss" {
+	if !job.imcTokenPlan && s.reuseOutcome == "miss" {
 		var err error
 		tokens, err = e.prepareResidentText(s, tokens)
 		if err != nil {

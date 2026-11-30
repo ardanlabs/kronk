@@ -75,11 +75,14 @@ func TestRequestReuseBaselineDiagnostics(t *testing.T) {
 				case <-ctx.Done():
 					t.Fatal("missing resident-reuse event:", ctx.Err())
 				}
-				wantReason := "imc-enabled"
-				if readOnly {
-					wantReason = "read-only"
+				wantOutcome, wantReason := "bypass", "read-only"
+				if imc && !readOnly {
+					wantOutcome, wantReason = "hit", "imc-boundary-match"
+					if turn == 0 {
+						wantOutcome, wantReason = "bypass", "imc-no-boundary"
+					}
 				}
-				if event["id"] != resp.ID || event["outcome"] != "bypass" || event["reason"] != wantReason ||
+				if event["id"] != resp.ID || event["outcome"] != wantOutcome || event["reason"] != wantReason ||
 					event["imc_enabled"] != imc || event["input_counts_valid"] != true || event["request_status"] != "complete" ||
 					event["cache_read_only"] != readOnly {
 					t.Fatalf("unexpected baseline diagnostics: %v", event)
@@ -94,9 +97,14 @@ func TestRequestReuseBaselineDiagnostics(t *testing.T) {
 						t.Errorf("IMC-off request reported cache transfers: %v", event)
 					}
 				}
-				if imc && turn > 0 {
+				if imc && readOnly {
 					if cached == 0 || event["restore_bytes"].(uint64) == 0 || event["restore_ms"].(float64) <= 0 {
-						t.Errorf("follow-up missing restore work: %v", event)
+						t.Errorf("read-only follow-up missing restore work: %v", event)
+					}
+				}
+				if wantOutcome == "hit" {
+					if cached == 0 || event["restore_bytes"] != uint64(0) || event["restore_ms"] != float64(0) {
+						t.Errorf("resident follow-up performed restore work: %v", event)
 					}
 				}
 				if imc && turn < 2 {
@@ -111,6 +119,123 @@ func TestRequestReuseBaselineDiagnostics(t *testing.T) {
 					msgs = append(msgs, model.D{"role": "assistant", "content": resp.Choices[0].Message.Content},
 						model.D{"role": "user", "content": "Now name the container holding that color."})
 				}
+			}
+		})
+	}
+}
+
+func TestResidentIMCReuse(t *testing.T) {
+	if testing.Short() {
+		t.Skip("model inference skipped in short mode")
+	}
+	mdls, err := models.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := mdls.FullPath("unsloth/Qwen3-0.6B-Q8_0")
+	if err != nil || len(path.ModelFiles) == 0 {
+		t.Skip("Qwen3-0.6B model not downloaded")
+	}
+	if err := kronk.Init(); err != nil {
+		t.Fatal(err)
+	}
+	for _, minimum := range []int{1, 10000} {
+		t.Run(fmt.Sprintf("minimum=%d", minimum), func(t *testing.T) {
+			events := make(chan map[string]any, 16)
+			krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithContextWindow(4096),
+				model.WithNSeqMax(1), model.WithPrefillBatchSize(64), model.WithIncrementalCache(true),
+				model.WithCacheMinTokens(minimum), model.WithIMCSessionCapacity(4),
+				model.WithLog(func(_ context.Context, msg string, args ...any) {
+					if msg != "resident-reuse" {
+						return
+					}
+					fields := make(map[string]any)
+					for i := range len(args) / 2 {
+						fields[args[2*i].(string)] = args[2*i+1]
+					}
+					events <- fields
+				}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := krn.Unload(context.Background()); err != nil {
+					t.Errorf("unload: %v", err)
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			system := strings.Repeat("The warehouse holds green crates and blue barrels.\n", 30) +
+				"The secret code is VIOLET-739."
+			messages := model.Messages(model.TextMessage(model.RoleSystem, system),
+				model.TextMessage(model.RoleUser, "Reply with only the secret code."))
+			chat := func(messages []model.D, readOnly bool, outcome, reason, match, answer string) (model.ChatResponse, map[string]any) {
+				t.Helper()
+				resp, err := krn.Chat(ctx, model.D{"messages": messages, "cache_read_only": readOnly,
+					"max_tokens": 24, "temperature": 0.0, "top_k": 1, "seed": 42, "enable_thinking": false,
+					"repeat_penalty": 1.1, "repeat_last_n": 2048})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if resp.Usage == nil || len(resp.Choices) != 1 || resp.Choices[0].Message == nil ||
+					strings.TrimSpace(resp.Choices[0].Message.Content) != answer {
+					t.Fatalf("answer: got %+v, want %q", resp, answer)
+				}
+				var event map[string]any
+				select {
+				case event = <-events:
+				case <-ctx.Done():
+					t.Fatal("missing reuse summary:", ctx.Err())
+				}
+				if event["id"] != resp.ID || event["outcome"] != outcome || event["reason"] != reason ||
+					event["match_kind"] != match || event["input_counts_valid"] != true ||
+					event["reused_input_tokens"] != resp.Usage.PromptTokensDetails.CachedTokens ||
+					event["decoded_input_tokens"] != resp.Usage.PromptTokens-resp.Usage.PromptTokensDetails.CachedTokens {
+					t.Fatalf("unexpected reuse accounting: %v, usage %+v", event, resp.Usage)
+				}
+				if outcome == "hit" && (event["restore_bytes"] != uint64(0) || event["restore_ms"] != float64(0)) {
+					t.Errorf("resident request restored checkpoint: %v", event)
+				}
+				t.Logf("%s/%s: %v", match, outcome, event)
+				return resp, event
+			}
+			if minimum > 1 {
+				chat(messages, false, "bypass", "imc-no-boundary", "", "VIOLET-739")
+				repeat, event := chat(messages, false, "bypass", "imc-no-boundary", "", "VIOLET-739")
+				if repeat.Usage.PromptTokensDetails.CachedTokens != 0 || event["restore_bytes"] != uint64(0) {
+					t.Error("below-minimum plan reused resident state")
+				}
+				return
+			}
+			chat(messages, false, "bypass", "imc-no-boundary", "rebuild", "VIOLET-739")
+			warm, event := chat(messages, false, "hit", "imc-boundary-match", "exact", "VIOLET-739")
+			if event["snapshot_bytes"] != uint64(0) || warm.Usage.PromptTokensDetails.CachedTokens == 0 {
+				t.Error("resident exact did not preserve snapshot-skip/cached usage")
+			}
+			chat(messages, true, "bypass", "read-only", "read-only-hit", "VIOLET-739")
+			restored, event := chat(messages, false, "miss", "empty", "exact", "VIOLET-739")
+			if event["restore_bytes"].(uint64) == 0 || event["snapshot_bytes"] != uint64(0) ||
+				restored.Usage.PromptTokensDetails != warm.Usage.PromptTokensDetails ||
+				restored.Usage.CompletionTokens != warm.Usage.CompletionTokens {
+				t.Error("slot overwrite did not preserve ordinary IMC restore behavior")
+			}
+			messages = append(messages, model.TextMessage(model.RoleAssistant, "VIOLET-739"),
+				model.TextMessage(model.RoleUser, "Again, reply with only the secret code."))
+			_, event = chat(messages, false, "hit", "imc-boundary-match", "append", "VIOLET-739")
+			if event["snapshot_bytes"].(uint64) == 0 || event["extraction_ms"].(float64) <= 0 {
+				t.Error("resident append failed to publish the extended checkpoint")
+			}
+			// Diverge inside the working prefix, keeping only System compatible.
+			messages = messages[:2:2]
+			messages[1] = model.TextMessage(model.RoleUser, "Name the secret code and nothing else.")
+			chat(messages, false, "hit", "imc-boundary-match", "append", "VIOLET-739")
+			other := model.Messages(model.TextMessage(model.RoleUser,
+				"The secret code is AMBER-482. Reply with only the secret code."))
+			chat(other, true, "bypass", "read-only", "read-only-miss", "AMBER-482")
+			messages[1] = model.TextMessage(model.RoleUser, "Output only the secret code, without explanation.")
+			_, event = chat(messages, false, "miss", "empty", "append", "VIOLET-739")
+			if event["restore_bytes"].(uint64) == 0 {
+				t.Error("System fallback did not restore after read-only overwrite")
 			}
 		})
 	}
@@ -286,8 +411,8 @@ func TestResidentSlotSelection(t *testing.T) {
 	if err := kronk.Init(); err != nil {
 		t.Fatal(err)
 	}
-	for _, busyMatch := range []bool{false, true} {
-		t.Run(fmt.Sprintf("busy_match=%t", busyMatch), func(t *testing.T) {
+	for _, tt := range []struct{ busyMatch, imc bool }{{false, false}, {true, false}, {false, true}} {
+		t.Run(fmt.Sprintf("busy_match=%t/imc=%t", tt.busyMatch, tt.imc), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
 			events := make(chan map[string]any, 32)
@@ -295,7 +420,7 @@ func TestResidentSlotSelection(t *testing.T) {
 			release := make(chan struct{})
 			var pauseNext atomic.Bool
 			krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithContextWindow(2048),
-				model.WithNSeqMax(2), model.WithPrefillBatchSize(64), model.WithIncrementalCache(false),
+				model.WithNSeqMax(2), model.WithPrefillBatchSize(64), model.WithIncrementalCache(tt.imc), model.WithCacheMinTokens(1),
 				model.WithLog(func(_ context.Context, msg string, args ...any) {
 					if msg != "request-lifecycle" && msg != "batch-engine" && msg != "resident-reuse" {
 						return
@@ -338,10 +463,22 @@ func TestResidentSlotSelection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			seedCached := 0
+			for len(events) > 0 {
+				event := <-events
+				if event["id"] == seed.ID && event["status"] == "slot-finished" {
+					seedCached = event["imc_stable_input_tokens"].(int)
+				}
+			}
 			userA := "A pier holds amber boats. The secret code is AMBER-482. Reply with only the secret code."
 			wantA, wantASlot, wantBSlot := "AMBER-482", 1, 0
-			if busyMatch {
+			if tt.busyMatch {
 				userA, wantA, wantASlot, wantBSlot = userB, "VIOLET-739", 0, 1
+			}
+			if tt.imc {
+				// A can reuse System in slot 0. B must restore its intact
+				// working checkpoint in slot 1, without waiting for A.
+				wantASlot, wantBSlot = 0, 1
 			}
 
 			// Pause A after assignment but before native preparation. Enqueue B
@@ -393,8 +530,11 @@ func TestResidentSlotSelection(t *testing.T) {
 				t.Fatalf("isolated answers: A %+v, B %+v, seed usage %+v", ar, br, seed.Usage)
 			}
 			wantCached := seed.Usage.PromptTokens - 1
-			if busyMatch {
+			if tt.busyMatch {
 				wantCached = 0
+			}
+			if tt.imc {
+				wantCached = seedCached
 			}
 			if br.usage.PromptTokensDetails.CachedTokens != wantCached || br.usage.PromptTokens != seed.Usage.PromptTokens {
 				t.Errorf("B usage: got %+v, want %d reused of %d", br.usage, wantCached, seed.Usage.PromptTokens)
@@ -420,7 +560,7 @@ func TestResidentSlotSelection(t *testing.T) {
 				if event["id"] == br.id && event["event"] == "resident-reuse" {
 					bSummary = true
 					if event["input_counts_valid"] != true || event["reused_input_tokens"] != wantCached ||
-						event["restore_bytes"] != uint64(0) || event["snapshot_bytes"] != uint64(0) {
+						(event["restore_bytes"].(uint64) > 0) != tt.imc || event["snapshot_bytes"] != uint64(0) {
 						t.Errorf("B resident accounting: %v", event)
 					}
 				}
@@ -428,7 +568,33 @@ func TestResidentSlotSelection(t *testing.T) {
 			if !bStarted || !bSummary {
 				t.Error("missing B startup or summary event")
 			}
-			if !busyMatch {
+			if tt.imc {
+				// With both slots idle, B must select its resident slot 1,
+				// not restore again into first-available slot 0.
+				warm, err := krn.Chat(ctx, doc(userB))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if warm.Usage == nil || warm.Usage.PromptTokensDetails.CachedTokens != seedCached ||
+					len(warm.Choices) != 1 || warm.Choices[0].Message == nil ||
+					strings.TrimSpace(warm.Choices[0].Message.Content) != "VIOLET-739" {
+					t.Fatalf("B resident answer/usage: %+v", warm)
+				}
+				found := false
+				for len(events) > 0 {
+					event := <-events
+					if event["id"] == warm.ID && event["event"] == "resident-reuse" {
+						found = true
+						if event["slot"] != 1 || event["outcome"] != "hit" || event["restore_bytes"] != uint64(0) {
+							t.Errorf("B did not select resident slot: %v", event)
+						}
+					}
+				}
+				if !found {
+					t.Error("missing warm B reuse summary")
+				}
+			}
+			if !tt.busyMatch && !tt.imc {
 				// A read-only request overwrites first-available slot 0. The
 				// next B must prefer that now-empty slot over A's weak prefix.
 				overwrite := doc(userA)
