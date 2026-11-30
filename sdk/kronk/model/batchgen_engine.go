@@ -594,6 +594,7 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 	}
 	for i, released := range e.batchReleased {
 		if released {
+			e.slots[i].residentTokens = nil
 			llama.MemorySeqRm(e.model.mem, e.slots[i].seqID, -1, -1)
 		}
 	}
@@ -606,6 +607,7 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 		// Fail all active slots to prevent infinite retry loop.
 		decodeErr := decodeError(ret, err)
 		for _, s := range e.slots {
+			s.residentTokens = nil
 			if s.active {
 				e.finishSlot(s, decodeErr)
 			}

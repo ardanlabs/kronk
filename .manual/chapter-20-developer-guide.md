@@ -454,6 +454,20 @@ The main invariants are:
 - Native decode failure is attributed to affected jobs and followed by deterministic
   cleanup; it must not silently publish partly advanced session state.
 
+One-slot, IMC-off causal text can retain a completed input prefix in its idle
+sequence. Only the owned token record survives slot reset; jobs, samplers, parsers,
+and request contexts do not. Startup drains pending decode, validates native
+coverage, and checks trimming before decoding the suffix. It keeps one input token
+for fresh logits and primes the sampler from the complete logical prompt. Public
+cached usage counts only the input prefix actually reused.
+
+Publish retention after final success/delivery decisions, never from sampled output
+counts alone. Cancellation, failure, unsupported/read-only overwrite, post-decode
+released-slot cleanup, native recovery, and shutdown must invalidate it. This first
+path excludes IMC-enabled/multi-slot configurations, media, configured drafters,
+recurrent/hybrid/SWA state, and unsupported positions. It adds no checkpoint store,
+native sequence, scheduling preference, or concurrent native work.
+
 #### 20.5.5 Generation versus embedding and reranking engines
 
 Text generation benefits from shared batched execution and sequence-partitioned KV.

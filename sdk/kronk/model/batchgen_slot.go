@@ -145,6 +145,22 @@ type slot struct {
 	imcPrep       *imcPreparation // Resumable text/media IMC build or extension state
 	imcRestoring  bool            // True while session sequence state is restored into this slot
 
+	// Only this owned, completed input prefix survives reset. Generated state
+	// may remain native, but is trimmed before reuse and is never credited here.
+	residentTokens []llama.Token
+	residentInput  []llama.Token // Borrowed complete input for the current eligible request.
+	reuseOutcome   string
+	reuseReason    string
+
+	// Request-local baseline diagnostics. Submitted input counts advance only
+	// after successful target submission; completion certifies them after sync.
+	inputTokensSubmitted    int
+	cacheRestoreBytes       uint64
+	cacheRestoreDuration    time.Duration
+	cacheSnapshotBytes      uint64
+	cacheSnapshotDuration   time.Duration
+	cacheExtractionDuration time.Duration
+
 	// -------------------------------------------------------------------------
 	// MTMD Prefill (vision/audio requests)
 
@@ -295,6 +311,15 @@ func (s *slot) reset() {
 	s.nPrefilled = 0
 	s.imcPrep = nil
 	s.imcRestoring = false
+	s.residentInput = nil
+	s.reuseOutcome = "bypass"
+	s.reuseReason = "preparation-incomplete"
+	s.inputTokensSubmitted = 0
+	s.cacheRestoreBytes = 0
+	s.cacheRestoreDuration = 0
+	s.cacheSnapshotBytes = 0
+	s.cacheSnapshotDuration = 0
+	s.cacheExtractionDuration = 0
 	s.logprobsData = nil
 	s.currentLogprob = nil
 	s.draftNPast = 0

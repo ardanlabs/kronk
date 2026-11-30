@@ -183,6 +183,7 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 
 	elapsed := time.Since(started)
 	metrics.AddPrefillTime(e.model.modelInfo.ID, "imc-decode", elapsed)
+	s.inputTokensSubmitted += len(chunk)
 	prep.nextToken = end
 	prep.position += len(chunk)
 	prefillComplete := prep.nextToken >= len(job.imcNewCacheTokens)

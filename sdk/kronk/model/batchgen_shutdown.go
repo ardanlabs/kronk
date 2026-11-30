@@ -29,6 +29,11 @@ func (e *batchEngine) drainSlots() {
 		if s.active {
 			e.finishSlot(s, shutdownErr)
 		}
+		if len(s.residentTokens) > 0 {
+			if err := e.clearResidentSequence(s); err != nil {
+				e.model.log(ctx, "batch-engine", "status", "resident-shutdown-clear-failed", "slot", s.id, "err", err)
+			}
+		}
 	}
 
 	// Fail pending jobs that were dequeued but not yet assigned to a slot.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -14,6 +15,260 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
+
+func TestRequestReuseBaselineDiagnostics(t *testing.T) {
+	if testing.Short() {
+		t.Skip("model inference skipped in short mode")
+	}
+	mdls, err := models.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := mdls.FullPath("unsloth/Qwen3-0.6B-Q8_0")
+	if err != nil || len(path.ModelFiles) == 0 {
+		t.Skip("Qwen3-0.6B model not downloaded")
+	}
+	if err := kronk.Init(); err != nil {
+		t.Fatal(err)
+	}
+	for _, imc := range []bool{false, true} {
+		t.Run(fmt.Sprintf("imc=%t", imc), func(t *testing.T) {
+			events := make(chan map[string]any, 8)
+			krn, err := kronk.New(model.WithModelFiles(path.ModelFiles),
+				model.WithContextWindow(2048), model.WithNSeqMax(1), model.WithPrefillBatchSize(64),
+				model.WithIncrementalCache(imc), model.WithCacheMinTokens(1),
+				model.WithLog(func(_ context.Context, msg string, args ...any) {
+					if msg != "resident-reuse" {
+						return
+					}
+					fields := make(map[string]any)
+					for i := range len(args) / 2 {
+						fields[args[2*i].(string)] = args[2*i+1]
+					}
+					events <- fields
+				}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := krn.Unload(context.Background()); err != nil {
+					t.Errorf("unload: %v", err)
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			msgs := []model.D{{"role": "user", "content": strings.Repeat("A warehouse stores green crates. ", 40) + "Reply with the color of the crates."}}
+			for turn := range 4 {
+				readOnly := !imc || turn == 3
+				resp, err := krn.Chat(ctx, model.D{"messages": msgs, "max_tokens": 12,
+					"temperature": 0.0, "enable_thinking": false, "cache_read_only": readOnly})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if resp.Usage == nil || len(resp.Choices) != 1 || resp.Choices[0].Message == nil {
+					t.Fatalf("response missing usage/answer: %+v", resp)
+				}
+				var event map[string]any
+				select {
+				case event = <-events:
+				case <-ctx.Done():
+					t.Fatal("missing resident-reuse event:", ctx.Err())
+				}
+				wantReason := "imc-enabled"
+				if readOnly {
+					wantReason = "read-only"
+				}
+				if event["id"] != resp.ID || event["outcome"] != "bypass" || event["reason"] != wantReason ||
+					event["imc_enabled"] != imc || event["input_counts_valid"] != true || event["request_status"] != "complete" ||
+					event["cache_read_only"] != readOnly {
+					t.Fatalf("unexpected baseline diagnostics: %v", event)
+				}
+				cached := resp.Usage.PromptTokensDetails.CachedTokens
+				if event["reused_input_tokens"] != cached || event["decoded_input_tokens"] != resp.Usage.PromptTokens-cached {
+					t.Errorf("input work: got %v, want reused %d, decoded %d", event, cached, resp.Usage.PromptTokens-cached)
+				}
+				if !imc {
+					if event["restore_bytes"] != uint64(0) || event["snapshot_bytes"] != uint64(0) ||
+						event["restore_ms"] != float64(0) || event["extraction_ms"] != float64(0) || event["checkpoint_ms"] != float64(0) {
+						t.Errorf("IMC-off request reported cache transfers: %v", event)
+					}
+				}
+				if imc && turn > 0 {
+					if cached == 0 || event["restore_bytes"].(uint64) == 0 || event["restore_ms"].(float64) <= 0 {
+						t.Errorf("follow-up missing restore work: %v", event)
+					}
+				}
+				if imc && turn < 2 {
+					if event["snapshot_bytes"].(uint64) == 0 || event["extraction_ms"].(float64) <= 0 || event["checkpoint_ms"].(float64) < event["extraction_ms"].(float64) {
+						t.Errorf("build/append missing checkpoint work: %v", event)
+					}
+				}
+				if imc && turn >= 2 && (event["snapshot_bytes"] != uint64(0) || event["extraction_ms"] != float64(0)) {
+					t.Errorf("exact/read-only repeat retained prior request's extraction counts: %v", event)
+				}
+				if turn == 0 {
+					msgs = append(msgs, model.D{"role": "assistant", "content": resp.Choices[0].Message.Content},
+						model.D{"role": "user", "content": "Now name the container holding that color."})
+				}
+			}
+		})
+	}
+}
+
+func TestResidentTextReuse(t *testing.T) {
+	if testing.Short() {
+		t.Skip("model inference skipped in short mode")
+	}
+	mdls, err := models.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := mdls.FullPath("unsloth/Qwen3-0.6B-Q8_0")
+	if err != nil || len(path.ModelFiles) == 0 {
+		t.Skip("Qwen3-0.6B model not downloaded")
+	}
+	if err := kronk.Init(); err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan map[string]any, 8)
+	krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithContextWindow(4096),
+		model.WithNSeqMax(1), model.WithPrefillBatchSize(64), model.WithIncrementalCache(false),
+		model.WithLog(func(_ context.Context, msg string, args ...any) {
+			if msg == "resident-reuse" {
+				fields := make(map[string]any)
+				for i := range len(args) / 2 {
+					fields[args[2*i].(string)] = args[2*i+1]
+				}
+				events <- fields
+			}
+		}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := krn.Unload(context.Background()); err != nil {
+			t.Errorf("unload: %v", err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	background := strings.Repeat("This warehouse contains green crates and blue barrels.\n", 64)
+	base := background + "The secret code is VIOLET-739. Reply with only the secret code."
+	chat := func(t *testing.T, text string, params model.D, readOnly bool) (model.ChatResponse, map[string]any) {
+		t.Helper()
+		d := model.D{"messages": model.Messages(model.TextMessage(model.RoleUser, text)),
+			"max_tokens": 24, "temperature": 0.0, "top_k": 1, "seed": 42,
+			"enable_thinking": false, "cache_read_only": readOnly}
+		maps.Copy(d, params)
+		resp, err := krn.Chat(ctx, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Usage == nil || len(resp.Choices) != 1 || resp.Choices[0].Message == nil {
+			t.Fatalf("missing usage or answer: %+v", resp)
+		}
+		select {
+		case event := <-events:
+			cached := resp.Usage.PromptTokensDetails.CachedTokens
+			if event["id"] != resp.ID || event["input_counts_valid"] != true ||
+				event["reused_input_tokens"] != cached || event["decoded_input_tokens"] != resp.Usage.PromptTokens-cached ||
+				event["restore_bytes"] != uint64(0) || event["snapshot_bytes"] != uint64(0) {
+				t.Fatalf("resident accounting: got %v, usage %+v", event, resp.Usage)
+			}
+			return resp, event
+		case <-ctx.Done():
+			t.Fatal("missing resident summary:", ctx.Err())
+			return model.ChatResponse{}, nil
+		}
+	}
+	for _, tt := range []struct {
+		name, text string
+		params     model.D
+		exact      bool
+	}{
+		{name: "exact", text: base, exact: true},
+		{name: "extension", text: base + " Confirm it once more."},
+		{name: "shorter", text: strings.Repeat("This warehouse contains green crates and blue barrels.\n", 20) + "Reply with the crate color."},
+		{name: "divergence", text: background + "The secret code is AMBER-482. Reply with only the secret code."},
+		{name: "penalties", text: base, exact: true, params: model.D{"repeat_penalty": 5.0, "repeat_last_n": 4096, "presence_penalty": 100.0, "dry_multiplier": 1.0, "grammar": "root ::= \" VIOLET\" | \" AMBER\""}},
+		{name: "first token EOG", text: base, exact: true, params: model.D{"grammar": "root ::= \"\""}},
+		{name: "one token", text: base, exact: true, params: model.D{"max_tokens": 1}},
+		{name: "request stop", text: base, exact: true, params: model.D{"grammar": "root ::= \"VIOLET-739\"", "stop": []string{"VIOLET"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			chat(t, base, nil, false)
+			warm, event := chat(t, tt.text, tt.params, false)
+			cached := warm.Usage.PromptTokensDetails.CachedTokens
+			if cached == 0 || event["outcome"] != "hit" || event["reason"] != "prefix-match" {
+				t.Fatalf("follow-up: got %v, want resident hit", event)
+			}
+			if tt.exact && cached != warm.Usage.PromptTokens-1 {
+				t.Errorf("exact repeat: got %d cached of %d, want all but one", cached, warm.Usage.PromptTokens)
+			}
+			again, _ := chat(t, tt.text, tt.params, false)
+			if again.Usage.PromptTokensDetails.CachedTokens != again.Usage.PromptTokens-1 ||
+				again.Choices[0].Message.Content != warm.Choices[0].Message.Content ||
+				again.Choices[0].FinishReason() != warm.Choices[0].FinishReason() {
+				t.Errorf("completed request did not retain reusable input: warm %+v, repeat %+v", warm, again)
+			}
+			cold, event := chat(t, tt.text, tt.params, true)
+			if cold.Usage.PromptTokensDetails.CachedTokens != 0 || event["outcome"] != "bypass" || event["reason"] != "read-only" {
+				t.Fatalf("cold control: got %v, want read-only bypass with no cached tokens", event)
+			}
+			if warm.Choices[0].Message.Content != cold.Choices[0].Message.Content ||
+				warm.Choices[0].FinishReason() != cold.Choices[0].FinishReason() ||
+				warm.Usage.PromptTokens != cold.Usage.PromptTokens || warm.Usage.CompletionTokens != cold.Usage.CompletionTokens {
+				t.Errorf("resident/cold mismatch: warm %+v, cold %+v", warm, cold)
+			}
+			fresh, event := chat(t, tt.text, tt.params, false)
+			if fresh.Usage.PromptTokensDetails.CachedTokens != 0 || event["outcome"] != "miss" || event["reason"] != "empty" {
+				t.Errorf("read-only request left resident state: %v", event)
+			}
+		})
+	}
+
+	t.Run("generation cancellation", func(t *testing.T) {
+		chat(t, base, nil, false)
+		cancelCtx, cancelGeneration := context.WithCancel(ctx)
+		defer cancelGeneration()
+		stream, err := krn.ChatStreaming(cancelCtx, model.D{
+			"messages":   model.Messages(model.TextMessage(model.RoleUser, base)),
+			"max_tokens": 512, "temperature": 0.0, "enable_thinking": false,
+			"grammar": "root ::= \"X\"+",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		generated := false
+		for resp := range stream {
+			for _, choice := range resp.Choices {
+				if choice.Delta != nil && choice.Delta.Content != "" && choice.FinishReason() != model.FinishReasonError {
+					generated = true
+					cancelGeneration()
+				}
+			}
+		}
+		if !generated {
+			t.Fatal("request did not reach generation before cancellation")
+		}
+		select {
+		case event := <-events:
+			if event["outcome"] != "hit" || event["cancelled"] != true || event["input_counts_valid"] != false {
+				t.Fatalf("cancelled resident request: got %v, want hit with uncertified input", event)
+			}
+		case <-ctx.Done():
+			t.Fatal("missing cancelled request summary:", ctx.Err())
+		}
+		fresh, event := chat(t, base, nil, false)
+		if fresh.Usage.PromptTokensDetails.CachedTokens != 0 || event["outcome"] != "miss" || event["reason"] != "empty" {
+			t.Errorf("generation cancellation left resident state: %v", event)
+		}
+		cold, _ := chat(t, base, nil, true)
+		if fresh.Choices[0].Message.Content != cold.Choices[0].Message.Content {
+			t.Errorf("answer after cancellation: got %q, want %q", fresh.Choices[0].Message.Content, cold.Choices[0].Message.Content)
+		}
+	})
+}
 
 func TestGrammarLogprobsHTTP(t *testing.T) {
 	if testing.Short() {
@@ -161,11 +416,22 @@ func TestTextPrefillCancellationAndReuse(t *testing.T) {
 
 	for _, imc := range []bool{false, true} {
 		t.Run(fmt.Sprintf("IMC=%t", imc), func(t *testing.T) {
+			cancelledSummary := make(chan map[string]any, 1)
 			krn, err := kronk.New(model.WithModelFiles(path.ModelFiles),
 				model.WithContextWindow(8192), model.WithNSeqMax(1),
 				model.WithPrefillBatchSize(64), model.WithPhysicalBatchSize(32),
 				model.WithIncrementalCache(imc), model.WithCacheMinTokens(1),
-				model.WithSpeculationMode(model.MustParseSpeculationMode("disabled")))
+				model.WithSpeculationMode(model.MustParseSpeculationMode("disabled")),
+				model.WithLog(func(ctx context.Context, msg string, args ...any) {
+					if msg != "resident-reuse" || ctx.Err() == nil {
+						return
+					}
+					fields := make(map[string]any)
+					for i := range len(args) / 2 {
+						fields[args[2*i].(string)] = args[2*i+1]
+					}
+					cancelledSummary <- fields
+				}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -222,6 +488,15 @@ func TestTextPrefillCancellationAndReuse(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
+			select {
+			case event := <-cancelledSummary:
+				if event["cancelled"] != true || event["input_counts_valid"] != false ||
+					event["decoded_input_tokens"] != -1 || event["reused_input_tokens"] != -1 {
+					t.Errorf("cancelled request certified incomplete input: %v", event)
+				}
+			case <-ctx.Done():
+				t.Fatal("missing cancelled request summary:", ctx.Err())
+			}
 
 			// Reuse the same slot with a different answer after partial prefill
 			// cancellation, then exercise a published IMC snapshot on repetition.
@@ -244,8 +519,11 @@ func TestTextPrefillCancellationAndReuse(t *testing.T) {
 				if resp.Usage == nil || resp.Usage.PromptTokens <= 64 || resp.Usage.CompletionTokens == 0 {
 					t.Fatalf("usage: got %+v, want multi-chunk prompt and completion", resp.Usage)
 				}
-				if imc && run == 1 && resp.Usage.PromptTokensDetails.CachedTokens == 0 {
-					t.Error("repeated request did not reuse the IMC snapshot")
+				if run == 0 && resp.Usage.PromptTokensDetails.CachedTokens != 0 {
+					t.Error("request reused state from cancelled prefill")
+				}
+				if run == 1 && resp.Usage.PromptTokensDetails.CachedTokens == 0 {
+					t.Error("repeated request did not reuse its input prefix")
 				}
 			}
 		})

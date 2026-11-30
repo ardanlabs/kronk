@@ -7,6 +7,35 @@ import (
 
 const diagnosticsPublishInterval = 100 * time.Millisecond
 
+// logReuseDiagnostics records completed request work, not selection intent.
+// Failed/incomplete and media input counts remain unknown rather than
+// presenting accepted submissions or physical media cells as decoded tokens.
+func (e *batchEngine) logReuseDiagnostics(s *slot, err error) {
+	decodedInput, reusedInput := -1, -1
+	countsValid := err == nil && s.job.ctx.Err() == nil &&
+		s.job.object == ObjectChatText && !s.useMRoPE && !s.job.imcSessionMedia &&
+		s.inputTokensSubmitted+s.reusedPromptTokens == s.nPrompt
+	if countsValid {
+		decodedInput = s.inputTokensSubmitted
+		reusedInput = s.reusedPromptTokens
+	}
+
+	e.model.log(s.job.ctx, "resident-reuse",
+		"id", s.job.id, "slot", s.id, "seq", s.seqID,
+		"outcome", s.reuseOutcome, "reason", s.reuseReason,
+		"request_status", lifecycleStatus(err), "cancelled", s.job.ctx.Err() != nil,
+		"imc_enabled", e.model.cfg.IncrementalCache(), "cache_read_only", s.job.params.CacheReadOnly,
+		"match_kind", s.job.imcMatchKind,
+		"input_counts_valid", countsValid,
+		"decoded_input_tokens", decodedInput, "reused_input_tokens", reusedInput,
+		"submitted_text_input_tokens", s.inputTokensSubmitted,
+		"restore_bytes", s.cacheRestoreBytes,
+		"restore_ms", s.cacheRestoreDuration.Seconds()*1000,
+		"snapshot_bytes", s.cacheSnapshotBytes,
+		"checkpoint_ms", s.cacheSnapshotDuration.Seconds()*1000,
+		"extraction_ms", s.cacheExtractionDuration.Seconds()*1000)
+}
+
 // BatchGenerationContribution describes one slot's generation rows in the
 // latest logical batch.
 type BatchGenerationContribution struct {

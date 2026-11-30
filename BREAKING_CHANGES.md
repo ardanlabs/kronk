@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.4](#v1334)
+  - [IMC-off Resident Reuse](#v1334-imc-off-resident-reuse)
   - [Companion Drafter Configuration](#v1334-companion-drafter-configuration)
   - [Generic Draft Pull Options](#v1334-generic-draft-pull-options)
   - [Catalog Draft Schema](#v1334-catalog-draft-schema)
@@ -69,6 +70,20 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.4
+
+### v1.33.4: IMC-off Resident Reuse
+
+`incremental-cache: false` no longer guarantees full prompt evaluation or zero
+`prompt_tokens_details.cached_tokens`. With `nseq-max: 1`, eligible ordinary
+causal text requests can reuse completed input state left in the idle execution
+sequence. This does not create IMC sessions or serialize checkpoints.
+
+Update callers and monitoring that assume disabling IMC always reports zero
+cached tokens. For an explicitly cold diagnostic request, also set
+`cache_read_only: true`; with IMC off it bypasses resident reuse and discards
+the destination's retained state. IMC-enabled, multi-slot, media, configured
+drafter, hybrid/recurrent, and sliding-window paths retain existing behavior.
+See Chapter 5 §5.1.2 for eligibility and lifetime limits.
 
 ### v1.33.4: Companion Drafter Configuration
 

@@ -4,6 +4,7 @@
 
 - [5.1 What IMC Does](#51-what-imc-does)
   - [5.1.1 Quick Semantic Understanding](#511-quick-semantic-understanding)
+  - [5.1.2 Resident Reuse with IMC Disabled](#512-resident-reuse-with-imc-disabled)
 - [5.2 How Kronk Reuses a Text Prefix](#52-how-kronk-reuses-a-text-prefix)
   - [5.2.1 System Cache Lifecycle and Template Behavior](#521-system-cache-lifecycle-and-template-behavior)
   - [5.2.2 Read-only side requests](#522-read-only-side-requests)
@@ -21,9 +22,11 @@ Chapter 4 explains where IMC participates in the generation lifecycle. This
 chapter explains how Kronk chooses reusable state and preserves it safely.
 
 Incremental Message Cache (IMC) reduces repeated prompt processing in
-multi-turn conversations. Without IMC, the model must prefill the complete
-conversation before generating each response. With IMC, Kronk can restore a
-previously processed prompt prefix and prefill only the new portion.
+multi-turn conversations. With IMC, Kronk can restore a previously processed
+prompt prefix and prefill only the new portion. With IMC disabled, most
+configurations prefill the complete conversation; eligible one-slot text
+models can instead reuse input state still resident in that slot, as described
+in §5.1.2.
 
 IMC is enabled by default for generation models. It is most useful for:
 
@@ -303,6 +306,39 @@ If every session is reserved, Kronk returns a retryable busy error rather than
 evicting an active session. The reservation also prevents a partially updated
 session from becoming visible. Snapshot bytes and metadata must describe the
 same stable prefix before the session can be selected again.
+
+### 5.1.2 Resident Reuse with IMC Disabled
+
+With `incremental-cache: false` and `nseq-max: 1`, eligible text requests can
+reuse the input prefix left in the execution slot by its previous successful
+request. Disabling IMC disables its sessions and checkpoint transfers, not this
+opportunistic reuse. No additional setting enables it.
+
+This initially supports ordinary causal, persistent attention models without
+sliding-window attention, a configured drafter, or special positional modes.
+Hybrid/recurrent models, media requests, and `cache_read_only: true` requests
+do not participate. IMC-enabled and multi-slot configurations retain their
+existing behavior; they do not use this fast path yet.
+
+Clients still send the complete conversation. Kronk compares rendered input
+tokens, reuses only a matching input prefix, and evaluates the remaining
+tokens. At least one input token is evaluated for fresh logits, even for an
+identical or shorter repeat. Generated output is not counted as a retained
+input prefix. `prompt_tokens` remains the full logical input length;
+`prompt_tokens_details.cached_tokens` reports the input tokens actually reused.
+
+The slot is not reserved for a conversation. Another request can replace its
+state; read-only requests bypass and discard that destination's resident
+state. Cancellation or failure invalidates reuse, and unloading the model
+discards it. An unsafe native trim or position check falls back to full
+prefill. No serialized checkpoint or extra native sequence is created, but
+the idle slot keeps its existing native state occupied.
+
+The `resident-reuse` lifecycle event distinguishes `hit`, `miss`, and `bypass`
+with a reason, request ID, slot/sequence IDs, actual input work, and checkpoint
+transfer timings. A hit in this IMC-off path has zero checkpoint restore and
+extraction bytes. New-input computation, queueing, and generation still take
+time; a hit does not imply zero time to first token.
 
 ## 5.2 How Kronk Reuses a Text Prefix
 

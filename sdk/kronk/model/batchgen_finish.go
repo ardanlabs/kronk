@@ -73,6 +73,8 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 		targetRollbacks := s.specTargetRollbacks
 		disableReason := e.speculation.DisableReason(s.id)
 
+		e.finishResidentText(s, err)
+		e.logReuseDiagnostics(s, err)
 		s.span.End()
 		e.freeSlotResources(s)
 		s.reset()
@@ -201,22 +203,23 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 		}
 	}
 
-	// IMC: clear the entire sequence. The cached prefix KV state was
-	// snapshotted into session.kvState in startSlot and will be restored
-	// from its RAM checkpoint on the next request. This applies to both text-only and
-	// media sessions — StateSeqGetData captures raw KV bytes regardless
-	// of whether they were produced by text tokens or media embeddings.
-	//
-	// Non-IMC: always clear.
+	// IMC and unsupported requests retain the existing cleanup behavior.
+	// Eligible resident text defers clearing/retention until all parsing and
+	// terminal delivery decisions are final in the deferred cleanup above.
 	e.model.decodeMu.Lock()
-	llama.MemorySeqRm(e.model.mem, s.seqID, -1, -1)
+	if s.residentInput == nil {
+		s.residentTokens = nil
+		llama.MemorySeqRm(e.model.mem, s.seqID, -1, -1)
+	}
 	e.model.graphAllocations.record(ctx, e.model.log, e.model.modelInfo.ID, "target", e.model.lctx)
 	if e.model.draft != nil {
 		draft := e.model.draft.core()
 		draft.graphAllocations.record(ctx, e.model.log, e.model.modelInfo.ID, "draft", draft.lctx)
 	}
 	e.model.decodeMu.Unlock()
-	e.model.log(ctx, "finish-slot", "status", "seq-cleared", "slot", slotID, "seq", seqID)
+	if s.residentInput == nil {
+		e.model.log(ctx, "finish-slot", "status", "seq-cleared", "slot", slotID, "seq", seqID)
+	}
 
 	// Unbind the IMC session from this slot's KV sequence. The session
 	// is now externalized in session.kvState and not resident in any

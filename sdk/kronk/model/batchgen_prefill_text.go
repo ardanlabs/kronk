@@ -69,6 +69,7 @@ type stagedTextPrefill struct {
 
 func (p stagedTextPrefill) commit() {
 	p.stagedSlotProgress.commit()
+	p.slot.inputTokensSubmitted += p.nextPrefilled - p.slot.nPrefilled
 	p.slot.nPrefilled = p.nextPrefilled
 	if p.complete {
 		p.slot.prefillTokens = nil

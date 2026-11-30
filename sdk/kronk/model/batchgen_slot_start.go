@@ -100,6 +100,18 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 		e.finishSlot(s, err)
 		return
 	}
+	s.reuseReason = e.residentBypassReason(job)
+	switch {
+	case s.reuseReason == "":
+		s.reuseOutcome = "miss"
+	case len(s.residentTokens) > 0:
+		// Unsupported and read-only paths must see the empty destination
+		// they previously inherited from completion cleanup.
+		if err := e.clearResidentSequence(s); err != nil {
+			e.finishSlot(s, err)
+			return
+		}
+	}
 	if err := e.speculation.StartRequest(s.id); err != nil {
 		e.finishSlot(s, fmt.Errorf("start-slot: reset draft sequence: %w", err))
 		return
@@ -343,6 +355,8 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			e.model.decodeMu.Lock()
 			nRead := llama.StateSeqSetData(e.model.lctx, kvState, s.seqID)
 			e.model.decodeMu.Unlock()
+			s.cacheRestoreBytes += nRead
+			s.cacheRestoreDuration += time.Since(restoreStart)
 
 			expectedBytes := uint64(len(kvState))
 			if nRead != expectedBytes {
@@ -496,11 +510,11 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 
 	}
 
-	if !job.imcCacheHit {
-		// Non-IMC mode: clear the slot's sequence. Held under decodeMu to
-		// serialize with the batch engine's llama.Decode and IMC decode
-		// paths, matching the lock discipline used elsewhere in this file
-		// for target-context KV mutations.
+	if !job.imcCacheHit && s.reuseOutcome == "bypass" {
+		// Ineligible non-IMC requests still clear the slot's sequence.
+		// Eligible text validates/trims or clears in startSlotText instead.
+		// Held under decodeMu to serialize with target decoding and other
+		// target-context KV mutations.
 		e.model.decodeMu.Lock()
 		llama.MemorySeqRm(e.model.mem, s.seqID, -1, -1)
 		e.model.decodeMu.Unlock()
@@ -527,9 +541,12 @@ func (e *batchEngine) restoreReadOnlyIMC(s *slot, job *chatJob) (llama.Pos, erro
 	s.imcRestoring = true
 	defer func() { s.imcRestoring = false }()
 	e.publishDiagnostics(true)
+	restoreStart := time.Now()
 	e.model.decodeMu.Lock()
 	n := llama.StateSeqSetData(e.model.lctx, data, s.seqID)
 	e.model.decodeMu.Unlock()
+	s.cacheRestoreBytes += n
+	s.cacheRestoreDuration += time.Since(restoreStart)
 	if n != uint64(len(data)) {
 		return 0, fmt.Errorf("start-slot: read-only IMC restore for seq %d consumed %d of %d bytes", s.seqID, n, len(data))
 	}
@@ -664,9 +681,12 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 			var nExtracted uint64
 			if snapshotErr == nil {
 				e.model.decodeMu.Lock()
+				extractionStart := time.Now()
 				nExtracted = llama.StateSeqGetData(e.model.lctx, kvBuf, s.seqID)
+				s.cacheExtractionDuration += time.Since(extractionStart)
 				e.model.decodeMu.Unlock()
 			}
+			s.cacheSnapshotBytes += nExtracted
 
 			capAfter := snapshotStore.Cap()
 
@@ -691,6 +711,7 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 			}
 			storedSnapshotBytes := snapshotStore.Len()
 			snapshotOK = snapshotOK && storedSnapshotBytes == int(kvSize)
+			s.cacheSnapshotDuration += time.Since(snapshotStart)
 
 			if snapshotOK {
 				e.model.log(job.ctx, "start-slot", "status", "imc-snapshot-done",
@@ -890,11 +911,18 @@ func (e *batchEngine) startSlotText(s *slot, job *chatJob, cacheIdx llama.Pos) b
 	}
 
 	// Prime penalties and DRY with the complete logical prompt, including any
-	// prefix restored from IMC. The suffix alone is not sufficient because the
-	// sampler has no state corresponding to restored KV cells.
+	// restored or resident prefix. The fresh sampler needs the full history.
 	samplerTokens := tokens
 	if job.imcTokenPlan {
 		samplerTokens = job.samplerPromptTokens
+	}
+	if s.reuseOutcome == "miss" {
+		var err error
+		tokens, err = e.prepareResidentText(s, tokens)
+		if err != nil {
+			e.finishSlot(s, err)
+			return false
+		}
 	}
 	primeSampler(s.sampler, samplerTokens, job.params)
 
@@ -1110,8 +1138,10 @@ func (e *batchEngine) snapshotSystemCache(ctx context.Context, s *slot, job *cha
 		return false
 	}
 
+	snapshotStart := time.Now()
 	targetStore := e.model.imcSystemCacheStore(cache, false)
 	if err := targetStore.Reset(ctx); err != nil {
+		s.cacheSnapshotDuration += time.Since(snapshotStart)
 		abortErr := e.model.imcAbortSystemCache(ctx, cache)
 		e.model.log(ctx, "start-slot", "status", "imc-system-target-reset-failed", "err", errors.Join(err, abortErr))
 		return false
@@ -1125,12 +1155,16 @@ func (e *batchEngine) snapshotSystemCache(ctx context.Context, s *slot, job *cha
 	var targetExtracted uint64
 	if targetErr == nil {
 		e.model.decodeMu.Lock()
+		extractionStart := time.Now()
 		targetExtracted = llama.StateSeqGetData(e.model.lctx, targetBuf, s.seqID)
+		s.cacheExtractionDuration += time.Since(extractionStart)
 		e.model.decodeMu.Unlock()
 	}
+	s.cacheSnapshotBytes += targetExtracted
 	if targetErr == nil && targetSize > 0 && targetExtracted == targetSize {
 		targetErr = targetStore.Commit(ctx, int(targetExtracted))
 	}
+	s.cacheSnapshotDuration += time.Since(snapshotStart)
 	if targetErr != nil || targetSize == 0 || targetExtracted != targetSize {
 		abortErr := e.model.imcAbortSystemCache(ctx, cache)
 		e.model.log(ctx, "start-slot", "status", "imc-system-target-snapshot-failed",

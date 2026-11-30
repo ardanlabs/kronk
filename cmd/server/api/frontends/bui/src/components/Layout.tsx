@@ -193,6 +193,7 @@ const menuStructure: MenuCategory[] = [
             { page: 'docs-sdk-examples', label: 'Bucky', hash: 'example-bucky' },
             { page: 'docs-sdk-examples', label: 'Bucky-Diar', hash: 'example-bucky-diar' },
             { page: 'docs-sdk-examples', label: 'Bucky-Stream', hash: 'example-bucky-stream' },
+            { page: 'docs-sdk-examples', label: 'Cache-Latency', hash: 'example-cache-latency' },
             { page: 'docs-sdk-examples', label: 'Chat', hash: 'example-chat' },
             { page: 'docs-sdk-examples', label: 'Concurrency', hash: 'example-concurrency' },
             { page: 'docs-sdk-examples', label: 'Decision', hash: 'example-decision' },
