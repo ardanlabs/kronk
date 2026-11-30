@@ -359,6 +359,119 @@ func TestMTPCompletionBoundaries(t *testing.T) {
 	}
 }
 
+// TestResidentConversation uses public conversation messages, not manufactured
+// token history. Continuation must avoid target/draft restoration and still
+// produce the correct answer with speculation active.
+func TestResidentConversation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("model inference skipped in short mode")
+	}
+	mdls, err := models.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"unsloth/Qwen3-0.6B-Q8_0", "ggml-org/Inkling-2-Mini-Q8_0",
+		"unsloth/Qwen3.8-Flash-Next-UD-Q2_K_XL", "unsloth/gemma-4-E4B-it-Q4_K_M"} {
+		t.Run(id, func(t *testing.T) {
+			path, err := mdls.FullPath(id)
+			if err != nil || len(path.ModelFiles) == 0 {
+				t.Skip("target model not downloaded")
+			}
+			if id != "unsloth/Qwen3-0.6B-Q8_0" && path.DraftFile == "" {
+				t.Skip("matching speculative companion not downloaded")
+			}
+			if err := kronk.Init(); err != nil {
+				t.Fatal(err)
+			}
+			var mu sync.Mutex
+			var hits, restores int
+			log := func(_ context.Context, msg string, args ...any) {
+				if msg != "start-slot" {
+					return
+				}
+				fields := make(map[string]any)
+				for i := 0; i+1 < len(args); i += 2 {
+					key, _ := args[i].(string)
+					fields[key] = args[i+1]
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				switch fields["status"] {
+				case "imc-resident-hit":
+					hits++
+					t.Logf("resident: %v", fields)
+				case "imc-restore-start", "imc-draft-restore-done":
+					restores++
+				case "imc-resident-miss":
+					t.Logf("fallback: %v", fields)
+				}
+			}
+			krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithDrafterFile(path.DraftFile),
+				model.WithContextWindow(2048), model.WithNSeqMax(2), model.WithPrefillBatchSize(128),
+				model.WithIncrementalCache(true), model.WithCacheMinTokens(1), model.WithLog(log))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := krn.Unload(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
+			messages := model.Messages(model.TextMessage(model.RoleSystem, "Follow the final instruction exactly."),
+				model.TextMessage(model.RoleUser, "Reply with exactly these words and nothing else: COPPER VIOLET"))
+			for _, phase := range []string{"fresh", "other", "append", "repeat", "shorter", "divergent"} {
+				requestMessages, want := messages, "COPPER VIOLET"
+				if phase == "other" {
+					// A speculative backend cannot rewind the first conversation
+					// into this unrelated prompt. Preserve it in the other slot,
+					// then select it again for append instead of first-available.
+					if path.DraftFile == "" {
+						continue
+					}
+					requestMessages = model.Messages(model.TextMessage(model.RoleUser,
+						"Reply with exactly these words and nothing else: SILVER GOLD"))
+					want = "SILVER GOLD"
+				}
+				mu.Lock()
+				hits, restores = 0, 0
+				mu.Unlock()
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+				resp, err := krn.Chat(ctx, model.D{"messages": requestMessages, "enable_thinking": false,
+					"temperature": 0, "seed": 77, "max_tokens": 256})
+				cancel()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(resp.Choices) != 1 || resp.Choices[0].Message == nil || strings.TrimSpace(resp.Choices[0].Message.Content) != want {
+					t.Fatalf("%s response: got %+v, want %s", phase, resp, want)
+				}
+				if path.DraftFile != "" && (resp.Usage == nil || resp.Usage.DraftAcceptedTokens == 0 || resp.Usage.DraftDisableReason != "") {
+					t.Fatalf("%s speculation inactive: %+v", phase, resp.Usage)
+				}
+				mu.Lock()
+				gotHits, gotRestores := hits, restores
+				mu.Unlock()
+				if phase == "append" && (gotHits != 1 || gotRestores != 0) {
+					t.Errorf("append execution: got %d resident hits and %d restores, want 1 and 0", gotHits, gotRestores)
+				}
+				switch phase {
+				case "fresh":
+					answer := resp.Choices[0].Message
+					assistant := model.TextMessage(model.RoleAssistant, answer.Content)
+					assistant["reasoning_content"] = answer.Reasoning
+					messages = append(messages, assistant, model.TextMessage(model.RoleUser,
+						"Again, reply with exactly these words and nothing else: COPPER VIOLET"))
+				case "repeat":
+					messages = messages[:2]
+				case "shorter":
+					messages = model.Messages(model.TextMessage(model.RoleUser,
+						"The earlier request is unrelated. Reply with exactly these words and nothing else: COPPER VIOLET"))
+				}
+			}
+		})
+	}
+}
+
 func TestDSparkCachedConversation(t *testing.T) {
 	if testing.Short() {
 		t.Skip("model inference skipped in short mode")

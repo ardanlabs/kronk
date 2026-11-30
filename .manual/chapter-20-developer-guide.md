@@ -447,9 +447,12 @@ The main invariants are:
 
 - A slot has one active job and one sequence identity at a time.
 - Batch construction must preserve token-to-sequence and output-index mappings.
-- Completion/cancellation removes or resets only the finishing sequence's state.
-- Slot reuse starts from an intentionally clean state; no parser, sampler, media,
-  speculative, or error state may leak to the next job.
+- Successful eligible text completion may retain the slot's accepted decoded
+  history, native sequence, and aligned sidecar continuation state. Cancellation
+  or errors clear only the affected sequence pair.
+- Slot reuse starts with fresh request state; no parser, sampler, proposals, media,
+  or error state may leak to the next job. Retained native state is reused only
+  after exact-token and target/sidecar boundary validation.
 - A blocked or cancelled caller must not strand a slot or semaphore permit.
 - Native decode failure is attributed to affected jobs and followed by deterministic
   cleanup; it must not silently publish partly advanced session state.
@@ -479,6 +482,19 @@ Incremental Message Cache (IMC) sessions are cache identities, not execution slo
 A stable cache/session identifier allows a conversation prefix to survive movement
 between batch slots. A slot is short-lived compute capacity; binding a session to a
 slot would reduce concurrency and make slot reuse unsafe.
+
+Independently of sessions, each idle execution slot may own a `residentSequence`.
+The batch loop ranks usable token prefixes; startup drains pending decode,
+validates the reserved fallback version and live native/sidecar coverage, and
+continues without checkpoint restoration when the resident boundary is at least
+as useful. Ordinary full-attention state may rewind a suffix; speculative,
+recurrent, and sliding-window state require complete retained-prefix continuation.
+For fallback boundary C, resident boundary R, and stable target S, execution can
+decode R→S instead of C→S. Publication still snapshots exactly S before the
+generation tail, using the existing reservation, metadata and paired-draft rules.
+No session binding, checkpoint buffer, sampler or request is retained by the slot.
+Disk discovery/import remains in planning; ordinary warm continuations match RAM
+before storage lookup, and resident execution skips RAM checkpoint reads/restores.
 
 The model's `imcSessions` collection is the sole working-prefix lookup pool.
 Each resident `imcSession` owns its prefix length and SHA-256 hash, RAM checkpoints,

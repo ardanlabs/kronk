@@ -16,6 +16,124 @@ import (
 	"github.com/ardanlabs/kronk/sdk/storage/disk"
 )
 
+// TestResidentStorage advances an input checkpoint from live state, then proves
+// that a fresh model/store can restore it. History, revisions and payload shape
+// are checked through the public Store contract, independently of cached usage.
+func TestResidentStorage(t *testing.T) {
+	for _, tc := range []struct {
+		name, modelEnv, drafterEnv string
+		independentDraft           bool
+	}{
+		{"text", "KRONK_IMC_TEST_MODEL", "", false},
+		{"dspark", "KRONK_IMC_TEST_DSPARK_MODEL", "KRONK_IMC_TEST_DSPARK_DRAFTER", true},
+		{"mtp-own", "KRONK_IMC_TEST_MTP_OWN_MODEL", "KRONK_IMC_TEST_MTP_OWN_DRAFTER", true},
+		{"mtp-shared", "KRONK_IMC_TEST_MTP_SHARED_MODEL", "KRONK_IMC_TEST_MTP_SHARED_DRAFTER", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			modelPath := os.Getenv(tc.modelEnv)
+			if modelPath == "" {
+				t.Skipf("set %s to run this native scenario", tc.modelEnv)
+			}
+			if err := kronk.Init(kronk.WithLibPath(os.Getenv("KRONK_IMC_TEST_LIB_PATH"))); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+			defer cancel()
+			directory := t.TempDir()
+			scenario := "text"
+			if tc.name != "text" {
+				scenario = "mtp-own" // All speculative fixtures repeat the code.
+			}
+			request, err := initialRequest(scenario)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Inkling can reason even with enable_thinking=false. Allow the
+			// reasoning and answer to finish rather than testing truncation.
+			request["max_tokens"] = 512
+			var previous imc.Summary
+			var observed evidence
+			for _, phase := range []string{"resident", "reopen"} {
+				func() {
+					store, err := disk.New(directory)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						if err := store.Close(); err != nil {
+							t.Error(err)
+						}
+					}()
+					krn, err := kronk.NewWithContext(ctx, model.WithModelFiles([]string{modelPath}),
+						model.WithDrafterFile(os.Getenv(tc.drafterEnv)), model.WithContextWindow(2048), model.WithNSeqMax(1),
+						model.WithIncrementalCache(true), model.WithCacheMinTokens(1), model.WithLog(observed.log),
+						model.WithStorage(model.StorageConfig{Store: store}))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						if err := krn.Unload(context.Background()); err != nil {
+							t.Error(err)
+						}
+					}()
+					turns := 1
+					if phase == "resident" {
+						turns = 2
+					}
+					for range turns {
+						resp, err := krn.Chat(ctx, request)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if len(resp.Choices) != 1 || resp.Choices[0].Message == nil || resp.Usage == nil {
+							t.Fatalf("incomplete response: %+v", resp)
+						}
+						answer := resp.Choices[0].Message
+						want := "713"
+						if tc.name != "text" {
+							want = repeatedCode
+							if resp.Usage.DraftAcceptedTokens == 0 || resp.Usage.DraftDisableReason != "" {
+								t.Fatalf("speculation inactive: %+v", resp.Usage)
+							}
+						}
+						if got := strings.Join(strings.Fields(answer.Content), " "); got != want {
+							t.Fatalf("answer: got %q, want %q", got, want)
+						}
+						page, err := store.List(ctx, imc.ListQuery{Limit: 2})
+						if err != nil || len(page.Sessions) != 1 {
+							t.Fatalf("history: got %+v, err %v, want one conversation", page, err)
+						}
+						current := page.Sessions[0]
+						if previous.Ref.Revision > 0 && (current.Ref.Key != previous.Ref.Key || current.Ref.Revision <= previous.Ref.Revision || current.Prefix.Length <= previous.Prefix.Length) {
+							t.Fatalf("checkpoint did not advance: previous=%+v current=%+v", previous, current)
+						}
+						shape := "text"
+						if tc.independentDraft {
+							shape = "mtp-own"
+						}
+						record, err := inspectSnapshot(ctx, store, current.Ref, shape, false)
+						if err != nil || record.AssistantText != answer.Content {
+							t.Fatalf("persisted response: %q, err %v", record.AssistantText, err)
+						}
+						t.Logf("%s: revision %d, checkpoint %d tokens", phase, current.Ref.Revision, current.Prefix.Length)
+						previous = current
+						assistant := model.TextMessage(model.RoleAssistant, answer.Content)
+						assistant["reasoning_content"] = answer.Reasoning
+						request["messages"] = append(request["messages"].([]model.D), assistant,
+							model.TextMessage(model.RoleUser, followUp(scenario)))
+					}
+				}()
+			}
+			observed.mu.Lock()
+			gotHits, restored := observed.resident, observed.target
+			observed.mu.Unlock()
+			if gotHits != 1 || !restored {
+				t.Fatalf("execution evidence: resident hits=%d restored=%t, want 1 and true", gotHits, restored)
+			}
+		})
+	}
+}
+
 // TestStorageScenarios preserves the text, vision, and MTP controls without
 // making them part of the public example. Every phase uses a fresh model and
 // reopens storage, but runs in the test process rather than a new process.

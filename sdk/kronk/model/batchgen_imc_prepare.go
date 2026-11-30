@@ -166,11 +166,15 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 	e.publishDiagnostics(true)
 	started := time.Now()
 	var err error
-	if job.imcMediaAnchorAdvance && job.imcSessionUseMRoPE {
+	switch {
+	case len(chunk) == 0:
+		// The resident already ends at the new stable boundary. Publish its
+		// matching checkpoint without submitting an empty native batch.
+	case job.imcMediaAnchorAdvance && job.imcSessionUseMRoPE:
 		_, err = e.model.decodeTextMRoPEIntoCache(chunk, s.seqID, prep.position, func(batch *extendedBatch, nextPosition llama.Pos) error {
 			return e.afterDraftPrefill(s, batch, 0, nextPosition)
 		})
-	} else {
+	default:
 		err = e.model.decodeTokensIntoCache(job.ctx, chunk, s.seqID, prep.position, func(batch *extendedBatch) error {
 			nextPosition := batch.entries[batch.len()-1].positions[0] + 1
 			return e.afterDraftPrefill(s, batch, 0, nextPosition)

@@ -100,15 +100,14 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 		e.finishSlot(s, err)
 		return
 	}
-	// Resident selection is not enabled yet. Discard the previous occupant
-	// before entering the ordinary checkpoint path. Native-prefix reset is
-	// separate from the speculative controller's new-request bookkeeping.
+	// Eligible residents survive request reset until the reserved checkpoint
+	// version and native coverage have been checked in continueStartSlot.
 	e.model.decodeMu.Lock()
 	var sequenceErr error
 	switch {
-	case s.resident != nil:
+	case s.resident != nil && !e.residentTextEligible(job):
 		sequenceErr = e.clearResidentSequence(s)
-	case e.model.draft != nil && e.model.draft.kind() == draftDSpark:
+	case s.resident == nil && e.model.draft != nil && e.model.draft.kind() == draftDSpark:
 		sequenceErr = e.ResetDSparkSequence(s.id)
 	}
 	e.model.decodeMu.Unlock()
@@ -203,9 +202,9 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 		return
 	}
 
-	// IMC: restore externalized KV state from session.kvState, then decode
-	// any extension tokens. The slot's sequence was cleared in the previous
-	// finishSlot, so we always restore from the configured session store.
+	// IMC: prefer certified live state, otherwise restore the planned portable
+	// checkpoint. Either source decodes only up to the stable input boundary
+	// before publishing, then stages the nonempty generation tail.
 	//
 	// Read cache state from the MATCHED session (job.imcSession). The IMC
 	// session pool is at least as large as generation admission capacity, so
@@ -320,8 +319,38 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			}
 		}
 
+		// Validate the fallback boundary before replacing it with a later live
+		// execution position. The session reservation/version rules still apply
+		// even when no checkpoint bytes will be read.
+		if !job.imcClearSeq && cacheIdx != job.imcRestorePosition {
+			e.finishSlot(s, fmt.Errorf("start-slot: imc extend stale (cache moved from %d to %d), retry request", job.imcRestorePosition, cacheIdx))
+			return
+		}
+		e.model.decodeMu.Lock()
+		residentPosition, residentReason, residentErr := e.resumeResidentSequence(s, job)
+		residentReused := residentPosition > 0 && residentErr == nil
+		if !residentReused && residentErr == nil && s.resident != nil {
+			residentErr = e.clearResidentSequence(s)
+		}
+		e.model.decodeMu.Unlock()
+		if residentErr != nil {
+			e.finishSlot(s, residentErr)
+			return
+		}
+		if residentReused {
+			cacheIdx = llama.Pos(residentPosition)
+			e.model.log(job.ctx, "start-slot", "status", "imc-resident-hit", "execution_source", "resident",
+				"slot", s.id, "seq", s.seqID, "reused_input_tokens", residentPosition,
+				"input_tokens_to_decode", len(job.samplerPromptTokens)-residentPosition,
+				"fallback_position", job.imcRestorePosition, "stable_position", job.imcNewTotalCached,
+				"target_restore_calls", 0, "draft_restore_calls", 0, "target_restore_bytes_avoided", restoreLength)
+		} else if job.imcTokenPlan {
+			e.model.log(job.ctx, "start-slot", "status", "imc-resident-miss", "execution_source", "checkpoint",
+				"slot", s.id, "seq", s.seqID, "reason", residentReason, "fallback_position", cacheIdx)
+		}
+
 		var kvState []byte
-		if restoreStore != nil {
+		if restoreStore != nil && !residentReused {
 			var err error
 			kvState, err = restoreStore.Bytes(job.ctx)
 			if err != nil {
@@ -336,11 +365,8 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			}
 		}
 
-		// Restore externalized KV state from session.kvState into this
-		// slot's sequence via StateSeqSetData. The slot's
-		// sequence was cleared in finishSlot, so we must restore before
-		// decoding extension tokens or processing the suffix.
-		if cacheIdx > 0 && len(kvState) == 0 && !job.imcClearSeq {
+		// A resident hit skips both target and independent draft restoration.
+		if cacheIdx > 0 && len(kvState) == 0 && !job.imcClearSeq && !residentReused {
 			invalidateErr := e.model.imcInvalidateReservedSession(job.ctx, job.imcSession)
 			e.finishSlot(s, errors.Join(fmt.Errorf("start-slot: imc externalized state is empty for seq %d", s.seqID), invalidateErr))
 			return
@@ -417,22 +443,8 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			return
 
 		case len(job.imcNewCacheTokens) > 0:
-			// Validate the planned fallback checkpoint before choosing the
-			// execution suffix. Session metadata must not move during the wait.
-			if !job.imcClearSeq {
-				expectedStart := job.imcRestorePosition
-				if cacheIdx != expectedStart {
-					e.model.log(job.ctx, "start-slot", "status", "imc-extend-stale", "slot", s.id, "seq", s.seqID,
-						"cache_idx", cacheIdx, "expected_start", expectedStart,
-						"new_total_cached", job.imcNewTotalCached)
-
-					e.finishSlot(s, fmt.Errorf("start-slot: imc extend stale (cache moved from %d to %d), retry request", expectedStart, cacheIdx))
-					return
-				}
-			}
-
 			switch {
-			case job.imcClearSeq:
+			case job.imcClearSeq && !residentReused:
 				// Rebuilding from scratch (prefix mismatch). Clear the old
 				// sequence first so we don't append on top of stale tokens.
 				e.model.log(job.ctx, "start-slot", "status", "imc-clear-seq", "slot", s.id, "seq", s.seqID,
@@ -447,17 +459,12 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 						targetClearErr = fmt.Errorf("sequence still contains position %d after clear", maxPos)
 					}
 				}
-				// MTP: the prior imc-restore (or a previous decode in
-				// this slot) populated the draft seq KV at positions
-				// [0..N). The forthcoming prefill handoff
-				// rewrites draft positions starting at 0; without
-				// clearing the draft seq first, the mirror decode
-				// collides with the surviving positions and fails
-				// with "the input could not be processed".
+				// Clear independently owned MTP KV only. Shared-KV MTP was
+				// already cleared through the target, never its draft alias.
 				var draftClearErr error
 				clear(s.mtp.PendingHidden[:cap(s.mtp.PendingHidden)])
 				s.mtp.PendingHidden = s.mtp.PendingHidden[:0]
-				if e.model.draft != nil && e.model.draft.mtp() {
+				if e.model.draft != nil && e.model.draft.mtp() && !mtpUsesSharedKV(e.model.draft) {
 					_, draftClearErr = llama.MemorySeqRm(e.model.draft.core().mem, s.seqID, -1, -1)
 					if draftClearErr == nil {
 						var maxPos llama.Pos
@@ -937,9 +944,11 @@ func (e *batchEngine) startSlotText(s *slot, job *chatJob, cacheIdx llama.Pos) b
 		// guaranteed token-v2 tail captures pendingH before drafting.
 		if mtpUsesSharedKV(e.model.draft) && job.imcCacheHit {
 			s.draftNPast = cacheIdx
-			s.draftResumeSource = "shared-target-kv"
+			if s.draftResumeSource == "" {
+				s.draftResumeSource = "shared-target-kv"
+			}
 			e.model.log(job.ctx, "speculative", "status", "mtp-resume", "slot", s.id,
-				"resume_source", "shared-target-kv", "cached_tokens", cacheIdx,
+				"resume_source", s.draftResumeSource, "cached_tokens", cacheIdx,
 				"tail_tokens", len(tokens))
 		}
 

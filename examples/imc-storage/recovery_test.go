@@ -48,7 +48,7 @@ func testSaveRecovery(t *testing.T, fault string) {
 	}
 	var before imc.Summary
 	if fault != "initial-save" {
-		request = recoveryChat(t, krn, &observed, request, false)
+		request = recoveryChat(t, krn, &observed, request, "save")
 		before = onlySummary(t, store)
 	}
 	mode := fault
@@ -56,7 +56,11 @@ func testSaveRecovery(t *testing.T, fault string) {
 		mode = "save"
 	}
 	failing.arm(mode)
-	request = recoveryChat(t, krn, &observed, request, fault != "initial-save")
+	phase := "save"
+	if fault != "initial-save" {
+		phase = "resident"
+	}
+	request = recoveryChat(t, krn, &observed, request, phase)
 	failing.requireTriggered(t)
 	failed := failing.attemptedRef()
 	page, err := store.List(t.Context(), imc.ListQuery{Limit: 10})
@@ -87,7 +91,7 @@ func testSaveRecovery(t *testing.T, fault string) {
 		}
 	}
 	failing.arm("")
-	recoveryChat(t, krn, &observed, request, true) // RAM survived the failure.
+	recoveryChat(t, krn, &observed, request, "resident") // Live state survived the save failure.
 	repaired := onlySummary(t, store)
 	if repaired.Ref.Key != failed.Key || repaired.Ref.Revision <= failed.Revision {
 		t.Fatalf("repair: got %+v, want same ID and revision newer than %+v", repaired.Ref, failed)
@@ -108,7 +112,7 @@ func testRestoreRecovery(t *testing.T, fault string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	recoveryChat(t, krn, &observed, request, false)
+	recoveryChat(t, krn, &observed, request, "save")
 	before := onlySummary(t, store)
 	request = savedContinuation(t, store, before.Ref)
 	unload()
@@ -140,7 +144,7 @@ func testRestoreRecovery(t *testing.T, fault string) {
 		failing.arm(fault)
 	}
 	krn, unload = recoveryModel(t, &failing, &observed)
-	recoveryChat(t, krn, &observed, request, false) // Must rebuild, not restore.
+	recoveryChat(t, krn, &observed, request, "save") // Must rebuild, not restore.
 	switch fault {
 	case "corrupt", "truncate", "missing":
 		want := imc.ErrCorrupt
@@ -209,10 +213,11 @@ func recoveryModel(t *testing.T, store imc.Store, observed *evidence) (*kronk.Kr
 	return krn, unload
 }
 
-func recoveryChat(t *testing.T, krn *kronk.Kronk, observed *evidence, request model.D, reused bool) model.D {
+func recoveryChat(t *testing.T, krn *kronk.Kronk, observed *evidence, request model.D, phase string) model.D {
 	t.Helper()
 	observed.mu.Lock()
 	observed.target, observed.draft, observed.resume = false, false, ""
+	observed.resident = 0
 	observed.mu.Unlock()
 	response, err := krn.Chat(t.Context(), request)
 	if err != nil {
@@ -220,10 +225,6 @@ func recoveryChat(t *testing.T, krn *kronk.Kronk, observed *evidence, request mo
 	}
 	if len(response.Choices) == 0 || response.Choices[0].Message == nil || response.Usage == nil {
 		t.Fatal("missing response or usage")
-	}
-	phase := "save"
-	if reused {
-		phase = "restore"
 	}
 	if err := observed.check("text", phase, response); err != nil {
 		t.Fatal(err)
@@ -272,7 +273,7 @@ func verifyReopened(t *testing.T, directory string, saved imc.Summary) {
 	store := recoveryDisk(t, directory)
 	var observed evidence
 	krn, _ := recoveryModel(t, store, &observed)
-	recoveryChat(t, krn, &observed, savedContinuation(t, store, saved.Ref), true)
+	recoveryChat(t, krn, &observed, savedContinuation(t, store, saved.Ref), "restore")
 	page, err := store.List(t.Context(), imc.ListQuery{Limit: 10})
 	if err != nil || len(page.Sessions) == 0 || page.Sessions[0].Ref.Key != saved.Ref.Key || page.Sessions[0].Ref.Revision <= saved.Ref.Revision {
 		t.Fatalf("reopened restore did not advance the repaired session: %+v/%v", page, err)
