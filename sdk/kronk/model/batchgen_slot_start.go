@@ -100,6 +100,22 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 		e.finishSlot(s, err)
 		return
 	}
+	// Resident selection is not enabled yet. Discard the previous occupant
+	// before entering the ordinary checkpoint path. Native-prefix reset is
+	// separate from the speculative controller's new-request bookkeeping.
+	e.model.decodeMu.Lock()
+	var sequenceErr error
+	switch {
+	case s.resident != nil:
+		sequenceErr = e.clearResidentSequence(s)
+	case e.model.draft != nil && e.model.draft.kind() == draftDSpark:
+		sequenceErr = e.ResetDSparkSequence(s.id)
+	}
+	e.model.decodeMu.Unlock()
+	if sequenceErr != nil {
+		e.finishSlot(s, fmt.Errorf("start-slot: clear previous sequence: %w", sequenceErr))
+		return
+	}
 	if err := e.speculation.StartRequest(s.id); err != nil {
 		e.finishSlot(s, fmt.Errorf("start-slot: reset draft sequence: %w", err))
 		return

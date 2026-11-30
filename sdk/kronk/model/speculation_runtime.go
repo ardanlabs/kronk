@@ -246,7 +246,7 @@ func (e *batchEngine) DistributionVerifyInput(slotID int, buf []byte, distributi
 			s.specAcceptedTotal++
 			s.nPast = specAcceptedNPast(s.specBasePast, index+1)
 			e.handleSpeculativeToken(s, token, s.specBaseBatch+int32(index), buf, samplerAccepted, false, nil)
-			return s.active
+			return s.active && !s.specFinishPending
 		},
 		Random:   s.specRNG.Float64,
 		Random32: s.specRNG.Float32,
@@ -255,6 +255,11 @@ func (e *batchEngine) DistributionVerifyInput(slotID int, buf []byte, distributi
 
 func (e *batchEngine) CommitDistributionVerify(slotID int, buf []byte, result speculation.DistributionResult) {
 	s := e.slots[slotID]
+	if s.active && s.specFinishPending {
+		s.specPendingAccepted = result.Accepted
+		s.specPendingFinalize = true
+		return
+	}
 	if !result.Complete || !s.active {
 		return
 	}
@@ -323,13 +328,18 @@ func (e *batchEngine) MatchVerifyInput(slotID int, buf []byte) speculation.Match
 			s.specAcceptedTotal++
 			s.nPast = specAcceptedNPast(s.specBasePast, index+1)
 			e.handleSpeculativeToken(s, token, s.specBaseBatch+int32(index), buf, true, false, nil)
-			return s.active
+			return s.active && !s.specFinishPending
 		},
 	}
 }
 
 func (e *batchEngine) CommitMatchVerify(slotID int, buf []byte, result speculation.MatchResult) {
 	s := e.slots[slotID]
+	if s.active && s.specFinishPending {
+		s.specPendingAccepted = result.Accepted
+		s.specPendingFinalize = true
+		return
+	}
 	if !result.Complete || !s.active {
 		return
 	}
@@ -443,6 +453,15 @@ func (e *batchEngine) CompleteSpeculativeFinalize(slotID int, buf []byte, plan s
 	baseBatch := s.specBaseBatch
 	basePast := s.specBasePast
 
+	// Only finalized accepted rows become reusable history. A bonus token
+	// is sampled from these rows but has not itself been decoded yet.
+	if len(s.decodedTokens) > 0 && llama.Pos(len(s.decodedTokens)) == basePast {
+		s.decodedTokens = append(s.decodedTokens, s.specPendingOriginalSampled)
+		s.decodedTokens = append(s.decodedTokens, s.specDraftTokens[:plan.Accepted]...)
+	} else {
+		s.decodedTokens = nil
+	}
+
 	s.specPendingFinalize = false
 	s.specPendingAccepted = 0
 	s.specPendingBonusToken = 0
@@ -452,6 +471,12 @@ func (e *batchEngine) CompleteSpeculativeFinalize(slotID int, buf []byte, plan s
 	s.specPendingLogprob = nil
 	s.specDraftTokens = nil
 	s.nPast = specAcceptedNPast(basePast, plan.Accepted)
+
+	if s.specFinishPending {
+		s.specFinishPending = false
+		e.finishSlot(s, nil)
+		return
+	}
 
 	bonusBatch := baseBatch + int32(plan.Accepted)
 	if hybridRestore {

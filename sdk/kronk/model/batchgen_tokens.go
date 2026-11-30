@@ -12,6 +12,7 @@ import (
 
 // processSlotToken samples and processes a generated token for a slot.
 func (e *batchEngine) processSlotToken(s *slot, buf []byte) {
+	e.recordOrdinaryDecoded(s)
 	token := e.sampleSlotToken(s, s.iBatch)
 	e.handleSampledToken(s, token, s.iBatch, buf)
 }
@@ -460,6 +461,7 @@ func (e *batchEngine) handleSpeculativeToken(s *slot, token llama.Token, iBatch 
 // or image embeddings) and nothing was added to the shared batch.
 // Returns false if slot finished (EOG or error), true otherwise.
 func (e *batchEngine) sampleFirstToken(s *slot, buf []byte) bool {
+	e.recordOrdinaryDecoded(s)
 	// Sample from last logits position (-1).
 	token := e.sampleSlotToken(s, -1)
 

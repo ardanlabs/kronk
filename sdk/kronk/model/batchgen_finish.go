@@ -19,6 +19,14 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 	if !s.active {
 		return
 	}
+	// A successful stop inside verification must still reconcile rejected
+	// target rows and synchronize the accepted sidecar prefix. Keep the slot
+	// alive until the controller's finalization pass; errors clear immediately.
+	if err == nil && s.job.ctx.Err() == nil && s.processingSpecToken &&
+		len(s.specDraftTokens) > 0 && e.tracksResidentText(s) {
+		s.specFinishPending = true
+		return
+	}
 	// Cancellation can arrive between output-free prefill submissions. Finish
 	// their GPU work before clearing the sequence or freeing slot resources.
 	err = errors.Join(err, e.model.waitForPendingDecode())
@@ -46,8 +54,25 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 	stageStarted := s.prefillStart
 
 	var elapsed time.Duration
+	var delivered bool
 
 	defer func() {
+		cleanupErr := e.finishResidentSequence(s, err, delivered)
+		switch {
+		case cleanupErr != nil:
+			err = errors.Join(err, cleanupErr)
+			e.model.log(ctx, "finish-slot", "status", "sequence-cleanup-failed", "slot", slotID, "seq", seqID, "err", cleanupErr)
+		case s.resident == nil:
+			e.model.log(ctx, "finish-slot", "status", "seq-cleared", "slot", slotID, "seq", seqID)
+		}
+		e.model.decodeMu.Lock()
+		e.model.graphAllocations.record(ctx, e.model.log, e.model.modelInfo.ID, "target", e.model.lctx)
+		if e.model.draft != nil {
+			draft := e.model.draft.core()
+			draft.graphAllocations.record(ctx, e.model.log, e.model.modelInfo.ID, "draft", draft.lctx)
+		}
+		e.model.decodeMu.Unlock()
+
 		if s.job.hasIMCReservation() {
 			e.model.imcReleaseReservation(s.job.imcSessionID)
 			s.job.imcReservationHeld = false
@@ -175,9 +200,10 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 		elapsed = time.Since(s.startTime)
 	}
 
-	// Trim generated tokens from draft KV, keeping the cached prompt prefix
-	// for incremental reuse on the next request.
-	if e.model.draft != nil {
+	// Classic drafting retains its existing prompt-prefix reuse policy.
+	// DSpark and MTP are retained or cleared as a pair with the target after
+	// final delivery, rather than trimmed independently before completion.
+	if e.model.draft != nil && !e.model.draft.mtp() && e.model.draft.kind() != draftDSpark {
 		if !mtpUsesSharedKV(e.model.draft) {
 			trimPos := llama.Pos(len(s.draftCachedTokens))
 			switch {
@@ -201,28 +227,9 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 		}
 	}
 
-	// IMC: clear the entire sequence. The cached prefix KV state was
-	// snapshotted into session.kvState in startSlot and will be restored
-	// from its RAM checkpoint on the next request. This applies to both text-only and
-	// media sessions — StateSeqGetData captures raw KV bytes regardless
-	// of whether they were produced by text tokens or media embeddings.
-	//
-	// Non-IMC: always clear.
-	e.model.decodeMu.Lock()
-	llama.MemorySeqRm(e.model.mem, s.seqID, -1, -1)
-	e.model.graphAllocations.record(ctx, e.model.log, e.model.modelInfo.ID, "target", e.model.lctx)
-	if e.model.draft != nil {
-		draft := e.model.draft.core()
-		draft.graphAllocations.record(ctx, e.model.log, e.model.modelInfo.ID, "draft", draft.lctx)
-	}
-	e.model.decodeMu.Unlock()
-	e.model.log(ctx, "finish-slot", "status", "seq-cleared", "slot", slotID, "seq", seqID)
-
-	// Unbind the IMC session from this slot's KV sequence. The session
-	// is now externalized in session.kvState and not resident in any
-	// model KV sequence, so the defensive
-	// KV-pressure eviction path should no longer issue MemorySeqRm
-	// against this session's seqID.
+	// The session owns its portable checkpoint, not any retained slot state.
+	// Unbind it so planner reassignment and checkpoint eviction cannot remove
+	// the slot's independently owned live sequence.
 	if s.job.imcSession != nil {
 		outputTokens := s.reasonTokens + s.completionTokens
 		e.model.imcRecordRequestUsage(s.job.imcSession, s.job.imcUsageVersion, messageCount(s.job.d), s.nPrompt, outputTokens, int(s.nPast))
@@ -537,6 +544,7 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 		}
 		return
 	}
+	delivered = true
 
 	e.model.imcRecordCompletedHistory(s.job.imcSession, s.job.imcUsageVersion, history)
 	e.model.imcSaveCompleted(ctx, s.job, storageRequest, s.finalContent.String())

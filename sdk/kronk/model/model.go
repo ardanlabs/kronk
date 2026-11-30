@@ -50,9 +50,9 @@ func imcSessionCapacity(nSlots, queueDepth int) int {
 // imcSeqIDUnbound marks an IMC session that is not currently resident
 // in any execution slot's KV sequence. A session's seqID is set when
 // startSlot binds it to a slot and reset to imcSeqIDUnbound in
-// finishSlot after the slot's sequence is cleared. The KV-pressure
-// eviction path uses this sentinel to skip MemorySeqRm calls for sessions
-// whose state has been externalized from the live model context.
+// finishSlot when the request releases that binding. The KV-pressure
+// eviction path must not clear independently retained slot state through
+// an unbound session; the session owns only its portable checkpoint.
 const imcSeqIDUnbound llama.SeqId = -1
 
 // imcSession holds the state for a single IMC (Incremental Message Cache)

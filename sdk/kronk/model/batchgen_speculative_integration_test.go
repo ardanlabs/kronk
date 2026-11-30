@@ -283,6 +283,82 @@ func TestClassicDraftGeneratedSeedReplay(t *testing.T) {
 	}
 }
 
+// TestMTPCompletionBoundaries exercises accepted EOG, explicit stop strings, and
+// token limits on a reused slot. Finalizing a speculative stop must not emit a
+// bonus token or leave state that contaminates the next request.
+func TestMTPCompletionBoundaries(t *testing.T) {
+	if testing.Short() {
+		t.Skip("model inference skipped in short mode")
+	}
+	mdls, err := models.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"unsloth/Qwen3.8-Flash-Next-UD-Q2_K_XL", "unsloth/gemma-4-E4B-it-Q4_K_M"} {
+		t.Run(id, func(t *testing.T) {
+			path, err := mdls.FullPath(id)
+			if err != nil || len(path.ModelFiles) == 0 || path.DraftFile == "" {
+				t.Skip("matching target and MTP companion not downloaded")
+			}
+			if err := kronk.Init(); err != nil {
+				t.Fatal(err)
+			}
+			krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithDrafterFile(path.DraftFile),
+				model.WithContextWindow(2048), model.WithNSeqMax(1), model.WithPrefillBatchSize(128),
+				model.WithIncrementalCache(true), model.WithCacheMinTokens(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := krn.Unload(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
+			for _, tc := range []struct {
+				name, stop, want string
+				limit            int
+			}{
+				{"EOG", "", "COPPER VIOLET", 256},
+				{"stop-string", " VIOLET", "COPPER", 256},
+				{"one-token", "", "", 1},
+				{"EOG-after-limits", "", "COPPER VIOLET", 256},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+					defer cancel()
+					doc := model.D{
+						"messages": model.Messages(model.TextMessage(model.RoleSystem, "Follow the final instruction exactly."),
+							model.TextMessage(model.RoleUser, "Reply with exactly these words and nothing else: COPPER VIOLET")),
+						"temperature": 0, "seed": 77, "max_tokens": tc.limit, "enable_thinking": false,
+					}
+					if tc.stop != "" {
+						doc["stop"] = []string{tc.stop}
+					}
+					resp, err := krn.Chat(ctx, doc)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(resp.Choices) != 1 || resp.Choices[0].Message == nil || resp.Usage == nil {
+						t.Fatalf("incomplete response: %+v", resp)
+					}
+					if tc.limit == 1 {
+						if resp.Usage.CompletionTokens != 1 || resp.Choices[0].FinishReason() != model.FinishReasonLength {
+							t.Fatalf("token limit not respected: %+v", resp)
+						}
+						return
+					}
+					if got := strings.TrimSpace(resp.Choices[0].Message.Content); got != tc.want {
+						t.Errorf("content: got %q, want %q", got, tc.want)
+					}
+					if tc.stop == "" && (resp.Usage.DraftTokens == 0 || resp.Usage.DraftAcceptedTokens == 0 || resp.Usage.DraftDisableReason != "") {
+						t.Fatalf("MTP not active: %+v", resp.Usage)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestDSparkCachedConversation(t *testing.T) {
 	if testing.Short() {
 		t.Skip("model inference skipped in short mode")

@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 )
 
@@ -25,9 +26,21 @@ func (e *batchEngine) drainSlots() {
 	e.model.log(ctx, "batch-engine", "status", "drain-started", "active_slots", activeCount,
 		"pending_jobs", pendingCount)
 
+	// An idle resident slot can precede a slot with outstanding prefill.
+	// Drain that shared target work before clearing either native sequence.
+	shutdownErr = errors.Join(shutdownErr, e.model.waitForPendingDecode())
+
 	for _, s := range e.slots {
 		if s.active {
 			e.finishSlot(s, shutdownErr)
+		}
+		if s.resident != nil {
+			e.model.decodeMu.Lock()
+			err := e.clearResidentSequence(s)
+			e.model.decodeMu.Unlock()
+			if err != nil {
+				e.model.log(ctx, "batch-engine", "status", "resident-shutdown-clear-failed", "slot", s.id, "err", err)
+			}
 		}
 	}
 

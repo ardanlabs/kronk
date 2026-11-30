@@ -132,11 +132,13 @@ type slot struct {
 	// -------------------------------------------------------------------------
 	// Position & Token Counts
 
-	nPast              llama.Pos // Current position in KV cache
-	nPrompt            int       // Total prompt tokens (cached + new)
-	reusedPromptTokens int       // Logical prompt-prefix tokens reused by this request
-	reasonTokens       int       // Tokens in reasoning/thinking section
-	completionTokens   int       // Tokens in completion section
+	nPast              llama.Pos         // Current position in KV cache
+	nPrompt            int               // Total prompt tokens (cached + new)
+	reusedPromptTokens int               // Logical prompt-prefix tokens reused by this request
+	reasonTokens       int               // Tokens in reasoning/thinking section
+	completionTokens   int               // Tokens in completion section
+	decodedTokens      []llama.Token     // Accepted decoded text history; excludes sampled-but-undecoded output.
+	resident           *residentSequence // Completed native sequence, owned independently of the request.
 
 	// -------------------------------------------------------------------------
 	// Text Prefill (text-only requests)
@@ -200,6 +202,7 @@ type slot struct {
 	specTargetRollbacks map[string]uint64 // Successful target recoveries by strategy for this request
 	draftResumeSource   string            // How this request resumed draft state, independent of backend
 	processingSpecToken bool              // True while an accepted draft or bonus token is being processed
+	specFinishPending   bool              // Successful output stop waiting for accepted target/draft finalization.
 	samplingSeeds       samplingSeeds     // Derived native and Go RNG seeds for this request
 	specRNG             *rand.Rand        // Request-local RNG for speculative acceptance and manual sampling
 
@@ -238,10 +241,9 @@ type slot struct {
 	// read its logits before any restore mutates them; then a second
 	// pass runs the per-slot Phase B in any order.
 	//
-	// specPendingFinalize gates Phase B. It is true between a successful
-	// Phase A and the matching Phase B. EOG inside Phase A returns
-	// without setting it, so Phase B is skipped for finished slots.
-	// Cleared at the top of Phase B and by slot.reset().
+	// specPendingFinalize gates Phase B. Successful resident-eligible stops
+	// inside Phase A still finalize the accepted prefix before completing;
+	// other finished slots skip Phase B. Cleared by finalization and reset.
 	specPendingFinalize        bool
 	specPendingAccepted        int
 	specPendingBonusToken      llama.Token
@@ -274,6 +276,7 @@ func (s *slot) reset() {
 	s.reusedPromptTokens = 0
 	s.reasonTokens = 0
 	s.completionTokens = 0
+	s.decodedTokens = nil
 	s.reasonFlag = 0
 	s.completionFlag = 0
 	s.toolFlag = 0
@@ -311,6 +314,7 @@ func (s *slot) reset() {
 	s.specTargetRollbacks = nil
 	s.draftResumeSource = ""
 	s.processingSpecToken = false
+	s.specFinishPending = false
 	s.classic.Reset()
 	s.samplingSeeds = samplingSeeds{}
 	s.specRNG = nil
