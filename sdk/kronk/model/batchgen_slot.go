@@ -54,6 +54,7 @@ type chatJob struct {
 	imcUsageVersion    uint64      // Session request generation assigned when this job starts execution.
 	imcSessionID       int         // Session-pool index (== imcSession.id); used by imcReleaseReservation lookup and log correlation. Not related to execution slot identity.
 	imcCacheHit        bool        // True when this request uses the IMC build/restore path.
+	imcRestorePosition llama.Pos   // Planned fallback checkpoint boundary, independent of the slot's execution resume point.
 	reusedPromptTokens int         // Logical prompt-prefix tokens reused by this request.
 	imcSnapshotReused  bool        // True after a prior externalized target snapshot is restored successfully.
 	imcExpectedHash    string      // Expected cachedMsgsHash for stale detection at startSlot (a concurrent extend may have moved the session forward)
@@ -73,8 +74,9 @@ type chatJob struct {
 	imcSystemBoundaryTokens int  // Exact system-prefix boundary for publishing a missing immutable preload.
 	imcSystemCache          *imcSystemCache
 
-	// IMC dedicated slot fields.
-	imcNewCacheTokens    []llama.Token // New tokens to extend the cache in the slot's sequence
+	// IMC checkpoint target and fallback extension. Text execution chooses its
+	// decode slice from imcNewCachedTokens after resolving the resume position.
+	imcNewCacheTokens    []llama.Token // Planned fallback extension; media plans also use it for text-only anchor advancement.
 	imcNewTotalCached    int           // Total cached KV positions after extension
 	imcNewCachedMsgCount int           // New cachedMsgCount after extension
 	imcNewMsgsHash       string        // New cachedMsgsHash after extension

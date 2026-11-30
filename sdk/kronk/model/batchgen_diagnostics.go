@@ -143,7 +143,7 @@ func (e *batchEngine) slotSnapshot(now time.Time, s *slot) BatchSlotSnapshot {
 	case s.imcPrep != nil:
 		snapshot.Phase = "prefill-imc"
 		snapshot.IMCPreparedTokens = s.imcPrep.nextToken
-		snapshot.IMCTotalTokens = len(s.job.imcNewCacheTokens)
+		snapshot.IMCTotalTokens = len(s.imcPrep.tokens)
 		if media := s.imcPrep.media; media != nil {
 			snapshot.Phase = "media-prefill"
 			snapshot.IMCPreparedTokens = media.physicalKVCells

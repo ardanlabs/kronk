@@ -551,6 +551,7 @@ func (m *Model) submitToBatchEngine(ctx context.Context, ch chan ChatResponse, i
 		imcPhysicalCached:  cache.imcExpectedTokens,
 		imcSessionID:       cache.imcSessionID,
 		imcCacheHit:        imcCacheHit,
+		imcRestorePosition: cache.cacheIdx,
 		reusedPromptTokens: int(cache.cacheIdx),
 		imcExpectedHash:    cache.imcExpectedHash,
 

@@ -17,6 +17,7 @@ import (
 type imcPreparation struct {
 	cacheIdx              llama.Pos
 	baseTokens            int
+	tokens                []llama.Token // Execution suffix, independent of the planner's fallback extension.
 	nextToken             int
 	position              int
 	sessionUpdateDisabled bool
@@ -30,6 +31,7 @@ func (e *batchEngine) queueIMCMediaPreparation(s *slot, cacheIdx llama.Pos, sess
 	prep := imcPreparation{cacheIdx: cacheIdx, position: int(cacheIdx), sessionUpdateDisabled: sessionUpdateDisabled}
 	s.imcPrep = &prep
 	if !job.imcMediaBuild && !job.imcMediaAppend {
+		prep.tokens = job.imcNewCacheTokens
 		job.imcMediaNativeChunks = job.imcSession.cache.mediaNativeChunks
 		if len(job.imcMediaNativeChunks) > 0 {
 			// Stage the text extension with the snapshot without changing the
@@ -157,10 +159,10 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 	}
 	chunkSize := e.prefillChunkSize(s)
 	boundary := job.imcSystemBoundaryTokens
-	end := imcPreparationChunkEnd(prep.nextToken, prep.position, len(job.imcNewCacheTokens),
+	end := imcPreparationChunkEnd(prep.nextToken, prep.position, len(prep.tokens),
 		chunkSize, boundary, job.imcNewTotalCached)
 
-	chunk := job.imcNewCacheTokens[prep.nextToken:end]
+	chunk := prep.tokens[prep.nextToken:end]
 	e.publishDiagnostics(true)
 	started := time.Now()
 	var err error
@@ -185,7 +187,7 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 	metrics.AddPrefillTime(e.model.modelInfo.ID, "imc-decode", elapsed)
 	prep.nextToken = end
 	prep.position += len(chunk)
-	prefillComplete := prep.nextToken >= len(job.imcNewCacheTokens)
+	prefillComplete := prep.nextToken >= len(prep.tokens)
 	e.imcPrepNext = imcPreparationNext(selectedIndex, len(e.slots), prefillComplete)
 
 	e.model.log(job.ctx, "start-slot", "status", "imc-preparation-chunk",
@@ -193,15 +195,15 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 		"preparation_slots", fmt.Sprintf("%v", preparationSlots),
 		"selector_start", selectorStart, "selector_selected", selectedIndex, "selector_next", e.imcPrepNext,
 		"chunk_tokens", len(chunk),
-		"prepared_tokens", prep.nextToken, "total_tokens", len(job.imcNewCacheTokens),
-		"next_position", prep.position, "remaining_tokens", len(job.imcNewCacheTokens)-prep.nextToken,
+		"prepared_tokens", prep.nextToken, "total_tokens", len(prep.tokens),
+		"next_position", prep.position, "remaining_tokens", len(prep.tokens)-prep.nextToken,
 		"elapsed", fmtDur(elapsed))
 
 	if boundary > int(prep.cacheIdx) && boundary < job.imcNewTotalCached && prep.position == boundary {
 		e.snapshotSystemCache(job.ctx, s, job, boundary)
 	}
 
-	if prep.nextToken < len(job.imcNewCacheTokens) {
+	if prep.nextToken < len(prep.tokens) {
 		return
 	}
 

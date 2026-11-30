@@ -401,13 +401,10 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			return
 
 		case len(job.imcNewCacheTokens) > 0:
-			// Detect stale extension: if another request extended this slot
-			// between our scan and now, cacheIdx won't match the position
-			// these tokens were sliced from. For appends (not rebuilds), the
-			// expected start position is
-			// imcNewTotalCached - len(imcNewCacheTokens).
+			// Validate the planned fallback checkpoint before choosing the
+			// execution suffix. Session metadata must not move during the wait.
 			if !job.imcClearSeq {
-				expectedStart := llama.Pos(job.imcNewTotalCached - len(job.imcNewCacheTokens))
+				expectedStart := job.imcRestorePosition
 				if cacheIdx != expectedStart {
 					e.model.log(job.ctx, "start-slot", "status", "imc-extend-stale", "slot", s.id, "seq", s.seqID,
 						"cache_idx", cacheIdx, "expected_start", expectedStart,
@@ -480,11 +477,12 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			// before any one request monopolizes the model context.
 			s.imcPrep = &imcPreparation{
 				cacheIdx:              cacheIdx,
+				tokens:                job.imcNewCachedTokens[cacheIdx:],
 				position:              int(cacheIdx),
 				sessionUpdateDisabled: sessionUpdateDisabled,
 			}
 			e.model.log(job.ctx, "start-slot", "status", "imc-preparation-queued",
-				"slot", s.id, "seq", s.seqID, "tokens", len(job.imcNewCacheTokens),
+				"slot", s.id, "seq", s.seqID, "tokens", len(s.imcPrep.tokens),
 				"start_position", cacheIdx, "chunk_tokens", e.prefillChunkSize(s))
 			return
 
