@@ -468,6 +468,110 @@ func TestResidentConversation(t *testing.T) {
 						"The earlier request is unrelated. Reply with exactly these words and nothing else: COPPER VIOLET"))
 				}
 			}
+
+			// Keep two streams active, cancel one, and verify that replacing
+			// its sequence does not corrupt the other conversation's state.
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+			defer cancel()
+			cancelCtx, cancelStream := context.WithCancel(ctx)
+			defer cancelStream()
+			stream, err := krn.ChatStreaming(cancelCtx, model.D{
+				"messages": model.Messages(model.TextMessage(model.RoleUser,
+					"Write a long detailed explanation about growing vegetable gardens. Include many examples and continue for at least 1000 words.")),
+				"temperature": 0, "seed": 77, "max_tokens": 1024, "enable_thinking": false,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Observe actual generated content before cancellation; reasoning
+			// alone must not accidentally turn this into a prefill-only test.
+			var generated strings.Builder
+			var cancelID string
+			for response := range stream {
+				cancelID = response.ID
+				for _, choice := range response.Choices {
+					if choice.Delta != nil {
+						generated.WriteString(choice.Delta.Content)
+					}
+				}
+				if len(strings.Fields(generated.String())) >= 12 {
+					break
+				}
+			}
+			if cancelID == "" || len(strings.Fields(generated.String())) < 12 {
+				t.Fatal("stream ended before cancellation during generation")
+			}
+			other, err := krn.ChatStreaming(ctx, model.D{
+				"messages": model.Messages(model.TextMessage(model.RoleUser,
+					strings.Repeat("SILVER GOLD is this request's unique code. ", 80)+
+						"Reply with exactly these words and nothing else: SILVER GOLD")),
+				"temperature": 0, "seed": 77, "max_tokens": 256, "enable_thinking": false,
+				"stream_options": model.D{"include_usage": true},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ticker := time.NewTicker(time.Millisecond)
+			defer ticker.Stop()
+			for {
+				snapshot, ok := krn.BatchEngineSnapshot()
+				active := 0
+				var otherDecoded bool
+				for _, slot := range snapshot.Slots {
+					if slot.Phase != "idle" {
+						active++
+						if slot.RequestID != cancelID && (slot.PrefilledTokens > 0 || slot.IMCPreparedTokens > 0) {
+							otherDecoded = true
+						}
+					}
+				}
+				if ok && active == 2 && otherDecoded {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatal("two execution slots with decoded state were not active before cancellation")
+				case <-ticker.C:
+				}
+			}
+			cancelStream()
+			for range stream {
+			}
+			var otherText strings.Builder
+			var otherUsage *model.Usage
+			for response := range other {
+				for _, choice := range response.Choices {
+					if choice.Delta != nil {
+						otherText.WriteString(choice.Delta.Content)
+					}
+					if choice.FinishReason() == model.FinishReasonError {
+						t.Fatalf("other conversation failed after cancellation: %+v", choice)
+					}
+				}
+				if response.Usage != nil {
+					otherUsage = response.Usage
+				}
+			}
+			if got := strings.TrimSpace(otherText.String()); got != "SILVER GOLD" {
+				t.Fatalf("other conversation after cancellation: got %q, want SILVER GOLD", got)
+			}
+			if otherUsage == nil || (path.DraftFile != "" && (otherUsage.DraftAcceptedTokens == 0 || otherUsage.DraftDisableReason != "")) {
+				t.Fatalf("other conversation usage: %+v", otherUsage)
+			}
+			resp, err := krn.Chat(ctx, model.D{
+				"messages": model.Messages(model.TextMessage(model.RoleUser,
+					"Reply with exactly these words and nothing else: COPPER VIOLET")),
+				"temperature": 0, "seed": 77, "max_tokens": 256, "enable_thinking": false,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(resp.Choices) != 1 || resp.Choices[0].Message == nil || strings.TrimSpace(resp.Choices[0].Message.Content) != "COPPER VIOLET" {
+				t.Fatalf("replacement after cancellation: got %+v, want COPPER VIOLET", resp)
+			}
+			if snapshot, ok := krn.BatchEngineSnapshot(); ok {
+				t.Logf("successful speculative recovery counts: %v", snapshot.SpeculativeRollbacks)
+			}
 		})
 	}
 }
