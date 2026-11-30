@@ -127,7 +127,7 @@ function RunList({ visible }: { visible: boolean }) {
   return <>
     <div className="page-header-with-action prep-heading">
       <div><h2 ref={heading} tabIndex={-1}>Dashboard</h2><p className="page-description">Each row is one run that turns documents into verified records for a dataset. Open a run to follow it or see its result.</p></div>
-      <div className="prep-actions"><button className="btn btn-secondary" type="button" disabled={loading} onClick={refresh}>{loading ? 'Refreshing…' : 'Refresh'}</button><Link className="btn btn-primary" to="/fine-tuning?view=prepare">+ New dataset</Link></div>
+      <div className="prep-actions"><Link className="btn btn-primary" to="/fine-tuning?view=prepare">+ New dataset</Link></div>
     </div>
     <div className="dash-filter">
       <label htmlFor="dash-filter">Sort by</label>
@@ -136,7 +136,7 @@ function RunList({ visible }: { visible: boolean }) {
       </select>
     </div>
     {notice && <p className="prep-copy" role="status">{notice}</p>}
-    {error && <div className="prep-load-error" role="alert"><span>Could not load preparation runs: {error} Select Refresh to try again.</span></div>}
+    {error && <div className="prep-load-error" role="alert"><span>Could not load preparation runs: {error}</span><button className="btn btn-secondary" type="button" disabled={loading} onClick={refresh}>Retry</button></div>}
     {!list && !error && <p className="prep-copy" role="status">Loading preparation runs…</p>}
     {list && <div className="catalog-table-wrap prep-table-wrap"><table className="catalog-table prep-table dash-table">
       <caption className="prep-sr-only">Dataset preparation, page {page + 1}</caption>

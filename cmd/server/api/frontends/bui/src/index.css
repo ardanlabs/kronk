@@ -8820,7 +8820,9 @@ button.autotest-detail-log-header:focus-visible {
 .fine-doc-range .form-input { width: 84px; min-height: 32px; padding: 4px 8px; }
 .fine-doc .fine-error { margin: 8px 0 0; }
 .fine-document-management { border-top: 1px solid var(--color-gray-200); padding-top: 12px; }
-.fine-preview-readiness h3 { margin: 0; font-size: 17px; color: var(--color-gray-900); }
+.fine-preparing .fine-panel-heading h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.fine-preparing .fine-panel-heading h3 label { margin: 0; font: inherit; }
+.fine-preparing .fine-doc-list { margin-top: 12px; }
 .main-content > div:not([hidden]):has(> .fine-preparing) { height: 100%; }
 .fine-preparation-fields { display: contents; }
 .fine-preparing { height: 100%; display: flex; flex-direction: column; }
@@ -8855,6 +8857,7 @@ button.autotest-detail-log-header:focus-visible {
 }
 .fine-preview-action-bar > div { min-width: 0; display: grid; gap: 2px; font-size: 13px; }
 .fine-preview-action-bar > .btn { flex-shrink: 0; }
+.fine-preview-requirements, .fine-preview-requirements .fine-readiness-link { color: var(--color-error); }
 .fine-readiness-link {
     border: 0;
     padding: 0;
@@ -8901,14 +8904,6 @@ button.autotest-detail-log-header:focus-visible {
 .fine-page { --color-error: #b42318; }
 [data-theme='dark'] .fine-page { --color-error: #ff6b6b; }
 :is(.fine-preview-scroll, .prep-review-content) { scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: var(--color-gray-500) var(--color-gray-50); }
-
-.fine-page .fine-readiness {
-    margin: 14px 0 0;
-    padding-left: 20px;
-    font-size: 13px;
-    line-height: 1.6;
-    color: var(--color-gray-700);
-}
 
 .fine-page .fine-configure-view [aria-invalid='true'] {
     border-color: var(--color-error);
