@@ -221,6 +221,7 @@ type Model struct {
 	addBOSToken      bool              // Whether to add BOS token (from model metadata)
 	pool             *contextPool      // Context pool for parallel embed/rerank
 	batchSeq         *batchSeqEngine   // Sequence-batch engine for supported embed/rerank models.
+	rerank           rerankSpec        // Validated input and scoring contract for reranking.
 	parser           Parser            // Selected via selectParser at load time; nil for embed/rerank.
 	draft            drafter           // Speculative-decoding strategy (nil, classic, or MTP); see draft.go
 }
@@ -329,6 +330,13 @@ func NewModel(ctx context.Context, cfg Config) (_ *Model, err error) {
 	modelInfo, err := toModelInfo(cfg, mdl)
 	if err != nil {
 		return nil, err
+	}
+
+	if modelInfo.IsRerankModel {
+		m.rerank, err = loadRerankSpec(cfg.ModelFiles, modelInfo, mdl)
+		if err != nil {
+			return nil, fmt.Errorf("load rerank model %q: %w", modelInfo.ID, err)
+		}
 	}
 
 	cfg.DecisionProtocol = modelInfo.decisionProtocol

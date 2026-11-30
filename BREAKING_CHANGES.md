@@ -6,6 +6,7 @@
   - [Companion Drafter Configuration](#v1334-companion-drafter-configuration)
   - [Generic Draft Pull Options](#v1334-generic-draft-pull-options)
   - [Catalog Draft Schema](#v1334-catalog-draft-schema)
+  - [Reranking Compatibility and Scores](#v1334-reranking-compatibility-and-scores)
 - [v1.33.3](#v1333)
   - [Malina Data and Workflow APIs](#v1333-malina-data-and-workflow-apis)
   - [Custom Grammar Token Rules](#v1333-custom-grammar-token-rules)
@@ -119,6 +120,24 @@ are identifiers, not decimal numbers.
 Go callers of `models.CatalogEntry` and `models.Resolution` must use the new
 generic draft fields instead of the removed MTP artifact fields. Existing
 MTP download APIs and MTP-specific HTTP compatibility fields remain available.
+
+### v1.33.4: Reranking Compatibility and Scores
+
+Reranker loading now rejects GGUFs without a supported relevance-scoring head,
+even when their names contain `rerank`. Use a GGUF converted for reranking;
+the `mradermacher/Qwen3-Reranker-4B-GGUF/Qwen3-Reranker-4B.Q8_0.gguf` file
+does not supply the required output and no longer loads as a reranker.
+
+Qwen3 rerankers now use their embedded rerank prompt and return their `yes`
+probability without applying another sigmoid. BGE-style rerankers now receive
+query-document separator and boundary tokens. These corrections change scores
+and can change document ordering. Re-evaluate application score thresholds with
+the chosen model rather than carrying forward thresholds from earlier versions.
+
+Oversized query-document pairs now return an error instead of being silently
+truncated. Shorten or split documents, or increase the context and batch token
+limits within the model's supported capacity. The limit includes the query,
+model prompt, and special tokens, not only the document text.
 
 ## v1.33.3
 
