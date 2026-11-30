@@ -3058,6 +3058,13 @@ data: {"type":"response.completed",...}`}</code></pre>
   "usage": {"prompt_tokens": 24, "total_tokens": 24}
 }`}</code></pre>
           <p>Documents are omitted from results by default. Set <code>return_documents</code> to <code>true</code> when the response should include their text. <code>top_n</code> defaults to all documents.</p>
+          <h3 id="model-compatibility-and-scores">Model compatibility and scores</h3>
+          <p>Reranking requires a GGUF with a supported relevance-scoring head. A model name containing <code>rerank</code> is not sufficient; incompatible files fail to load instead of returning placeholder scores. Embedding models cannot be used as rerankers.</p>
+          <p>Supported Qwen3 reranker GGUFs must include rank-pooling metadata, a two-class <code>yes</code>/<code>no</code> head, and an embedded <code>rerank</code> prompt containing <code>&#123;query&#125;</code> and <code>&#123;document&#125;</code>. Kronk uses that prompt and returns the probability of <code>yes</code>. For example, install a compatible file with:</p>
+          <pre className="code-block"><code className="language-shell">{`kronk model pull ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/qwen3-reranker-0.6b-q8_0.gguf --local`}</code></pre>
+          <p>The <code>mradermacher/Qwen3-Reranker-4B-GGUF/Qwen3-Reranker-4B.Q8_0.gguf</code> file does not contain a reranking head and is not supported by this endpoint. Use a GGUF converted with the required reranking output; renaming a file or supplying a chat template does not add that output.</p>
+          <p>BGE-style scalar classifier scores are mapped to <code>[0, 1]</code> with sigmoid. Without an embedded rerank prompt, the query and document are encoded as a pair with the model's separator and boundary tokens. Scores are model-specific: do not reuse filtering thresholds across rerankers without evaluating them on representative queries and documents.</p>
+          <p>Each formatted query-document pair, including prompt and special tokens, must fit the context window and native batch token limits. Oversized pairs return an error; they are not silently truncated, because truncation can remove required scoring instructions or boundary tokens. Shorten or split the document, or increase <code>context-window</code>, <code>prefill-batch-size</code>, and <code>physical-batch-size</code> as needed within the model's supported limits.</p>
           <h2 id="98-decisions">9.8 Decisions</h2>
           <p><code>POST /v1/systemone</code> and <code>POST /v1/decide</code> are equivalent. Both evaluate typed questions independently against one shared <code>state</code> value and require a model recognized as a decision model. Use <code>/v1/decide</code> for the descriptive Kronk route name or <code>/v1/systemone</code> for SystemOne compatibility.</p>
           <p>The request contains a model ID, any JSON-compatible shared state, and a nonempty object of named questions:</p>
@@ -7140,6 +7147,9 @@ go test -count=1 -run 'TestSpecificBehavior' ./sdk/kronk/model/internal/parsers/
             </div>
             <div className="doc-index-section">
               <a href="#97-reranking" className={`doc-index-header ${activeSection === '97-reranking' ? 'active' : ''}`}>9.7 Reranking</a>
+              <ul>
+                <li><a href="#model-compatibility-and-scores" className={activeSection === 'model-compatibility-and-scores' ? 'active' : ''}>Model compatibility and scores</a></li>
+              </ul>
             </div>
             <div className="doc-index-section">
               <a href="#98-decisions" className={`doc-index-header ${activeSection === '98-decisions' ? 'active' : ''}`}>9.8 Decisions</a>

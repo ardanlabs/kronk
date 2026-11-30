@@ -73,6 +73,8 @@ install-test-models: install-kronk ## Download test models
 	@echo
 	kronk model pull --local "gpustack/bge-reranker-v2-m3-Q8_0"
 	@echo
+	kronk model pull --local "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/qwen3-reranker-0.6b-q8_0.gguf"
+	@echo
 	kronk model pull --local "chaoliangUNSW/Jev-Style-0.8B-Decision-v3-Q8_0.gguf"
 	@echo
 	kronk model pull --local "LiquidAI/d1-Omni-2B-Q8_0"

@@ -6,11 +6,82 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	"github.com/ardanlabs/kronk/sdk/kronk/observ/metrics"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
+
+type rerankSpec struct {
+	template      string
+	outputs       int
+	relevantIndex int
+	probabilities bool
+}
+
+func loadRerankSpec(files []string, mi ModelInfo, mdl llama.Model) (rerankSpec, error) {
+	spec := rerankSpec{
+		template: llama.ModelChatTemplate(mdl, "rerank"),
+		outputs:  int(llama.ModelNClsOut(mdl)),
+	}
+	var head, singleHead bool
+	for _, file := range files {
+		data, err := gguf.ReadHeaderBytes(file)
+		if err != nil {
+			return rerankSpec{}, fmt.Errorf("read rerank header: %w", err)
+		}
+		_, tensors, err := gguf.ParseHeaderAndTensors(data, 0)
+		if err != nil {
+			return rerankSpec{}, fmt.Errorf("parse rerank header: %w", err)
+		}
+		for _, tensor := range tensors {
+			switch tensor.Name {
+			case "cls.output.weight":
+				// GGUF may omit the trailing singleton dimension of scalar heads.
+				head = (len(tensor.Dims) == 1 && spec.outputs == 1) ||
+					(len(tensor.Dims) == 2 && tensor.Dims[1] == int64(spec.outputs))
+			case "cls.weight":
+				// Jina's single-layer classifier has no cls.output projection.
+				singleHead = len(tensor.Dims) == 1 || (len(tensor.Dims) == 2 && tensor.Dims[1] == 1)
+			}
+		}
+	}
+	if !head && !singleHead {
+		return rerankSpec{}, errors.New("GGUF has no supported reranking head; use a GGUF converted for reranking (a rerank model name alone is insufficient)")
+	}
+
+	switch mi.Architecture {
+	case "qwen3", "qwen3vl":
+		// llama.cpp applies softmax to these rank outputs, unlike scalar heads.
+		if !head || spec.outputs != 2 || mi.Metadata[mi.Architecture+".pooling_type"] != "4" || spec.template == "" {
+			return rerankSpec{}, errors.New("qwen reranking requires rank pooling, a two-class head, and a named rerank template")
+		}
+		yes, no := -1, -1
+		for i := range spec.outputs {
+			switch llama.ModelClsLabel(mdl, uint32(i)) {
+			case "yes":
+				yes = i
+			case "no":
+				no = i
+			}
+		}
+		if yes < 0 || no < 0 {
+			return rerankSpec{}, errors.New("qwen reranking requires yes/no classifier labels")
+		}
+		spec.relevantIndex = yes
+		spec.probabilities = true
+	default:
+		if spec.outputs != 1 {
+			return rerankSpec{}, fmt.Errorf("unsupported reranking output: got %d classes, want a scalar score", spec.outputs)
+		}
+	}
+	if spec.template != "" && (!strings.Contains(spec.template, "{query}") || !strings.Contains(spec.template, "{document}")) {
+		return rerankSpec{}, errors.New("rerank template must contain {query} and {document}")
+	}
+	return spec, nil
+}
 
 // Rerank performs reranking for a query against multiple documents.
 // It scores each document's relevance to the query and returns results
@@ -147,11 +218,6 @@ func (m *Model) Rerank(ctx context.Context, d D) (response RerankResponse, err e
 func (m *Model) processRerankBatchSeq(ctx context.Context, query string, documents []string, returnDocuments bool) ([]RerankResult, int, error) {
 	maxTokens := rerankTokenLimit(m.batchSeq.maxTokens, m.cfg.ContextWindow())
 
-	nClsOut := int(llama.ModelNClsOut(m.model))
-	if nClsOut == 0 {
-		nClsOut = 1
-	}
-
 	items := make([]batchSeqItem, len(documents))
 	totalTokens := 0
 	for i, doc := range documents {
@@ -159,27 +225,29 @@ func (m *Model) processRerankBatchSeq(ctx context.Context, query string, documen
 			return nil, 0, err
 		}
 
-		pairText := formatRerankPair(query, doc)
-		tokens := llama.Tokenize(m.vocab, pairText, m.addBOSToken, true)
+		tokens := m.rerankTokens(query, doc)
 		if len(tokens) > maxTokens {
-			m.log(ctx, "rerank", "status", "truncating input", "index", i, "original_tokens", len(tokens), "max_tokens", maxTokens)
-			tokens = tokens[:maxTokens]
+			return nil, 0, fmt.Errorf("rerank: document[%d] pair has %d tokens, exceeds limit %d; shorten the query or document", i, len(tokens), maxTokens)
 		}
 
 		items[i] = batchSeqItem{index: i, tokens: tokens}
 		totalTokens += len(tokens)
 	}
 
-	outputs, err := m.batchSeq.run(ctx, items, nClsOut)
+	outputs, err := m.batchSeq.run(ctx, items, m.rerank.outputs)
 	if err != nil {
 		return nil, 0, fmt.Errorf("rerank: batchseq inference: %w", err)
 	}
 
 	results := make([]RerankResult, len(documents))
 	for i, output := range outputs {
+		score, err := m.rerank.score(output)
+		if err != nil {
+			return nil, 0, fmt.Errorf("rerank: document[%d]: %w", i, err)
+		}
 		result := RerankResult{
 			Index:          i,
-			RelevanceScore: sigmoid(output[0]),
+			RelevanceScore: score,
 		}
 		if returnDocuments {
 			result.Document = documents[i]
@@ -194,11 +262,6 @@ func (m *Model) processRerankBatchSeq(ctx context.Context, query string, documen
 func (m *Model) processRerank(ctx context.Context, pc poolContext, query string, documents []string, returnDocuments bool) ([]RerankResult, int, error) {
 	maxTokens := rerankTokenLimit(min(int(llama.NBatch(pc.lctx)), int(llama.NUBatch(pc.lctx))), m.cfg.ContextWindow())
 
-	nClsOut := llama.ModelNClsOut(m.model)
-	if nClsOut == 0 {
-		nClsOut = 1
-	}
-
 	results := make([]RerankResult, len(documents))
 	totalTokens := 0
 
@@ -210,14 +273,9 @@ func (m *Model) processRerank(ctx context.Context, pc poolContext, query string,
 		default:
 		}
 
-		// Format the query-document pair for the reranker model.
-		pairText := formatRerankPair(query, doc)
-
-		tokens := llama.Tokenize(m.vocab, pairText, m.addBOSToken, true)
-
+		tokens := m.rerankTokens(query, doc)
 		if len(tokens) > maxTokens {
-			m.log(ctx, "rerank", "status", "truncating input", "index", i, "original_tokens", len(tokens), "max_tokens", maxTokens)
-			tokens = tokens[:maxTokens]
+			return nil, 0, fmt.Errorf("rerank: document[%d] pair has %d tokens, exceeds limit %d; shorten the query or document", i, len(tokens), maxTokens)
 		}
 
 		totalTokens += len(tokens)
@@ -239,15 +297,14 @@ func (m *Model) processRerank(ctx context.Context, pc poolContext, query string,
 		}
 
 		// Get the rank output.
-		rawScore, err := llama.GetEmbeddingsSeq(pc.lctx, 0, int32(nClsOut))
+		rawScore, err := llama.GetEmbeddingsSeq(pc.lctx, 0, int32(m.rerank.outputs))
 		if err != nil {
 			return nil, 0, fmt.Errorf("rerank: unable to get score for document[%d]: %w", i, err)
 		}
 
-		// Apply sigmoid to normalize score to [0, 1] range.
-		var score float32
-		if len(rawScore) > 0 {
-			score = sigmoid(rawScore[0])
+		score, err := m.rerank.score(rawScore)
+		if err != nil {
+			return nil, 0, fmt.Errorf("rerank: document[%d]: %w", i, err)
 		}
 
 		results[i] = RerankResult{
@@ -266,10 +323,51 @@ func (m *Model) processRerank(ctx context.Context, pc poolContext, query string,
 	return results, totalTokens, nil
 }
 
-// formatRerankPair formats a query-document pair for reranker models.
-// Most BGE-style rerankers expect pairs without explicit prefixes.
-func formatRerankPair(query, document string) string {
-	return fmt.Sprintf("%s %s", query, document)
+func (m *Model) rerankTokens(query, document string) []llama.Token {
+	if m.rerank.template != "" {
+		// Replace in one pass so placeholders in user text remain literal.
+		prompt := strings.NewReplacer("{query}", query, "{document}", document).Replace(m.rerank.template)
+		return llama.Tokenize(m.vocab, prompt, false, true)
+	}
+
+	// Match llama.cpp's pair formatter, including vocabulary-default specials.
+	eos := llama.VocabEOS(m.vocab)
+	if eos == -1 {
+		eos = llama.VocabSEP(m.vocab)
+	}
+	var tokens []llama.Token
+	if llama.VocabGetAddBOS(m.vocab) {
+		tokens = append(tokens, llama.VocabBOS(m.vocab))
+	}
+	tokens = append(tokens, llama.Tokenize(m.vocab, query, false, false)...)
+	if llama.VocabGetAddEOS(m.vocab) {
+		tokens = append(tokens, eos)
+	}
+	if llama.VocabGetAddSEP(m.vocab) {
+		tokens = append(tokens, llama.VocabSEP(m.vocab))
+	}
+	tokens = append(tokens, llama.Tokenize(m.vocab, document, false, false)...)
+	if llama.VocabGetAddEOS(m.vocab) {
+		tokens = append(tokens, eos)
+	}
+	return tokens
+}
+
+func (spec rerankSpec) score(output []float32) (float32, error) {
+	if len(output) != spec.outputs {
+		return 0, fmt.Errorf("rerank output has %d values, want %d", len(output), spec.outputs)
+	}
+	score := output[spec.relevantIndex]
+	if math.IsNaN(float64(score)) || math.IsInf(float64(score), 0) {
+		return 0, fmt.Errorf("non-finite rerank score: %g", score)
+	}
+	if !spec.probabilities {
+		return sigmoid(score), nil
+	}
+	if score < 0 || score > 1 {
+		return 0, fmt.Errorf("rerank probability outside [0, 1]: %g", score)
+	}
+	return score, nil
 }
 
 func rerankTokenLimit(batchTokens, contextTokens int) int {
