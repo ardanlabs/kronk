@@ -359,8 +359,6 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
   // Training stays with the opened run's snapshot.
   const trainVersion = datasetVersion;
   const trainPath = datasetID && trainVersion ? setupPath(datasetID, trainVersion, { preparation: run.workflow_id, run: run.run_id }) : '/fine-tuning';
-  const evaluation = dataset ? Math.min(dataset.validation_questions, dataset.validation_needed) + Math.min(dataset.test_questions, dataset.test_needed) : 0;
-  const evaluationNeeded = dataset ? dataset.validation_needed + dataset.test_needed : 0;
 
   return <>
     <div className="prep-detail prep-run-detail">
@@ -370,12 +368,12 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
       {state === 'completed' ? <section className="fine-panel done-card" aria-labelledby="run-card-title">
         <div className="prep-done-header">
           <div className="done-top"><span className="dash-done-mark" aria-hidden="true">✓</span><div>
-            <span className="fine-eyebrow">Completed</span>
-            <h3 id="run-card-title" tabIndex={-1}>{ready ? `${datasetName(run)} version ${run.prepared_dataset_version}` : 'Finished without a saved version'}</h3>
+            <h3 id="run-card-title" tabIndex={-1}>Dataset</h3>
+            <p className="prep-dataset-version">{ready ? `${datasetName(run)} version ${run.prepared_dataset_version}` : 'Finished without a saved version'}</p>
             <p className="prep-copy">Finished {date(run.closed_at)}{run.closed_at ? ` · took ${span(run.started_at, run.closed_at)}` : ''} · earlier versions are unchanged.</p>
             {issues.length > 0 && <button className="prep-inline-link run-issues-link" type="button" onClick={openIssues}>View issues</button>}
           </div></div>
-          {datasetID && <button className="btn btn-secondary" type="button" onClick={() => { setDetailTab('trainings'); document.getElementById('run-tab-trainings')?.focus(); }}>Training runs</button>}
+          <span className="fine-eyebrow">Completed</span>
         </div>
         {ready && <dl className="done-inline-stats">
           <div><dt>Records in version</dt><dd>{run.dataset_record_count}<small>{added ? `${added.record_count} added by this run` : 'across all documents'}</small></dd></div>
@@ -417,18 +415,8 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
       <DetailTabs tabs={tabs} shown={shownTab} onSelect={setDetailTab}>
           {shownTab === 'issues' && <RunIssues key={runKey(run)} run={run} issues={issues} />}
           {shownTab === 'dataset' && (!datasetID ? <p className="prep-copy">This run has no dataset.</p> : datasetError && !dataset ? <p className="prep-warning" role="alert">Could not load the dataset: {datasetError}</p> : !dataset ? <p className="prep-copy" role="status">Loading the dataset…</p> : <>
-            <div className="ds-summary">
-              <div><span className="fine-eyebrow">Dataset</span><h4>{dataset.name}</h4><p className="prep-copy">{dataset.version ? `Version ${dataset.version} · ${records(dataset.record_count)}` : 'No saved version yet'}{active(run) ? ` · this run ${run.base_version ? `will add version ${run.base_version + 1}` : 'will create version 1'}` : ''}</p></div>
-              <dl className="ds-stats">
-                <div><dt>Documents</dt><dd>{dataset.documents.length}</dd></div>
-                <div><dt>Training records</dt><dd>{dataset.training_records}</dd></div>
-                <div><dt>Evaluation questions</dt><dd>{evaluationNeeded ? `${evaluation} of ${evaluationNeeded}` : '—'}</dd></div>
-                <div><dt>Versions</dt><dd>{dataset.versions.length || '—'}</dd></div>
-                <div><dt>Training</dt><dd className={dataset.training_ready ? 'ds-ok' : ''}>{dataset.training_ready ? '✓ Ready' : 'Not ready'}{dataset.training_ready && evaluationNeeded > 0 && evaluation < evaluationNeeded && <small>without evaluation</small>}</dd></div>
-              </dl>
-            </div>
             <div className="ds-documents-heading">
-              <h4>Source documents</h4>
+              <h4>Source documents <span className="prep-sub">({docRows.length})</span></h4>
               <Link className="btn btn-secondary" to={`/fine-tuning?${new URLSearchParams({ view: 'prepare', dataset: datasetID })}`}>Add documents</Link>
             </div>
             <div className="catalog-table-wrap prep-table-wrap"><table className="catalog-table prep-table ds-table">
@@ -453,12 +441,12 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
           </li>)}</ol>}
           {shownTab === 'setup' && <>
             {!settings && <p className="prep-copy">Settings are shown while the preparation worker is reachable.</p>}
-            <dl className="prep-facts">{([
+            <dl className="prep-facts prep-run-facts">{([
               ['Dataset', datasetName(run)], ['Base version', run.base_version ? `Version ${run.base_version}` : '—'], ['Saved version', run.prepared_dataset_version ? `Version ${run.prepared_dataset_version}` : 'Nothing saved'], ['Source document', run.source_document ?? '—'],
               ...(settings ? [['Page range', settings.page_start ? `Pages ${settings.page_start}–${settings.page_end}` : 'Entire document'], ['Record limit', settings.max_questions || 'Unlimited'], ['Preparation model', settings.model], ['Goal', goalLabel(settings.goal)]] : []),
               ...(run.preview?.records.length ? [['Preview examples', <button id="prep-view-preview" className="prep-inline-link" type="button" onClick={() => setReview(true)}>View {examples(run.preview.records.length)}</button>]] : []),
               ['Date created', date(run.started_at)], ['Updated', date(run.updated_at)], ['Run ID', `${run.workflow_id} · ${run.run_id}`],
-            ] as [string, React.ReactNode][]).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+            ] as [string, React.ReactNode][]).map(([label, value]) => <div key={label} className={label === 'Run ID' ? 'prep-run-id' : label === 'Date created' ? 'prep-created' : undefined}><dt>{label}</dt><dd>{value}</dd></div>)}
               {settings && <div className="prep-instructions"><dt>Instructions</dt><dd>{settings.instructions || 'None'}</dd></div>}
             </dl>
           </>}
