@@ -43,6 +43,10 @@ func (QwenHybrid) Apply(metadata Metadata, profile *modelprofile.Profile) error 
 		heads := parseInt64(metadata, arch+".ple.heads_per_ngram")
 		if len(pleLayers) == 1 && ngramSize > 1 && heads > 0 && parseInt64(metadata, arch+".embedding_length_per_layer_input") > 0 {
 			profile.LazyRowsPerToken = (ngramSize - 1) * heads
+			trunkLayers := max(blockCount-max(profile.Speculation.NextNPredictLayers, 0), 0)
+			if pleLayers[0] >= 0 && pleLayers[0] < trunkLayers {
+				profile.PLEConvKernel = max(parseInt64(metadata, arch+".ple.conv_kernel"), 0)
+			}
 		}
 		// b11513 stores one raw and one pooled key per cell; query head
 		// count does not multiply the persistent indexer cache.

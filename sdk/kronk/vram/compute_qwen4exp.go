@@ -19,7 +19,7 @@ func qwen4expComputeMemory(input Input) ComputeMemory {
 	return memory
 }
 
-// qwen4expWorkspace estimates the dominant b11513 QSA tensors, not a
+// qwen4expWorkspace estimates the dominant QSA and PLE tensors, not a
 // per-layer arena: the scheduler reuses scratch storage between layers.
 // Two dense selection/scatter masks and F32 pooled scores live on the GPU.
 // Input causal/pool masks, pool indices, and hidden-state rows live on the host.
@@ -55,9 +55,9 @@ func qwen4expWorkspace(input Input) (gpu, cpu int64) {
 	return gpu, cpu
 }
 
-// qwen4expActivationWorkspace retains the current Qwen4Exp activation estimate.
-// The slot multiplier is an activation heuristic, separate from indexer and
-// recurrent state, and can be tuned independently of other architectures.
+// qwen4expActivationWorkspace reserves the activation allowance plus b12898's
+// F32 PLE im2col buffer. Physical batch size already spans sequence streams;
+// the PLE buffer is neither per layer nor multiplied by the slot heuristic.
 func qwen4expActivationWorkspace(input Input) int64 {
 	slotMultiplier := 1.0 + 0.25*float64(max(input.Slots, 1)-1)
 	batch := input.NUBatch
@@ -68,6 +68,10 @@ func qwen4expActivationWorkspace(input Input) int64 {
 	if input.EmbeddingLength > 0 {
 		base := int64(8) * batch * input.EmbeddingLength * 4
 		embeddingComponent = int64(float64(base) * slotMultiplier)
+	}
+	if input.PLEConvKernel > 0 && !input.MTPContext {
+		hiddenWidth := max(input.OutputEmbeddingLength, input.EmbeddingLength)
+		embeddingComponent += 4 * input.PLEConvKernel * hiddenWidth * batch
 	}
 	return embeddingComponent
 }
