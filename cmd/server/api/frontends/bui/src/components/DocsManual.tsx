@@ -414,6 +414,22 @@ make test-openvino OPENVINO_DEVICE=GPU
 make test-openvino OPENVINO_DEVICE=GPU.0
 make test-openvino OPENVINO_DEVICE=NPU`}</code></pre>
           <p>The probe requires a source checkout and Linux/Windows amd64. It downloads the pinned bundle and a small diagnostic model, tests inference, and fails if OpenVINO reports a fallback to CPU. Passing it is a smoke test, not validation of every model or serving feature.</p>
+          <h5>Migrating OpenVINO from b12728 to b12898</h5>
+          <p>These changes apply when installing the b12898 llama.cpp bundle. Set native environment variables before starting Kronk and restart after changing them. They are process-wide settings, not model YAML fields.</p>
+          <p>Remove these obsolete variables from shell profiles, service environments, and container configuration; b12898 warns that they are unknown and ignores them:</p>
+          <pre className="code-block"><code className="language-shell">{`unset GGML_OPENVINO_NPU_PARALLEL_COMPILE GGML_OPENVINO_SELF_CONTAINED_BLOB
+unset GGML_OPENVINO_NPU_SHARED_BANK GGML_OPENVINO_NPU_WEIGHTLESS_BANK`}</code></pre>
+          <p>NPU weightless caching is now enabled automatically when <code>GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR</code> is set. There is no replacement toggle for the removed weightless-bank variable.</p>
+          <p><code>GGML_OPENVINO_KV_SLICE</code> now accepts whole numbers: <code>0</code> disables KV slicing, <code>1</code> selects the default 1024-token base window, and a positive multiple of 256 selects a custom base window. The unset default is <code>1</code>. Other values, including <code>true</code>, <code>false</code>, and negative numbers, stop backend initialization.</p>
+          <p>Compiled-model cache identities change in b12898. Existing compiled blobs may not be reusable. For NPU deployments, rebuild with <code>GGML_OPENVINO_SELF_CONTAINED_MMAP=0</code> before enabling import-only operation. Use a separate directory to preserve the old cache without deleting it:</p>
+          <pre className="code-block"><code className="language-shell">{`KRONK_PROCESSOR=openvino \\
+GGML_OPENVINO_DEVICE=NPU \\
+GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b12898" \\
+GGML_OPENVINO_SELF_CONTAINED_MMAP=0 \\
+kronk server start`}</code></pre>
+          <p>Load and use the intended model so its compiled variants are cached. For later starts, keep the same cache directory, model, context size, and compilation settings. Optionally set <code>GGML_OPENVINO_SELF_CONTAINED_MMAP=1</code> to import cached variants without compiling; a missing or incompatible required variant then fails with instructions to rebuild using <code>0</code>. This compiled-model cache is separate from Kronk's incremental message cache (IMC).</p>
+          <p><code>GGML_OPENVINO_KV_ONLY_PREFILL</code> now defaults to <code>1</code>. It applies on the static execution path, normally NPU, to eligible models with shared KV layers and no recurrent state. If a batch requires multiple output tokens or the output step fails, the backend warns and falls back to full prefill. Set it to <code>0</code> before startup to disable the optimization.</p>
+          <p>On the target Intel system, validate cold and warm cache starts, import-only starts, and representative serving requests after upgrading. Include long and chunked prompts, shared-KV models, recurrent models, and speculative or other multiple-output workloads where used. The opt-in probe above does not establish those workload-specific guarantees.</p>
           <h4 id="bucky-and-malina-libraries">Bucky and Malina libraries</h4>
           <p>Speech-to-text and image generation use separate bundles. To install them explicitly without a running server:</p>
           <pre className="code-block"><code className="language-shell">{`kronk bucky libs --local
