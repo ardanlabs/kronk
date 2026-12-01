@@ -80,6 +80,11 @@ func readMetadataKV(r *bytes.Reader) (string, any, error) {
 	if _, err := io.ReadFull(r, keyBytes); err != nil {
 		return "", nil, err
 	}
+
+	if bytes.IndexByte(keyBytes, 0) >= 0 {
+		return "", nil, fmt.Errorf("read-metadata-kv: metadata key contains NUL byte")
+	}
+
 	key := string(keyBytes)
 
 	var valueType uint32

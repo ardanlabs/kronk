@@ -8,6 +8,43 @@ import (
 	"testing"
 )
 
+func TestParseTensorIdentifiers(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		wantErr bool
+	}{
+		{"output.weight", false},
+		{"output.\x00weight", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var data bytes.Buffer
+			for _, value := range []any{
+				Header{Magic: Magic, Version: Version, TensorCount: 1},
+				uint64(len(tt.name)), []byte(tt.name), uint32(1),
+				uint64(3), uint32(0), uint64(0),
+			} {
+				if err := binary.Write(&data, binary.LittleEndian, value); err != nil {
+					t.Fatalf("write tensor descriptor: %v", err)
+				}
+			}
+
+			_, tensors, err := ParseHeaderAndTensors(data.Bytes(), int64(data.Len()))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ParseHeaderAndTensors: got error %v, want error %t", err, tt.wantErr)
+			}
+			if tt.wantErr {
+				return
+			}
+			if len(tensors) != 1 {
+				t.Fatalf("tensor count: got %d, want 1", len(tensors))
+			}
+			if tensors[0].Name != tt.name || tensors[0].Bytes != 12 {
+				t.Errorf("tensor: got name %q and bytes %d, want name %q and bytes 12", tensors[0].Name, tensors[0].Bytes, tt.name)
+			}
+		})
+	}
+}
+
 func TestReadMetadataValueRejectsImpossibleArrayLength(t *testing.T) {
 	var data bytes.Buffer
 	if err := binary.Write(&data, binary.LittleEndian, uint32(MetadataValueTypeUInt8)); err != nil {

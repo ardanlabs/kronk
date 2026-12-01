@@ -22,4 +22,49 @@ func TestParseMetadataRejectsTruncatedMetadata(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "read metadata entry 0") {
 		t.Fatalf("ParseMetadata: got metadata %v and error %v, want truncated metadata error", metadata, err)
 	}
+	if _, _, err := ParseHeaderAndTensors(data.Bytes(), int64(data.Len())); err == nil {
+		t.Fatal("ParseHeaderAndTensors: got nil, want truncated metadata error")
+	}
+}
+
+func TestParseMetadataIdentifiers(t *testing.T) {
+	for _, tt := range []struct {
+		name, key, value string
+		wantErr          bool
+	}{
+		{"valid key", "general.name", "model", false},
+		{"NUL in key", "general.\x00name", "model", true},
+		{"NUL in value", "general.name", "model\x00name", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var data bytes.Buffer
+			// Zero tensors ensures metadata rejection cannot be hidden by a
+			// subsequent tensor-table error.
+			for _, value := range []any{
+				Header{Magic: Magic, Version: Version, MetadataKvCount: 1},
+				uint64(len(tt.key)), []byte(tt.key), uint32(MetadataValueTypeString),
+				uint64(len(tt.value)), []byte(tt.value),
+			} {
+				if err := binary.Write(&data, binary.LittleEndian, value); err != nil {
+					t.Fatalf("write metadata: %v", err)
+				}
+			}
+
+			metadata, err := ParseMetadata(data.Bytes())
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ParseMetadata: got error %v, want error %t", err, tt.wantErr)
+			}
+			if !tt.wantErr && metadata[tt.key] != tt.value {
+				t.Errorf("ParseMetadata value: got %q, want %q", metadata[tt.key], tt.value)
+			}
+
+			metadata, _, err = ParseHeaderAndTensors(data.Bytes(), int64(data.Len()))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("ParseHeaderAndTensors: got error %v, want error %t", err, tt.wantErr)
+			}
+			if !tt.wantErr && metadata[tt.key] != tt.value {
+				t.Errorf("ParseHeaderAndTensors value: got %q, want %q", metadata[tt.key], tt.value)
+			}
+		})
+	}
 }
