@@ -39,10 +39,27 @@ func newMediaBitmap(ctx mtmd.Context, med []byte) (mtmd.Bitmap, error) {
 	case MediaTypeAudio:
 		opt := mtmd.InitOptDefault()
 		bmp := mtmd.BitmapInitFromBuf(ctx, &med[0], uint64(len(med)), false, opt).Bitmap
-		if bmp == 0 {
-			return 0, fmt.Errorf("mtmd could not decode audio payload")
+		if bmp != 0 {
+			return bmp, nil
 		}
-		return bmp, nil
+
+		// Inspect only failed audio decodes. Metadata is diagnostic, not proof
+		// that a payload is complete or that the selected model can decode it.
+		meta, err := mtmd.HelperGetMediaMeta(med, opt)
+		if err != nil {
+			return 0, fmt.Errorf("mtmd could not decode audio payload (%d bytes); metadata inspection failed: %w", len(med), err)
+		}
+
+		if meta.Type != mtmd.HelperMediaTypeAudio {
+			return 0, fmt.Errorf("mtmd could not decode audio payload (%d bytes); metadata reported non-audio media type %d", len(med), meta.Type)
+		}
+
+		duration := "unknown"
+		if meta.Duration >= 0 {
+			duration = fmt.Sprintf("%g s", meta.Duration)
+		}
+
+		return 0, fmt.Errorf("mtmd could not decode audio payload (%d bytes, source sample rate %d Hz, duration %s)", len(med), meta.SampleRate, duration)
 
 	default:
 		return 0, fmt.Errorf("media payload does not match any supported image or audio format")

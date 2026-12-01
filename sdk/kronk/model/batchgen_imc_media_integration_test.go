@@ -2,6 +2,7 @@ package model_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -44,6 +45,40 @@ func TestAudioMediaChat(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
+
+	// Complete PCM16 mono WAV header: 22050 Hz, but no audio samples. Native
+	// metadata inspection succeeds even though decoding cannot produce audio.
+	emptyWAV := []byte{
+		'R', 'I', 'F', 'F', 36, 0, 0, 0,
+		'W', 'A', 'V', 'E', 'f', 'm', 't', ' ',
+		16, 0, 0, 0, 1, 0, 1, 0,
+		0x22, 0x56, 0, 0, 0x44, 0xac, 0, 0,
+		2, 0, 16, 0, 'd', 'a', 't', 'a', 0, 0, 0, 0,
+	}
+
+	for _, tc := range []struct {
+		data []byte
+		want []string
+	}{
+		{[]byte("RIFF\x00\x00\x00\x00WAVEtruncated"), []string{"metadata inspection failed"}},
+		{[]byte("ID3this is not an MP3 file"), []string{"metadata inspection failed"}},
+		{emptyWAV, []string{"source sample rate 22050 Hz", "duration 0 s"}},
+	} {
+		resp, err := krn.Chat(ctx, model.D{
+			"messages":   model.AudioMessage("Transcribe the recording.", tc.data, "wav"),
+			"max_tokens": 16,
+		})
+		if err == nil {
+			t.Fatalf("invalid audio succeeded: %+v", resp)
+		}
+		for _, want := range append(tc.want, fmt.Sprintf("%d bytes", len(tc.data))) {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("invalid audio error: got %v, want diagnostic %q", err, want)
+			}
+		}
+	}
+
+	// A decode failure must not strand the slot or reject the next valid input.
 	resp, err := krn.Chat(ctx, model.D{
 		"messages":   model.AudioMessage("Transcribe the recording.", audio, "wav"),
 		"max_tokens": 128, "temperature": 0.0, "top_k": 1,
