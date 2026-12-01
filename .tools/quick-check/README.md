@@ -125,6 +125,14 @@ progress, cancellation, and recovery. Unexpected server errors, missing evidence
 and incomplete execution still fail the job. `PASS` means those execution checks
 passed; it does not certify answer quality or semantic conversation isolation.
 
+Successful IMC text requests may retain aligned target/draft state on their slot
+instead of clearing it. Quick-check validates retained token/position coverage and,
+for a resident hit, the preceding owner of that same slot, actual reused tokens,
+remaining prefill, and absence of checkpoint restores. The portable checkpoint
+plan is still checked separately; actual resident reuse may exceed its fallback
+prefix. Cancellation must clear the target and any paired drafter before recovery.
+Media and IMC-off requests still require clearing rather than resident retention.
+
 Response wording cannot stop repetitions or suppress completed workload and
 normalized timings, comparison deltas, or local release-history updates. Raw
 responses remain in `events.ndjson` for investigation. Existing saved evidence

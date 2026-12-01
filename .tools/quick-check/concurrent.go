@@ -262,7 +262,7 @@ func validateConcurrentExecution(r *report) {
 				kind, reason = "anchor", "media-prefix-text-replay"
 			}
 		}
-		if res.CacheMatch != kind || (reason != "" && res.CacheReason != reason) || e.ReusedTokens != res.ReusableTokens {
+		if res.CacheMatch != kind || (reason != "" && res.CacheReason != reason) || e.ReusedTokens != res.actualReusedTokens() {
 			fail(res.Phase, "required "+kind+"/"+reason+" cache path not attested")
 		}
 		if parent != "" {
@@ -275,7 +275,7 @@ func validateConcurrentExecution(r *report) {
 				fail(res.Phase, "required conversation-prefix reuse extent not attested")
 			}
 		}
-		if res.Phase != "cold" && (res.ReusableTokens <= 0 || !e.TargetRestored || (!r.TargetOnly && (!e.DraftRestored || e.DraftResume != "restored-draft-kv"))) {
+		if res.Phase != "cold" && (res.ReusableTokens <= 0 || !res.restoredOrResident(r.TargetOnly)) {
 			fail(res.Phase, "target restore and any required draft continuation not attested")
 		}
 		if kind != "exact" && (!e.TargetSnapshotted || (!r.TargetOnly && !e.DraftSnapshotted)) {

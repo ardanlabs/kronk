@@ -78,6 +78,17 @@ type execution struct {
 	TerminalStatus    string    `json:"terminal_status"`
 	SlotFinished      bool      `json:"slot_finished"`
 	SequenceCleared   bool      `json:"sequence_cleared"`
+	SequenceRetained  bool      `json:"sequence_retained,omitempty"`
+	ResidentTokens    int       `json:"resident_tokens,omitempty"`
+	ResidentPosition  int       `json:"resident_position,omitempty"`
+	ResidentDraft     int       `json:"resident_draft_position,omitempty"`
+	ResidentHidden    int       `json:"resident_hidden_values,omitempty"`
+	ResidentHit       bool      `json:"resident_hit,omitempty"`
+	ResidentReused    int       `json:"resident_reused_tokens,omitempty"`
+	ResidentDecode    int       `json:"resident_tokens_to_decode,omitempty"`
+	ResidentFallback  int       `json:"resident_fallback_position,omitempty"`
+	ResidentStable    int       `json:"resident_stable_position,omitempty"`
+	ResidentNoRestore bool      `json:"resident_no_restore,omitempty"`
 	DraftCleaned      bool      `json:"draft_cleaned"`
 	TargetRestored    bool      `json:"target_restored"`
 	DraftRestored     bool      `json:"draft_restored"`

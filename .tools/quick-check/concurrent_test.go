@@ -18,7 +18,7 @@ import (
 // evidence. This validates the harness, not model quality or Kronk inference.
 func TestQuickCheckTwoSlots(t *testing.T) {
 	releaseTestRepo(t)
-	for _, defect := range []string{"", "serialized", "wrong-recovery-slot", "no-survivor-progress", "missing-cancel-ack", "foreign-session", "arbitrary-output", "arbitrary-output-bad-evidence", "dspark"} {
+	for _, defect := range []string{"", "serialized", "wrong-recovery-slot", "no-survivor-progress", "missing-cancel-ack", "foreign-session", "arbitrary-output", "arbitrary-output-bad-evidence", "dspark", "resident", "dspark-resident", "resident-wrong-owner"} {
 		t.Run(defect, func(t *testing.T) { checkTwoSlotFixture(t, defect) })
 	}
 }
@@ -26,11 +26,15 @@ func TestQuickCheckTwoSlots(t *testing.T) {
 func checkTwoSlotFixture(t *testing.T, defect string) {
 	t.Helper()
 	selector := "MoE/2s/IMC+/MTP+/img+"
-	dspark := defect == "dspark"
+	dspark := strings.HasPrefix(defect, "dspark")
+	resident := strings.Contains(defect, "resident")
+	if resident {
+		selector = "MoE/2s/IMC+/MTP+/img-"
+	}
 	if dspark {
 		selector = "Inkling/2s/IMC+/DSpark+/img-"
 	}
-	passing := defect == "" || defect == "arbitrary-output" || defect == "foreign-session" || dspark
+	passing := defect == "" || defect == "arbitrary-output" || defect == "foreign-session" || dspark || defect == "resident"
 	root := t.TempDir()
 	logPath := filepath.Join(root, "server.log")
 	serverLog, err := os.Create(logPath)
@@ -171,7 +175,12 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		emit("request-lifecycle", "started", map[string]any{"stage": 4})
 		stable := map[string]int{"cold": 10050, "replay": 10050, "fresh-session": 10070, "append": 10300, "peer-append": 10320, "survivor": 10600, "cancel": 10620, "recovery": 10050}[phase]
 		reused := map[string]int{"replay": 10050, "fresh-session": 10000, "append": 10050, "peer-append": 10070, "survivor": 10300, "cancel": 10320, "recovery": 10000}[phase]
-		media := !dspark && phase != "warmup" && phase != "cold" && phase != "replay" && phase != "recovery"
+		media := !dspark && !resident && phase != "warmup" && phase != "cold" && phase != "replay" && phase != "recovery"
+		actualReused := reused
+		residentHit := resident && (phase == "append" || phase == "peer-append")
+		if residentHit {
+			actualReused += 69 // Prior same-slot input (stable + 50) plus 19 decoded output tokens.
+		}
 		kind, reason := "append", "complete-prefix-append"
 		switch phase {
 		case "cold":
@@ -222,7 +231,13 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 				emit("imc", "plan-ready", map[string]any{"match_kind": kind, "match_reason": reason, "stable_tokens": stable, "tail_tokens": 50, "reusable_tokens": reused, "extension_tokens": stable - reused})
 			}
 			for _, status := range []string{"imc-restore-done", "imc-snapshot-done", "imc-draft-restore-done", "imc-draft-snapshot-done"} {
+				if residentHit && strings.Contains(status, "restore") {
+					continue
+				}
 				emit("start-slot", status, nil)
+			}
+			if residentHit {
+				emit("start-slot", "imc-resident-hit", map[string]any{"execution_source": "resident", "reused_input_tokens": actualReused, "input_tokens_to_decode": stable + 50 - actualReused, "fallback_position": reused, "stable_position": stable, "target_restore_calls": 0, "draft_restore_calls": 0})
 			}
 		}
 		appendPair := phase == "append" || phase == "peer-append"
@@ -297,9 +312,20 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		if phase == "cold" || phase == "warmup" {
 			resume = "fresh-prefill"
 		}
-		emit("batch-engine", "slot-finished", map[string]any{"elapsed": "2ms", "imc_actual_reused_tokens": reused, "total_prompt": stable + 50, "output_tokens": 20, "draft_tokens": drafts, "draft_accepted_tokens": accepted, "draft_resume_source": resume})
-		emit("finish-slot", "seq-cleared", nil)
-		emit("speculative", "draft-kv-cleared", nil)
+		if residentHit {
+			resume = "resident-sequence"
+		}
+		emit("batch-engine", "slot-finished", map[string]any{"elapsed": "2ms", "imc_actual_reused_tokens": actualReused, "total_prompt": stable + 50, "output_tokens": 20, "draft_tokens": drafts, "draft_accepted_tokens": accepted, "draft_resume_source": resume})
+		if resident && phase != "warmup" && phase != "cancel" && !(defect == "resident-wrong-owner" && phase == "replay") {
+			hidden := 2048
+			if dspark {
+				hidden = 0
+			}
+			emit("finish-slot", "seq-retained", map[string]any{"resident_tokens": stable + 69, "next_position": stable + 69, "draft_position": stable + 69, "hidden_values": hidden})
+		} else {
+			emit("finish-slot", "seq-cleared", nil)
+			emit("speculative", "draft-kv-cleared", nil)
+		}
 		terminal := "complete"
 		if phase == "cancel" && defect != "missing-cancel-ack" {
 			terminal = "cancel"
@@ -309,7 +335,7 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		active[slot] = false
 		mu.Unlock()
 		if phase != "cancel" {
-			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":20,\"draft_tokens\":%d,\"draft_accepted_tokens\":%d,\"draft_coverage\":%g,\"prompt_tokens_details\":{\"cached_tokens\":%d}}}\n\ndata: [DONE]\n\n", stable+50, drafts, accepted, coverage, reused)
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":20,\"draft_tokens\":%d,\"draft_accepted_tokens\":%d,\"draft_coverage\":%g,\"prompt_tokens_details\":{\"cached_tokens\":%d}}}\n\ndata: [DONE]\n\n", stable+50, drafts, accepted, coverage, actualReused)
 		}
 	}))
 	defer server.Close()
@@ -335,6 +361,7 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		"wrong-recovery-slot":  "must start on cancelled slot",
 		"no-survivor-progress": "continued content after peer cancellation",
 		"missing-cancel-ack":   "server terminal status must be cancel",
+		"resident-wrong-owner": "resident reuse from the preceding same-slot owner not attested",
 	}[defect]
 	executed := 0
 	for _, cell := range summary.Cells {
