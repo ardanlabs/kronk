@@ -57,7 +57,8 @@ func CategorizeWeights(tensors []TensorInfo, blockCount int64) WeightBreakdown {
 			if t.Name == "token_embd.weight" {
 				wb.TokenEmbeddingBytes += t.Bytes
 			}
-		case strings.HasPrefix(t.Name, "output."), strings.HasPrefix(t.Name, "output_norm."), strings.HasPrefix(t.Name, "cls."):
+		case strings.HasPrefix(t.Name, "output."), strings.HasPrefix(t.Name, "output_norm."),
+			strings.HasPrefix(t.Name, "cls."), strings.HasPrefix(t.Name, "dense_2."):
 			wb.OutputBytes += t.Bytes
 			if t.Name == "output.weight" {
 				wb.HasOutputWeight = true
