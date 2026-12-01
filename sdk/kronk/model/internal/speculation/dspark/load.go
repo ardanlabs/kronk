@@ -52,6 +52,9 @@ func Load(req LoadRequest) (_ *Resources, err error) {
 	if err != nil {
 		return nil, err
 	}
+	if variant := llama.ModelDFlashVariant(r.Model); variant != llama.DFlashVariantDSpark {
+		return nil, fmt.Errorf("DSpark load: native draft variant %d is not DSpark", variant)
+	}
 	r.width = int(llama.ModelNEmbd(req.TargetModel))
 	layers := llama.ModelTargetLayerIDs(r.Model)
 	if r.width <= 0 || int(llama.ModelNEmbd(r.Model)) != r.width || len(layers) == 0 {

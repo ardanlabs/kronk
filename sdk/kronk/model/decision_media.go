@@ -46,10 +46,7 @@ func (m *Model) prepareDecisionMedia(ctx context.Context, prompt string, files [
 	}
 
 	limit := min(m.decision.contextWindow, m.decision.maxTokens)
-	var rows int
-	for i := range mtmd.InputChunksSize(chunks) {
-		rows += int(mtmd.InputChunkGetNTokens(mtmd.InputChunksGet(chunks, i)))
-	}
+	rows := int(mtmd.HelperGetNTokens(chunks))
 	if rows > limit {
 		return nil, 0, fmt.Errorf("%w: media prompt needs %d rows, limit is %d; increase context-window or prefill-batch-size", ErrDecisionBudget, rows, limit)
 	}
@@ -80,18 +77,23 @@ func (m *Model) prepareDecisionMedia(ctx context.Context, prompt string, files [
 			if err != nil {
 				return nil, 0, fmt.Errorf("decision media embeddings: %w", err)
 			}
+			imageMRoPE := mtmd.InputChunkGetType(chunk) == mtmd.InputChunkTypeImage && mtmd.DecodeUseMRope(mctx)
+			var decoderPositions []mtmd.DecoderPos
+			if imageMRoPE {
+				decoderPositions = mtmd.HelperImageGetDecoderPos(mtmd.InputChunkGetTokensImage(chunk), position)
+			}
 			for j := range count {
 				p := position + llama.Pos(j)
 				positions := []llama.Pos{p, p, p, p}
-				if mtmd.InputChunkGetType(chunk) == mtmd.InputChunkTypeImage && mtmd.DecodeUseMRope(mctx) {
-					rel := mtmd.ImageTokensGetDecoderPos(mtmd.InputChunkGetTokensImage(chunk), position, uint64(j))
+				if imageMRoPE {
+					rel := decoderPositions[j]
 					positions = []llama.Pos{llama.Pos(rel.T), llama.Pos(rel.Y), llama.Pos(rel.X), llama.Pos(rel.Z)}
 				}
 				if _, err := batch.addEmbedding(embeddings[j*width:(j+1)*width], int(width), positions, seq, extendedBatchOutputNone); err != nil {
 					return nil, 0, err
 				}
 			}
-			if mtmd.InputChunkGetType(chunk) == mtmd.InputChunkTypeImage && mtmd.DecodeUseMRope(mctx) {
+			if imageMRoPE {
 				position += mtmd.InputChunkGetNPos(chunk)
 			} else {
 				position += llama.Pos(count)
