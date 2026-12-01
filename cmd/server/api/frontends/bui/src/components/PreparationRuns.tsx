@@ -30,7 +30,7 @@ function display(run: TrainingRun): Display {
   return 'queued';
 }
 export const runKey = (run: TrainingRun) => `${run.workflow_id}/${run.run_id}`;
-export const date = (value?: string) => value ? new Date(value).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
+export const date = (value?: string) => value && !value.startsWith('0001-01-01T') ? new Date(value).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '—';
 export function version(run: TrainingRun) {
   if (run.prepared_dataset_version) return `Saved as version ${run.prepared_dataset_version}`;
   if (!run.base_version) return active(run) ? 'Adds a new version' : 'Nothing saved';
@@ -130,7 +130,7 @@ function progressUnit(run: TrainingRun) {
 // RunActivity records only updates observed on this screen, not a durable log.
 export function RunActivity({ run, now }: { run: TrainingRun; now: number }) {
   const progress = run.progress?.stage === run.stage && run.progress?.step === run.step ? run.progress : undefined;
-  const label = run.stage === 'training' ? trainingStepLabels[run.step ?? ''] ?? 'Training' : stepLabel(run.step);
+  const label = (run.stage ?? (run.preparation_only ? 'preparation' : 'training')) === 'training' ? trainingStepLabels[run.step ?? ''] ?? 'Training' : stepLabel(run.step);
   const text = run.status === 'running' && !runStopState(run) ? progress?.message || (run.step === 'extract' ? 'Waiting for document extraction results. Page counts update after a conversion batch finishes.' : 'In progress.')
     : statuses[display(run)].label;
   const units = progressUnit(run) || 'work units completed';
