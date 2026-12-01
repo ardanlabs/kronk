@@ -90,6 +90,13 @@ func initSpeechRuntime(ctx context.Context, m *Model) (err error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	info, err := mtmd.GenAudioGetInfo(m.mtmdMetaCtx)
+	if err != nil {
+		return fmt.Errorf("speech decoder metadata: %w: %w", ErrSpeechUnsupported, err)
+	}
+	if info.SampleRate != 24000 || info.NChannels != 1 {
+		return fmt.Errorf("%w: speech decoder requires 24000 Hz mono audio, got %d Hz and %d channels", ErrSpeechUnsupported, info.SampleRate, info.NChannels)
+	}
 	input, err := mtmd.HelperGenAudioInputDefault()
 	if err != nil {
 		return fmt.Errorf("speech input defaults: %w: %w", ErrSpeechUnsupported, err)
@@ -123,9 +130,15 @@ func initSpeechRuntime(ctx context.Context, m *Model) (err error) {
 	if got := llama.NCtxSeq(lctx); got != speech.AutoregressiveContextWindow {
 		return fmt.Errorf("speech context per sequence: got %d, want %d", got, speech.AutoregressiveContextWindow)
 	}
-	voiceName, err := mtmd.GenAudioVoiceName(m.mtmdMetaCtx, 0)
-	if err != nil {
-		return fmt.Errorf("speech default voice: %w: %w", ErrSpeechUnsupported, err)
+	var voiceName string
+	if info.NVoices > 0 {
+		voiceName, err = mtmd.GenAudioVoiceName(m.mtmdMetaCtx, 0)
+		if err != nil {
+			return fmt.Errorf("speech default voice: %w: %w", ErrSpeechUnsupported, err)
+		}
+		if voiceName == "" {
+			return fmt.Errorf("%w: speech decoder reports %d presets without a default voice", ErrSpeechUnsupported, info.NVoices)
+		}
 	}
 	if voiceName != "" {
 		engine.voice, err = mtmd.GenAudioGetVoice(m.mtmdMetaCtx, voiceName)
@@ -142,18 +155,19 @@ func initSpeechRuntime(ctx context.Context, m *Model) (err error) {
 	suppressed := copySuppressTokens(vocab)
 
 	// Model and protocol selection happens only at composition. Scheduling and
-	// request preparation use their contracts without model-family branches.
-	switch profile.ComputeKind {
-	case modelprofile.ComputeQwen3TTSBackbone:
+	// request preparation use their contracts without model-family branches. Both
+	// the backbone and the native decoder must agree on the execution protocol.
+	switch {
+	case profile.ComputeKind == modelprofile.ComputeQwen3TTSBackbone && info.Type == mtmd.GenAudioTypeQwen3TTS:
 		engine.adapter = &speech.Qwen3TTS{}
-	case modelprofile.ComputeChatterboxTurboBackbone:
+	case profile.ComputeKind == modelprofile.ComputeChatterboxTurboBackbone && info.Type == mtmd.GenAudioTypeChatterbox:
 		engine.adapter = &speech.ChatterboxTurbo{}
-	case modelprofile.ComputeKokoroBackbone:
+	case profile.ComputeKind == modelprofile.ComputeKokoroBackbone && info.Type == mtmd.GenAudioTypeKokoro:
 		engine.adapter, err = speech.NewKokoro(m.model, cfg.SpeechMaxFrames())
-	case modelprofile.ComputeTinyVocaBackbone:
+	case profile.ComputeKind == modelprofile.ComputeTinyVocaBackbone && info.Type == mtmd.GenAudioTypeTinyVoca:
 		engine.adapter, err = speech.NewTinyVoca(m.model, m.mtmdMetaCtx, cfg.SpeechMaxFrames())
 	default:
-		return fmt.Errorf("%w: no speech runtime for architecture %q", ErrSpeechUnsupported, m.modelInfo.Architecture)
+		return fmt.Errorf("%w: no speech runtime for backbone %q and decoder type %d (variant %q)", ErrSpeechUnsupported, profile.ComputeKind, info.Type, info.ModelVariant)
 	}
 	if err != nil {
 		kind := ErrSpeechUnsupported
@@ -162,15 +176,18 @@ func initSpeechRuntime(ctx context.Context, m *Model) (err error) {
 		}
 		return fmt.Errorf("init speech model: %w: %w", kind, err)
 	}
+	if !engine.adapter.SupportsVoice(voiceName) {
+		return fmt.Errorf("%w: speech decoder has no supported default voice, got %q", ErrSpeechUnsupported, voiceName)
+	}
 
 	engine.voices = []string{"default"}
-	for i := int32(0); ; i++ {
+	for i := range info.NVoices {
 		name, err := mtmd.GenAudioVoiceName(m.mtmdMetaCtx, i)
 		if err != nil {
 			return fmt.Errorf("speech preset voices: %w: %w", ErrSpeechUnsupported, err)
 		}
 		if name == "" {
-			break
+			return fmt.Errorf("%w: speech decoder reports %d presets but voice %d is missing", ErrSpeechUnsupported, info.NVoices, i)
 		}
 		if name != "default" && engine.adapter.SupportsVoice(name) {
 			engine.voices = append(engine.voices, name)
@@ -213,6 +230,8 @@ func initSpeechRuntime(ctx context.Context, m *Model) (err error) {
 	m.speech = &engine
 	m.log(ctx, "MODEL-INFO", "values", m.modelInfo.String())
 	m.log(ctx, "MODEL-CONFIG", "values", cfg.String())
+	m.log(ctx, "speech-runtime", "status", "bundle-ready", "decoder_type", info.Type, "decoder_variant", info.ModelVariant,
+		"sample_rate", info.SampleRate, "channels", info.NChannels, "native_voices", info.NVoices, "supported_voices", len(engine.voices))
 
 	engine.model = m
 	engine.maxFrames = cfg.SpeechMaxFrames()

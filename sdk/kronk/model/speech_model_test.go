@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -91,7 +93,7 @@ func TestSpeechVoices(t *testing.T) {
 	}{
 		{id: "ggml-org/chatterbox-turbo-Q8_0"},
 		{id: "ggml-org/Qwen3-TTS-12Hz-1.7B-Base-Q8_0"},
-		{id: "ggml-org/Kokoro-82M-F32", presets: []string{"af_heart", "bf_emma"}, rejected: []string{"ff_siwis", "af_missing"}},
+		{id: "ggml-org/Kokoro-82M-F32", presets: []string{"af_heart", "bf_emma", "bm_lewis"}, rejected: []string{"ff_siwis", "af_missing"}},
 		{id: "ggml-org/tiny-voca-F32", presets: []string{"M2", "F2"}, rejected: []string{"m2"}},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
@@ -112,6 +114,10 @@ func TestSpeechVoices(t *testing.T) {
 			baseline, err := krn.Speech(t.Context(), model.SpeechRequest{Input: input})
 			if err != nil || len(baseline.Audio) <= 44 {
 				t.Fatalf("default conditioning: got %v, bytes=%d", err, len(baseline.Audio))
+			}
+			if baseline.SampleRate != 24000 || baseline.Stereo || baseline.Samples <= 0 ||
+				binary.LittleEndian.Uint32(baseline.Audio[24:28]) != 24000 || binary.LittleEndian.Uint16(baseline.Audio[22:24]) != 1 {
+				t.Fatalf("speech format: got rate=%d stereo=%t samples=%d, want 24000 Hz mono audio", baseline.SampleRate, baseline.Stereo, baseline.Samples)
 			}
 			for _, voice := range append([]string{"not-a-voice"}, tc.rejected...) {
 				resp, err := krn.Speech(t.Context(), model.SpeechRequest{Input: input, Voice: voice})
@@ -146,6 +152,53 @@ func TestSpeechVoices(t *testing.T) {
 				t.Errorf("completed speech: got active=%d, want 0", active)
 			}
 		})
+	}
+}
+
+// TestSpeechUnsupportedDefaultVoice rejects a valid native decoder whose default
+// preset cannot be prepared by Kronk's supported speech protocol.
+func TestSpeechUnsupportedDefaultVoice(t *testing.T) {
+	if testing.Short() {
+		t.Skip("native speech bundle validation skipped in short mode")
+	}
+	mdls, err := models.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mp, err := mdls.FullPath("ggml-org/Kokoro-82M-F32")
+	if err != nil || len(mp.ModelFiles) == 0 || mp.ProjFile == "" {
+		t.Fatalf("missing Kokoro speech fixture: %v; run make install-speak-models", err)
+	}
+	if err := kronk.Init(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(mp.ProjFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Change only the GGUF default-voice string in a private copy. The French
+	// preset exists in the decoder, but Kronk's Kokoro protocol is English-only.
+	key := binary.LittleEndian.AppendUint32([]byte("clip.gen.audio.default_voice"), gguf.MetadataValueTypeString)
+	key = binary.LittleEndian.AppendUint64(key, uint64(len("af_heart")))
+	key = append(key, "af_heart"...)
+	i := bytes.Index(data, key)
+	if i < 0 {
+		t.Fatal("Kokoro fixture has no af_heart default-voice metadata")
+	}
+	copy(data[i+len(key)-len("af_heart"):], "ff_siwis")
+	decoder := filepath.Join(t.TempDir(), "mmproj-kokoro-french-default.gguf")
+	if err := os.WriteFile(decoder, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	krn, err := kronk.NewWithContext(t.Context(), model.WithModelFiles(mp.ModelFiles), model.WithProjFile(decoder))
+	if krn != nil {
+		if unloadErr := krn.Unload(context.Background()); unloadErr != nil {
+			t.Error(unloadErr)
+		}
+		t.Fatal("unsupported default voice constructed a speech handle")
+	}
+	if !errors.Is(err, model.ErrSpeechUnsupported) {
+		t.Fatalf("unsupported default voice: got %v, want ErrSpeechUnsupported", err)
 	}
 }
 
@@ -337,6 +390,9 @@ func testSpeechModelLifecycle(t *testing.T, mp models.Path) {
 				t.Error(err)
 			}
 		})
+		if got := krn.ModelConfig().SpeechMaxFrames(); got != 1 {
+			t.Fatalf("configured frame cap: got %d, want 1", got)
+		}
 		for range 2 {
 			resp, err := krn.Speech(t.Context(), model.SpeechRequest{Input: "I played column four. Your turn!"})
 			if !errors.Is(err, model.ErrSpeechLimit) || len(resp.Audio) != 0 || krn.ActiveStreams() != 0 {

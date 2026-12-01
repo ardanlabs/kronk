@@ -65,6 +65,17 @@ func NewAutoregressive(ctx context.Context, log applog.Logger, cfg ExecutionConf
 		return nil, err
 	}
 
+	nativeMaxFrames, err := mtmd.HelperGenAudioMaxFrames(helper)
+	if err != nil {
+		mtmd.HelperGenAudioFree(helper)
+		return nil, fmt.Errorf("speech native frame recommendation: %w", err)
+	}
+
+	// The native value is a fallback for callers without a cap, not a hard
+	// capacity. Kronk's configured cap and fail-on-truncation policy still apply.
+	log(ctx, "speech", "status", "frame-limits", "sequence", cfg.Input.SeqID,
+		"max_frames", cfg.MaxFrames, "native_default_max_frames", nativeMaxFrames)
+
 	vocab := llama.ModelGetVocab(cfg.Model)
 	sampler := llama.SamplerChainInit(llama.SamplerChainDefaultParams())
 	var biases []llama.LogitBias
