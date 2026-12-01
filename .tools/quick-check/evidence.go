@@ -178,6 +178,14 @@ func recordExecution(r *result, event map[string]any) {
 		}
 	case "start-slot":
 		switch status {
+		case "imc-resident-hit":
+			e.ResidentHit = true
+			e.ResidentReused = eventInt(event, "reused_input_tokens")
+			e.ResidentDecode = eventInt(event, "input_tokens_to_decode")
+			e.ResidentFallback = eventInt(event, "fallback_position")
+			e.ResidentStable = eventInt(event, "stable_position")
+			e.ResidentNoRestore = event["execution_source"] == "resident" &&
+				event["target_restore_calls"] == float64(0) && event["draft_restore_calls"] == float64(0)
 		case "imc-cache-ready":
 			if event["media"] == true {
 				r.MediaPosition = eventInt(event, "next_logical_position")
@@ -207,6 +215,13 @@ func recordExecution(r *result, event map[string]any) {
 	case "finish-slot":
 		if status == "seq-cleared" {
 			e.SequenceCleared = true
+		}
+		if status == "seq-retained" {
+			e.SequenceRetained = true
+			e.ResidentTokens = eventInt(event, "resident_tokens")
+			e.ResidentPosition = eventInt(event, "next_position")
+			e.ResidentDraft = eventInt(event, "draft_position")
+			e.ResidentHidden = eventInt(event, "hidden_values")
 		}
 	case "batch-engine":
 		if status == "prefill-done" {
@@ -273,9 +288,11 @@ func validateExecution(r *report) {
 	for _, res := range r.Results {
 		e := res.Execution
 		validSlot := e.Slot != nil && ((!r.TwoSlots && *e.Slot == r.Slot) || (r.TwoSlots && slices.Contains(r.ConfiguredSlots, *e.Slot)))
-		if !validSlot || e.SlotConflict || e.Started.IsZero() || e.Finished.Before(e.Started) || !e.SlotFinished || !e.SequenceCleared || (!r.TargetOnly && !e.DraftCleaned) {
+		if !validSlot || e.SlotConflict || e.Started.IsZero() || e.Finished.Before(e.Started) || !e.SlotFinished ||
+			(!e.SequenceRetained && (!e.SequenceCleared || (!r.TargetOnly && !e.DraftCleaned))) {
 			fail(res.Phase, "execution on configured slot, target cleanup, and any required draft cleanup not attested")
 		}
+		validateResidentExecution(r, res)
 		if r.TargetOnly && (e.DraftTokens != 0 || e.DraftAccepted != 0 || e.DraftRestored || e.DraftSnapshotted || e.DraftResume != "" || res.Usage.DraftTokens != 0 || res.Usage.DraftAcceptedTokens != 0 || res.Usage.DraftCoverage != 0 || res.Usage.DraftDisableReason != "") {
 			fail(res.Phase, "target-only execution reported speculative activity")
 		}
@@ -325,7 +342,7 @@ func validateExecution(r *report) {
 			validateImageExecution(r, res, coldStable, freshStable, systemTokens)
 			continue
 		}
-		if res.StableTokens < r.SystemTokens || res.TailTokens <= 0 || res.ReusableTokens+res.ExtensionTokens != res.StableTokens || e.ReusedTokens != res.ReusableTokens {
+		if res.StableTokens < r.SystemTokens || res.TailTokens <= 0 || res.ReusableTokens+res.ExtensionTokens != res.StableTokens || e.ReusedTokens != res.actualReusedTokens() {
 			fail(res.Phase, "actual cache reuse and stable-prefix accounting not attested")
 		}
 		if !res.Cancelled && res.StableTokens+res.TailTokens != res.Usage.PromptTokens {
@@ -350,7 +367,7 @@ func validateExecution(r *report) {
 			if res.CacheMatch != kind || res.CacheReason != reason || reused <= 0 || res.ReusableTokens != reused || (kind == "exact" && res.ExtensionTokens != 0) || (kind == "append" && res.ExtensionTokens <= 0) {
 				fail(res.Phase, "required "+reason+" reuse extent not attested")
 			}
-			if !e.TargetRestored || (!r.TargetOnly && (!e.DraftRestored || e.DraftResume != "restored-draft-kv")) {
+			if !res.restoredOrResident(r.TargetOnly) {
 				fail(res.Phase, "target restore and any required "+r.draftMethod()+" continuation not attested")
 			}
 		}
@@ -360,6 +377,70 @@ func validateExecution(r *report) {
 		if res.Phase != "replay" && (!e.TargetSnapshotted || (!r.TargetOnly && !e.DraftSnapshotted)) {
 			fail(res.Phase, "target snapshot and any required "+r.draftMethod()+" snapshot publication not attested")
 		}
+	}
+}
+
+// A resident hit changes actual execution, not the portable checkpoint plan.
+func (res result) actualReusedTokens() int {
+	if res.Execution.ResidentHit {
+		return res.Execution.ResidentReused
+	}
+	return res.ReusableTokens
+}
+
+func (res result) restoredOrResident(targetOnly bool) bool {
+	e := res.Execution
+	if e.ResidentHit {
+		return targetOnly || e.DraftResume == "resident-sequence"
+	}
+	return e.TargetRestored && (targetOnly || e.DraftRestored && e.DraftResume == "restored-draft-kv")
+}
+
+func validateResidentExecution(r *report, res result) {
+	fail := func(text string) { r.Findings = append(r.Findings, res.Phase+": "+text) }
+	e := res.Execution
+	if !e.SequenceRetained && !e.ResidentHit {
+		return
+	}
+	if r.NoCache || res.MediaPlan || res.MediaPrefill || res.EncodedTokens != 0 || res.DecodedTokens != 0 {
+		fail("resident state requires IMC text execution")
+	}
+	if e.SequenceRetained {
+		if res.Cancelled || res.Phase == "cancel" || e.TerminalStatus != "complete" || e.SequenceCleared || e.DraftCleaned ||
+			e.InputTokens <= 0 || e.ResidentTokens < e.InputTokens || e.ResidentPosition != e.ResidentTokens {
+			fail("successful resident target retention not attested")
+		}
+		switch {
+		case r.TargetOnly:
+			if e.ResidentDraft != 0 || e.ResidentHidden != 0 {
+				fail("target-only retention reported sidecar state")
+			}
+		case e.ResidentDraft != e.ResidentPosition || (!r.isDSpark() && e.ResidentHidden <= 0):
+			fail("paired resident draft continuation not attested")
+		}
+	}
+	if !e.ResidentHit {
+		return
+	}
+	if !e.ResidentNoRestore || e.TargetRestored || e.DraftRestored || !res.restoredOrResident(r.TargetOnly) ||
+		e.ResidentReused <= 0 || e.ResidentReused < res.ReusableTokens || e.ResidentReused >= e.InputTokens ||
+		e.ResidentReused != e.ReusedTokens || e.ResidentDecode != e.InputTokens-e.ResidentReused ||
+		e.ResidentFallback != res.ReusableTokens || e.ResidentStable != res.StableTokens {
+		fail("resident reuse accounting and restore-free continuation not attested")
+	}
+	// The most recent completed owner of this physical slot must have retained
+	// enough state. A cancelled or reassigned slot cannot borrow another's KV.
+	var previous execution
+	for _, candidate := range r.Results {
+		p := candidate.Execution
+		if p.Slot != nil && e.Slot != nil && *p.Slot == *e.Slot &&
+			p.Finished.After(previous.Finished) && !p.Finished.After(e.Started) {
+			previous = p
+		}
+	}
+	if !previous.SequenceRetained || e.ResidentReused > previous.ResidentTokens ||
+		(!r.TargetOnly && e.ResidentReused != previous.ResidentTokens) {
+		fail("resident reuse from the preceding same-slot owner not attested")
 	}
 }
 

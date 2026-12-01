@@ -64,6 +64,9 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 			e.model.log(ctx, "finish-slot", "status", "sequence-cleanup-failed", "slot", slotID, "seq", seqID, "err", cleanupErr)
 		case s.resident == nil:
 			e.model.log(ctx, "finish-slot", "status", "seq-cleared", "slot", slotID, "seq", seqID)
+			if e.model.draft != nil && (e.model.draft.mtp() || e.model.draft.kind() == draftDSpark) {
+				e.model.log(ctx, "speculative", "status", "draft-kv-cleared", "slot", slotID, "seq", seqID)
+			}
 		}
 		e.model.decodeMu.Lock()
 		e.model.graphAllocations.record(ctx, e.model.log, e.model.modelInfo.ID, "target", e.model.lctx)

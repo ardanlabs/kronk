@@ -22,7 +22,7 @@ import (
 // configuration permutations are checked without replaying this fixture.
 func TestQuickCheckCommand(t *testing.T) {
 	releaseTestRepo(t)
-	for _, defect := range []string{"", "benchmark-identity", "arbitrary-output", "foreign-session", "empty-output", "incomplete-response", "inactive-mtp", "server-error", "missing-draft-cleanup", "interrupt", "images", "images-no-publication", "images-rebuild", "dspark", "dspark-wrong-backend", "dspark-missing-restore", "dspark-inactive"} {
+	for _, defect := range []string{"", "benchmark-identity", "arbitrary-output", "foreign-session", "empty-output", "incomplete-response", "inactive-mtp", "server-error", "missing-draft-cleanup", "interrupt", "images", "images-no-publication", "images-rebuild", "dspark", "dspark-wrong-backend", "dspark-missing-restore", "dspark-inactive", "resident", "dspark-resident", "resident-missing-owner", "resident-bad-position", "resident-missing-hidden", "resident-cancel-retained", "resident-bad-reuse", "resident-restored"} {
 		t.Run(defect, func(t *testing.T) {
 			identity := ""
 			if defect == "benchmark-identity" {
@@ -31,7 +31,8 @@ func TestQuickCheckCommand(t *testing.T) {
 			t.Setenv("QUICK_CHECK_BENCHMARK_ID", identity)
 			images := strings.HasPrefix(defect, "images")
 			dspark := strings.HasPrefix(defect, "dspark")
-			wantPass := defect == "" || defect == "images" || defect == "benchmark-identity" || defect == "arbitrary-output" || defect == "foreign-session" || defect == "dspark"
+			resident := strings.Contains(defect, "resident")
+			wantPass := defect == "" || defect == "images" || defect == "benchmark-identity" || defect == "arbitrary-output" || defect == "foreign-session" || defect == "dspark" || defect == "resident" || defect == "dspark-resident"
 			responseFailure := defect == "empty-output" || defect == "incomplete-response" || defect == "inactive-mtp" || defect == "dspark-inactive"
 			repetitions := 1
 			if defect == "arbitrary-output" {
@@ -229,7 +230,16 @@ func TestQuickCheckCommand(t *testing.T) {
 				if phase == "cold" && defect != "images-no-publication" {
 					emit("imc", "system-cache-published", map[string]any{"tokens": 10120})
 				}
-				if reused > 0 {
+				actualReused := reused
+				if resident && phase == "append" {
+					actualReused = 10280 // Continue replay's entire retained prefix, beyond the checkpoint's 10193.
+					decode := stable + 7 - actualReused
+					if defect == "resident-bad-reuse" {
+						decode++
+					}
+					emit("start-slot", "imc-resident-hit", map[string]any{"slot": 0, "execution_source": "resident", "reused_input_tokens": actualReused, "input_tokens_to_decode": decode, "fallback_position": reused, "stable_position": stable, "target_restore_calls": 0, "draft_restore_calls": 0})
+				}
+				if reused > 0 && (!resident || phase != "append" || defect == "resident-restored") {
 					emit("start-slot", "imc-restore-done", nil)
 					if defect != "dspark-missing-restore" || phase != "append" {
 						emit("start-slot", "imc-draft-restore-done", nil)
@@ -276,10 +286,31 @@ func TestQuickCheckCommand(t *testing.T) {
 				if reused == 0 {
 					resume = "fresh-prefill"
 				}
-				emit("batch-engine", "slot-finished", map[string]any{"total_prompt": stable + 7, "imc_actual_reused_tokens": reused, "output_tokens": output, "draft_tokens": 40, "draft_resume_source": resume, "elapsed": "2.345s"})
-				emit("finish-slot", "seq-cleared", nil)
-				if defect != "missing-draft-cleanup" || phase != "append" {
-					emit("speculative", "draft-kv-cleared", nil)
+				if resident && phase == "append" {
+					resume = "resident-sequence"
+				}
+				emit("batch-engine", "slot-finished", map[string]any{"total_prompt": stable + 7, "imc_actual_reused_tokens": actualReused, "output_tokens": output, "draft_tokens": 40, "draft_resume_source": resume, "elapsed": "2.345s"})
+				retain := resident && phase != "warmup" && phase != "cancel"
+				if defect == "resident-missing-owner" && phase == "replay" {
+					retain = false
+				}
+				if defect == "resident-cancel-retained" && phase == "cancel" {
+					retain = true
+				}
+				if retain {
+					position, hidden := stable+87, 2048
+					if dspark || (defect == "resident-missing-hidden" && phase == "append") {
+						hidden = 0
+					}
+					if defect == "resident-bad-position" && phase == "append" {
+						position--
+					}
+					emit("finish-slot", "seq-retained", map[string]any{"slot": 0, "resident_tokens": stable + 87, "next_position": position, "draft_position": stable + 87, "hidden_values": hidden})
+				} else {
+					emit("finish-slot", "seq-cleared", nil)
+					if defect != "missing-draft-cleanup" || phase != "append" {
+						emit("speculative", "draft-kv-cleared", nil)
+					}
 				}
 				if defect == "server-error" && phase == "append" {
 					emit("unexpected engine error", "", map[string]any{"level": "ERROR", "err": "test engine failure"})
@@ -296,7 +327,7 @@ func TestQuickCheckCommand(t *testing.T) {
 				if (defect == "inactive-mtp" || defect == "dspark-inactive") && phase == "append" {
 					drafts = 0
 				}
-				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":%q}],\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":90,\"draft_tokens\":%d,\"draft_coverage\":0.5,\"prompt_tokens_details\":{\"cached_tokens\":%d}}}\n\ndata: [DONE]\n\n", finish, stable+7, drafts, reused)
+				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":%q}],\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":90,\"draft_tokens\":%d,\"draft_coverage\":0.5,\"prompt_tokens_details\":{\"cached_tokens\":%d}}}\n\ndata: [DONE]\n\n", finish, stable+7, drafts, actualReused)
 			}))
 			defer server.Close()
 			selection := []string{matrixCells[0].id}
@@ -354,7 +385,7 @@ func TestQuickCheckCommand(t *testing.T) {
 					if len(results) != 3 || cell.Measurements != nil || len(cell.Repetitions[0].FindingsByCategory["INFRASTRUCTURE"]) == 0 {
 						t.Fatalf("invalid response accepted as a completed workload: %s", data)
 					}
-				} else if len(results) != 6 || ((!images || wantPass) && (results[4]["status"] != "PASS" || results[5]["status"] != "PASS")) {
+				} else if len(results) != 6 || ((!images || wantPass) && defect != "resident-cancel-retained" && (results[4]["status"] != "PASS" || results[5]["status"] != "PASS")) {
 					t.Fatalf("cancel/recovery probes lost: %s", data)
 				}
 				if defect == "arbitrary-output" && (cell.Measurements["workload"]["elapsed_seconds"].Samples != 2 || cell.Measurements["workload"]["reference_seconds"].Samples != 2 || len(cell.Findings) != 0 || results[2]["status"] != "PASS") {
@@ -363,7 +394,13 @@ func TestQuickCheckCommand(t *testing.T) {
 				if !wantPass && (cell.Measurements != nil || len(cell.Repetitions[0].FindingsByCategory["INFRASTRUCTURE"]) == 0) {
 					t.Fatalf("invalid engine execution accepted: %s", data)
 				}
-				wantFinding := map[string]string{"server-error": "unexpected server ERROR", "missing-draft-cleanup": "draft cleanup not attested", "dspark-wrong-backend": "DSpark backend activation not attested", "dspark-missing-restore": "target restore and any required DSpark continuation not attested"}[defect]
+				wantFinding := map[string]string{
+					"server-error": "unexpected server ERROR", "missing-draft-cleanup": "draft cleanup not attested",
+					"dspark-wrong-backend": "DSpark backend activation not attested", "dspark-missing-restore": "target restore and any required DSpark continuation not attested",
+					"resident-missing-owner": "preceding same-slot owner not attested", "resident-bad-position": "successful resident target retention not attested",
+					"resident-missing-hidden": "paired resident draft continuation not attested", "resident-cancel-retained": "successful resident target retention not attested",
+					"resident-bad-reuse": "resident reuse accounting", "resident-restored": "restore-free continuation not attested",
+				}[defect]
 				if wantFinding != "" && !strings.Contains(strings.Join(cell.Findings, "\n"), wantFinding) {
 					t.Fatalf("missing execution finding %q: %s", wantFinding, data)
 				}
