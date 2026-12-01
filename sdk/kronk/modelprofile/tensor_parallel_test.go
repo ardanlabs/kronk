@@ -26,6 +26,13 @@ func TestSupportsTensorParallel(t *testing.T) {
 		{"mixed-case Kimi K3.1 architecture", "KIMI-K31", false},
 		{"unsupported Inkling2 architecture", "inkling2", false},
 		{"mixed-case Inkling2 architecture", "INKLING2", false},
+		{"unsupported Apertus architecture", "apertus", false},
+		{"unsupported BLOOM architecture", "bloom", false},
+		{"unsupported JAIS architecture", "jais", false},
+		{"unsupported REFACT architecture", "refact", false},
+		{"unsupported Hy4 Flash architecture", "hy_v4_flash", false},
+		{"unsupported RAON architecture", "raon1", false},
+		{"mixed-case Hy4 Flash architecture", "HY_V4_FLASH", false},
 	}
 
 	for _, tt := range tests {
