@@ -43,3 +43,25 @@ func TestSupportsTensorParallel(t *testing.T) {
 		})
 	}
 }
+
+func TestSupportsTensorParallelHadamard(t *testing.T) {
+	tests := []struct {
+		name     string
+		metadata map[string]string
+		want     bool
+	}{
+		{"no folding metadata", map[string]string{}, true},
+		{"folded version 1", map[string]string{"prism.hadamard.version": "1"}, false},
+		{"folded version 2", map[string]string{"prism.hadamard.version": "2", "prism.hadamard.tied_output": "true"}, false},
+		{"other folding metadata", map[string]string{"prism.hadamard.tied_output": "false"}, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.metadata["general.architecture"] = "llama"
+			if got := arch.Resolve(tt.metadata).SupportsTensorParallel; got != tt.want {
+				t.Errorf("SupportsTensorParallel = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
