@@ -74,9 +74,7 @@ func (p *mediaSetup) prepare(ctx context.Context, mtmdCtx mtmd.Context, prompt s
 	if err := tokenizeMedia(mtmdCtx, p.inputChunks, prompt, p.bitmaps); err != nil {
 		return err
 	}
-	for i := range mtmd.InputChunksSize(p.inputChunks) {
-		p.totalTokens += int(mtmd.InputChunkGetNTokens(mtmd.InputChunksGet(p.inputChunks, i)))
-	}
+	p.totalTokens = int(mtmd.HelperGetNTokens(p.inputChunks))
 	return ctx.Err()
 }
 

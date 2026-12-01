@@ -194,9 +194,7 @@ func (m *Model) newIMCMediaPreparation(ctx context.Context, cacheD D, seqID llam
 	useNonCausal := mtmd.DecodeUseNonCausal(mtmdCtx, 0)
 
 	numChunks := mtmd.InputChunksSize(p.inputChunks)
-	for i := range numChunks {
-		p.totalPhysicalTokens += int(mtmd.InputChunkGetNTokens(mtmd.InputChunksGet(p.inputChunks, i)))
-	}
+	p.totalPhysicalTokens = int(mtmd.HelperGetNTokens(p.inputChunks))
 
 	m.log(ctx, "imc-media-cache", "status", "tokenized", "seq", seqID,
 		"num_chunks", numChunks, "use_mrope", useMRoPE, "use_noncausal", useNonCausal)

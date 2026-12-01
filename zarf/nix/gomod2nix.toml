@@ -71,11 +71,11 @@ schema = 3
     version = "v1.7.29"
     hash = "sha256-oKFda/W6XGYwNix+Ux1Be5kolVwoMHs+xY6vrkLBKD4="
   [mod."github.com/aws/aws-sdk-go-v2/config"]
-    version = "v1.33.24"
-    hash = "sha256-ujmWwpU403fxk03jBHRcJdd3q6O/0HV9BC/i3Jc8uv0="
+    version = "v1.33.25"
+    hash = "sha256-x0HlcyoroNqnKusmAHrCIJOK4gqTblhKv1a6N3JD9J0="
   [mod."github.com/aws/aws-sdk-go-v2/credentials"]
-    version = "v1.21.6"
-    hash = "sha256-XxSrLsqzd5YnEg1VhxZDkB1TvnC181sp0si0iNguP9k="
+    version = "v1.21.7"
+    hash = "sha256-dJyypqsVZFe9nsVfHcBEuNjupez8koVOlZFGRB9rKvQ="
   [mod."github.com/aws/aws-sdk-go-v2/feature/ec2/imds"]
     version = "v1.20.12"
     hash = "sha256-h6mB0t3mvoGRUKphug5iyx+6NOP2sabAZgCrquawmE4="
@@ -113,8 +113,8 @@ schema = 3
     version = "v1.44.8"
     hash = "sha256-d3wixN1NHnqjo5DPue36fBTo93K0tkx3wTzEMWXvDFA="
   [mod."github.com/aws/aws-sdk-go-v2/service/sts"]
-    version = "v1.53.3"
-    hash = "sha256-MZ2g9xpHVWNJYpZ/00oFKSlbYhmrNFk7jvEiGCiENEc="
+    version = "v1.54.0"
+    hash = "sha256-FhezO6+8YWn24Gb66IBEkd4kIm2YORsz9sRngzTU9+g="
   [mod."github.com/aws/smithy-go"]
     version = "v1.28.12"
     hash = "sha256-MOM1S76czEZOF4F5WcwqkzK+FALIGW38QsqF+vcYUt0="
@@ -224,8 +224,8 @@ schema = 3
     version = "v1.6.0"
     hash = "sha256-VWl9sqUzdOuhW0KzQlv0gwwUQClYkmZwSydHG2sALYw="
   [mod."github.com/googleapis/enterprise-certificate-proxy"]
-    version = "v0.3.25"
-    hash = "sha256-p94MFelVwsok72otGKkATyLLUvGkh1PcFHZJL6xt5S0="
+    version = "v0.3.26"
+    hash = "sha256-Zl9G06IlfN8KSyOvDoeUxqgudFCGvtL0tFER0wfKoIw="
   [mod."github.com/googleapis/gax-go/v2"]
     version = "v2.27.0"
     hash = "sha256-QeAIji8DHk227kAw/L0mgkTCXzTy+b7SXht1Ba3Vkl4="
@@ -251,8 +251,8 @@ schema = 3
     version = "v1.9.0"
     hash = "sha256-sRr/50k8Wra0PJLCJgSkIxvR+ce3PItx4HpFvVijGYk="
   [mod."github.com/hybridgroup/yzma"]
-    version = "v1.34.1-0.20261201141027-a45396235c55"
-    hash = "sha256-tJ6rzh7O5vzXM7Ts161A1xy7RGmJynQyWjCJ6mVaU+8="
+    version = "v1.34.1-0.20261201164918-3018be243777"
+    hash = "sha256-fINRGdH8eU/J8MsaWJGX/ueRxCm+WtEI4l30NR1o2SY="
   [mod."github.com/icza/bitio"]
     version = "v1.1.0"
     hash = "sha256-CtV/dr1L46cZ65EnK9DrBduZCaMnTGf4N2MnElCymtM="

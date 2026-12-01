@@ -23,13 +23,11 @@ func imageTokensDecoderPositions(imageTokens mtmd.ImageTokens, start llama.Pos, 
 	}
 
 	positions := make([]llama.Pos, nTokens*4)
-	for i := range nTokens {
-		pos := mtmd.ImageTokensGetDecoderPos(imageTokens, start, uint64(i))
-
+	for i, pos := range mtmd.HelperImageGetDecoderPos(imageTokens, start) {
 		positions[i] = llama.Pos(pos.T)
-		positions[i+nTokens] = llama.Pos(pos.Y)
-		positions[i+nTokens*2] = llama.Pos(pos.X)
-		positions[i+nTokens*3] = llama.Pos(pos.Z)
+		positions[i+int(nTokens)] = llama.Pos(pos.Y)
+		positions[i+int(nTokens)*2] = llama.Pos(pos.X)
+		positions[i+int(nTokens)*3] = llama.Pos(pos.Z)
 	}
 
 	return positions, nil
