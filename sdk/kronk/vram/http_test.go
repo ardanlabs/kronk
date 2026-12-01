@@ -436,6 +436,64 @@ func TestBuildFromMetadataGLM5Next(t *testing.T) {
 	}
 }
 
+func TestFromBytesQwen4PLEWorkspace(t *testing.T) {
+	for _, tt := range []struct {
+		name, kernel, connections, layer string
+		batch, slots, contexts           int64
+		mtp                              bool
+		want                             int64
+	}{
+		{"target", "5", "3", "[1]", 7, 1, 1, false, 4620},
+		{"multiple slots", "5", "3", "[1]", 7, 3, 1, false, 4620},
+		{"wider kernel", "7", "3", "[1]", 7, 1, 1, false, 6468},
+		{"larger batch", "5", "3", "[1]", 11, 1, 1, false, 7260},
+		{"more connections", "5", "5", "[1]", 7, 1, 1, false, 7700},
+		{"MTP context", "5", "3", "[1]", 7, 1, 1, true, 0},
+		{"embedded MTP", "5", "3", "[1]", 7, 1, 2, false, 4620},
+		{"outside target layers", "5", "3", "[4]", 7, 1, 1, false, 0},
+		{"no PLE layer", "5", "3", "[]", 7, 1, 1, false, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			metadata := map[string]string{"general.architecture": "qwen4exp"}
+			for key, value := range map[string]string{
+				"block_count": "5", "nextn_predict_layers": "1", "embedding_length": "11",
+				"attention.head_count": "2", "attention.head_count_kv": "1",
+				"attention.key_length": "4", "attention.value_length": "4",
+				"attention.indexer.key_length": "2", "attention.indexer.top_k": "8",
+				"attention.compress_ratios": "[0 0 0 2 0]", "hyper_connection.count": tt.connections,
+			} {
+				metadata["qwen4exp."+key] = value
+			}
+			cfg := Config{ContextWindow: 256, Slots: tt.slots, NUBatch: tt.batch, MTPContext: tt.mtp, ComputeContexts: tt.contexts}
+			control, err := FromBytes(deepseek41Header(t, metadata, nil), 1<<20, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for key, value := range map[string]string{
+				"ple.layers": tt.layer, "ple.conv_kernel": tt.kernel, "ple.ngram_size": "3",
+				"ple.heads_per_ngram": "2", "embedding_length_per_layer_input": "6",
+			} {
+				metadata["qwen4exp."+key] = value
+			}
+			result, err := FromBytes(deepseek41Header(t, metadata, nil), 1<<20, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// F32 im2col holds kernel × hidden width × physical batch elements.
+			// For the target case: 4 × 5 × (3 × 11) × 7 = 4620 bytes.
+			if got := result.ComputeMemory.WorkspaceGPU - control.ComputeMemory.WorkspaceGPU; got != tt.want {
+				t.Errorf("PLE workspace: got %d, want %d", got, tt.want)
+			}
+			if result.ComputeMemory.WorkspaceCPU != control.ComputeMemory.WorkspaceCPU {
+				t.Errorf("host workspace: got %d, want %d", result.ComputeMemory.WorkspaceCPU, control.ComputeMemory.WorkspaceCPU)
+			}
+			if result.SlotMemory != control.SlotMemory {
+				t.Errorf("persistent state: got %d, want %d", result.SlotMemory, control.SlotMemory)
+			}
+		})
+	}
+}
+
 func TestFromBytesIndexedHybridMemory(t *testing.T) {
 	// 36 recurrent layers: one committed state plus four pending columns.
 	// Each pending column holds conv, k, v, and gate/beta inputs.

@@ -67,6 +67,7 @@ type Profile struct {
 	SupportsTensorParallel bool
 	TiedOutputFallback     bool
 	LazyRowsPerToken       int64
+	PLEConvKernel          int64 // Active target PLE convolution width; zero means no PLE workspace.
 	Warnings               []string
 
 	// PreferredPhysicalBatchSize is the architecture's AutoTune starting size.

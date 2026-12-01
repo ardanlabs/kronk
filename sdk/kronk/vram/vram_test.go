@@ -1149,6 +1149,36 @@ func TestCalculateWeightPlacement(t *testing.T) {
 	}
 }
 
+func TestCalculateBERTOutputPlacement(t *testing.T) {
+	weights := gguf.CategorizeWeights([]gguf.TensorInfo{
+		{Name: "token_embd.weight", Bytes: 200},
+		{Name: "blk.0.attn_q.weight", Bytes: 500},
+		{Name: "dense_2.weight", Bytes: 300},
+		{Name: "dense_2.scale", Bytes: 8},
+		{Name: "dense_2.input_scale", Bytes: 4},
+	}, 4)
+	if weights.OutputBytes != 312 || weights.HasOutputWeight {
+		t.Fatalf("output bytes/presence: got %d/%t, want 312/false", weights.OutputBytes, weights.HasOutputWeight)
+	}
+
+	for _, tt := range []struct {
+		name                     string
+		layers, wantGPU, wantCPU int64
+	}{
+		{"CPU only", -1, 0, 1012},
+		{"output only", 1, 312, 700},
+		{"partial", 3, 562, 450},
+		{"full", 5, 812, 200},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result := Calculate(Input{ModelSizeBytes: weights.TotalBytes, BlockCount: 4, GPULayers: tt.layers, Weights: &weights})
+			if result.ModelWeightsGPU != tt.wantGPU || result.ModelWeightsCPU != tt.wantCPU {
+				t.Errorf("weights: got GPU/CPU %d/%d, want %d/%d", result.ModelWeightsGPU, result.ModelWeightsCPU, tt.wantGPU, tt.wantCPU)
+			}
+		})
+	}
+}
+
 func TestCalculateExpertsFollowOffloadedLayers(t *testing.T) {
 	weights := gguf.WeightBreakdown{AlwaysActiveBytes: 400, ExpertBytesTotal: 1000, ExpertBytesByLayer: []int64{100, 200, 300, 400}}
 	for _, tt := range []struct {

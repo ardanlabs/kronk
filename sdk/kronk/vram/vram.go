@@ -124,6 +124,7 @@ type Input struct {
 	IndexerHeads                int64                    `json:"-"` // Query heads in the attention indexer.
 	LayerEmbeddingLength        int64                    `json:"-"` // Width of gathered per-layer embedding rows.
 	LayerEmbeddingRows          int64                    `json:"-"` // Gathered per-layer embedding rows per token.
+	PLEConvKernel               int64                    `json:"-"` // Active target PLE convolution width.
 	RecurrentStateBytes         int64                    // State bytes per recurrent layer, sequence, and copy.
 	RecurrentStateCopies        int64                    // One plus rollback depth; also the pending-column count for replay.
 	RecurrentStateBytesByLayer  []int64                  `json:"-"` // Per-layer base state, including PLE history.
@@ -227,6 +228,10 @@ func Calculate(input Input) Result {
 			// Own-KV MTP shares weights, not the target's compute graph.
 			contextInput.MTPContext = true
 			contextInput.OutputRows = max(input.Slots, 1)
+		}
+		if context > 0 && input.NextNPredictLayers > 0 {
+			// Appended MTP graphs do not execute the target's PLE module.
+			contextInput.PLEConvKernel = 0
 		}
 		memory := estimateComputeMemory(contextInput)
 		compute.WorkspaceGPU += memory.WorkspaceGPU

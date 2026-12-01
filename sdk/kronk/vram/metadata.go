@@ -229,6 +229,7 @@ func buildFromMetadata(metadata map[string]string, shards [][]gguf.TensorInfo, m
 		IndexerHeads:                att.IndexerHeads,
 		LayerEmbeddingLength:        att.LayerEmbeddingLength,
 		LayerEmbeddingRows:          att.LayerEmbeddingRows,
+		PLEConvKernel:               profile.PLEConvKernel,
 		RecurrentStateBytes:         att.RecurrentStateBytes,
 		RecurrentStateCopies:        recurrentStateCopies,
 		RecurrentStateBytesByLayer:  att.RecurrentStateBytesByLayer,

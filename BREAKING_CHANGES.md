@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.4](#v1334)
+  - [OpenVINO Configuration and Compiled Cache](#v1334-openvino-configuration-and-compiled-cache)
   - [Companion Drafter Configuration](#v1334-companion-drafter-configuration)
   - [Generic Draft Pull Options](#v1334-generic-draft-pull-options)
   - [Catalog Draft Schema](#v1334-catalog-draft-schema)
@@ -69,6 +70,32 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.4
+
+### v1.33.4: OpenVINO Configuration and Compiled Cache
+
+When moving from the b12728 OpenVINO bundle to b12898, remove
+`GGML_OPENVINO_NPU_PARALLEL_COMPILE`, `GGML_OPENVINO_SELF_CONTAINED_BLOB`,
+`GGML_OPENVINO_NPU_SHARED_BANK`, and `GGML_OPENVINO_NPU_WEIGHTLESS_BANK` from
+process environments. They are no longer recognized. NPU weightless caching is
+automatic when `GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR` is set.
+
+`GGML_OPENVINO_KV_SLICE` accepts integer `0` (disabled), `1` (the default
+1024-token base window), or a positive multiple of 256. Values such as `2` or
+`-1`, previously interpreted as boolean toggles, now stop backend initialization.
+Use `1` or `0` for toggles and a positive multiple of 256 for a custom window.
+Textual booleans such as `true` and `false` remain invalid.
+
+Compiled-model cache identities change. Before enabling import-only
+`GGML_OPENVINO_SELF_CONTAINED_MMAP=1`, rebuild the required variants with the
+same setting at `0`. Keep model, context size, and compilation settings aligned
+between cache-building and import-only runs. This does not require clearing
+Kronk's IMC.
+
+Eligible nonrecurrent shared-KV models now use KV-only prefill by default on the
+OpenVINO static path. Set `GGML_OPENVINO_KV_ONLY_PREFILL=0` before startup to
+disable it. Restart Kronk after environment changes and revalidate the serving
+workloads on the target Intel system. See the [OpenVINO migration instructions](.manual/chapter-02-installation.md#migrating-openvino-from-b12728-to-b12898)
+for a cache-rebuild example and validation scope.
 
 ### v1.33.4: Companion Drafter Configuration
 

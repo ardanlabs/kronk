@@ -28,4 +28,5 @@ var architectureAdapters = []architectureAdapter{
 	DeepSeek41{},
 	SharedKVCompanion{},
 	OwnKVCompanion{},
+	Hadamard{},
 }

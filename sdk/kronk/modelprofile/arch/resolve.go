@@ -38,6 +38,7 @@ func ResolveBundle(values, projector map[string]string, modelID string) modelpro
 func ResolveForModel(values map[string]string, modelID string) modelprofile.Profile {
 	metadata := NewMetadata(values)
 	profile := Generic(metadata)
+	profile.SupportsTensorParallel = SupportsTensorParallel(profile.Architecture)
 
 	for _, adapter := range architectureAdapters {
 		if !adapter.Claims(profile.Architecture) {
@@ -51,7 +52,7 @@ func ResolveForModel(values map[string]string, modelID string) modelprofile.Prof
 	if profile.Role == modelprofile.RoleLanguage {
 		profile.Batch = BatchCapabilities(profile.Architecture)
 	}
-	profile.SupportsTensorParallel = profile.Role == modelprofile.RoleLanguage && SupportsTensorParallel(profile.Architecture)
+	profile.SupportsTensorParallel = profile.Role == modelprofile.RoleLanguage && profile.SupportsTensorParallel
 	profile.Attention.NextNPredictLayers = profile.Speculation.NextNPredictLayers
 	profile.SequenceProcessing = SequenceProcessing(metadata, profile)
 	return profile

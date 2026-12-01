@@ -105,15 +105,11 @@ func ParseHeaderAndTensors(data []byte, fileSize int64) (metadata map[string]str
 	}
 
 	metadata = make(map[string]string, header.MetadataKvCount)
-	var kvParseErr error
-	var kvParsed uint64
 	for i := uint64(0); i < header.MetadataKvCount; i++ {
 		key, value, kvErr := readMetadataKV(reader)
 		if kvErr != nil {
-			kvParseErr = kvErr
-			break
+			return nil, nil, fmt.Errorf("parse-header-tensors: read metadata entry %d: data_len=%d, file_size=%d: %w", i, len(data), fileSize, kvErr)
 		}
-		kvParsed++
 		metadata[key] = fmt.Sprintf("%v", value)
 	}
 
@@ -121,8 +117,8 @@ func ParseHeaderAndTensors(data []byte, fileSize int64) (metadata map[string]str
 
 	tensors, err = parseTensorTable(reader, header.TensorCount)
 	if err != nil {
-		return nil, nil, fmt.Errorf("parse-header-tensors: failed to parse tensor table: data_len=%d, file_size=%d, version=%d, tensors=%d, kv_count=%d, kv_parsed=%d, kv_err=%v, bytes_remaining_after_kv=%d: %w",
-			len(data), fileSize, header.Version, header.TensorCount, header.MetadataKvCount, kvParsed, kvParseErr, bytesAfterKV, err)
+		return nil, nil, fmt.Errorf("parse-header-tensors: failed to parse tensor table: data_len=%d, file_size=%d, version=%d, tensors=%d, kv_count=%d, bytes_remaining_after_kv=%d: %w",
+			len(data), fileSize, header.Version, header.TensorCount, header.MetadataKvCount, bytesAfterKV, err)
 	}
 
 	return metadata, tensors, nil
@@ -153,6 +149,10 @@ func parseTensorTable(r *bytes.Reader, tensorCount uint64) ([]TensorInfo, error)
 		nameBytes := make([]byte, nameLen)
 		if _, err := io.ReadFull(r, nameBytes); err != nil {
 			return nil, fmt.Errorf("parse-tensor-table: reading name for tensor %d: %w", i, err)
+		}
+
+		if bytes.IndexByte(nameBytes, 0) >= 0 {
+			return nil, fmt.Errorf("parse-tensor-table: tensor %d name contains NUL byte", i)
 		}
 
 		var nDims uint32
