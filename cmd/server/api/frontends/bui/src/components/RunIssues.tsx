@@ -11,6 +11,7 @@ const failures: Record<NonNullable<TrainingRun['failure_reason']>, string> = {
   'preparation-no-source-units': 'No supported source passages were available for this preparation goal.',
   'preparation-request-budget-exhausted': 'Preparation reached its generation request limit before resolving all source passages.',
   'preparation-no-verified-examples': 'None of the generated training records passed verification.',
+  'preparation-verification-limit': 'The preparation model could not finish checking one example within its response limit. Try another preparation model.',
   'preparation-checkpoint-version': 'Saved progress belongs to an older checkpoint format and cannot be resumed.',
   'invalid-training': 'The server rejected the run’s input.',
   'preparation-extractor-unavailable': 'The document conversion service (Docling) was unavailable.',

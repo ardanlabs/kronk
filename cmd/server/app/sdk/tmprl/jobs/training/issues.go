@@ -44,6 +44,7 @@ func failureLog(run tmprl.Run[Request, Artifacts]) []FailureEntry {
 		"preparation-no-source-units":          "No supported source passages were available for this preparation goal.",
 		"preparation-request-budget-exhausted": "Preparation reached its generation request limit before resolving all source passages.",
 		"preparation-no-verified-examples":     "None of the generated records passed verification.",
+		"preparation-verification-limit":       "The preparation model could not finish checking one example within its response limit. Try another preparation model.",
 		"preparation-checkpoint-version":       "Saved progress uses an older checkpoint format and cannot be resumed.",
 		"invalid-training":                     "The run input failed validation.",
 		"preparation-extractor-unavailable":    "The document conversion service (Docling) was unavailable.",
