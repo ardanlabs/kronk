@@ -3,6 +3,7 @@ package preview
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/preparation"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/preparation/extract"
@@ -116,21 +117,19 @@ func (Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl.S
 		}
 	}
 
-	if state.Verified < len(state.Records) {
+	for state.Verified < len(state.Records) {
 		if err := checkpoint.SafePoint(ctx, previewInput); err != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, err
 		}
-		report(0, len(state.Records), "Checking preview examples")
-		warnings, usage, err := verify.Run(ctx, resources.Completer, resources.Input.Request, "", state.Records)
-		if err != nil {
+		report(state.Verified, len(state.Records), "Checking preview examples")
+		if err := verify.Batch(ctx, previewInput, &state); err != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, err
 		}
-		state.Verified = len(state.Records)
-		state.Result.Warnings = append(state.Result.Warnings, warnings...)
-		state.Result.PromptTokens += usage.PromptTokens
-		state.Result.CompletionTokens += usage.CompletionTokens
-		if len(state.Result.Exclusions) > 0 {
-			state.Result.Warnings = append(state.Result.Warnings, preparation.ExclusionWarning(len(state.Result.Exclusions)))
+	}
+	if len(state.Result.Exclusions) > 0 {
+		warning := preparation.ExclusionWarning(len(state.Result.Exclusions))
+		if !slices.Contains(state.Result.Warnings, warning) {
+			state.Result.Warnings = append(state.Result.Warnings, warning)
 		}
 	}
 	state.Result.Preview = state.Records

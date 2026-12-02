@@ -50,6 +50,7 @@ func TestFailureLog(t *testing.T) {
 		{"timeout:HEARTBEAT", "The worker stopped reporting progress before the heartbeat deadline."},
 		{"timeout:START_TO_CLOSE", "The step exceeded its execution time limit."},
 		{"preparation-extractor-unavailable", "The document conversion service (Docling) was unavailable."},
+		{"preparation-verification-limit", "The preparation model could not finish checking one example within its response limit. Try another preparation model."},
 		{"training-records-insufficient", "The dataset has too few training records."},
 		{"private-unknown-type", "An internal error stopped this step. Its recorded error has no public diagnostic category."},
 	} {
@@ -62,6 +63,9 @@ func TestFailureLog(t *testing.T) {
 					{Name: "generate", Status: tmprl.StatusQueued},
 				}}}}
 			log := job.Describe(run).FailureLog
+			if test.kind == "preparation-verification-limit" && job.Describe(run).FailureReason != test.kind {
+				t.Fatal("verification limit was not exposed as a recognized failure reason")
+			}
 			if len(log) != 3 || log[0].Code != "step-completed" || log[0].Message != "Document extraction completed." || !log[0].Time.Equal(stamp) || log[1].Code != "step-started" || log[2].Step != "preview" || log[2].Attempt != 3 || !log[2].Time.Equal(stamp.Add(9*time.Second)) || log[2].Message != test.want {
 				t.Fatalf("incorrect public failure log: %+v", log)
 			}

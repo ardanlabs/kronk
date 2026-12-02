@@ -79,6 +79,110 @@ func inputFor(t *testing.T, count int, source []string) preparation.StepContext 
 	}
 }
 
+func TestPreviewVerificationResumesAfterTruncation(t *testing.T) {
+	input := inputFor(t, 5, passages)
+	generator := input.Preparation.Completer
+	var batches []int
+	var before checkpoint.State
+
+	input.Preparation.Completer = completer(func(ctx context.Context, request providers.CompletionRequest) (providers.Completion, error) {
+		if !request.EnableThinking {
+			return generator.Complete(ctx, request)
+		}
+		if request.MaxTokens != 4096 || request.Seed != 3407 {
+			t.Fatalf("verification settings changed: %+v", request)
+		}
+		count := strings.Count(request.Messages[1].Content, "[RECORD ")
+		batches = append(batches, count)
+		if count == 2 || count == 3 {
+			start := 0
+			if count == 3 {
+				start = 2
+			}
+			for i, record := range before.Records[start : start+count] {
+				block := fmt.Sprintf("[RECORD %d]\nPROMPT: %s\nTARGET: %s\nEVIDENCE: %s\n", i+1, record.Prompt, record.Target, record.Evidence)
+				if !strings.Contains(request.Messages[1].Content, block) {
+					t.Fatalf("verification repeated or skipped record %d", start+i+1)
+				}
+			}
+		}
+		switch count {
+		case 5:
+			data, err := input.Workspace.ReadFile("preview/steps.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(data, &before); err != nil {
+				t.Fatal(err)
+			}
+			return providers.Completion{PromptTokens: 10, CompletionTokens: 4096}, fmt.Errorf("controlled truncation: %w", providers.ErrCompletionTruncated)
+		case 2:
+			return providers.Completion{
+				Content:      `{"record_1":"pass","record_2":"pass"}`,
+				PromptTokens: 11, CompletionTokens: 478,
+			}, nil
+		case 3:
+			return providers.Completion{
+				Content:      `{"record_1":"grounding","record_2":"pass","record_3":"pass"}`,
+				PromptTokens: 12, CompletionTokens: 3808,
+			}, nil
+		default:
+			t.Fatalf("unexpected batch size: %d", count)
+			return providers.Completion{}, errors.New("unexpected batch size")
+		}
+	})
+
+	paused := errors.New("controlled interruption")
+	input.SafePoint = func(_ context.Context, path string) error {
+		data, err := input.Workspace.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var state checkpoint.State
+		if err := json.Unmarshal(data, &state); err != nil {
+			return err
+		}
+		if state.Verified == 2 {
+			return paused
+		}
+		return nil
+	}
+
+	if _, err := (preview.Step{}).Execute(t.Context(), input); !errors.Is(err, paused) {
+		t.Fatalf("expected interruption after saved checks: %v", err)
+	}
+	data, err := input.Workspace.ReadFile("preview/steps.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved checkpoint.State
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.Verified != 2 || len(before.Records) != 5 || !reflect.DeepEqual(saved.Records, before.Records) {
+		t.Fatal("completed checks or pending records were not preserved")
+	}
+
+	input.SafePoint = nil
+	result, err := (preview.Step{}).Execute(t.Context(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := result.Artifacts.Preview
+	if got == nil || !reflect.DeepEqual(batches, []int{5, 2, 3}) || !reflect.DeepEqual(got.Preview, before.Records) {
+		t.Fatalf("resume repeated or lost work: batches=%v result=%+v", batches, got)
+	}
+	if !strings.Contains(strings.Join(got.Warnings, "\n"), "record 3: grounding") {
+		t.Fatalf("warning points at the wrong preview record: %v", got.Warnings)
+	}
+	if got.PromptTokens != before.Result.PromptTokens+33 || got.CompletionTokens != before.Result.CompletionTokens+8382 {
+		t.Fatalf("recovery lost completion usage: %+v", got)
+	}
+	if got.TrainingReady || result.Artifacts.Preparation != nil {
+		t.Fatal("preview incorrectly published a training dataset")
+	}
+}
+
 func responses(count int, prompt string) completer {
 	return func(_ context.Context, request providers.CompletionRequest) (providers.Completion, error) {
 		if request.Model != "catalog/qwen" || len(request.Messages) < 2 || !strings.Contains(request.Messages[1].Content, "Answer briefly") {

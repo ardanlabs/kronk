@@ -1081,6 +1081,7 @@ const (
 	failureNoSourceUnits     = "preparation-no-source-units"
 	failureRequestBudget     = "preparation-request-budget-exhausted"
 	failureNoVerified        = "preparation-no-verified-examples"
+	failureVerificationLimit = "preparation-verification-limit"
 	failureCheckpointVersion = "preparation-checkpoint-version"
 	failureInvalidRequest    = "invalid-training"
 
@@ -1095,7 +1096,7 @@ func FailureReason(types []string) string {
 	for _, t := range types {
 		switch t {
 		case failureDocumentExists, failureQuestionsExist, failureDatasetChanged, failureNoExamples,
-			failureNoSourceUnits, failureRequestBudget, failureNoVerified, failureCheckpointVersion, failureInvalidRequest,
+			failureNoSourceUnits, failureRequestBudget, failureNoVerified, failureVerificationLimit, failureCheckpointVersion, failureInvalidRequest,
 			failureExtractorUnavailable, failurePageRange, failureExtractionFailed, "training-records-insufficient":
 			return t
 		}
