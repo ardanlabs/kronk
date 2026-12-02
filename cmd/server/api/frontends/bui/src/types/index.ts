@@ -1588,7 +1588,7 @@ export interface TrainingRun {
   failure_log?: { step: string; code: string; message: string; time?: string; attempt?: number }[];
   issues?: { code: string; count: number; required?: number }[];
   failure_reason?: 'dataset-document-exists' | 'dataset-questions-exist' | 'dataset-changed' | 'preparation-no-examples'
-    | 'preparation-no-source-units' | 'preparation-request-budget-exhausted' | 'preparation-no-verified-examples' | 'preparation-checkpoint-version' | 'invalid-training'
+    | 'preparation-no-source-units' | 'preparation-request-budget-exhausted' | 'preparation-no-verified-examples' | 'preparation-verification-limit' | 'preparation-checkpoint-version' | 'invalid-training'
     | 'preparation-extractor-unavailable' | 'preparation-page-range' | 'preparation-extraction-failed' | 'training-records-insufficient';
   training_ready: boolean;
   started_at: string;
