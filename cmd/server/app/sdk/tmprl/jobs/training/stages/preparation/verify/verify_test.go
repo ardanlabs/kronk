@@ -20,6 +20,7 @@ import (
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl/providers"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl/uploads"
+	"go.temporal.io/sdk/temporal"
 )
 
 type completer struct {
@@ -211,7 +212,8 @@ func TestStepRecovery(t *testing.T) {
 			if failure == "rejected" {
 				failureOffset = 0 // Rejected approved examples must still stop publication.
 			}
-			failed := false
+			failed, resumed := false, false
+			var truncatedSizes []int
 			malformedAttempts := 0
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
@@ -247,6 +249,14 @@ func TestStepRecovery(t *testing.T) {
 					end = offset + 1
 				}
 				contextBlock, recordBlock, ok := strings.Cut(request.Messages[1].Content, "[END DOCUMENT CONTEXT]\n")
+				if failure == "truncated" && !resumed && offset == failureOffset {
+					count := strings.Count(recordBlock, "[RECORD ")
+					if count < 1 || count > end-offset {
+						t.Fatalf("invalid bounded retry size %d", count)
+					}
+					end = offset + count
+					truncatedSizes = append(truncatedSizes, count)
+				}
 				if !ok || contextBlock != "[DOCUMENT CONTEXT: TOPIC ONLY]\n\n" || strings.Count(recordBlock, "[RECORD ") != end-offset {
 					t.Fatalf("incorrect saved context or recovery batch at %d: %+v", offset, request)
 				}
@@ -258,7 +268,7 @@ func TestStepRecovery(t *testing.T) {
 					}
 					outcomes[fmt.Sprintf("record_%d", i+1)] = "pass"
 				}
-				if offset == failureOffset && (!failed || failure == "malformed" && malformedAttempts < 3) {
+				if offset == failureOffset && (!failed || failure == "truncated" && !resumed || failure == "malformed" && malformedAttempts < 3) {
 					failed = true
 					var err error
 					savedBeforeFailure, err = input.Workspace.ReadFile(checkpoint.File)
@@ -289,6 +299,12 @@ func TestStepRecovery(t *testing.T) {
 			}
 			if failure != "malformed" && failure != "rejected" && !errors.Is(err, wantErr) {
 				t.Fatalf("lost completion error: %v", err)
+			}
+			if failure == "truncated" {
+				failure, ok := errors.AsType[*temporal.ApplicationError](err)
+				if !ok || !failure.NonRetryable() || failure.Type() != "preparation-verification-limit" || !slices.Equal(truncatedSizes, []int{5, 2, 1}) {
+					t.Fatalf("unbounded retries or missing stable failure type: sizes=%v error=%v", truncatedSizes, err)
+				}
 			}
 			after, err := workspace.ReadFile(checkpoint.File)
 			if err != nil || string(after) != string(savedBeforeFailure) {
@@ -343,6 +359,7 @@ func TestStepRecovery(t *testing.T) {
 			}
 			t.Cleanup(func() { reopened.Close() })
 			input.Workspace = reopened
+			resumed = true
 			got, err = (verify.Step{}).Execute(t.Context(), input)
 			if err != nil || got.Artifacts.Preparation == nil || !got.Artifacts.Preparation.TrainingReady || got.Artifacts.Preparation.RecordCount != 50 || offset != 50 || batches != 35 {
 				t.Fatalf("checkpoint recovery: %+v, %v, offset=%d batches=%d", got, err, offset, batches)
