@@ -47,3 +47,32 @@ jobs:
       - name: Run Kronk help
         if: ${{ !cancelled() }}
         run: '& "$env:RUNNER_TEMP/kronk.exe" --help'
+
+      - name: Trace the libffi DLL loaded by Kronk
+        run: |
+          $tools = "$env:RUNNER_TEMP/procmon"
+          Invoke-WebRequest https://download.sysinternals.com/files/ProcessMonitor.zip -OutFile "$env:RUNNER_TEMP/ProcessMonitor.zip"
+          Expand-Archive "$env:RUNNER_TEMP/ProcessMonitor.zip" -DestinationPath $tools
+          $procmon = "$tools/Procmon64a.exe"
+          $signature = Get-AuthenticodeSignature $procmon
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            throw 'Process Monitor must have a valid Microsoft signature'
+          }
+          Start-Process $procmon -ArgumentList "/AcceptEula /Quiet /Minimized /BackingFile $tools/trace.pml"
+          & $procmon /WaitForIdle
+          try {
+            & "$env:RUNNER_TEMP/kronk.exe" --version
+            Write-Host "Kronk exit code: $LASTEXITCODE"
+          } finally {
+            & $procmon /Terminate
+          }
+          Start-Process $procmon -ArgumentList "/AcceptEula /Quiet /OpenLog $tools/trace.pml /SaveAs $tools/trace.csv" -Wait
+          $loads = Import-Csv "$tools/trace.csv" | Where-Object {
+            $_.'Process Name' -eq 'kronk.exe' -and $_.Operation -eq 'Load Image'
+          }
+          $loads | Select-Object 'Process Name', PID, Path, Result | Format-Table -AutoSize
+          $ffi = $loads | Where-Object { $_.Path -like '*\libffi-8.dll' -and $_.Result -eq 'SUCCESS' }
+          if (-not $ffi) {
+            throw 'No successful libffi-8.dll image load was captured; inspect the image list before drawing conclusions'
+          }
+          $ffi.Path | Sort-Object -Unique | ForEach-Object { Get-FileHash -Algorithm SHA256 -LiteralPath $_ } | Format-List
