@@ -24,6 +24,7 @@ func TestDecisionContracts(t *testing.T) {
 		{"laya", modelprofile.DecisionExecution{Batch: modelprofile.DecisionBatchPhysical, Embeddings: true}},
 		{"kev", modelprofile.DecisionExecution{Batch: modelprofile.DecisionBatchPhysical, Embeddings: true}},
 		{"clef", modelprofile.DecisionExecution{Batch: modelprofile.DecisionBatchPhysical, Embeddings: true, AllTokenOutputs: true}},
+		{"cloudflare-clef-omni", modelprofile.DecisionExecution{Batch: modelprofile.DecisionBatchPhysical, Embeddings: true, AllTokenOutputs: true}},
 		{"vllm-decision2", modelprofile.DecisionExecution{Batch: modelprofile.DecisionBatchWholePrompt, Embeddings: true, AllTokenOutputs: true}},
 		{"vllm-d3", modelprofile.DecisionExecution{Batch: modelprofile.DecisionBatchWholePrompt, SingleSequence: true, NonCausal: true}},
 		{"lfm3-d1", modelprofile.DecisionExecution{Batch: modelprofile.DecisionBatchWholePrompt, SingleSequence: true, NonCausal: true}},
@@ -69,6 +70,7 @@ func TestDecisionTemperaturePrecision(t *testing.T) {
 		{"lfm2-d1-omni", 32},
 		{"lfm3-d1-omni", 32},
 		{"vllm-decision2", 32}, {"vllm-d3", 32}, {"lev", 64},
+		{"cloudflare-clef-omni", 64},
 		{"laya", 64}, {"kev", 64}, {"clef", 64}, {"unknown", 64}, {"", 64},
 	} {
 		t.Run(tt.protocol, func(t *testing.T) {

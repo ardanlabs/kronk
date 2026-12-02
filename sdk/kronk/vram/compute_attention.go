@@ -16,7 +16,7 @@ func unifiedAttentionWorkspace(input Input) (gpu, cpu int64) {
 	// Indexed/MLA graphs own their attention inputs and K/V aliasing. Do not
 	// apply the ordinary GQA inventory to those independent policies.
 	switch input.ComputeKind {
-	case modelprofile.ComputeDeepSeek41, modelprofile.ComputeIndexed, modelprofile.ComputeClef, modelprofile.ComputeModernBERT:
+	case modelprofile.ComputeDeepSeek41, modelprofile.ComputeIndexed, modelprofile.ComputeClef, modelprofile.ComputeClefOmni, modelprofile.ComputeModernBERT:
 		return 0, 0
 	}
 	if input.IndexerKeyLength > 0 {

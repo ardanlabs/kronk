@@ -115,6 +115,7 @@ type DecisionRequest struct {
 	Images [][]byte
 	// Files contains encoded images or audio clips accompanying State. Files
 	// follow Images in prompt order and require compatible protocol/projector support.
+	// Clef-omni groups all images before audio, preserving order within each kind.
 	Files [][]byte
 }
 

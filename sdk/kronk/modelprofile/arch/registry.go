@@ -14,6 +14,7 @@ type architectureAdapter interface {
 // metadata interpretation belongs to the adapter implementations.
 var architectureAdapters = []architectureAdapter{
 	ArchitectureModality{},
+	ClefOmni{},
 	Vision{},
 	KnownRecurrent{},
 	LFM2{},

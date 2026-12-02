@@ -10,6 +10,7 @@ import (
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/decision"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
+	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
 func TestValidateDecisionRequest(t *testing.T) {
@@ -145,6 +146,45 @@ type decisionAudioTestProtocol struct{ decisionTestProtocol }
 
 func (decisionAudioTestProtocol) SupportsAudio() bool { return true }
 
+type decisionMediaTestProtocol struct {
+	got DecisionRequest
+}
+
+func (*decisionMediaTestProtocol) SupportsImages() bool { return true }
+func (*decisionMediaTestProtocol) SupportsAudio() bool  { return true }
+func (p *decisionMediaTestProtocol) Decide(_ context.Context, req DecisionRequest) (DecisionResponse, error) {
+	p.got = req
+	return DecisionResponse{}, nil
+}
+
+func TestDecisionClefOmniMediaOrder(t *testing.T) {
+	image := []byte("\x89PNG\r\n\x1a\n")
+	image2 := append([]byte("\x89PNG\r\n\x1a\n"), 2)
+	audio := []byte("RIFF\x00\x00\x00\x00WAVE")
+	audio2 := append([]byte("RIFF\x00\x00\x00\x00WAVE"), 2)
+	for _, protocol := range []DecisionProtocol{DecisionProtocolClefOmni, DecisionProtocolLfm3D1Omni} {
+		t.Run(protocol.String(), func(t *testing.T) {
+			p := &decisionMediaTestProtocol{}
+			m := Model{protocol: p, modelInfo: ModelInfo{decisionProtocol: protocol}, mtmdMetaCtx: 1, mtmdCapabilities: mtmd.HelperCap{Vision: true, Audio: true}}
+			req := DecisionRequest{Images: [][]byte{image}, Files: [][]byte{audio, image2, audio2}, Questions: []DecisionQuestion{DecisionQuestionNoul("q", "Question?", nil)}}
+			if _, err := m.Decision(t.Context(), req); err != nil {
+				t.Fatal(err)
+			}
+			want := [][]byte{image, audio, image2, audio2}
+			if protocol == DecisionProtocolClefOmni {
+				want = [][]byte{image, image2, audio, audio2}
+			}
+			got := append(p.got.Images, p.got.Files...)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("media: got %q, want %q", got, want)
+			}
+			if !reflect.DeepEqual(req.Files, [][]byte{audio, image2, audio2}) || !reflect.DeepEqual(req.Images, [][]byte{image}) {
+				t.Errorf("caller media mutated: %+v", req)
+			}
+		})
+	}
+}
+
 func TestDecisionResponseMarshalJSON(t *testing.T) {
 	resp := DecisionResponse{
 		Model: "decision-model",
@@ -257,6 +297,7 @@ func TestDetectDecisionProtocol(t *testing.T) {
 			},
 			want: DecisionProtocolClef,
 		},
+		{name: "Clef-omni metadata", metadata: map[string]string{"general.architecture": "clef-omni", "clef-omni.decision.type": "cloudflare-clef-omni"}, want: DecisionProtocolClefOmni},
 		{name: "pplx-decider metadata", metadata: map[string]string{"general.architecture": "qwen35", "qwen35.decision.type": "pplx-decider"}, want: DecisionProtocolPplxDecider},
 		{name: "lfm2-d1 metadata", metadata: map[string]string{"general.architecture": "lfm2", "lfm2.decision.type": "lfm2-d1"}, want: DecisionProtocolLfm2D1},
 		{name: "lfm3-d1 metadata", metadata: map[string]string{"general.architecture": "lfm3", "lfm3.decision.type": "lfm3-d1"}, want: DecisionProtocolLfm3D1},

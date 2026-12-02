@@ -258,9 +258,22 @@ func buildFromMetadata(metadata map[string]string, shards [][]gguf.TensorInfo, m
 		input.NoPersistentCache = true
 		input.kokoroFFNLength = profile.Dimensions.FeedForwardLength
 	}
+
 	if profile.ComputeKind == modelprofile.ComputeTinyVocaBackbone {
 		input.NoPersistentCache = true
 		input.tinyVocaFFNLength = profile.Dimensions.FeedForwardLength
+	}
+
+	if profile.ComputeKind == modelprofile.ComputeClefOmni {
+		// The Qwen3VL MoE loader accepts per-layer expert widths and
+		// otherwise divides the aggregate FFN width by experts used.
+		widths, _ := gguf.ParseInt64OrArray(metadata, profile.Architecture+".expert_feed_forward_length")
+		for _, width := range widths {
+			input.clefOmniExpertFFNLength = max(input.clefOmniExpertFFNLength, width)
+		}
+		if input.clefOmniExpertFFNLength <= 0 && moeInfo.ExpertUsedCount > 0 {
+			input.clefOmniExpertFFNLength = profile.Dimensions.FeedForwardLength / moeInfo.ExpertUsedCount
+		}
 	}
 
 	if profile.Architecture == "lfm3" {

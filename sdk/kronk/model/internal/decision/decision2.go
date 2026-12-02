@@ -125,30 +125,35 @@ func decision2Work(prompt string, typ DecisionQuestionType, n int, encode func(s
 	item := Work{JointScores: n}
 	questions, options := 0, 0
 	for piece := range strings.SplitSeq(prompt, clefSeparator) {
-		order := llama.DecisionOrderNone
+		spanType := llama.PoolSpanTypeDefault
 		switch {
 		case strings.HasPrefix(piece, clefQuestionMark):
 			piece = strings.TrimPrefix(piece, clefQuestionMark)
-			order = clefQuestionOrder(typ)
+			spanType = clefQuestionSpanType(typ)
 			questions++
 			if questions != 1 || options != n {
 				return Work{}, fmt.Errorf("unexpected decision2 question marker layout")
 			}
 		case strings.HasPrefix(piece, clefOptionMark):
 			piece = strings.TrimPrefix(piece, clefOptionMark)
-			order = llama.DecisionOrderOption
+			spanType = llama.PoolSpanTypeDecisionOption
 			options++
 			if questions != 0 || options > n {
 				return Work{}, fmt.Errorf("unexpected decision2 option marker layout")
 			}
 		}
 		tokens := encode(piece)
-		if order != llama.DecisionOrderNone && len(tokens) == 0 {
+		if spanType != llama.PoolSpanTypeDefault && len(tokens) == 0 {
 			return Work{}, fmt.Errorf("empty decision2 marked span")
+		}
+		var span int32
+		if spanType != llama.PoolSpanTypeDefault {
+			item.PoolSpanTypes = append(item.PoolSpanTypes, spanType)
+			span = int32(len(item.PoolSpanTypes))
 		}
 		item.Tokens = append(item.Tokens, tokens...)
 		for range tokens {
-			item.DecisionOrder = append(item.DecisionOrder, order)
+			item.PoolSpans = append(item.PoolSpans, span)
 		}
 	}
 	if questions != 1 || options != n {

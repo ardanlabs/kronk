@@ -944,6 +944,9 @@ var (
 	// DecisionProtocolClef identifies the Clef joint-head protocol.
 	DecisionProtocolClef = newDecisionProtocol("clef")
 
+	// DecisionProtocolClefOmni identifies the Cloudflare Clef-omni joint-head protocol.
+	DecisionProtocolClefOmni = newDecisionProtocol("cloudflare-clef-omni")
+
 	// DecisionProtocolPplxDecider identifies the Perplexity label-readout protocol.
 	DecisionProtocolPplxDecider = newDecisionProtocol("pplx-decider")
 

@@ -543,6 +543,23 @@ A question can use audio instructions instead of text or structured data:
 Only an instructions object with the exact `type` value `input_audio` triggers
 audio decoding; other structured instructions and state remain ordinary JSON.
 
+#### Clef-omni inputs
+
+The `cloudflare-clef-omni` protocol accepts image and audio state through the
+same `images` and `files` fields with a compatible projector. All images precede
+all audio clips, preserving the original order within each media kind. Media
+precedes state; the model's bundled template supplies image separators.
+Video and spoken question instructions are not supported. Instructions must
+remain text or structured data.
+
+The complete prompt, including expanded media rows, must fit both the context
+window and one physical batch. These rows count toward `usage.input_tokens`;
+oversized inputs are rejected without truncation. Clef-omni uses batch-local
+attention without a persistent KV cache. Its GGUF must declare
+`clef-omni.decision.type=cloudflare-clef-omni` and include a compatible
+`systemone` template. For an explicit SDK override, use
+`model.WithDecisionProtocol(model.DecisionProtocolClefOmni)`.
+
 #### Decision protocols
 
 Kronk selects the decision protocol from the model's metadata and bundled
@@ -559,6 +576,7 @@ with the following protocols:
 | `lfm2-d1-omni` | Text-only whole-prompt decisions; permits null state, requires instructions, and applies per-question and per-option token budgets |
 | `lfm3-d1` | Median score; confidence is maximum answer probability |
 | `lfm3-d1-omni` | LFM3-d1 semantics with image/audio state and spoken instructions; requires a compatible projector |
+| `cloudflare-clef-omni` | Joint Clef decisions with image/audio state; no video or spoken instructions; requires a compatible projector for media |
 | `vllm-decision2` | Requires at least two choice options and text, object, or array state |
 | `vllm-d3` | Allows omitted or empty instructions, using the template's default question |
 
@@ -630,7 +648,7 @@ shares these semantics and supports image/audio state and spoken instructions
 with a compatible projector. All expanded media rows count toward usage and
 the whole-prompt budget; inputs are never truncated.
 
-With llama.cpp b12606's decision-group support, LFM3 d1 and LFM3 d1 Omni
+With the pinned runtime's attention-scope support, LFM3 d1 and LFM3 d1 Omni
 automatically pack up to 16 text-instruction questions from one request into
 each shared-state set. Sets also split at the configured context-window
 limit. State and media are evaluated once per set, and `usage.input_tokens`
@@ -640,7 +658,7 @@ full-attention mask blocks direct attention between different question groups;
 shared-state rows remain visible to all questions. Packed probabilities and
 confidence can differ from evaluating the same questions individually.
 
-Requests containing spoken instructions, and runtimes without decision-group
+Requests containing spoken instructions, and runtimes without attention-scope
 support, continue evaluating questions independently. Packing does not combine
 unrelated requests, apply to other decision protocols, or increase the maximum
 size of an individual prompt.

@@ -3210,6 +3210,7 @@ export default function DocsSDKModel() {
               <p className="doc-description">// DecisionProtocolKev identifies the Kev pointer-head protocol. DecisionProtocolKev = newDecisionProtocol("kev")</p>
               <p className="doc-description">// DecisionProtocolNimble identifies the Nimble label-readout protocol. DecisionProtocolNimble = newDecisionProtocol("nimble")</p>
               <p className="doc-description">// DecisionProtocolClef identifies the Clef joint-head protocol. DecisionProtocolClef = newDecisionProtocol("clef")</p>
+              <p className="doc-description">// DecisionProtocolClefOmni identifies the Cloudflare Clef-omni joint-head protocol. DecisionProtocolClefOmni = newDecisionProtocol("cloudflare-clef-omni")</p>
               <p className="doc-description">// DecisionProtocolPplxDecider identifies the Perplexity label-readout protocol. DecisionProtocolPplxDecider = newDecisionProtocol("pplx-decider")</p>
               <p className="doc-description">// DecisionProtocolGraniteSwitch identifies the Granite Switch label-readout protocol. DecisionProtocolGraniteSwitch = newDecisionProtocol("granite-switch")</p>
               <p className="doc-description">// DecisionProtocolH2OLightning identifies the H2O Lightning label-readout protocol. DecisionProtocolH2OLightning = newDecisionProtocol("h2o-lightning")</p>
