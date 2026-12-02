@@ -23,6 +23,10 @@ var (
 	// BundleRealESRGANX4Anime identifies the Real-ESRGAN 4x anime upscaler bundle.
 	BundleRealESRGANX4Anime = newBundleName("realesrgan-x4-anime")
 
+	// BundleKandinskyImageSR20 identifies the download-only Kandinsky ImageSR
+	// bundle. Kronk does not expose its diffusion super-resolution workflow.
+	BundleKandinskyImageSR20 = newBundleName("kandinsky-imagesr-2.0")
+
 	// BundleADetailerFaceYOLOv8N identifies the YOLOv8n ADetailer face detector bundle.
 	BundleADetailerFaceYOLOv8N = newBundleName("adetailer-face-yolov8n")
 
@@ -252,6 +256,25 @@ func Catalog() []Bundle {
 					Filename: "RealESRGAN_x4plus_anime_6B.pth",
 					URL:      "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth",
 					Size:     "18 MB",
+				},
+			},
+		},
+		{
+			Name:        BundleKandinskyImageSR20,
+			Description: "Kandinsky ImageSR 2.0 — diffusion-based 2x/4x super-resolution with UpscaleKandinskyImage and an embedded workflow. Transformer and FLUX VAE (~8.1 GB total).",
+			License:     "MIT",
+			Files: []BundleFile{
+				{
+					Role:     RoleDiffusion,
+					Filename: "kandinsky-imagesr-transformer.safetensors",
+					URL:      "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/resolve/8c24b59ae1c5a1e7f7f211cbc184e2a3aa6ebd50/transformer/diffusion_pytorch_model.safetensors",
+					Size:     "7.93 GB",
+				},
+				{
+					Role:     RoleVAE,
+					Filename: "kandinsky-imagesr-vae.safetensors",
+					URL:      "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/resolve/8c24b59ae1c5a1e7f7f211cbc184e2a3aa6ebd50/vae/diffusion_pytorch_model.safetensors",
+					Size:     "168 MB",
 				},
 			},
 		},

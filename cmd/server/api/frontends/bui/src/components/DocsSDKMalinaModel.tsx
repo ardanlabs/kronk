@@ -321,7 +321,7 @@ export default function DocsSDKMalinaModel() {
 	ParamsBackend string
 }`}</code>
               </pre>
-              <p className="doc-description">UpscalerConfig controls loading a standalone ESRGAN upscaler.</p>
+              <p className="doc-description">UpscalerConfig controls loading a standalone ESRGAN upscaler. Diffusion-based Kandinsky ImageSR weights require a different workflow and cannot be used here.</p>
             </div>
 
             <div className="doc-section" id="type-videoparams">

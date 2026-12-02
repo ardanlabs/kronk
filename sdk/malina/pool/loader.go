@@ -143,6 +143,10 @@ func (sd *StableDiffusion) resolveConfig(modelID string) (model.Config, error) {
 		return model.Config{}, fmt.Errorf("resolve-config: %w: %v", malinamodels.ErrModelNotFound, err)
 	}
 
+	if name.Equal(malinamodels.BundleKandinskyImageSR20) {
+		return model.Config{}, fmt.Errorf("resolve-config: %w: bundle %q requires a diffusion super-resolution workflow not exposed by Kronk", model.ErrInvalidRequest, modelID)
+	}
+
 	manifest, err := sd.models.LoadManifest(name)
 	if err != nil {
 		return model.Config{}, fmt.Errorf("resolve-config: load manifest: %w", err)

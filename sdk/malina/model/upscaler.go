@@ -11,7 +11,8 @@ import (
 	"github.com/ardanlabs/malina/pkg/sd"
 )
 
-// UpscalerConfig controls loading a standalone ESRGAN upscaler.
+// UpscalerConfig controls loading a standalone ESRGAN upscaler. Diffusion-based
+// Kandinsky ImageSR weights require a different workflow and cannot be used here.
 type UpscalerConfig struct {
 	ModelPath     string
 	Direct        bool

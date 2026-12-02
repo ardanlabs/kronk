@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ardanlabs/kronk/sdk/malina/model"
 	"github.com/ardanlabs/kronk/sdk/pool/engine/loader"
 	"github.com/ardanlabs/kronk/sdk/pool/engine/resman"
 	malinamodels "github.com/ardanlabs/kronk/sdk/tools/malina/models"
@@ -153,6 +154,28 @@ func TestResolveConfigRejectsUpscaler(t *testing.T) {
 
 	if _, err := sd.resolveConfig(malinamodels.BundleRealESRGANX4Anime.String()); err == nil {
 		t.Fatal("resolveConfig() error = nil, want unsupported upscaler error")
+	}
+}
+
+func TestAcquireRejectsDiffusionUpscaler(t *testing.T) {
+	models, _ := testModels(t, malinamodels.BundleKandinskyImageSR20, 1)
+	rm, err := resman.New(resman.Config{
+		Snapshot:      resman.Snapshot{UnifiedMemory: true, RAMBytes: 32 << 30},
+		BudgetPercent: 100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := New(Config{Log: discardLog, Models: models, Resman: rm})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := p.AcquireModel(t.Context(), malinamodels.BundleKandinskyImageSR20.String()); !errors.Is(err, model.ErrInvalidRequest) {
+		t.Errorf("AcquireModel() error = %v, want ErrInvalidRequest", err)
+	}
+	if len(rm.Usage().Reservations) != 0 {
+		t.Errorf("Reservations: got %d, want 0", len(rm.Usage().Reservations))
 	}
 }
 

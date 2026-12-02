@@ -92,11 +92,13 @@ arbitrary newer build is not accepted by default either. User-managed library
 paths are never upgraded automatically. Rebuild or replace those libraries
 from the pinned revision, especially when an upgrade changes the native ABI.
 
-Malina v1.2.5 requires native release `master-1122-3b12781`, authenticated by
-manifest SHA-256 `87e0e9129ee82472c8f415db6bcf58c6198d7d282113db9731554ffedafc846b`.
-This release uses DGL-backed opaque options, tensors, and results. Libraries
-installed for earlier bindings are not interchangeable. Upgrade the bindings
-and native libraries together, then restart before generating.
+Malina v1.2.6 requires native release `master-1171-f93d45b`, authenticated by
+manifest SHA-256 `8f7564514af5151ba20a04693ef3b375db9b4fdaa5a8ed4be026c200df1dadf9`.
+This release changes the DGL input ABI to support tagged image, string, and
+byte inputs. The v1.2.5 native bundle (`master-1122-3b12781`) and v1.2.6 bindings
+are not interchangeable, in either direction. Upgrade the bindings and native
+libraries together, then restart before generating. Existing Kronk image and
+video request/result types remain compatible.
 
 With default verification enabled, installation or verification failures stop
 server startup. Repair the managed bundle locally, then restart. A later native
@@ -131,6 +133,7 @@ Complete installations are reused on subsequent runs.
 | `adetailer-face-yolov8n` | SDK face refinement |
 | `animatediff-sd1.5`, `wan2.2-s2v-14b` | SDK video workflows |
 | `realesrgan-x4-anime` | SDK upscaling |
+| `kandinsky-imagesr-2.0` | Download-only diffusion super-resolution bundle; execution is not exposed by Kronk |
 
 For gated FLUX.2 bundles, accept the provider's license and supply a read token
 through `KRONK_HF_TOKEN` or `HF_TOKEN`. Review each model's license for your use;
@@ -410,10 +413,31 @@ inferred image-parameter JSON; video and upscale workflows may return `{}`.
 GenerationInfo is separate from PNG/AVI output. Treat DGL as executable code:
 do not run untrusted source; it has the process's file permissions.
 
+Malina v1.2.6 adds `sd.RunDGLWithInputs` for named image, string, and byte
+inputs, but Kronk does not expose arbitrary DGL execution through its SDK or
+HTTP API. Existing typed workflows continue to supply image inputs without
+losing result metadata. No application-controlled file or URL resolver is added.
+
+The `kandinsky-imagesr-2.0` bundle can be downloaded with
+`kronk malina model pull kandinsky-imagesr-2.0 --local` (MIT; about 8.1 GB).
+Its transformer and matching FLUX VAE implement diffusion-based 2×/4× image
+super-resolution, not ESRGAN. Kronk's `Upscaler` cannot load this bundle and
+the generation pool rejects it. Executing it requires Malina's separate
+`sd.UpscaleKandinskyImage` workflow; Kronk does not yet provide its scale
+selection, tiled-output memory budgeting, SDK operation, HTTP endpoint, or BUI
+generation controls. The generic bundle weight estimate is not an inference
+memory guarantee for this workflow; the full output accumulator still consumes
+memory despite tiling.
+
 RelayVSR and SeedVR2 video upscaling are not bound by Malina and are not exposed
 by Kronk. The existing upscaler supports ESRGAN-style image upscaling, not those
 video workflows. Upstream MiniMax-H3-Image and HyperFlow capabilities do not add
 curated Kronk bundles or establish verified server support.
+
+MiniMax ClipProj encoder variants, pi-H3 audio/video generation, frame-indexed
+guides, and audio/video continuation are not exposed as Kronk workflows. Native
+DGL media decoding and FFmpeg-backed encoding do not add new Kronk upload or
+export formats; `SaveAVI` remains video-only Motion-JPEG AVI.
 
 Interleaved `<image:source>` prompt-image resolution is not exposed by Kronk's
 SDK or HTTP API. It is distinct from image-to-image editing and requires a
