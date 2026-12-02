@@ -75,3 +75,21 @@ jobs:
       - name: Report the DLL loaded by the ffi diagnostic
         if: ${{ !cancelled() }}
         run: '& "$env:RUNNER_TEMP/ffi-path.exe"'
+
+      # Process-local PATH only: keep the normal-PATH commands above as controls.
+      # Builds and other steps retain their original PATH; no DLLs are deleted.
+      - name: Run Kronk version without third-party DLL directories
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Write-Host "Test-only PATH: $env:PATH"
+          & "$env:RUNNER_TEMP/kronk.exe" --version
+
+      - name: Run Kronk help without third-party DLL directories
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Write-Host "Test-only PATH: $env:PATH"
+          & "$env:RUNNER_TEMP/kronk.exe" --help
