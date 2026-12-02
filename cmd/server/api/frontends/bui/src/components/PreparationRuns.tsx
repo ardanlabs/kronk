@@ -416,12 +416,12 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
           {shownTab === 'issues' && <RunIssues key={runKey(run)} run={run} issues={issues} />}
           {shownTab === 'dataset' && (!datasetID ? <p className="prep-copy">This run has no dataset.</p> : datasetError && !dataset ? <p className="prep-warning" role="alert">Could not load the dataset: {datasetError}</p> : !dataset ? <p className="prep-copy" role="status">Loading the dataset…</p> : <>
             <div className="ds-documents-heading">
-              <h4>Source documents <span className="prep-sub">({docRows.length})</span></h4>
+              <h4>Dataset contents</h4>
               <Link className="btn btn-secondary" to={`/fine-tuning?${new URLSearchParams({ view: 'prepare', dataset: datasetID })}`}>Add documents</Link>
             </div>
             <div className="catalog-table-wrap prep-table-wrap"><table className="catalog-table prep-table ds-table">
               <caption className="prep-sr-only">Documents in {dataset.name}</caption>
-              <thead><tr><th scope="col">Source document</th><th scope="col">Pages</th><th scope="col">Records</th><th scope="col"><span className="prep-sr-only">Note</span></th></tr></thead>
+              <thead><tr><th scope="col">Source documents ({docRows.length})</th><th scope="col">Pages</th><th scope="col">Records</th><th scope="col"><span className="prep-sr-only">Note</span></th></tr></thead>
               <tbody>
                 {docRows.map((doc) => <tr key={doc.id} className={doc.note ? 'ds-this-run' : undefined}>
                   <td><span className="prep-main">{doc.name}</span></td>
@@ -432,7 +432,7 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
                 {!docRows.length && <tr><td colSpan={4}><div className="empty-state"><h3>No documents yet</h3><p>Add documents to build this dataset.</p></div></td></tr>}
               </tbody>
             </table></div>
-            <p className="prep-copy">Each document’s records stay in every later version unless you remove the document. Removing a document creates a new version; older versions are kept.</p>
+            <p className="prep-copy">Deleting a preparation run from the Dashboard also deletes the dataset version it created. Other dataset versions and their records are kept.</p>
           </>)}
           {shownTab === 'trainings' && <DatasetTrainings runs={trainings.runs} error={trainings.error} loading={trainings.loading} trainPath={trainPath} trainingReady={!!trainVersion && !!(ready ? versionReady : dataset?.training_ready)} onDeleted={trainings.refresh} />}
           {shownTab === 'steps' && <ol className="run-timeline">{tl.map((item, at) => <li key={item.name} className={`run-step run-step-${item.state} fine-step-${item.state === 'stopped' ? 'failed' : item.state === 'review' || item.state === 'paused' ? 'running' : item.state}`}>
