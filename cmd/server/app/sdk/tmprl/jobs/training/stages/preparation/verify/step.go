@@ -130,9 +130,24 @@ func Batch(ctx context.Context, input preparation.StepContext, state *checkpoint
 			}
 		}
 	}
-	outcomes, usage, err := run(ctx, p.Completer, p.Input.Request, "", state.Records[state.Verified:end])
-	if err != nil {
-		return err
+	var outcomes []string
+	var usage providers.Completion
+	for {
+		checked, used, err := run(ctx, p.Completer, p.Input.Request, "", state.Records[state.Verified:end])
+		usage.PromptTokens += used.PromptTokens
+		usage.CompletionTokens += used.CompletionTokens
+		if errors.Is(err, providers.ErrCompletionTruncated) && end-state.Verified > 1 {
+			end = state.Verified + (end-state.Verified)/2
+			continue
+		}
+		if errors.Is(err, providers.ErrCompletionTruncated) {
+			return temporal.NewNonRetryableApplicationError("the preparation model could not finish verifying one record within its response limit", "preparation-verification-limit", err)
+		}
+		if err != nil {
+			return err
+		}
+		outcomes = checked
+		break
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -152,7 +167,7 @@ func Batch(ctx context.Context, input preparation.StepContext, state *checkpoint
 			kept = append(kept, r)
 		case p.Input.Kind == preparation.PreparationPreview:
 			kept = append(kept, r)
-			state.Result.Warnings = append(state.Result.Warnings, fmt.Sprintf("record %d: %s", i+1, outcome))
+			state.Result.Warnings = append(state.Result.Warnings, fmt.Sprintf("record %d: %s", state.Verified+i+1, outcome))
 		default:
 			reference := r.FactID
 			for _, unit := range state.Units {
