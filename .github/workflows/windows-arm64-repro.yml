@@ -1,0 +1,49 @@
+name: Windows ARM64 startup test
+
+# Investigation only: do not enable this on main or release tags.
+on:
+  push:
+    branches:
+      - ramon/windows-arm64
+    paths:
+      - "**.go"
+      - "go.mod"
+      - "go.sum"
+      - ".go-version"
+      - ".github/workflows/windows-arm64-repro.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reproduce:
+    name: Test native ARM64 CLI startup
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - name: Install Go
+        uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6
+        with:
+          go-version-file: .go-version
+
+      - name: Build Kronk
+        run: go build -trimpath -o "$env:RUNNER_TEMP/kronk.exe" ./cmd/kronk
+
+      - name: Run Kronk version
+        run: '& "$env:RUNNER_TEMP/kronk.exe" --version'
+
+      - name: Run Kronk help
+        if: ${{ !cancelled() }}
+        run: '& "$env:RUNNER_TEMP/kronk.exe" --help'
