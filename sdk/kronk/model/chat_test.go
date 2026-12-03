@@ -510,6 +510,40 @@ func TestChatStopValidationAndParsing(t *testing.T) {
 	}
 }
 
+func TestValidateChatRequestStopFromJSON(t *testing.T) {
+	tests := []struct {
+		name    string
+		stop    string
+		wantErr bool
+	}{
+		{name: "empty array", stop: `[]`},
+		{name: "null", stop: `null`},
+		{name: "string array", stop: `["END"]`},
+		{name: "object array", stop: `[{}]`, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `{"model":"test-model","messages":[{"role":"user","content":"hello"}],"stop":` + tt.stop + `}`
+			var request map[string]any
+			if err := json.Unmarshal([]byte(body), &request); err != nil {
+				t.Fatal(err)
+			}
+
+			err := ValidateChatRequest(MapToModelD(request))
+			if tt.wantErr {
+				if !errors.Is(err, ErrInvalidRequest) {
+					t.Fatalf("ValidateChatRequest: got %v, want ErrInvalidRequest", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ValidateChatRequest: got %v, want nil", err)
+			}
+		})
+	}
+}
+
 func TestChatIMCControlParams(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
