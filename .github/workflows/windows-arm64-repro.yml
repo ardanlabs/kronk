@@ -134,4 +134,4 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          & "$env:RUNNER_TEMP/inference.test.exe" -test.run '^TestGrammarLogprobsHTTP$' -test.v -test.timeout 5m
+          & "$env:RUNNER_TEMP/inference.test.exe" '-test.run=^TestGrammarLogprobsHTTP$' '-test.v' '-test.timeout=5m'
