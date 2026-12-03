@@ -1,0 +1,121 @@
+package vram
+
+import (
+	"errors"
+	"slices"
+	"strings"
+
+	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
+)
+
+type dflash2Input struct {
+	BlockSize    int64 // Selector sidecar's trained block capacity.
+	FeatureWidth int64 // Concatenated target extraction width.
+	SelectorRank int64 // Selector codebook embedding width.
+	SelectorTopK int64 // Candidates per proposal position.
+	ConvKernel   int64 // Dynamic convolution tap count.
+	ConvWidth    int64 // Dynamic convolution coefficient width.
+}
+
+// configureDFlash2 recognizes selector sidecars without treating their borrowed
+// target weights or independent KV as DSpark Markov state.
+func configureDFlash2(input *Input, metadata map[string]string, tensors []gguf.TensorInfo) error {
+	if input.Architecture != "dflash" {
+		return nil
+	}
+	var predecessor, successor, hidden []int64
+	for _, tensor := range tensors {
+		switch tensor.Name {
+		case "selector_predecessor.weight":
+			predecessor = tensor.Dims
+		case "selector_successor.weight":
+			successor = tensor.Dims
+		case "selector_hidden.weight":
+			hidden = tensor.Dims
+		}
+	}
+	if len(hidden) == 0 {
+		return nil
+	}
+	for _, tensor := range tensors {
+		if strings.HasPrefix(tensor.Name, "markov_") || tensor.Name == "d2t" || tensor.Name == "conf_proj.weight" {
+			return errors.New("dflash2 estimate does not support Markov, reduced-vocabulary, or confidence tensors")
+		}
+	}
+	for _, key := range []string{"dflash.has_markov_context", "dflash.has_confidence_head", "dflash.sample_from_anchor", "dflash.attention.causal"} {
+		if value := metadata[key]; value != "" && value != "false" {
+			return errors.New("dflash2 estimate requires a noncausal selector-only companion")
+		}
+	}
+	values := make(map[string]int64)
+	for _, key := range []string{"dflash.block_size", "dflash.selector_rank", "dflash.selector_top_k", "dflash.conv_kernel_size", "dflash.conv_group_size"} {
+		value, err := gguf.ParseInt64(metadata, key)
+		if err != nil || value <= 0 || value > 1<<31-1 {
+			return errors.New("dflash2 estimate requires positive bounded block, selector, and convolution dimensions")
+		}
+		values[key] = value
+	}
+	block, rank, topK := values["dflash.block_size"], values["dflash.selector_rank"], values["dflash.selector_top_k"]
+	width := input.EmbeddingLength
+	if block < 2 || width <= 0 || topK*(topK+1) > width || width%values["dflash.conv_group_size"] != 0 ||
+		!slices.Equal(hidden, []int64{width, rank}) || len(predecessor) != 2 || predecessor[0] != rank || predecessor[1] < topK || !slices.Equal(predecessor, successor) {
+		return errors.New("dflash2 estimate has incompatible selector or convolution dimensions")
+	}
+	layers, err := gguf.ParseInt64OrArray(metadata, "dflash.target_layers")
+	if err != nil {
+		return errors.New("dflash2 estimate requires target extraction layers")
+	}
+	input.VocabularySize = max(input.VocabularySize, predecessor[1])
+	input.dflash2 = dflash2Input{
+		BlockSize: block, FeatureWidth: int64(len(layers)) * width,
+		SelectorRank: rank, SelectorTopK: topK,
+		ConvKernel: values["dflash.conv_kernel_size"],
+		ConvWidth:  2 * values["dflash.conv_kernel_size"] * (width / values["dflash.conv_group_size"]),
+	}
+	input.OutputRows = min(block*max(input.Slots, 1), companionBatch(*input))
+	input.RecurrentStateCopies, input.ComputeContexts = 1, 1
+	input.MTPContext = false
+	input.NextNPredictLayers = 0
+	input.NoPersistentCache = false
+	return nil
+}
+
+// dflash2ComputeMemory separates dimension-shaped host storage from heuristic
+// graph allowances. The ordinary cache policy sizes its independent per-layer KV.
+func dflash2ComputeMemory(input Input) ComputeMemory {
+	batch := companionBatch(input)
+	physical := input.NUBatch
+	if physical <= 0 {
+		physical = DefaultNUBatch
+	}
+	// The loader raises the physical capacity to hold a whole proposal block.
+	physical = min(batch, max(physical, input.dflash2.BlockSize))
+	graph := input
+	graph.NUBatch = physical
+	memory := llamaComputeMemory(graph)
+	width, features := input.EmbeddingLength, input.dflash2.FeatureWidth
+	block, slots, topK := input.dflash2.BlockSize, max(input.Slots, 1), input.dflash2.SelectorTopK
+	rows := min(input.OutputRows, batch)
+	// Target extraction, the copied tray, and BatchExt feature input each
+	// cover the logical batch. Unmasked NextN has one hidden-width row per token.
+	host := 12*batch*features + 4*batch*width
+	// One copied lattice block, sparse per-slot proposal laws (token + F32),
+	// accepted position/disabled bookkeeping, and the shared target verifier.
+	// No Markov ring or anchor-state vector is allocated for DFlash2.
+	host += 4*block*width + 8*slots*(block-1)*topK + 8*slots
+	host += 28*input.VocabularySize + 4*width
+	host += 4 * rows * input.VocabularySize
+	memory.WorkspaceCPU += host
+	// Heuristic liveness allowance: feature fusion, borrowed padded projection,
+	// selector codebook gathers/scores, and dynamic convolution intermediates.
+	memory.WorkspaceGPU += 4*physical*features + 8*physical*input.VocabularySize
+	memory.WorkspaceGPU += 8*physical*input.dflash2.SelectorRank*topK + 4*physical*topK*(topK+1)
+	memory.WorkspaceGPU += 8*physical*input.dflash2.ConvWidth + 16*physical*width*min(input.dflash2.ConvKernel, block)
+	if input.GPULayers == -1 {
+		memory.WorkspaceCPU += memory.WorkspaceGPU + memory.RuntimeAllowanceGPU
+		memory.WorkspaceGPU, memory.RuntimeAllowanceGPU = 0, 0
+	}
+	memory.MarginGPU = (memory.WorkspaceGPU + memory.RuntimeAllowanceGPU) / 10
+	memory.MarginCPU = memory.WorkspaceCPU / 10
+	return memory
+}
