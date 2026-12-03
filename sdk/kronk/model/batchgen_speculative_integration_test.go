@@ -484,6 +484,8 @@ func TestResidentConversation(t *testing.T) {
 				"messages": model.Messages(model.TextMessage(model.RoleUser,
 					"Write a long detailed explanation about growing vegetable gardens. Include many examples and continue for at least 1000 words.")),
 				"temperature": 0, "seed": 77, "max_tokens": 1024, "enable_thinking": false,
+				"reasoning_effort": model.ReasoningEffortNone,
+				"stream_options":   model.D{"include_usage": true},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -492,11 +494,15 @@ func TestResidentConversation(t *testing.T) {
 			// alone must not accidentally turn this into a prefill-only test.
 			var generated strings.Builder
 			var cancelID string
+			var reasoningBytes int
+			var lastResponse model.ChatResponse
 			for response := range stream {
+				lastResponse = response
 				cancelID = response.ID
 				for _, choice := range response.Choices {
 					if choice.Delta != nil {
 						generated.WriteString(choice.Delta.Content)
+						reasoningBytes += len(choice.Delta.Reasoning)
 					}
 				}
 				if len(strings.Fields(generated.String())) >= 12 {
@@ -504,7 +510,7 @@ func TestResidentConversation(t *testing.T) {
 				}
 			}
 			if cancelID == "" || len(strings.Fields(generated.String())) < 12 {
-				t.Fatal("stream ended before cancellation during generation")
+				t.Fatalf("stream ended before cancellation during generation: content=%q reasoning_bytes=%d last_response=%+v usage=%+v", generated.String(), reasoningBytes, lastResponse, lastResponse.Usage)
 			}
 			other, err := krn.ChatStreaming(ctx, model.D{
 				"messages": model.Messages(model.TextMessage(model.RoleUser,

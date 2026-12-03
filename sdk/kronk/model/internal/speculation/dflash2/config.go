@@ -15,8 +15,9 @@ import (
 // loading must still validate the variant, vocabulary, and remaining tensors.
 func ProposalLimit(target, draft map[string]string, tensors []gguf.TensorInfo, requested int) (int, error) {
 	profile := arch.Resolve(target)
-	if profile.Architecture != "inkling2_loop" || arch.Resolve(draft).Architecture != "dflash" {
-		return 0, fmt.Errorf("unsupported target/DFlash2 architectures %q/%q", profile.Architecture, draft["general.architecture"])
+	draftProfile := arch.Resolve(draft)
+	if profile.Architecture != "inkling2_loop" || draftProfile.Architecture != "dflash" {
+		return 0, fmt.Errorf("unsupported target/DFlash2 architectures %q/%q", profile.Architecture, draftProfile.Architecture)
 	}
 	if err := profile.ValidateForAnalysis(); err != nil {
 		return 0, fmt.Errorf("DFlash2 target profile: %w", err)

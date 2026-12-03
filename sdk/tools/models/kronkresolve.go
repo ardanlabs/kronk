@@ -47,6 +47,10 @@ func (m *Models) resolvedModelConfig(modelID string, mc map[string]ModelConfig, 
 	if err != nil {
 		return ModelConfig{}, false, Path{}, fmt.Errorf("kronk-resolved-config: unable to get model[%s] path: %w", modelID, err)
 	}
+	fp.DraftFile, err = m.resolveDrafterFile(modelID, fp, mc[modelID].ToKronkConfig().SpeculationMode())
+	if err != nil {
+		return ModelConfig{}, false, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
+	}
 
 	// Speech has a fixed runtime envelope, not chat AutoTune recommendations.
 	// Resolve it before the fallback can introduce incompatible chat defaults.
@@ -109,31 +113,9 @@ func (m *Models) kronkResolvedConfig(modelID string, mc map[string]ModelConfig, 
 	}
 	out.Adapters = adapters
 
-	// Resolve one companion from the installed alternatives. Explicit MTP
-	// keeps its companion; auto uses the indexed DSpark/DFlash2 companion.
-	out.DrafterFile = fp.MTPFile
-
-	mode := out.SpeculationMode()
-	if (mode == model.SpeculationAuto || mode == model.SpeculationDSpark || mode == model.SpeculationDFlash2) && fp.DraftFile != "" && fp.DraftFile != fp.MTPFile {
-		id, err := ParseModelID(modelID)
-		if err != nil {
-			return model.Config{}, fmt.Errorf("kronk-resolved-config: %w", err)
-		}
-		entry, _, err := m.CatalogEntry(id.Base())
-		if err != nil {
-			return model.Config{}, fmt.Errorf("kronk-resolved-config: draft identity: %w", err)
-		}
-		// Catalog identity wins for custom filenames, including conventional
-		// drafts. Uncataloged co-located companions use canonical prefixes.
-		method := prefixedDraftMethod(fp.DraftFile)
-		if entry.Draft.File == filepath.Base(fp.DraftFile) {
-			method = entry.Draft.Method
-		}
-		if (method == DraftMethodDSpark && mode != model.SpeculationDFlash2) ||
-			(method == DraftMethodDFlash2 && mode != model.SpeculationDSpark) {
-			out.DrafterFile = fp.DraftFile
-		}
-	}
+	// Companion selection is shared by planning and loading, before either
+	// derives a memory estimate from the runtime configuration.
+	out.DrafterFile = fp.DraftFile
 
 	// Resolve a relative jinja template path against the kronk base
 	// directory so users can write portable values like
@@ -166,6 +148,61 @@ func (m *Models) kronkResolvedConfig(modelID string, mc map[string]ModelConfig, 
 	}
 
 	return out, nil
+}
+
+// resolveDrafterFile preserves the indexed auto default while allowing an
+// explicit method to select another installed, co-located companion. Native
+// loading remains responsible for validating model/companion compatibility.
+func (m *Models) resolveDrafterFile(modelID string, fp Path, mode model.SpeculationMode) (string, error) {
+	if mode != model.SpeculationAuto && mode != model.SpeculationDSpark && mode != model.SpeculationDFlash2 {
+		return fp.MTPFile, nil
+	}
+	id, err := ParseModelID(modelID)
+	if err != nil {
+		return "", err
+	}
+	entry, _, err := m.CatalogEntry(id.Base())
+	if err != nil {
+		return "", fmt.Errorf("draft identity: %w", err)
+	}
+	method := prefixedDraftMethod(fp.DraftFile)
+	if entry.Draft.File != "" && entry.Draft.File == filepath.Base(fp.DraftFile) {
+		method = entry.Draft.Method
+	}
+	if mode == model.SpeculationAuto {
+		if method == DraftMethodDSpark || method == DraftMethodDFlash2 {
+			return fp.DraftFile, nil
+		}
+		return fp.MTPFile, nil
+	}
+	wanted := DraftMethodDSpark
+	if mode == model.SpeculationDFlash2 {
+		wanted = DraftMethodDFlash2
+	}
+	if method == wanted {
+		if info, err := os.Stat(fp.DraftFile); err == nil && info.Mode().IsRegular() {
+			return fp.DraftFile, nil
+		}
+	}
+	dir := filepath.Dir(fp.ModelFiles[0])
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", fmt.Errorf("list installed companions: %w", err)
+	}
+	var candidates []string
+	for _, file := range entries {
+		// Catalog identity also overrides misleading canonical prefixes.
+		if file.IsDir() || prefixedDraftMethod(file.Name()) != wanted ||
+			!strings.HasSuffix(strings.ToLower(file.Name()), ".gguf") ||
+			file.Name() == entry.Draft.File && entry.Draft.Method != wanted {
+			continue
+		}
+		candidates = append(candidates, filepath.Join(dir, file.Name()))
+	}
+	if draft := pickPrefixedCompanion(candidates, filepath.Base(dir), fp.ModelFiles); draft.File != "" {
+		return draft.Original, nil
+	}
+	return "", fmt.Errorf("%w: %s companion for %s; install it with model pull --draft-method %s --draft <url>", ErrModelNotFound, wanted, id.Base(), wanted)
 }
 
 // resolveSpeechModelConfig preserves user settings while materializing the

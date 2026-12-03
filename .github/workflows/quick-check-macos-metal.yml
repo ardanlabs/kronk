@@ -48,7 +48,10 @@ jobs:
         run: |
           kronk model pull --local unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL
           kronk model pull --local ornith-ai/Ornith-1.5-9B-Q8_0
-          kronk model pull --local ggml-org/Inkling-2-Mini-Q8_0 \
+          kronk model pull --local unsloth/Inkling-2-Mini-UD-Q8_K_XL \
+            --draft-method dspark \
+            --draft 'https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/dspark-Inkling-2-Mini-Q8_0.gguf'
+          kronk model pull --local unsloth/Inkling-2-Mini-UD-Q8_K_XL \
             --draft-method dflash2 \
             --draft 'https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf'
 

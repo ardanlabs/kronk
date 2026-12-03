@@ -22,7 +22,7 @@ import (
 // configuration permutations are checked without replaying this fixture.
 func TestQuickCheckCommand(t *testing.T) {
 	releaseTestRepo(t)
-	for _, defect := range []string{"", "benchmark-identity", "arbitrary-output", "foreign-session", "empty-output", "incomplete-response", "inactive-mtp", "server-error", "missing-draft-cleanup", "interrupt", "images", "images-no-publication", "images-rebuild", "dflash2", "dflash2-wrong-backend", "dflash2-dspark-backend", "dflash2-missing-selection", "dflash2-wrong-file", "dflash2-wrong-depth", "dflash2-missing-restore", "dflash2-inactive", "resident", "dflash2-resident", "resident-missing-owner", "resident-bad-position", "resident-missing-hidden", "resident-cancel-retained", "resident-bad-reuse", "resident-restored"} {
+	for _, defect := range []string{"", "benchmark-identity", "arbitrary-output", "foreign-session", "empty-output", "incomplete-response", "inactive-mtp", "server-error", "missing-draft-cleanup", "interrupt", "images", "images-no-publication", "images-rebuild", "dspark", "dflash2", "dflash2-wrong-backend", "dflash2-dspark-backend", "dflash2-missing-selection", "dflash2-wrong-file", "dflash2-wrong-depth", "dflash2-missing-restore", "dflash2-inactive", "resident", "dflash2-resident", "resident-missing-owner", "resident-bad-position", "resident-missing-hidden", "resident-cancel-retained", "resident-bad-reuse", "resident-restored"} {
 		t.Run(defect, func(t *testing.T) {
 			identity := ""
 			if defect == "benchmark-identity" {
@@ -30,9 +30,9 @@ func TestQuickCheckCommand(t *testing.T) {
 			}
 			t.Setenv("QUICK_CHECK_BENCHMARK_ID", identity)
 			images := strings.HasPrefix(defect, "images")
-			inkling := strings.HasPrefix(defect, "dflash2")
+			inkling := strings.HasPrefix(defect, "dflash2") || defect == "dspark"
 			resident := strings.Contains(defect, "resident")
-			wantPass := defect == "" || defect == "images" || defect == "benchmark-identity" || defect == "arbitrary-output" || defect == "foreign-session" || defect == "dflash2" || defect == "resident" || defect == "dflash2-resident"
+			wantPass := defect == "" || defect == "images" || defect == "benchmark-identity" || defect == "arbitrary-output" || defect == "foreign-session" || defect == "dflash2" || defect == "dspark" || defect == "resident" || defect == "dflash2-resident"
 			responseFailure := defect == "empty-output" || defect == "incomplete-response" || defect == "inactive-mtp" || defect == "dflash2-inactive"
 			repetitions := 1
 			if defect == "arbitrary-output" {
@@ -205,11 +205,14 @@ func TestQuickCheckCommand(t *testing.T) {
 				if phase == "warmup" {
 					switch {
 					case defect == "dflash2-dspark-backend":
-						emit("draft-model-dspark", "loaded", map[string]any{"file": "dspark-Inkling-2-Mini-Q8_0.gguf", "execution": "text", "nDraft": 3})
+						emit("draft-model-dspark", "loaded", map[string]any{"file": "dspark-Inkling-2-Mini-UD-Q8_K_XL.gguf", "execution": "text", "nDraft": 3, "nCtx": 8192})
+					case defect == "dspark":
+						emit("draft-model-dspark", "loaded", map[string]any{"file": "dspark-Inkling-2-Mini-UD-Q8_K_XL.gguf", "execution": "text", "nDraft": 3, "nCtx": 8192})
+						emit("speculation", "", map[string]any{"source": "dspark", "active": true, "execution": "text"})
 					case inkling && defect != "dflash2-wrong-backend":
-						file, depth := "dflash2-Inkling-2-Mini-Q8_0.gguf", 3
+						file, depth := "dflash2-Inkling-2-Mini-UD-Q8_K_XL.gguf", 3
 						if defect == "dflash2-wrong-file" {
-							file = "dspark-Inkling-2-Mini-Q8_0.gguf"
+							file = "dspark-Inkling-2-Mini-UD-Q8_K_XL.gguf"
 						}
 						if defect == "dflash2-wrong-depth" {
 							depth = 7
@@ -351,7 +354,10 @@ func TestQuickCheckCommand(t *testing.T) {
 			}
 			if inkling {
 				cellIndex = 32
-				selection = []string{"Inkling/1s/IMC+/DFlash2+/img-"}
+				if defect == "dspark" {
+					cellIndex = 33
+				}
+				selection = []string{matrixCells[cellIndex].id}
 			}
 			if defect == "interrupt" {
 				selection = append(selection, matrixCells[2].id)
@@ -375,8 +381,12 @@ func TestQuickCheckCommand(t *testing.T) {
 			}
 			cell := summary.Cells[cellIndex]
 			if inkling && wantPass {
-				if cell.Model != "ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK" || cell.MTPBackend != "dflash2" || cell.ReferenceTokens != (normalizationReference{}) || cell.Workload != "operations-inkling-dflash2-v1" {
-					t.Fatalf("incorrect DFlash2 fixture identity: %+v", cell)
+				model, backend := inklingModelID+"/QUICK-CHECK", "dflash2"
+				if defect == "dspark" {
+					model, backend = model+"-DSPARK", "dspark"
+				}
+				if cell.Model != model || cell.MTPBackend != backend || cell.ReferenceTokens != (normalizationReference{}) || cell.Workload != "operations-inkling-ud-v1" {
+					t.Fatalf("incorrect Inkling fixture identity: %+v", cell)
 				}
 				if _, ok := cell.Measurements["workload"]["reference_seconds"]; ok {
 					t.Fatal("uncalibrated Inkling cell borrowed normalized timings")
@@ -491,8 +501,8 @@ func TestQuickCheckModelConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	selected, err := selectedCells(nil)
-	if err != nil || len(selected) != 40 {
-		t.Fatal("default selection must include all 40 cells", selected, err)
+	if err != nil || len(selected) != 44 {
+		t.Fatal("default selection must include all 44 cells", selected, err)
 	}
 	for _, cell := range matrixCells {
 		model := "unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL"
@@ -500,15 +510,21 @@ func TestQuickCheckModelConfig(t *testing.T) {
 			model = "ornith-ai/Ornith-1.5-9B-Q8_0"
 		}
 		contextWindow, speculation, disabledSuffix := 32768, "mtp", "-NO-MTP"
-		inkling := strings.HasPrefix(cell.id, "Inkling/")
+		inkling := (report{ID: cell.id}).isInkling()
 		if inkling {
-			model = "ggml-org/Inkling-2-Mini-Q8_0"
-			contextWindow, speculation, disabledSuffix = 8192, "dflash2", "-NO-DFLASH2"
+			model = "unsloth/Inkling-2-Mini-UD-Q8_K_XL"
+			contextWindow, speculation, disabledSuffix = 8192, "dflash2", "-NO-DRAFT"
+			if (report{ID: cell.id}).draftMethod() == "DSpark" {
+				speculation = "dspark"
+			}
 			if cell.images {
-				t.Fatalf("%s: DFlash2 image drafting is unsupported", cell.id)
+				t.Fatalf("%s: Inkling quick-check must be text only", cell.id)
 			}
 		}
 		model += "/QUICK-CHECK"
+		if speculation == "dspark" {
+			model += "-DSPARK"
+		}
 		if cell.noCache {
 			model += "-NO-IMC"
 		}

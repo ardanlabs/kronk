@@ -63,6 +63,15 @@ install-test-models: install-kronk ## Download test models
 		--draft-method dflash2 \
 		--draft "https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf"
 	@echo
+	# Keep both sidecars; the final pull leaves DFlash2 as the catalog default.
+	kronk model pull --local "unsloth/Inkling-2-Mini-UD-Q8_K_XL" \
+		--draft-method dspark \
+		--draft "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/dspark-Inkling-2-Mini-Q8_0.gguf"
+	@echo
+	kronk model pull --local "unsloth/Inkling-2-Mini-UD-Q8_K_XL" \
+		--draft-method dflash2 \
+		--draft "https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf"
+	@echo
 	kronk model pull --local "ggml-org/Qwen2.5-Omni-3B-Q4_K_M"
 	@echo
 	kronk model pull --local "unsloth/gpt-oss-20b-Q8_0"

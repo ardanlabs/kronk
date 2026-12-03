@@ -395,9 +395,6 @@ func TestInstalledCompanionSelectionPaths(t *testing.T) {
 			}
 			for _, mode := range []model.SpeculationMode{model.SpeculationAuto, model.SpeculationDSpark, model.SpeculationDFlash2, model.SpeculationMTP} {
 				cfg, err := m.KronkResolvedConfig(id, map[string]ModelConfig{id: {Speculation: mode}})
-				if err != nil {
-					t.Fatal(err)
-				}
 				want := companion
 				switch {
 				case mode == model.SpeculationMTP:
@@ -405,7 +402,19 @@ func TestInstalledCompanionSelectionPaths(t *testing.T) {
 				case method == DraftMethodConventional:
 					want = ""
 				case mode == model.SpeculationDSpark && tt.dflash2, mode == model.SpeculationDFlash2 && !tt.dflash2:
-					want = wantMTP
+					want = ""
+					if mode == model.SpeculationDSpark && tt.file == "custom-companion.gguf" {
+						want = filepath.Join(dir, "dspark-Inkling-2-Mini-Q8_0.gguf")
+					}
+				}
+				if want == "" && (mode == model.SpeculationDSpark || mode == model.SpeculationDFlash2) {
+					if !errors.Is(err, ErrModelNotFound) {
+						t.Errorf("missing %s companion: got %v, want ErrModelNotFound", mode, err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
 				}
 				if cfg.DrafterFile != want || cfg.SpeculationMode() != mode {
 					t.Errorf("runtime config: DrafterFile=%q mode=%s, want %q mode=%s", cfg.DrafterFile, cfg.SpeculationMode(), want, mode)
@@ -414,6 +423,72 @@ func TestInstalledCompanionSelectionPaths(t *testing.T) {
 				if err != nil || info.HasMTP {
 					t.Errorf("metadata-only companion without an MTP head: HasMTP=%t, err=%v", info.HasMTP, err)
 				}
+			}
+		})
+	}
+}
+
+func TestInstalledCompanionAlternatives(t *testing.T) {
+	for _, method := range []DraftMethod{DraftMethodDSpark, DraftMethodDFlash2} {
+		t.Run(method.String(), func(t *testing.T) {
+			m := newTestModels(t)
+			const id = "owner/Inkling-2-Mini-UD-Q8_K_XL"
+			dir := filepath.Join(m.Path(), "owner", "repo")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(dir, "Inkling-2-Mini-UD-Q8_K_XL.gguf")
+			dspark := filepath.Join(dir, "dspark-Inkling-2-Mini-UD-Q8_K_XL.gguf")
+			dflash2 := filepath.Join(dir, "dflash2-Inkling-2-Mini-UD-Q8_K_XL.gguf")
+			for _, file := range []string{target, dspark, dflash2} {
+				writeCatalogTestGGUF(t, file, nil)
+			}
+			selected := dspark
+			if method == DraftMethodDFlash2 {
+				selected = dflash2
+			}
+			r := NewResolver(m, filepath.Join(m.BasePath(), "catalog", "catalog.yaml"))
+			if err := r.Save(Catalog{Version: catalogVersion, Models: map[string]CatalogEntry{id: {
+				Provider: "owner", Family: "repo", Files: []string{filepath.Base(target)},
+				Draft: CatalogDraft{Method: method, File: filepath.Base(selected)}, DraftChecked: true,
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.BuildIndex(testLog, false); err != nil {
+				t.Fatal(err)
+			}
+			for _, tt := range []struct {
+				mode model.SpeculationMode
+				want string
+			}{
+				{model.SpeculationAuto, selected},
+				{model.SpeculationDSpark, dspark},
+				{model.SpeculationDFlash2, dflash2},
+				{model.SpeculationDisabled, ""},
+			} {
+				// Profiles must not change catalog identity or the auto default.
+				profile := id + "/" + tt.mode.String()
+				cfg, err := m.KronkResolvedConfigWithBudget(profile, map[string]ModelConfig{profile: {Speculation: tt.mode}}, AutoTuneBudget{})
+				if err != nil || cfg.DrafterFile != tt.want || len(cfg.ModelFiles) != 1 || cfg.ModelFiles[0] != target {
+					t.Fatalf("%s: got paths %+v, error %v, want companion %q", tt.mode, cfg, err, tt.want)
+				}
+			}
+			mp, err := m.FullPath(id)
+			if err != nil || mp.DraftFile != selected {
+				t.Fatalf("auto default changed: got %+v, %v", mp, err)
+			}
+			if err := os.Remove(dspark); err != nil {
+				t.Fatal(err)
+			}
+			// Another family and a nested companion cannot satisfy this request.
+			writeCatalogTestGGUF(t, filepath.Join(dir, "dspark-Other-Model-Q8_0.gguf"), nil)
+			nested := filepath.Join(dir, "nested")
+			if err := os.MkdirAll(nested, 0755); err != nil {
+				t.Fatal(err)
+			}
+			writeCatalogTestGGUF(t, filepath.Join(nested, filepath.Base(dspark)), nil)
+			if _, err := m.KronkResolvedConfig(id, map[string]ModelConfig{id: {Speculation: model.SpeculationDSpark}}); !errors.Is(err, ErrModelNotFound) {
+				t.Fatalf("missing DSpark: got %v, want ErrModelNotFound", err)
 			}
 		})
 	}
@@ -448,5 +523,50 @@ func TestURLOnlyDraftOverride(t *testing.T) {
 				t.Fatalf("draft override persisted: got %+v", draft)
 			}
 		})
+	}
+}
+
+func TestDraftOverridesRetainBothCompanions(t *testing.T) {
+	blockDraftTestNetwork(t)
+	g := &fakeGetter{contents: map[string][]byte{
+		"/target/repo/resolve/main/Inkling-2-Mini-UD-Q8_K_XL.gguf": []byte("tiny model"),
+		"/other/drafts/resolve/main/spark.gguf":                    []byte("spark head"),
+		"/other/drafts/resolve/main/flash.gguf":                    []byte("flash head"),
+	}}
+	withFakeGetter(t, g)
+	m := newTestModels(t)
+	urls := []string{"https://huggingface.co/target/repo/resolve/main/Inkling-2-Mini-UD-Q8_K_XL.gguf"}
+	for _, tt := range []struct {
+		method DraftMethod
+		file   string
+	}{
+		{DraftMethodDSpark, "spark.gguf"},
+		{DraftMethodDFlash2, "flash.gguf"},
+	} {
+		_, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, urls, "", CatalogDraft{
+			Method: tt.method, URL: "https://huggingface.co/other/drafts/resolve/main/" + tt.file,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const id = "target/Inkling-2-Mini-UD-Q8_K_XL"
+	for _, mode := range []model.SpeculationMode{model.SpeculationDSpark, model.SpeculationDFlash2, model.SpeculationAuto} {
+		cfg, err := m.KronkResolvedConfig(id, map[string]ModelConfig{id: {Speculation: mode}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "flash head"
+		if mode == model.SpeculationDSpark {
+			want = "spark head"
+		}
+		data, err := os.ReadFile(cfg.DrafterFile)
+		if err != nil || string(data) != want {
+			t.Errorf("%s installed companion: got %q, %v, want %q", mode, data, err, want)
+		}
+	}
+	cat, err := m.Catalog()
+	if err != nil || cat.Models[id].Draft.Method != DraftMethodDFlash2 {
+		t.Fatalf("catalog default: got %+v, %v, want DFlash2", cat.Models[id].Draft, err)
 	}
 }

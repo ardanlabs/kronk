@@ -85,9 +85,11 @@ models:
     incremental-cache: false
     speculation: disabled
 
-  # Inkling DFlash2 is text-only. Keep its context and fixed handbook smaller
+  # Both Inkling drafters share the same Unsloth target and text-only workload.
+  # DFlash2 remains the default; explicit modes select the installed sidecar.
+  # Keep its context and fixed handbook smaller
   # than the MTP fixtures; context-window is per slot (16K total for two).
-  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK: &quickDFlash2
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL/QUICK-CHECK: &quickInkling
     nseq-max: 1
     context-window: 8192
     prefill-batch-size: 512
@@ -100,38 +102,55 @@ models:
       enable_thinking: false
       reasoning_effort: none
 
-  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-DFLASH2:
-    <<: *quickDFlash2
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL/QUICK-CHECK-NO-DRAFT:
+    <<: *quickInkling
     speculation: disabled
 
-  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-IMC:
-    <<: *quickDFlash2
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL/QUICK-CHECK-NO-IMC:
+    <<: *quickInkling
     incremental-cache: false
 
-  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-IMC-NO-DFLASH2:
-    <<: *quickDFlash2
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL/QUICK-CHECK-NO-IMC-NO-DRAFT:
+    <<: *quickInkling
+    incremental-cache: false
+    speculation: disabled
+
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL/QUICK-CHECK-2S:
+    <<: *quickInkling
+    nseq-max: 2
+
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL/QUICK-CHECK-NO-DRAFT-2S:
+    <<: *quickInkling
+    nseq-max: 2
+    speculation: disabled
+
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL/QUICK-CHECK-NO-IMC-2S:
+    <<: *quickInkling
+    nseq-max: 2
+    incremental-cache: false
+
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL/QUICK-CHECK-NO-IMC-NO-DRAFT-2S:
+    <<: *quickInkling
+    nseq-max: 2
     incremental-cache: false
     speculation: disabled
 
-  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-2S:
-    <<: *quickDFlash2
-    nseq-max: 2
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL/QUICK-CHECK-DSPARK: &quickDSpark
+    <<: *quickInkling
+    speculation: dspark
 
-  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-DFLASH2-2S:
-    <<: *quickDFlash2
-    nseq-max: 2
-    speculation: disabled
-
-  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-IMC-2S:
-    <<: *quickDFlash2
-    nseq-max: 2
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL/QUICK-CHECK-DSPARK-NO-IMC:
+    <<: *quickDSpark
     incremental-cache: false
 
-  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-IMC-NO-DFLASH2-2S:
-    <<: *quickDFlash2
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL/QUICK-CHECK-DSPARK-2S:
+    <<: *quickDSpark
+    nseq-max: 2
+
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL/QUICK-CHECK-DSPARK-NO-IMC-2S:
+    <<: *quickDSpark
     nseq-max: 2
     incremental-cache: false
-    speculation: disabled
 
   # Reliability aliases preserve tool sizing without changing /AGENT defaults.
   unsloth/mtp-Qwen3.6-35B-A3B-UD-Q8_K_XL/TOOLS-MTP-ON-IMC-ON: &embedded

@@ -28,7 +28,11 @@ func collectEvidence(file *os.File, initial os.FileInfo, path string, c *client,
 	}
 	startup := make(map[string]time.Time)
 	var errorEvents []map[string]any
-	var dflash2Selected, dflash2Loaded bool
+	selected, loaded := make(map[string]bool), make(map[string]bool)
+	targetFile := "Inkling-2-Mini-Q8_0.gguf"
+	if strings.HasPrefix(r.ID, "Inkling-UD/") {
+		targetFile = "Inkling-2-Mini-UD-Q8_K_XL.gguf"
+	}
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 65536), 4*1024*1024)
 	for scanner.Scan() {
@@ -58,18 +62,15 @@ func collectEvidence(file *os.File, initial os.FileInfo, path string, c *client,
 		if phase == "warmup" && strings.HasPrefix(msg, "draft-model-mtp") && event["status"] == "loaded" {
 			r.MTPBackend, _ = event["backend"].(string)
 		}
-		if phase == "warmup" && msg == "draft-model-dspark" && event["status"] == "loaded" && event["execution"] == "text" {
-			if file, _ := event["file"].(string); file != "" {
-				r.MTPBackend = "dspark"
-			}
-		}
 		// DFlash2's load event has no execution or hidden-state field.
-		if phase == "warmup" && msg == "draft-model-dflash2" && event["status"] == "loaded" {
-			file, _ := event["file"].(string)
-			dflash2Loaded = filepath.Base(file) == "dflash2-Inkling-2-Mini-Q8_0.gguf" && eventInt(event, "nDraft") == 3 && eventInt(event, "nCtx") > 0
-		}
-		if phase == "warmup" && msg == "speculation" && event["source"] == "dflash2" {
-			dflash2Selected = event["active"] == true && event["execution"] == "text"
+		for _, backend := range []string{"dspark", "dflash2"} {
+			if phase == "warmup" && msg == "draft-model-"+backend && event["status"] == "loaded" {
+				file, _ := event["file"].(string)
+				loaded[backend] = filepath.Base(file) == backend+"-"+targetFile && eventInt(event, "nDraft") == 3 && eventInt(event, "nCtx") > 0
+			}
+			if phase == "warmup" && msg == "speculation" && event["source"] == backend {
+				selected[backend] = event["active"] == true && event["execution"] == "text"
+			}
 		}
 		if res := requests[trace]; res != nil {
 			recordExecution(res, event)
@@ -78,8 +79,10 @@ func collectEvidence(file *os.File, initial os.FileInfo, path string, c *client,
 	if err := scanner.Err(); err != nil {
 		return err
 	}
-	if dflash2Loaded && dflash2Selected {
-		r.MTPBackend = "dflash2"
+	for _, backend := range []string{"dspark", "dflash2"} {
+		if loaded[backend] && selected[backend] {
+			r.MTPBackend = backend
+		}
 	}
 	if r.WarmupRequest != nil {
 		r.WarmupRequest.StartupTimings = startupTimings(startup)

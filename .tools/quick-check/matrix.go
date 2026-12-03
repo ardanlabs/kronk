@@ -46,14 +46,18 @@ var matrixCells = []struct {
 	{"Dense/2s/IMC-/MTP+/img+", true, false, true, true},
 	{"Dense/2s/IMC-/MTP-/img-", false, true, true, true},
 	{"Dense/2s/IMC-/MTP-/img+", true, true, true, true},
-	{"Inkling/1s/IMC+/DFlash2+/img-", false, false, false, false},
-	{"Inkling/1s/IMC+/DFlash2-/img-", false, true, false, false},
-	{"Inkling/1s/IMC-/DFlash2+/img-", false, false, true, false},
-	{"Inkling/1s/IMC-/DFlash2-/img-", false, true, true, false},
-	{"Inkling/2s/IMC+/DFlash2+/img-", false, false, false, true},
-	{"Inkling/2s/IMC+/DFlash2-/img-", false, true, false, true},
-	{"Inkling/2s/IMC-/DFlash2+/img-", false, false, true, true},
-	{"Inkling/2s/IMC-/DFlash2-/img-", false, true, true, true},
+	{"Inkling-UD/1s/IMC+/DFlash2+/img-", false, false, false, false},
+	{"Inkling-UD/1s/IMC+/DSpark+/img-", false, false, false, false},
+	{"Inkling-UD/1s/IMC+/Draft-/img-", false, true, false, false},
+	{"Inkling-UD/1s/IMC-/DFlash2+/img-", false, false, true, false},
+	{"Inkling-UD/1s/IMC-/DSpark+/img-", false, false, true, false},
+	{"Inkling-UD/1s/IMC-/Draft-/img-", false, true, true, false},
+	{"Inkling-UD/2s/IMC+/DFlash2+/img-", false, false, false, true},
+	{"Inkling-UD/2s/IMC+/DSpark+/img-", false, false, false, true},
+	{"Inkling-UD/2s/IMC+/Draft-/img-", false, true, false, true},
+	{"Inkling-UD/2s/IMC-/DFlash2+/img-", false, false, true, true},
+	{"Inkling-UD/2s/IMC-/DSpark+/img-", false, false, true, true},
+	{"Inkling-UD/2s/IMC-/Draft-/img-", false, true, true, true},
 }
 
 func (r report) isDense() bool {
@@ -61,7 +65,7 @@ func (r report) isDense() bool {
 }
 
 func (r report) isInkling() bool {
-	return strings.HasPrefix(r.ID, "Inkling/")
+	return strings.HasPrefix(r.ID, "Inkling/") || strings.HasPrefix(r.ID, "Inkling-UD/")
 }
 
 func (r report) draftMethod() string {
@@ -69,6 +73,9 @@ func (r report) draftMethod() string {
 		// Saved DSpark captures keep their original identity and interpretation.
 		if strings.Contains(r.ID, "/DFlash2") {
 			return "DFlash2"
+		}
+		if strings.Contains(r.ID, "/Draft-") {
+			return "Draft"
 		}
 		return "DSpark"
 	}

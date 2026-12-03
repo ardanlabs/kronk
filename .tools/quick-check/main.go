@@ -27,7 +27,7 @@ const targetOnlyModelID = "unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL/QUICK-CHECK-NO
 const noCacheModelID = "unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL/QUICK-CHECK-NO-IMC"
 const noCacheTargetOnlyModelID = "unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL/QUICK-CHECK-NO-IMC-NO-MTP"
 const denseModelID = "ornith-ai/Ornith-1.5-9B-Q8_0"
-const inklingModelID = "ggml-org/Inkling-2-Mini-Q8_0"
+const inklingModelID = "unsloth/Inkling-2-Mini-UD-Q8_K_XL"
 
 type options struct {
 	host        string
@@ -610,7 +610,10 @@ func run(o options) (runErr error) {
 			c.model = denseModelID + strings.TrimPrefix(c.model, strings.TrimSuffix(modelID, "/QUICK-CHECK"))
 		}
 		if (report{ID: cell.id}).isInkling() {
-			c.model = inklingModelID + strings.ReplaceAll(strings.TrimPrefix(c.model, strings.TrimSuffix(modelID, "/QUICK-CHECK")), "NO-MTP", "NO-DFLASH2")
+			c.model = inklingModelID + strings.ReplaceAll(strings.TrimPrefix(c.model, strings.TrimSuffix(modelID, "/QUICK-CHECK")), "NO-MTP", "NO-DRAFT")
+			if (report{ID: cell.id}).draftMethod() == "DSpark" {
+				c.model = strings.Replace(c.model, "/QUICK-CHECK", "/QUICK-CHECK-DSPARK", 1)
+			}
 		}
 		if group != nil && group.Model != c.model {
 			if err := finishGroup(); err != nil {
@@ -628,9 +631,9 @@ func run(o options) (runErr error) {
 			cr.Workload = "operations-concurrent-v7"
 		}
 		if cr.isInkling() {
-			cr.Workload = "operations-inkling-dflash2-v1"
+			cr.Workload = "operations-inkling-ud-v1"
 			if cr.TwoSlots {
-				cr.Workload = "operations-inkling-dflash2-concurrent-v1"
+				cr.Workload = "operations-inkling-ud-concurrent-v1"
 			}
 			// Uncalibrated: retain wall-clock timings without borrowing another
 			// fixture's token volumes or inventing normalized measurements.

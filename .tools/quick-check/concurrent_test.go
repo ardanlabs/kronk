@@ -18,7 +18,7 @@ import (
 // evidence. This validates the harness, not model quality or Kronk inference.
 func TestQuickCheckTwoSlots(t *testing.T) {
 	releaseTestRepo(t)
-	for _, defect := range []string{"", "serialized", "wrong-recovery-slot", "no-survivor-progress", "missing-cancel-ack", "foreign-session", "arbitrary-output", "arbitrary-output-bad-evidence", "dflash2", "resident", "dflash2-resident", "resident-wrong-owner"} {
+	for _, defect := range []string{"", "serialized", "wrong-recovery-slot", "no-survivor-progress", "missing-cancel-ack", "foreign-session", "arbitrary-output", "arbitrary-output-bad-evidence", "dspark", "dflash2", "resident", "dflash2-resident", "resident-wrong-owner"} {
 		t.Run(defect, func(t *testing.T) { checkTwoSlotFixture(t, defect) })
 	}
 }
@@ -26,13 +26,20 @@ func TestQuickCheckTwoSlots(t *testing.T) {
 func checkTwoSlotFixture(t *testing.T, defect string) {
 	t.Helper()
 	selector := "MoE/2s/IMC+/MTP+/img+"
-	inkling := strings.HasPrefix(defect, "dflash2")
+	inkling := strings.HasPrefix(defect, "dflash2") || defect == "dspark"
+	backend, alias := "dflash2", "QUICK-CHECK-2S"
+	if defect == "dspark" {
+		backend, alias = "dspark", "QUICK-CHECK-DSPARK-2S"
+	}
 	resident := strings.Contains(defect, "resident")
 	if resident {
 		selector = "MoE/2s/IMC+/MTP+/img-"
 	}
 	if inkling {
-		selector = "Inkling/2s/IMC+/DFlash2+/img-"
+		selector = "Inkling-UD/2s/IMC+/DFlash2+/img-"
+		if defect == "dspark" {
+			selector = "Inkling-UD/2s/IMC+/DSpark+/img-"
+		}
 	}
 	passing := defect == "" || defect == "arbitrary-output" || defect == "foreign-session" || inkling || defect == "resident"
 	root := t.TempDir()
@@ -207,8 +214,8 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		}
 		if phase == "warmup" {
 			if inkling {
-				emit("speculation", "", map[string]any{"source": "dflash2", "active": true, "execution": "text"})
-				emit("draft-model-dflash2", "loaded", map[string]any{"file": "dflash2-Inkling-2-Mini-Q8_0.gguf", "nDraft": 3, "nCtx": 16384})
+				emit("speculation", "", map[string]any{"source": backend, "active": true, "execution": "text"})
+				emit("draft-model-"+backend, "loaded", map[string]any{"file": backend + "-Inkling-2-Mini-UD-Q8_K_XL.gguf", "nDraft": 3, "nCtx": 16384})
 			} else {
 				emit("draft-model-mtp", "loaded", map[string]any{"backend": "qwen35-own-kv"})
 			}
@@ -379,8 +386,8 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		if passing && !inkling && cell.Measurements["workload"]["reference_seconds"].Median <= 0 {
 			t.Fatal("calibrated two-slot cell must publish Normalized", string(data))
 		}
-		if inkling && (cell.Model != "ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-2S" || cell.MTPBackend != "dflash2" || cell.ReferenceTokens != (normalizationReference{}) || cell.Workload != "operations-inkling-dflash2-concurrent-v1") {
-			t.Fatalf("incorrect two-slot DFlash2 fixture identity: %+v", cell)
+		if inkling && (cell.Model != inklingModelID+"/"+alias || cell.MTPBackend != backend || cell.ReferenceTokens != (normalizationReference{}) || cell.Workload != "operations-inkling-ud-concurrent-v1") {
+			t.Fatalf("incorrect two-slot Inkling fixture identity: %+v", cell)
 		}
 		if inkling {
 			metrics := cell.Measurements["cancel"]
