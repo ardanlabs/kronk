@@ -15,6 +15,7 @@ export const BOOLEAN_CAPABILITY_LABELS = {
 export const DRAFT_CAPABILITY_LABELS = {
   mtp: 'MTP',
   dspark: 'DSpark',
+  dflash2: 'DFlash2',
   conventional: 'Conventional',
 } as const satisfies Record<NonNullable<CatalogCapabilities['draft']>, string>;
 
@@ -33,6 +34,7 @@ export function matchesCapability(capabilities: CatalogCapabilities | undefined,
   switch (filter) {
     case 'mtp':
     case 'dspark':
+    case 'dflash2':
     case 'conventional':
       return draftCapability(capabilities, mtpSource) === filter;
     default:

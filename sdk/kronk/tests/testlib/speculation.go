@@ -19,6 +19,7 @@ func TestSpeculation(t *testing.T, cfg model.Config, backend, loadEvent, strateg
 	t.Helper()
 	// ROCm does not populate the sampled candidates needed by classic drafting.
 	requireDraftEvidence := backend != "classic-own-kv" || Processor() != "rocm"
+	independentCompanion := backend == "dspark" || backend == "dflash2"
 	for _, disabled := range []bool{false, true} {
 		name := "Active"
 		if disabled {
@@ -49,17 +50,18 @@ func TestSpeculation(t *testing.T, cfg model.Config, backend, loadEvent, strateg
 				if msg == "batch-engine" && fields["status"] == "slot-finished" && fields["draft_disable_reason"] != "" {
 					disableReason = fields["draft_disable_reason"]
 				}
-				// DSpark logs selection separately; its load event has no backend
-				// or source fields. Require both the active source and exact file.
-				if msg == "speculation" && fields["source"] == "dspark" && fields["active"] == "true" && fields["execution"] == "text" {
+				// Independent companions log selection separately; their load
+				// events have no backend/source. Require the active source and file.
+				if msg == "speculation" && fields["source"] == backend && fields["active"] == "true" && fields["execution"] == "text" {
 					selected = true
 				}
 				if msg == loadEvent && fields["status"] == "loaded" {
 					loaded = backend == "classic-own-kv" || fields["backend"] == backend &&
 						((backend == "qwen35-own-kv" && fields["source"] == "auto-detected") ||
 							(backend == "gemma-shared-kv" && fields["source"] == "mtp-drafter-file" && fields["file"] == cfg.DrafterFile))
-					if backend == "dspark" {
-						loaded = fields["file"] == cfg.DrafterFile && fields["execution"] == "text" && fields["nDraft"] == "3"
+					if independentCompanion {
+						loaded = fields["file"] == cfg.DrafterFile && fields["nDraft"] == "3" &&
+							(backend != "dspark" || fields["execution"] == "text")
 					}
 				}
 			}
@@ -68,10 +70,10 @@ func TestSpeculation(t *testing.T, cfg model.Config, backend, loadEvent, strateg
 				gotLoad := loaded
 				gotSelection := selected
 				mu.Unlock()
-				if !disabled && (!gotLoad || backend == "dspark" && !gotSelection) {
+				if !disabled && (!gotLoad || independentCompanion && !gotSelection) {
 					t.Fatal("missing qualified drafter load provenance")
 				}
-				if disabled && (gotLoad || backend == "dspark" && gotSelection) {
+				if disabled && (gotLoad || independentCompanion && gotSelection) {
 					t.Fatal("disabled control loaded a drafter")
 				}
 				var accepted int

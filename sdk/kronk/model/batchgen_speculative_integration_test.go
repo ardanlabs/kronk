@@ -380,6 +380,10 @@ func TestResidentConversation(t *testing.T) {
 			if id != "unsloth/Qwen3-0.6B-Q8_0" && path.DraftFile == "" {
 				t.Skip("matching speculative companion not downloaded")
 			}
+			speculation := model.SpeculationAuto
+			if id == "ggml-org/Inkling-2-Mini-Q8_0" {
+				speculation = model.SpeculationDFlash2
+			}
 			if err := kronk.Init(); err != nil {
 				t.Fatal(err)
 			}
@@ -407,6 +411,7 @@ func TestResidentConversation(t *testing.T) {
 				}
 			}
 			krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithDrafterFile(path.DraftFile),
+				model.WithSpeculationMode(speculation),
 				model.WithContextWindow(2048), model.WithNSeqMax(2), model.WithPrefillBatchSize(128),
 				model.WithIncrementalCache(true), model.WithCacheMinTokens(1), model.WithLog(log))
 			if err != nil {
@@ -576,7 +581,7 @@ func TestResidentConversation(t *testing.T) {
 	}
 }
 
-func TestDSparkCachedConversation(t *testing.T) {
+func TestDFlash2CachedConversation(t *testing.T) {
 	if testing.Short() {
 		t.Skip("model inference skipped in short mode")
 	}
@@ -586,7 +591,7 @@ func TestDSparkCachedConversation(t *testing.T) {
 	}
 	path, err := mdls.FullPath("ggml-org/Inkling-2-Mini-Q8_0")
 	if err != nil || len(path.ModelFiles) == 0 || path.DraftFile == "" {
-		t.Skip("matching Inkling-2-Mini target and DSpark companion not downloaded")
+		t.Skip("matching Inkling-2-Mini target and DFlash2 companion not downloaded")
 	}
 	if err := kronk.Init(); err != nil {
 		t.Fatal(err)
@@ -613,6 +618,7 @@ func TestDSparkCachedConversation(t *testing.T) {
 		}
 	}
 	krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithDrafterFile(path.DraftFile),
+		model.WithSpeculationMode(model.SpeculationDFlash2),
 		model.WithContextWindow(2048), model.WithNSeqMax(2), model.WithPrefillBatchSize(128),
 		model.WithPhysicalBatchSize(32), model.WithIncrementalCache(true), model.WithCacheMinTokens(1), model.WithLog(log))
 	if err != nil {
@@ -639,7 +645,7 @@ func TestDSparkCachedConversation(t *testing.T) {
 			}
 			usage := response.Usage
 			if usage == nil || usage.DraftTokens == 0 || usage.DraftAcceptedTokens == 0 || usage.DraftDisableReason != "" {
-				t.Fatalf("DSpark did not stay active: %+v", usage)
+				t.Fatalf("DFlash2 did not stay active: %+v", usage)
 			}
 			if name != "fresh" && usage.PromptTokensDetails.CachedTokens == 0 {
 				t.Error("request did not reuse the target prefix")

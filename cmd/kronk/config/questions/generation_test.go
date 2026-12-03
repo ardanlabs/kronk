@@ -119,4 +119,21 @@ func TestDraftsShareTheTokenizer(t *testing.T) {
 	if has(f, "classic") {
 		t.Fatal("no installed model shares the tokenizer: classic must not be offered")
 	}
+	f.Info.HasMTP = false
+	for _, mode := range []string{"dspark", "dflash2"} {
+		if !has(f, mode) {
+			t.Fatalf("companion mode %s must not require a classic draft", mode)
+		}
+		*a.Sel["speculation"] = mode
+		if !a.Applies(f, a.ByKey["draft-model.ndraft"]) {
+			t.Fatalf("%s proposal count must be editable", mode)
+		}
+		if a.Applies(f, a.ByKey["draft-model.model-id"]) {
+			t.Fatalf("%s must not request a classic draft model", mode)
+		}
+	}
+	*a.Sel["speculation"] = "disabled"
+	if a.Applies(f, a.ByKey["draft-model.ndraft"]) {
+		t.Fatal("disabled speculation must not ask for a proposal count")
+	}
 }

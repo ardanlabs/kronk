@@ -470,7 +470,7 @@ directly without restoring target or draft snapshots. It still decodes at
 least one input token for fresh generation logits and uses the complete prompt
 for sampling history.
 
-Live reuse supports ordinary decoding, DSpark, and own-KV and shared-KV MTP.
+Live reuse supports ordinary decoding, DSpark, DFlash2, and own-KV and shared-KV MTP.
 It excludes media, read-only side requests, and classic separate-model drafting.
 Partial-prefix rewind is limited to ordinary, non-sliding attention state;
 speculative, recurrent, and sliding-window state require a complete live-prefix

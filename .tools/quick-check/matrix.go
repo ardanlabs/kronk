@@ -46,26 +46,30 @@ var matrixCells = []struct {
 	{"Dense/2s/IMC-/MTP+/img+", true, false, true, true},
 	{"Dense/2s/IMC-/MTP-/img-", false, true, true, true},
 	{"Dense/2s/IMC-/MTP-/img+", true, true, true, true},
-	{"Inkling/1s/IMC+/DSpark+/img-", false, false, false, false},
-	{"Inkling/1s/IMC+/DSpark-/img-", false, true, false, false},
-	{"Inkling/1s/IMC-/DSpark+/img-", false, false, true, false},
-	{"Inkling/1s/IMC-/DSpark-/img-", false, true, true, false},
-	{"Inkling/2s/IMC+/DSpark+/img-", false, false, false, true},
-	{"Inkling/2s/IMC+/DSpark-/img-", false, true, false, true},
-	{"Inkling/2s/IMC-/DSpark+/img-", false, false, true, true},
-	{"Inkling/2s/IMC-/DSpark-/img-", false, true, true, true},
+	{"Inkling/1s/IMC+/DFlash2+/img-", false, false, false, false},
+	{"Inkling/1s/IMC+/DFlash2-/img-", false, true, false, false},
+	{"Inkling/1s/IMC-/DFlash2+/img-", false, false, true, false},
+	{"Inkling/1s/IMC-/DFlash2-/img-", false, true, true, false},
+	{"Inkling/2s/IMC+/DFlash2+/img-", false, false, false, true},
+	{"Inkling/2s/IMC+/DFlash2-/img-", false, true, false, true},
+	{"Inkling/2s/IMC-/DFlash2+/img-", false, false, true, true},
+	{"Inkling/2s/IMC-/DFlash2-/img-", false, true, true, true},
 }
 
 func (r report) isDense() bool {
 	return strings.HasPrefix(r.ID, "Dense/")
 }
 
-func (r report) isDSpark() bool {
+func (r report) isInkling() bool {
 	return strings.HasPrefix(r.ID, "Inkling/")
 }
 
 func (r report) draftMethod() string {
-	if r.isDSpark() {
+	if r.isInkling() {
+		// Saved DSpark captures keep their original identity and interpretation.
+		if strings.Contains(r.ID, "/DFlash2") {
+			return "DFlash2"
+		}
 		return "DSpark"
 	}
 	return "MTP"
@@ -74,7 +78,7 @@ func (r report) draftMethod() string {
 // outputBudget leaves room for Inkling's reasoning even at minimum effort.
 // Existing MTP workload limits stay unchanged.
 func (r report) outputBudget(defaultBudget int) int {
-	if r.isDSpark() {
+	if r.isInkling() {
 		return 2048
 	}
 	return defaultBudget

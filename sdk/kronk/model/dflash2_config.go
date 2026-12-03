@@ -30,7 +30,7 @@ func resolveDFlash2SpeculationPlan(ctx context.Context, log applog.Logger, cfg C
 		Mode: cfg.SpeculationMode(), DFlash2Configured: true, DFlash2Available: true, DFlash2NDraft: nDraft,
 	})
 	if log != nil && err == nil {
-		log(ctx, "speculation", "source", plan.Source, "active", plan.Active(), "execution", "greedy-text")
+		log(ctx, "speculation", "source", plan.Source, "active", plan.Active(), "execution", "text")
 	}
 	return plan, err
 }

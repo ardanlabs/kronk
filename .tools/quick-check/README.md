@@ -1,25 +1,31 @@
 # Kronk quick-check
 
-Matrix cells (40): **32 MTP cells** (MoE or Dense / one or two slots / IMC off or on / MTP off or on / images off or on), plus **8 Inkling DSpark cells** (one or two slots / IMC off or on / DSpark off or on / text only).
+Matrix cells (40): **32 MTP cells** (MoE or Dense / one or two slots / IMC off or on / MTP off or on / images off or on), plus **8 Inkling DFlash2 cells** (one or two slots / IMC off or on / DFlash2 off or on / text only).
 Models: **MoE** `unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL` and
 **Dense** `ornith-ai/Ornith-1.5-9B-Q8_0`, using the `QUICK-CHECK` aliases
 from `zarf/kms/tools_model_config.yaml`, with **32,768 tokens per slot**.
 Both require their image projection files and contain embedded MTP;
 no separate Dense MTP file is needed.
 
-**Inkling** uses `ggml-org/Inkling-2-Mini-Q8_0` and its compatible DSpark
+**Inkling** uses `ggml-org/Inkling-2-Mini-Q8_0` and its compatible DFlash2
 sidecar, with **8,192 tokens per slot**, prefill batch 512 and draft depth 3.
-The SDK fixture and all eight Quick-check aliases request `reasoning_effort: none`.
+All eight Quick-check aliases request `reasoning_effort: none`.
 Inkling's template ignores `enable_thinking`, and minimum effort does not guarantee
 reasoning-free output. SDK state requests allow 256 completion tokens and long
 continuations allow 2,048, including reasoning; Inkling Quick-check requests also
 allow 2,048. Existing MTP Quick-check limits remain unchanged. These are ceilings,
 not required output lengths; completed state replies must still match exactly.
-Both nightly jobs and the local fixture install pass `--draft-method dspark`
-and an explicit `--draft` URL for the Unsloth `Mainline_Support` companion.
-SDK CI supplies the same pair through the optional draft-method and draft-URL
-columns in `.github/test-models.txt`, avoiding reliance on a cached catalog's
-companion entry. Existing two-column entries remain supported.
+Both nightly jobs and the local fixture install pass `--draft-method dflash2`
+and the explicit `--draft` URL below, avoiding reliance on a cached catalog's
+companion entry. To install this pair manually:
+
+```sh
+kronk model pull --local ggml-org/Inkling-2-Mini-Q8_0 \
+  --draft-method dflash2 \
+  --draft 'https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf'
+```
+
+The installed companion filename is `dflash2-Inkling-2-Mini-Q8_0.gguf`.
 Its fixed handbook contains 12 procedures instead of 72, leaving room for the
 conversation in the smaller window. Inkling requests brief reviews without word
 or paragraph counts; its concurrent survivor requests a detailed review to sustain
@@ -30,11 +36,15 @@ progress and can cancel the peer before answer content arrives. The survivor mus
 still deliver answer content after cancellation, and recovery must execute on the
 cancelled slot while the survivor remains active. A reasoning-only cancellation
 records `first_output_seconds` instead of an unavailable `first_content_seconds`.
-Serial Inkling uses `operations-inkling-v2`; two-slot Inkling uses
-`operations-inkling-concurrent-v3` to distinguish the earlier cancellation point
-from previous workloads. The existing MTP prompts, limits and timing references
-are unchanged. DSpark currently
-supports text drafting only, so image fallbacks are not counted as DSpark cells.
+Serial Inkling uses `operations-inkling-dflash2-v1`; two-slot Inkling uses
+`operations-inkling-dflash2-concurrent-v1`. These identities and the `DFlash2±`
+cell selectors separate the algorithm change from archived DSpark measurements,
+including target-only controls whose prompt namespace changes with the selector.
+Saved DSpark captures retain their original labels, backend and workload; do not
+rename them or rewrite release-history logs. Establish a new DFlash2 baseline
+before drawing same-workload performance conclusions. The existing MTP prompts,
+limits and timing references are unchanged. DFlash2 currently supports text
+drafting only, so image fallbacks are not counted as DFlash2 cells.
 
 ## Run
 
@@ -61,7 +71,7 @@ To run a subset, repeat `-cell` with each exact cell ID:
 make quick-check-this-code QUICK_CHECK_ARGS='-cell MoE/1s/IMC+/MTP+/img-'
 make quick-check-this-code QUICK_CHECK_ARGS='-cell MoE/1s/IMC+/MTP+/img- -cell MoE/2s/IMC-/MTP-/img+'
 make quick-check-this-code QUICK_CHECK_ARGS='-cell Dense/1s/IMC+/MTP+/img-'
-make quick-check-this-code QUICK_CHECK_ARGS='-cell Inkling/1s/IMC+/DSpark+/img- -cell Inkling/2s/IMC+/DSpark+/img-'
+make quick-check-this-code QUICK_CHECK_ARGS='-cell Inkling/1s/IMC+/DFlash2+/img- -cell Inkling/2s/IMC+/DFlash2+/img-'
 ```
 
 One-slot image cells exercise image rebuild, replay, append, a different
@@ -117,7 +127,7 @@ Quick-check validates **engine execution, not answer semantics**. Prompts provid
 repeatable generation workload; required words, stale or foreign words, animal
 identification, paragraph counts, and answer length are not graded. A completed,
 nonempty response with sufficient token usage is required, along with the requested
-MTP or DSpark activity (or its absence when speculation is off).
+MTP or DFlash2 activity (or its absence when speculation is off).
 
 Structured server evidence must attest the requested IMC reuse/rebuild behavior,
 drafter activation and cleanup, slot/sequence ownership and cleanup, concurrent
@@ -145,17 +155,19 @@ timing remains `n/a` until fixture-specific token volumes are calibrated from a
 native run. It never borrows Qwen or Ornith timing references. Older release
 histories have no Inkling baseline, so initial comparisons report its deltas as
 unavailable. The saved `mtp_backend` JSON field is a legacy name: Inkling records
-`dspark` there, attested by its native sidecar-load event rather than the
-scheduler's MTP flag (which correctly remains false for DSpark).
+`dflash2` there, attested by the trace-correlated `draft-model-dflash2` loaded
+event (the installed filename, draft depth 3 and positive context size) plus an
+active `speculation` selection with source `dflash2` and execution `text`.
+The load event does not have an `execution` field. The scheduler's MTP flag
+correctly remains false for DFlash2. A DSpark or MTP load cannot attest DFlash2.
+DFlash2 continuation requires aligned target/draft KV, not an auxiliary hidden
+vector; resident retention must report zero hidden values.
 
-The SDK regression suite at `sdk/kronk/tests/dspark` reuses the MTP speculation
-workloads in automatic and explicitly disabled modes, with one and two slots:
-IMC restore, session isolation, long continuations, rejected-round rollback,
-cancellation, and recovery. It requires the target and DSpark sidecar and uses
-the same 8,192-token per-slot window and draft depth 3. Both SDK CI jobs pull the
-fixture and run this suite; both nightly Quick-check jobs pull it and select the
-eight additional cells by default. Configured coverage is not native qualification;
-review the SDK results and nightly artifacts for executed-path evidence.
+Both nightly Quick-check jobs pull this pair and select all eight Inkling cells
+by default alongside the 32 MTP cells. These are real server workloads, separate
+from the mock-backed harness unit tests and the SDK regression suites.
+Configured coverage is not native qualification; review nightly artifacts for
+executed-path evidence.
 
 All of `output/` is Git-ignored. Up to two run directories are retained:
 

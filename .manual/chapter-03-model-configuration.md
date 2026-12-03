@@ -958,7 +958,8 @@ accept per-request adapter changes.
 
 #### Speculative decoding and MTP
 
-Kronk supports a separate draft GGUF and Multi-Token Prediction (MTP). MTP may
+Kronk supports a separate draft GGUF, Multi-Token Prediction (MTP), and matching
+DSpark or DFlash2 sidecars. MTP may
 be embedded in the target GGUF or supplied as a model-specific companion file
 that Kronk's catalog and download flow associates with the target. A separate
 classic draft must already be downloaded, must have a compatible vocabulary,
@@ -972,8 +973,9 @@ some-provider/target-model:
     ndraft: 5
 ```
 
-MTP is detected automatically from the downloaded target and its companion
-files. To override only its starting draft-token count, omit `model-id`:
+MTP, DSpark, and DFlash2 are selected automatically from the downloaded target
+and its selected companion. All three default to three proposals without a
+`draft-model` block. To override only the proposal count, omit `model-id`:
 
 ```yaml
 some-provider/mtp-target-model:
@@ -985,16 +987,20 @@ Use `speculation` to select the implementation for a model:
 
 ```yaml
 some-provider/mtp-target-model:
-  speculation: disabled # auto, disabled, classic, or mtp
+  speculation: disabled # auto, disabled, classic, mtp, dspark, or dflash2
 ```
 
-`auto` uses a configured separate drafter first; otherwise it attempts supported
-MTP and can fall back to target-only generation. `disabled` runs target-only and
+`auto` uses a configured separate drafter first; otherwise it uses the selected
+compatible companion, then embedded MTP, and can fall back to target-only
+generation. `disabled` runs target-only and
 does not load draft resources. `classic` requires `draft-model.model-id`.
 `mtp` requires a supported, compatible embedded head or companion assistant and
 a native library that provides MTP; explicitly requiring unavailable MTP fails
 model loading instead of silently disabling it. Do not combine `mtp` with a
-separate `draft-model.model-id`.
+separate `draft-model.model-id`. Likewise, `dspark` and `dflash2` require their
+respective compatible sidecars and fail model loading if unavailable; neither
+can use the other's sidecar. The shipped Inkling-2 catalog entries select
+DFlash2 automatically, so no explicit mode or draft-count override is needed.
 
 Do not use model names or benchmark results as universal draft-selection rules.
 Measure acceptance and throughput on the actual workload. See
@@ -1120,8 +1126,8 @@ is normally supplied by analysis or by the load-time defaults.
 | `swa-full` | Boolean | Full or compact SWA cache |
 | `incremental-cache` | Boolean | Incremental Message Cache |
 | `adapters` | List of `id` or absolute `path`, plus optional `scale` | Fixed load-time LoRA adapters |
-| `draft-model` | Mapping | Separate drafter or MTP draft-count override |
-| `speculation` | `auto`, `disabled`, `classic`, `mtp` | Select speculative-decoding implementation |
+| `draft-model` | Mapping | Separate drafter or MTP/DSpark/DFlash2 draft-count override |
+| `speculation` | `auto`, `disabled`, `classic`, `mtp`, `dspark`, `dflash2` | Select speculative-decoding implementation |
 | `rope-scaling-type` | Supported scaling mode | Extended-context scaling |
 | `sampling-parameters` | Mapping | Per-model generation defaults |
 | `chat-template-kwargs` | Mapping | Per-model Jinja template defaults; request values override matching keys |

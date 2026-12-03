@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ func collectEvidence(file *os.File, initial os.FileInfo, path string, c *client,
 	}
 	startup := make(map[string]time.Time)
 	var errorEvents []map[string]any
+	var dflash2Selected, dflash2Loaded bool
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 65536), 4*1024*1024)
 	for scanner.Scan() {
@@ -61,12 +63,23 @@ func collectEvidence(file *os.File, initial os.FileInfo, path string, c *client,
 				r.MTPBackend = "dspark"
 			}
 		}
+		// DFlash2's load event has no execution or hidden-state field.
+		if phase == "warmup" && msg == "draft-model-dflash2" && event["status"] == "loaded" {
+			file, _ := event["file"].(string)
+			dflash2Loaded = filepath.Base(file) == "dflash2-Inkling-2-Mini-Q8_0.gguf" && eventInt(event, "nDraft") == 3 && eventInt(event, "nCtx") > 0
+		}
+		if phase == "warmup" && msg == "speculation" && event["source"] == "dflash2" {
+			dflash2Selected = event["active"] == true && event["execution"] == "text"
+		}
 		if res := requests[trace]; res != nil {
 			recordExecution(res, event)
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return err
+	}
+	if dflash2Loaded && dflash2Selected {
+		r.MTPBackend = "dflash2"
 	}
 	if r.WarmupRequest != nil {
 		r.WarmupRequest.StartupTimings = startupTimings(startup)
@@ -271,7 +284,7 @@ func recordExecution(r *result, event map[string]any) {
 
 func validateExecution(r *report) {
 	fail := func(phase, text string) { r.Findings = append(r.Findings, phase+": "+text) }
-	if !r.TargetOnly && (r.MTPBackend == "" || r.isDSpark() && r.MTPBackend != "dspark") {
+	if !r.TargetOnly && (r.MTPBackend == "" || r.isInkling() && r.MTPBackend != strings.ToLower(r.draftMethod())) {
 		fail("warmup", r.draftMethod()+" backend activation not attested")
 	}
 	if r.TargetOnly && r.MTPBackend != "" {
@@ -300,7 +313,7 @@ func validateExecution(r *report) {
 		if res.Phase == "cancel" {
 			terminal = "cancel"
 			cancelledAt = e.Finished
-			if !res.Cancelled || (res.Content == "" && !(r.isDSpark() && r.TwoSlots && res.FirstOutput > 0)) {
+			if !res.Cancelled || (res.Content == "" && !(r.isInkling() && r.TwoSlots && res.FirstOutput > 0)) {
 				fail(res.Phase, "client did not cancel after required output")
 			}
 		}
@@ -415,8 +428,10 @@ func validateResidentExecution(r *report, res result) {
 			if e.ResidentDraft != 0 || e.ResidentHidden != 0 {
 				fail("target-only retention reported sidecar state")
 			}
-		case e.ResidentDraft != e.ResidentPosition || (!r.isDSpark() && e.ResidentHidden <= 0):
+		case e.ResidentDraft != e.ResidentPosition || (!r.isInkling() && e.ResidentHidden <= 0):
 			fail("paired resident draft continuation not attested")
+		case r.draftMethod() == "DFlash2" && e.ResidentHidden != 0:
+			fail("DFlash2 retention reported auxiliary hidden state")
 		}
 	}
 	if !e.ResidentHit {

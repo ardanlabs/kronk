@@ -267,7 +267,7 @@ export interface ModelSummary {
   quantization: string;
   capabilities?: CatalogCapabilities;
   mtp_source?: 'embedded' | 'companion';
-  speculation?: 'auto' | 'disabled' | 'classic' | 'mtp';
+  speculation?: 'auto' | 'disabled' | 'classic' | 'mtp' | 'dspark' | 'dflash2';
   classic_draft?: string;
   context_window: number | null;
   rope_scaling?: string;
@@ -286,7 +286,7 @@ export interface CatalogCapabilities {
   embedding: boolean;
   rerank: boolean;
   decision: boolean;
-  draft?: 'mtp' | 'dspark' | 'conventional';
+  draft?: 'mtp' | 'dspark' | 'dflash2' | 'conventional';
   // Compatibility output only; use draft for drafting capability.
   mtp: boolean;
 }
@@ -297,7 +297,7 @@ export interface CatalogFile {
 }
 
 export interface DraftMetadata {
-  method?: 'mtp' | 'dspark' | 'conventional';
+  method?: 'mtp' | 'dspark' | 'dflash2' | 'conventional';
   file?: string;
   original?: string;
   url?: string;

@@ -592,7 +592,7 @@ and are not stored as catalog configuration.
 
 Catalog schema version 3.2 describes a draft companion independently of its
 decoding method. A model can declare one optional `draft` with a `method` of
-`mtp`, `dspark`, or `conventional`:
+`mtp`, `dspark`, `dflash2`, or `conventional`:
 
 ```yaml
 version: "3.2"
@@ -604,13 +604,13 @@ models:
     files:
       - Inkling-2-Mini-Q8_0.gguf
     draft:
-      method: dspark
-      file: dspark-Inkling-2-Mini-Q8_0.gguf
-      original: Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf_file
-      url: https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf_file
+      method: dflash2
+      file: dflash2-Inkling-2-Mini-Q8_0.gguf
+      original: Inkling-2-Mini-DFlash2-Draft-BF16.gguf
+      url: https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf
     draft_checked: true
     capabilities:
-      draft: dspark
+      draft: dflash2
 ```
 
 `file` is the installed companion filename next to the target model. `original`
@@ -622,13 +622,15 @@ the source is built from the target's provider, family, revision, and
 set it to `true` when configuring a companion explicitly.
 
 For newly resolved models and unchecked catalog entries, Kronk automatically
-discovers a matching `dspark-<family>.gguf` or `dspark-<family>.gguf_file`
+discovers a matching `dspark-<family>` or `dflash2-<family>`
+companion with a `.gguf` or `.gguf_file` extension. It searches for a
 companion in the same repository directory as the target. Quantization suffixes
 may differ; Q8_0 companions are preferred, with remaining ties ordered by
-upstream path. The installed name is `dspark-<target-model-id>.gguf`.
-DSpark files are excluded from automatic target-model selection. Existing MTP
-companion selection takes precedence when both methods are present; explicit
-catalog draft metadata overrides discovery. A companion in another directory
+upstream path. The installed name is `<method>-<target-model-id>.gguf`.
+DSpark and DFlash2 files are excluded from automatic target-model selection.
+Existing MTP companion selection takes precedence; DSpark is preferred over
+DFlash2 during uncataloged discovery. Explicit catalog draft metadata overrides
+discovery. A companion in another directory
 or repository requires an explicit `draft` block, as in the example above.
 Entries with `draft_checked: true` are not rescanned automatically; set it to
 `false` to request discovery during catalog reconciliation.
@@ -644,11 +646,11 @@ To override the companion for a pull, supply both `--draft` and
 
 ```shell
 kronk model pull ggml-org/Inkling-2-Mini-Q8_0 \
-  --draft-method dspark \
-  --draft https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf_file
+  --draft-method dflash2 \
+  --draft https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf
 ```
 
-Methods are `mtp`, `dspark`, and `conventional`. Overrides are installed as
+Methods are `mtp`, `dspark`, `dflash2`, and `conventional`. Overrides are installed as
 `<method>-<target-model-id>.gguf`, even when the source uses `.gguf_file`.
 For catalog IDs, overriding the draft preserves the catalog projection;
 `--proj` overrides that projection independently. With a direct model URL and
@@ -657,31 +659,37 @@ The BUI's HF Pull screen provides the same draft-method and URL override;
 the catalog Pull panel previews the catalog companion without needing an override.
 
 Declaring a draft makes it available to the downloader, not automatically to
-every inference method. The qualified `ggml-org/Inkling-2-Mini-GGUF` target
-`Inkling-2-Mini-Q8_0.gguf` and matching
-`dspark-Inkling-2-Mini-Q8_0.gguf` companion activate DSpark automatically in
-`auto` mode. Greedy and positive-temperature text requests support
+every inference method. Both shipped Inkling targets,
+`ggml-org/Inkling-2-Mini-Q8_0` and `unsloth/Inkling-2-Mini-UD-Q8_K_XL`,
+select the BF16 DFlash2 companion above. It installs next to each target as
+`dflash2-<target-model-id>.gguf`; the installed filename does not change the
+sidecar's BF16 quantization. Compatible companions activate automatically in
+`auto` mode with three proposals; no explicit speculation or draft-count
+configuration is required. Greedy and positive-temperature text requests support
 `temperature`, `top_k`, `top_p`, and `min_p`, plus existing token suppression.
 Positive-temperature verification uses rejection sampling with the companion's
 sparse proposal distribution. Set `speculation: disabled` to turn off all
-drafting or `speculation: dspark` to require a compatible sidecar at model load.
+drafting or `speculation: dflash2` to require a compatible DFlash2 sidecar at model load.
 A file-less `draft-model: {ndraft: 3}` limits proposals without selecting a
-classic draft. The trained limit for this pair is seven proposals (block size
-eight including the anchor); a larger override cannot increase it.
+classic draft. The trained block size minus its anchor caps proposals;
+a larger override cannot increase that limit. DSpark remains supported through
+an explicitly selected compatible DSpark companion and `speculation: dspark`.
+It cannot use a DFlash2 companion, and the reverse is also true.
 
 Grammar, adaptive-P, DRY, repeat/frequency/presence penalties, and XTC visibly
 fall back to target-only with `unsupported-sampling`; a repeat penalty of 1.0
 and frequency/presence penalties of 0 leave penalties disabled. Media requests
 visibly fall back with `unsupported-media`. Text IMC session and System cache
-checkpoints pair the target prefix with independent sidecar KV and Markov state,
-so compatible cached requests can continue DSpark drafting across turns and
-execution slots. Missing or incompatible companion state still runs target-only
-with `accepted-prefix-unavailable`. Restoring KV alone is insufficient; inspect
-draft counts and fallback reasons rather than treating every target-cache hit
-as DSpark acceleration.
+checkpoints pair the target prefix with independent companion state.
+DFlash2 checkpoints are KV-only; DSpark additionally requires accepted-prefix
+Markov state. Compatible cached requests can continue drafting, but missing or
+incompatible companion coverage still runs target-only with
+`accepted-prefix-unavailable`. Inspect draft counts and fallback reasons rather
+than treating every target-cache hit as sidecar acceleration.
 
-Execution qualification is limited to this known pair on CPU and Metal; it
-does not establish CUDA or Vulkan support. Acceptance is not a speedup claim.
+Sampled Metal execution and resident continuation have been observed on both
+DFlash2 target pairs; full restore, recovery, multi-slot, and other-backend
+qualification remains separate. Acceptance is not a speedup claim.
 A request seed gives request-scoped reproducible draws, not byte-identical
 output to disabled speculation or across batch shapes, context configurations,
 and backends. See [Chapter 6](https://www.kronkai.com/manual#chapter-6-speculative-decoding-and-mtp)
@@ -692,14 +700,14 @@ replace the explicit `draft-model` runtime configuration. Embedded MTP requires
 no companion file and remains reported separately as `mtp_source: embedded`.
 
 `capabilities.draft` replaces the MTP-only capability boolean. Its values are
-`mtp`, `dspark`, and `conventional`; omit it when no drafting capability is
+`mtp`, `dspark`, `dflash2`, and `conventional`; omit it when no drafting capability is
 declared. A companion's `draft.method` supplies this capability; embedded MTP
 supplies `capabilities.draft: mtp` without a top-level `draft` block. If a model
 has embedded MTP and a different companion, `capabilities.draft` reports the
 companion method while `mtp_source: embedded` still describes its MTP head.
 This field describes the model's declared drafting method, not whether the
 current Kronk runtime implements it. The BUI displays the method and provides
-separate MTP, DSpark, and conventional capability filters.
+separate MTP, DSpark, DFlash2, and conventional capability filters.
 
 Unversioned catalogs and versions 0, 1, 2, 3, and 3.1 are migrated automatically
 to version 3.2 on first load, without network access or re-downloading models.

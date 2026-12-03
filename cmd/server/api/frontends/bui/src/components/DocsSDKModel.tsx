@@ -548,7 +548,7 @@ export default function DocsSDKModel() {
               <p className="doc-description">OffloadKQV controls whether the KV cache is offloaded to the GPU. When nil or true, the KV cache is stored on the GPU (default behavior). Set to false to keep the KV cache on the CPU, which reduces VRAM usage but may slow inference.</p>
               <p className="doc-description">OpOffload controls whether host tensor operations are offloaded to the device (GPU). When nil or true, operations are offloaded (default behavior). Set to false to keep operations on the CPU.</p>
               <p className="doc-description">ProjFile is the path to the projection files. This is mandatory for media based models like vision and audio.</p>
-              <p className="doc-description">DrafterFile is the path to the selected companion drafter GGUF. Its metadata identifies the drafting algorithm; Speculation can require MTP, DSpark, or DFlash2. DFlash2 is recognized but its execution is not yet available. Only one companion is selected, and disabled ignores it. Conventional separate-model drafting is configured through PtrDraftModel instead. DSpark proposes tokens for greedy or sampled text requests. Unsupported sampling, media, or unavailable cached prefixes use target-only generation.</p>
+              <p className="doc-description">DrafterFile is the path to the selected companion drafter GGUF. Its metadata identifies the drafting algorithm; Speculation can require MTP, DSpark, or DFlash2. Only one companion is selected, and disabled ignores it. Conventional separate-model drafting is configured through PtrDraftModel instead. DSpark and DFlash2 propose tokens for greedy or sampled text requests. Unsupported sampling, media, or unavailable cached prefixes use target-only generation.</p>
               <p className="doc-description">ProjOnCPU forces the multimodal projector (mmproj) to run on the CPU. When nil or false, the projector runs on whichever device llama.cpp picks by default (GPU when available). Set to true to keep the projector on the CPU — equivalent to llama-mtmd-cli's --no-mmproj-offload. The LLM itself is unaffected and still runs on whatever device WithNGpuLayers selects.</p>
               <p className="doc-description">ProjDevice names the backend device used by the multimodal projector (mmproj), such as "CUDA1" or "MTL0". When empty, llama.cpp selects the projector device automatically. It cannot be combined with ProjOnCPU=true. The LLM device selection is unaffected.</p>
               <p className="doc-description">QueueDepth sets the number of admitted request layers for generation and decision models. The admission capacity is NSeqMax * QueueDepth. A depth of 1 admits only the requests that can occupy execution slots; the default depth of 2 admits one additional waiting layer. QueueDepth also determines the default IMC session capacity for text inference models.</p>
@@ -692,7 +692,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>{`type DraftModelConfig struct {
 	ModelFiles    []string  // Path to classic draft GGUF file(s); empty means companion/embedded nDraft override
-	NDraft        int       // Proposal count (classic default 5, MTP and DSpark default 3)
+	NDraft        int       // Proposal count (classic default 5, MTP/DSpark/DFlash2 default 3)
 	PtrNGpuLayers *int      // GPU layers for draft model (nil = all layers on GPU)
 	Devices       []string  // Devices for draft model (e.g., ["CUDA0"])
 	PtrMainGPU    *int      // Primary GPU index for draft model
@@ -701,7 +701,7 @@ export default function DocsSDKModel() {
               </pre>
               <p className="doc-description">DraftModelConfig configures speculative decoding for a target model. It serves two purposes depending on whether ModelFiles is set:</p>
               <p className="doc-description">1. Separate-GGUF draft (ModelFiles set): a smaller, faster model generates candidate tokens that the target verifies in a single forward pass. Requires NSeqMax == 1 (single-slot mode) and a draft that shares the target's vocabulary (same tokenizer).</p>
-              <p className="doc-description">2. Companion/embedded nDraft override (ModelFiles empty): this block sets the proposal count for MTP or DSpark without supplying a classic draft model. Both default to 3; DSpark caps the count at its trained block size minus the anchor.</p>
+              <p className="doc-description">2. Companion/embedded nDraft override (ModelFiles empty): this block sets the proposal count for MTP, DSpark, or DFlash2 without supplying a classic draft model. All default to 3; DSpark and DFlash2 cap the count at their trained block size minus the anchor.</p>
               <p className="doc-description">A model can have at most one drafter. If ModelFiles is set, the separate-GGUF drafter wins even on a target that also has an MTP head.</p>
             </div>
 

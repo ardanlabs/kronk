@@ -102,8 +102,8 @@ func runConcurrent(c *client, r *report, system string, log func(string, ...any)
 	// late. Still require A's answer content after B disconnects below.
 	survivorReady, survivorDone := make(chan struct{}), make(chan result, 1)
 	survivorClient, cancelClient := base, base
-	survivorClient.reasoningProgress = r.isDSpark()
-	cancelClient.reasoningProgress = r.isDSpark()
+	survivorClient.reasoningProgress = r.isInkling()
+	cancelClient.reasoningProgress = r.isInkling()
 	var ready sync.Once
 	survivorClient.onOutput = func(context.Context) error {
 		ready.Do(func() { close(survivorReady) })

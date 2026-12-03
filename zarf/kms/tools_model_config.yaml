@@ -85,50 +85,50 @@ models:
     incremental-cache: false
     speculation: disabled
 
-  # Inkling DSpark is text-only. Keep its context and fixed handbook smaller
+  # Inkling DFlash2 is text-only. Keep its context and fixed handbook smaller
   # than the MTP fixtures; context-window is per slot (16K total for two).
-  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK: &quickDSpark
+  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK: &quickDFlash2
     nseq-max: 1
     context-window: 8192
     prefill-batch-size: 512
     queue-depth: 2
     incremental-cache: true
-    speculation: dspark
+    speculation: dflash2
     draft-model:
       ndraft: 3
     sampling-parameters:
       enable_thinking: false
       reasoning_effort: none
 
-  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-DSPARK:
-    <<: *quickDSpark
+  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-DFLASH2:
+    <<: *quickDFlash2
     speculation: disabled
 
   ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-IMC:
-    <<: *quickDSpark
+    <<: *quickDFlash2
     incremental-cache: false
 
-  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-IMC-NO-DSPARK:
-    <<: *quickDSpark
+  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-IMC-NO-DFLASH2:
+    <<: *quickDFlash2
     incremental-cache: false
     speculation: disabled
 
   ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-2S:
-    <<: *quickDSpark
+    <<: *quickDFlash2
     nseq-max: 2
 
-  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-DSPARK-2S:
-    <<: *quickDSpark
+  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-DFLASH2-2S:
+    <<: *quickDFlash2
     nseq-max: 2
     speculation: disabled
 
   ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-IMC-2S:
-    <<: *quickDSpark
+    <<: *quickDFlash2
     nseq-max: 2
     incremental-cache: false
 
-  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-IMC-NO-DSPARK-2S:
-    <<: *quickDSpark
+  ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-NO-IMC-NO-DFLASH2-2S:
+    <<: *quickDFlash2
     nseq-max: 2
     incremental-cache: false
     speculation: disabled

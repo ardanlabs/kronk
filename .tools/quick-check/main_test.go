@@ -22,7 +22,7 @@ import (
 // configuration permutations are checked without replaying this fixture.
 func TestQuickCheckCommand(t *testing.T) {
 	releaseTestRepo(t)
-	for _, defect := range []string{"", "benchmark-identity", "arbitrary-output", "foreign-session", "empty-output", "incomplete-response", "inactive-mtp", "server-error", "missing-draft-cleanup", "interrupt", "images", "images-no-publication", "images-rebuild", "dspark", "dspark-wrong-backend", "dspark-missing-restore", "dspark-inactive", "resident", "dspark-resident", "resident-missing-owner", "resident-bad-position", "resident-missing-hidden", "resident-cancel-retained", "resident-bad-reuse", "resident-restored"} {
+	for _, defect := range []string{"", "benchmark-identity", "arbitrary-output", "foreign-session", "empty-output", "incomplete-response", "inactive-mtp", "server-error", "missing-draft-cleanup", "interrupt", "images", "images-no-publication", "images-rebuild", "dflash2", "dflash2-wrong-backend", "dflash2-dspark-backend", "dflash2-missing-selection", "dflash2-wrong-file", "dflash2-wrong-depth", "dflash2-missing-restore", "dflash2-inactive", "resident", "dflash2-resident", "resident-missing-owner", "resident-bad-position", "resident-missing-hidden", "resident-cancel-retained", "resident-bad-reuse", "resident-restored"} {
 		t.Run(defect, func(t *testing.T) {
 			identity := ""
 			if defect == "benchmark-identity" {
@@ -30,10 +30,10 @@ func TestQuickCheckCommand(t *testing.T) {
 			}
 			t.Setenv("QUICK_CHECK_BENCHMARK_ID", identity)
 			images := strings.HasPrefix(defect, "images")
-			dspark := strings.HasPrefix(defect, "dspark")
+			inkling := strings.HasPrefix(defect, "dflash2")
 			resident := strings.Contains(defect, "resident")
-			wantPass := defect == "" || defect == "images" || defect == "benchmark-identity" || defect == "arbitrary-output" || defect == "foreign-session" || defect == "dspark" || defect == "resident" || defect == "dspark-resident"
-			responseFailure := defect == "empty-output" || defect == "incomplete-response" || defect == "inactive-mtp" || defect == "dspark-inactive"
+			wantPass := defect == "" || defect == "images" || defect == "benchmark-identity" || defect == "arbitrary-output" || defect == "foreign-session" || defect == "dflash2" || defect == "resident" || defect == "dflash2-resident"
+			responseFailure := defect == "empty-output" || defect == "incomplete-response" || defect == "inactive-mtp" || defect == "dflash2-inactive"
 			repetitions := 1
 			if defect == "arbitrary-output" {
 				repetitions = 2
@@ -75,11 +75,11 @@ func TestQuickCheckCommand(t *testing.T) {
 							return
 						}
 						last, absent := "Procedure 072", "Procedure 073"
-						if dspark {
+						if inkling {
 							last, absent = "Procedure 012", "Procedure 013"
 						}
 						if !strings.Contains(body.Input, last) || strings.Contains(body.Input, absent) {
-							t.Errorf("incorrect fixed handbook for dspark=%t", dspark)
+							t.Errorf("incorrect fixed handbook for inkling=%t", inkling)
 						}
 						fmt.Fprint(w, `{"tokens":10000}`)
 					case "/v1/kronk/models/ps":
@@ -89,13 +89,13 @@ func TestQuickCheckCommand(t *testing.T) {
 							fmt.Fprint(w, `[]`)
 						}
 					case "/v1/kronk/models/slots":
-						json.NewEncoder(w).Encode([]map[string]any{{"model_id": model, "mtp": !dspark, "ndraft": 3, "slots": []map[string]any{{"id": 0, "phase": "idle"}}}})
+						json.NewEncoder(w).Encode([]map[string]any{{"model_id": model, "mtp": !inkling, "ndraft": 3, "slots": []map[string]any{{"id": 0, "phase": "idle"}}}})
 					case "/v1/kronk/models/unload":
 						loaded = false
 						json.NewEncoder(w).Encode(map[string]string{"id": model, "status": "unloaded"})
 					default:
 						architecture := "qwen35moe"
-						if dspark {
+						if inkling {
 							architecture = "inkling2_loop"
 						}
 						json.NewEncoder(w).Encode(map[string]any{"has_projection": true, "metadata": map[string]string{"general.architecture": architecture, architecture + ".expert_count": "256"}, "model_config": map[string]bool{"incremental-cache": true}})
@@ -115,7 +115,7 @@ func TestQuickCheckCommand(t *testing.T) {
 				if body.Messages[0].Content == "Reply OK." {
 					wantBudget = 8
 				}
-				if dspark {
+				if inkling {
 					wantBudget = 2048
 				}
 				if body.MaxTokens != wantBudget {
@@ -128,12 +128,12 @@ func TestQuickCheckCommand(t *testing.T) {
 						}
 						text, _ := json.Marshal(msg.Content)
 						for _, constraint := range []string{"60–80 words", "180 words", "four short paragraphs", "length and paragraph count"} {
-							if dspark && bytes.Contains(text, []byte(constraint)) {
+							if inkling && bytes.Contains(text, []byte(constraint)) {
 								t.Errorf("Inkling request retained counting constraint %q", constraint)
 							}
 						}
 					}
-					if !dspark && !strings.Contains(body.Messages[0].Content.(string), "Follow the requested length and paragraph count.") {
+					if !inkling && !strings.Contains(body.Messages[0].Content.(string), "Follow the requested length and paragraph count.") {
 						t.Error("MTP system writing constraints changed")
 					}
 				}
@@ -203,9 +203,22 @@ func TestQuickCheckCommand(t *testing.T) {
 				}
 				emit("request-lifecycle", "started", map[string]any{"stage": 4, "slot": 0})
 				if phase == "warmup" {
-					if dspark && defect != "dspark-wrong-backend" {
+					switch {
+					case defect == "dflash2-dspark-backend":
 						emit("draft-model-dspark", "loaded", map[string]any{"file": "dspark-Inkling-2-Mini-Q8_0.gguf", "execution": "text", "nDraft": 3})
-					} else {
+					case inkling && defect != "dflash2-wrong-backend":
+						file, depth := "dflash2-Inkling-2-Mini-Q8_0.gguf", 3
+						if defect == "dflash2-wrong-file" {
+							file = "dspark-Inkling-2-Mini-Q8_0.gguf"
+						}
+						if defect == "dflash2-wrong-depth" {
+							depth = 7
+						}
+						emit("draft-model-dflash2", "loaded", map[string]any{"file": file, "nDraft": depth, "nCtx": 8192})
+						if defect != "dflash2-missing-selection" {
+							emit("speculation", "", map[string]any{"source": "dflash2", "active": true, "execution": "text"})
+						}
+					default:
 						emit("draft-model-mtp", "loaded", map[string]any{"backend": "qwen35-own-kv"})
 					}
 				}
@@ -241,7 +254,7 @@ func TestQuickCheckCommand(t *testing.T) {
 				}
 				if reused > 0 && (!resident || phase != "append" || defect == "resident-restored") {
 					emit("start-slot", "imc-restore-done", nil)
-					if defect != "dspark-missing-restore" || phase != "append" {
+					if defect != "dflash2-missing-restore" || phase != "append" {
 						emit("start-slot", "imc-draft-restore-done", nil)
 					}
 				}
@@ -299,7 +312,7 @@ func TestQuickCheckCommand(t *testing.T) {
 				}
 				if retain {
 					position, hidden := stable+87, 2048
-					if dspark || (defect == "resident-missing-hidden" && phase == "append") {
+					if inkling || (defect == "resident-missing-hidden" && phase == "append") {
 						hidden = 0
 					}
 					if defect == "resident-bad-position" && phase == "append" {
@@ -324,7 +337,7 @@ func TestQuickCheckCommand(t *testing.T) {
 				if defect == "incomplete-response" && phase == "append" {
 					finish = "length"
 				}
-				if (defect == "inactive-mtp" || defect == "dspark-inactive") && phase == "append" {
+				if (defect == "inactive-mtp" || defect == "dflash2-inactive") && phase == "append" {
 					drafts = 0
 				}
 				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":%q}],\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":90,\"draft_tokens\":%d,\"draft_coverage\":0.5,\"prompt_tokens_details\":{\"cached_tokens\":%d}}}\n\ndata: [DONE]\n\n", finish, stable+7, drafts, actualReused)
@@ -336,9 +349,9 @@ func TestQuickCheckCommand(t *testing.T) {
 				cellIndex = 1
 				selection = []string{matrixCells[cellIndex].id}
 			}
-			if dspark {
+			if inkling {
 				cellIndex = 32
-				selection = []string{"Inkling/1s/IMC+/DSpark+/img-"}
+				selection = []string{"Inkling/1s/IMC+/DFlash2+/img-"}
 			}
 			if defect == "interrupt" {
 				selection = append(selection, matrixCells[2].id)
@@ -361,9 +374,9 @@ func TestQuickCheckCommand(t *testing.T) {
 				t.Fatal(err)
 			}
 			cell := summary.Cells[cellIndex]
-			if dspark && wantPass {
-				if cell.Model != "ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK" || cell.MTPBackend != "dspark" || cell.ReferenceTokens != (normalizationReference{}) || cell.Workload != "operations-inkling-v2" {
-					t.Fatalf("incorrect DSpark fixture identity: %+v", cell)
+			if inkling && wantPass {
+				if cell.Model != "ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK" || cell.MTPBackend != "dflash2" || cell.ReferenceTokens != (normalizationReference{}) || cell.Workload != "operations-inkling-dflash2-v1" {
+					t.Fatalf("incorrect DFlash2 fixture identity: %+v", cell)
 				}
 				if _, ok := cell.Measurements["workload"]["reference_seconds"]; ok {
 					t.Fatal("uncalibrated Inkling cell borrowed normalized timings")
@@ -396,7 +409,9 @@ func TestQuickCheckCommand(t *testing.T) {
 				}
 				wantFinding := map[string]string{
 					"server-error": "unexpected server ERROR", "missing-draft-cleanup": "draft cleanup not attested",
-					"dspark-wrong-backend": "DSpark backend activation not attested", "dspark-missing-restore": "target restore and any required DSpark continuation not attested",
+					"dflash2-wrong-backend": "DFlash2 backend activation not attested", "dflash2-missing-restore": "target restore and any required DFlash2 continuation not attested",
+					"dflash2-dspark-backend": "DFlash2 backend activation not attested", "dflash2-missing-selection": "DFlash2 backend activation not attested",
+					"dflash2-wrong-file": "DFlash2 backend activation not attested", "dflash2-wrong-depth": "DFlash2 backend activation not attested",
 					"resident-missing-owner": "preceding same-slot owner not attested", "resident-bad-position": "successful resident target retention not attested",
 					"resident-missing-hidden": "paired resident draft continuation not attested", "resident-cancel-retained": "successful resident target retention not attested",
 					"resident-bad-reuse": "resident reuse accounting", "resident-restored": "restore-free continuation not attested",
@@ -485,12 +500,12 @@ func TestQuickCheckModelConfig(t *testing.T) {
 			model = "ornith-ai/Ornith-1.5-9B-Q8_0"
 		}
 		contextWindow, speculation, disabledSuffix := 32768, "mtp", "-NO-MTP"
-		dspark := strings.HasPrefix(cell.id, "Inkling/")
-		if dspark {
+		inkling := strings.HasPrefix(cell.id, "Inkling/")
+		if inkling {
 			model = "ggml-org/Inkling-2-Mini-Q8_0"
-			contextWindow, speculation, disabledSuffix = 8192, "dspark", "-NO-DSPARK"
+			contextWindow, speculation, disabledSuffix = 8192, "dflash2", "-NO-DFLASH2"
 			if cell.images {
-				t.Fatalf("%s: DSpark image drafting is unsupported", cell.id)
+				t.Fatalf("%s: DFlash2 image drafting is unsupported", cell.id)
 			}
 		}
 		model += "/QUICK-CHECK"
@@ -507,10 +522,10 @@ func TestQuickCheckModelConfig(t *testing.T) {
 			slots = 2
 		}
 		cfg, ok := config.Models[model]
-		if !selected[cell.id] || !ok || cfg.Slots != slots || cfg.Context != contextWindow || cfg.IMC == cell.noCache || cfg.Speculation != speculation || dspark && cfg.Draft.NDraft != 3 {
+		if !selected[cell.id] || !ok || cfg.Slots != slots || cfg.Context != contextWindow || cfg.IMC == cell.noCache || cfg.Speculation != speculation || inkling && cfg.Draft.NDraft != 3 {
 			t.Fatalf("%s: incorrect alias %s: %+v", cell.id, model, cfg)
 		}
-		if dspark && (cfg.Sampling.ReasoningEffort != "none" || cfg.Sampling.Thinking == nil || *cfg.Sampling.Thinking) {
+		if inkling && (cfg.Sampling.ReasoningEffort != "none" || cfg.Sampling.Thinking == nil || *cfg.Sampling.Thinking) {
 			t.Fatalf("%s: bounded Inkling workload must disable reasoning: %+v", cell.id, cfg.Sampling)
 		}
 	}

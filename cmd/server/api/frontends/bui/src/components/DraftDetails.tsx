@@ -10,6 +10,7 @@ export function draftLabel(info: DraftInfo): string {
     const method = info.draft.method;
     if (method === 'mtp') return 'MTP companion';
     if (method === 'dspark') return 'DSpark companion';
+    if (method === 'dflash2') return 'DFlash2 companion';
     if (method === 'conventional') return 'Conventional companion';
     return 'Companion (method unspecified)';
   }
@@ -40,8 +41,11 @@ export default function DraftDetails({ url, size, ...info }: DraftDetailsProps) 
         { label: labelWithTip('Draft URL', 'catalogDraftURL'), value: sourceURL ? <code style={{ overflowWrap: 'anywhere' }}>{sourceURL}</code> : 'Not specified' },
         { label: labelWithTip('Draft size', 'catalogDraftSize'), value: bytes != null && bytes > 0 ? formatBytes(bytes) : 'Unknown' },
       ]} />
-      {draft?.method === 'dspark' && (
-        <p>Compatible DSpark companions are used automatically with speculation set to auto (the default). Set speculation to disabled to turn drafting off.</p>
+      {(draft?.method === 'dspark' || draft?.method === 'dflash2') && (
+        <p>Compatible {draft.method === 'dflash2' ? 'DFlash2' : 'DSpark'} companions are used automatically with speculation set to auto (the default). Set speculation to disabled to turn drafting off.</p>
+      )}
+      {draft?.method === 'dflash2' && (
+        <p>DFlash2 defaults to 3 draft tokens per round, capped by the companion's trained limit. It supports text-only requests with greedy or supported positive-temperature sampling; unsupported sampling or media requests fall back to target-only generation.</p>
       )}
     </div>
   );

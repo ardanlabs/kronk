@@ -428,10 +428,10 @@ func Chat() []Question {
 		{
 			Key: "speculation", Group: gFeatures, Kind: kindChoice, generation: true,
 			Title: "Speculative decoding?",
-			About: "Auto prefers a configured classic draft, then a compatible DSpark companion, then MTP. DSpark supports greedy and sampled text; unsupported controls or media run target-only.",
+			About: "Auto prefers a configured classic draft, then the selected compatible DSpark, DFlash2, or MTP companion, then embedded MTP. DSpark and DFlash2 support greedy and sampled text; unsupported controls or media run target-only.",
 			Tip:   "Speeds up answers when a draft fits in memory. Disable it when memory is tight.",
 			Options: func(f source.Facts) []option {
-				opts := []option{{"auto", "auto"}, {"disabled", "disabled"}, {"dspark (companion)", "dspark"}}
+				opts := []option{{"auto", "auto"}, {"disabled", "disabled"}, {"dspark (companion)", "dspark"}, {"dflash2 (companion)", "dflash2"}}
 				if len(f.Drafts) > 0 {
 					opts = append(opts, option{"classic (a separate draft model)", "classic"})
 				}
@@ -498,7 +498,7 @@ func Chat() []Question {
 			Def:   text("3"),
 			show: func(f source.Facts, a *Answers) bool {
 				spec := a.Value("speculation")
-				return spec == "classic" || spec == "dspark" || (f.MTP() && spec != "disabled")
+				return spec == "classic" || spec == "dspark" || spec == "dflash2" || (f.MTP() && spec != "disabled")
 			},
 		},
 		{

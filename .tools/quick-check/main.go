@@ -61,7 +61,7 @@ type report struct {
 	SystemTokens         int                    `json:"system_tokens"`
 	SystemSHA256         string                 `json:"system_sha256"`
 	Slot                 int                    `json:"slot"`
-	MTPBackend           string                 `json:"mtp_backend"` // Legacy key; also records DSpark activation.
+	MTPBackend           string                 `json:"mtp_backend"` // Legacy key; also records companion drafter activation.
 	WarmupRequest        *result                `json:"warmup_request,omitempty"`
 	SharedWarmupFrom     string                 `json:"shared_warmup_from,omitempty"`
 	WorkloadSeconds      float64                `json:"workload_seconds"`
@@ -185,7 +185,7 @@ func (r report) cell() string {
 	if r.isDense() {
 		routing = "Dense"
 	}
-	if r.isDSpark() {
+	if r.isInkling() {
 		routing = "Inkling"
 	}
 	return routing + " / " + slots + " / IMC " + imc + " / " + r.draftMethod() + " " + mtp + " / images " + images
@@ -358,8 +358,8 @@ func (r report) logSummary() string {
 			fmt.Fprintln(&b, "Images -> make test-load-media-correctness")
 		}
 		if cache == "FAIL" {
-			if r.isDSpark() {
-				fmt.Fprintln(&b, "IMC/DSpark -> inspect trace-correlated draft-model-dspark and IMC events")
+			if r.isInkling() {
+				fmt.Fprintf(&b, "IMC/%s -> inspect trace-correlated draft-model-%s and IMC events\n", r.draftMethod(), strings.ToLower(r.draftMethod()))
 			} else {
 				fmt.Fprintln(&b, "IMC/MTP -> make test-load-hybrid; make test-load-mtp-embedded")
 			}
@@ -609,8 +609,8 @@ func run(o options) (runErr error) {
 		if (report{ID: cell.id}).isDense() {
 			c.model = denseModelID + strings.TrimPrefix(c.model, strings.TrimSuffix(modelID, "/QUICK-CHECK"))
 		}
-		if (report{ID: cell.id}).isDSpark() {
-			c.model = inklingModelID + strings.ReplaceAll(strings.TrimPrefix(c.model, strings.TrimSuffix(modelID, "/QUICK-CHECK")), "NO-MTP", "NO-DSPARK")
+		if (report{ID: cell.id}).isInkling() {
+			c.model = inklingModelID + strings.ReplaceAll(strings.TrimPrefix(c.model, strings.TrimSuffix(modelID, "/QUICK-CHECK")), "NO-MTP", "NO-DFLASH2")
 		}
 		if group != nil && group.Model != c.model {
 			if err := finishGroup(); err != nil {
@@ -627,10 +627,10 @@ func run(o options) (runErr error) {
 		if cr.TwoSlots {
 			cr.Workload = "operations-concurrent-v7"
 		}
-		if cr.isDSpark() {
-			cr.Workload = "operations-inkling-v2"
+		if cr.isInkling() {
+			cr.Workload = "operations-inkling-dflash2-v1"
 			if cr.TwoSlots {
-				cr.Workload = "operations-inkling-concurrent-v3"
+				cr.Workload = "operations-inkling-dflash2-concurrent-v1"
 			}
 			// Uncalibrated: retain wall-clock timings without borrowing another
 			// fixture's token volumes or inventing normalized measurements.
@@ -786,7 +786,7 @@ func execute(o options, c *client, r *report, log func(string, ...any)) (runErr 
 		if architecture == "" || strings.Contains(strings.ToLower(architecture), "moe") || experts > 1 || (expertCount != "" && (expertErr != nil || experts < 0)) {
 			return fmt.Errorf("fixture metadata must attest Dense routing, architecture=%q expert_count=%q", architecture, expertCount)
 		}
-	} else if r.isDSpark() {
+	} else if r.isInkling() {
 		if architecture != "inkling2_loop" || experts <= 1 {
 			return fmt.Errorf("fixture metadata must attest the selected Inkling2 MoE architecture")
 		}
@@ -805,7 +805,7 @@ func execute(o options, c *client, r *report, log func(string, ...any)) (runErr 
 	if r.TwoSlots {
 		slots = 2
 	}
-	wantMTP := !r.TargetOnly && !r.isDSpark()
+	wantMTP := !r.TargetOnly && !r.isInkling()
 	if detail.Config.IMC == nil || *detail.Config.IMC == r.NoCache || len(e.Slots) != slots || e.MTP != wantMTP || (!r.TargetOnly && e.NDraft <= 0) || (r.TargetOnly && e.NDraft != 0) {
 		return fmt.Errorf("fixture must expose requested IMC mode (off=%t), exactly %d slots, and requested speculation mode (target-only=%t): %+v", r.NoCache, slots, r.TargetOnly, e)
 	}
@@ -968,7 +968,7 @@ func (c *client) systemPrompt() (string, int, error) {
 	// snapshots from serving this cell/repetition's initial cold prompt.
 	// It is stable across invocations, never random or resized to fit a tokenizer.
 	procedures := 72
-	if (report{ID: c.cell}).isDSpark() {
+	if (report{ID: c.cell}).isInkling() {
 		procedures = 12
 	}
 	text := fmt.Sprintf("Quick-check cell %s; repetition %d.\n\n", c.cell, c.repetition) + (report{ID: c.cell}).reviewPrompt(handbook(procedures))

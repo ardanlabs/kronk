@@ -23,7 +23,8 @@ cat > "$tmp/models" <<'EOF'
 
 kronk org/target # Existing two-column entries still work.
 bucky ggml-tiny.bin
-  kronk org/inkling dspark https://huggingface.co/other/draft/resolve/main/Mainline_Support/head.gguf_file?download=true
+  kronk org/inkling dflash2 https://huggingface.co/other/draft/resolve/main/head.gguf?download=true
+kronk org/other dspark https://huggingface.co/other/draft/resolve/main/Mainline_Support/head.gguf_file
 EOF
 # The final entry deliberately has no newline.
 printf 'kronk org/mtp mtp https://huggingface.co/org/draft/resolve/main/head.gguf' >> "$tmp/models"
@@ -31,7 +32,8 @@ bash "$script_dir/pull-models.sh" "$tmp/models"
 cat > "$tmp/expected" <<'EOF'
 <model><pull><--local><org/target>
 <bucky><model><pull><--local><ggml-tiny.bin>
-<model><pull><--local><org/inkling><--draft-method><dspark><--draft><https://huggingface.co/other/draft/resolve/main/Mainline_Support/head.gguf_file?download=true>
+<model><pull><--local><org/inkling><--draft-method><dflash2><--draft><https://huggingface.co/other/draft/resolve/main/head.gguf?download=true>
+<model><pull><--local><org/other><--draft-method><dspark><--draft><https://huggingface.co/other/draft/resolve/main/Mainline_Support/head.gguf_file>
 <model><pull><--local><org/mtp><--draft-method><mtp><--draft><https://huggingface.co/org/draft/resolve/main/head.gguf>
 EOF
 diff -u "$tmp/expected" "$PULL_MODEL_TEST_CALLS"

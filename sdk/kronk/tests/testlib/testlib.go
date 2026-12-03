@@ -44,7 +44,7 @@ var (
 	MPDecision       models.Path
 	MPMTP            models.Path
 	MPDraft          models.Path
-	MPDSpark         models.Path
+	MPDFlash2        models.Path
 )
 
 // Setup initializes the test environment. Call from each package's TestMain.
@@ -78,7 +78,7 @@ func Setup() {
 	resolveModel(mdls, "unsloth/LFM2-700M-Q8_0", &MPLFMChat)
 	resolveModel(mdls, "unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL", &MPMTP)
 	resolveModel(mdls, "unsloth/Qwen3-0.6B-Q8_0", &MPDraft)
-	resolveModel(mdls, "ggml-org/Inkling-2-Mini-Q8_0", &MPDSpark)
+	resolveModel(mdls, "ggml-org/Inkling-2-Mini-Q8_0", &MPDFlash2)
 
 	printInfo(mdls)
 
@@ -547,17 +547,17 @@ func CfgGemma4MTPChatMultiSlot() model.Config {
 	}
 }
 
-// CfgDSparkChat returns a single-slot Inkling2 text configuration. Auto mode
-// selects the installed DSpark companion with a three-token proposal bound.
+// CfgDFlash2Chat returns a single-slot Inkling2 text configuration. Auto mode
+// selects the installed DFlash2 companion with a three-token proposal bound.
 // The per-slot window is bounded at 8192 tokens; the shared workload retains
 // its 5400-word peer padding and three bounded paragraph continuations.
 // Inkling uses reasoning_effort rather than enable_thinking. Request minimum
 // effort, but budget for reasoning because none does not guarantee its absence.
 // The projector is deliberately omitted: this suite qualifies text speculation.
-func CfgDSparkChat() model.Config {
+func CfgDFlash2Chat() model.Config {
 	return model.Config{
-		ModelFiles:          MPDSpark.ModelFiles,
-		DrafterFile:         MPDSpark.DraftFile,
+		ModelFiles:          MPDFlash2.ModelFiles,
+		DrafterFile:         MPDFlash2.DraftFile,
 		Speculation:         model.SpeculationAuto,
 		PtrDraftModel:       &model.DraftModelConfig{NDraft: 3},
 		PtrContextWindow:    new(8192),
@@ -572,10 +572,10 @@ func CfgDSparkChat() model.Config {
 	}
 }
 
-// CfgDSparkChatMultiSlot returns the two-slot Inkling2 configuration, retaining
+// CfgDFlash2ChatMultiSlot returns the two-slot Inkling2 configuration, retaining
 // 8192 tokens per slot (16384 total native context tokens).
-func CfgDSparkChatMultiSlot() model.Config {
-	cfg := CfgDSparkChat()
+func CfgDFlash2ChatMultiSlot() model.Config {
+	cfg := CfgDFlash2Chat()
 	cfg.PtrNSeqMax = new(2)
 	return cfg
 }

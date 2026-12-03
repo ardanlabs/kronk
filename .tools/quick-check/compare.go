@@ -224,7 +224,7 @@ func readCellComparison(s runSummary, r report, events []byte) (comparisonInput,
 	if (s.Status != "PASS" && s.Status != "FAIL") || s.Workload == "" || s.Model == "" {
 		return input, fmt.Errorf("summary.json: missing supported run identity/status")
 	}
-	uncalibrated := r.isDSpark() && s.ReferenceTokens == (normalizationReference{})
+	uncalibrated := r.isInkling() && s.ReferenceTokens == (normalizationReference{})
 	if !uncalibrated && (s.ReferenceTokens.InputTokens <= 0 || s.ReferenceTokens.GenerationTokens <= 0) {
 		return input, fmt.Errorf("summary.json: missing or invalid normalization reference; rerun quick-check")
 	}
@@ -363,7 +363,7 @@ func comparisonIdentity(dir string, input comparisonInput) comparisonRun {
 	}
 	for _, res := range results {
 		first := res.FirstContent
-		if res.Cancelled && input.report.isDSpark() && input.report.TwoSlots && first == 0 {
+		if res.Cancelled && input.report.isInkling() && input.report.TwoSlots && first == 0 {
 			first = res.FirstOutput
 		}
 		if res.Elapsed <= 0 || first <= 0 || first > res.Elapsed {
