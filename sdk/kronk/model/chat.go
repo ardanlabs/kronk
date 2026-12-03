@@ -884,6 +884,11 @@ func parseStop(val any) ([]string, error) {
 			}
 			stops[i] = stop
 		}
+	case []D:
+		// MapToModelD represents empty JSON arrays as []D.
+		if len(value) != 0 {
+			return nil, fmt.Errorf("%w: stop entries must be strings", ErrInvalidRequest)
+		}
 	default:
 		return nil, fmt.Errorf("%w: stop must be a string or an array of strings", ErrInvalidRequest)
 	}
