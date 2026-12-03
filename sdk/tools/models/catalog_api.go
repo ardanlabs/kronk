@@ -219,7 +219,7 @@ func (m *Models) ReconcileCatalog(ctx context.Context, log applog.Logger) error 
 		var touched bool
 
 		// Companion discovery scans unchecked entries for MTP and same-directory
-		// DSpark drafters. Entries whose mmproj metadata was
+		// DSpark/DFlash2 drafters. Entries whose mmproj metadata was
 		// clobbered by a URL-based pull also recover their projection. The scan
 		// is a no-op when nothing needs looking up; network failures leave the
 		// work for a later retry.

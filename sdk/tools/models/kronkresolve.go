@@ -110,10 +110,11 @@ func (m *Models) kronkResolvedConfig(modelID string, mc map[string]ModelConfig, 
 	out.Adapters = adapters
 
 	// Resolve one companion from the installed alternatives. Explicit MTP
-	// keeps its companion; auto prefers DSpark when both are installed.
+	// keeps its companion; auto uses the indexed DSpark/DFlash2 companion.
 	out.DrafterFile = fp.MTPFile
 
-	if (out.SpeculationMode() == model.SpeculationAuto || out.SpeculationMode() == model.SpeculationDSpark) && fp.DraftFile != "" && fp.DraftFile != fp.MTPFile {
+	mode := out.SpeculationMode()
+	if (mode == model.SpeculationAuto || mode == model.SpeculationDSpark || mode == model.SpeculationDFlash2) && fp.DraftFile != "" && fp.DraftFile != fp.MTPFile {
 		id, err := ParseModelID(modelID)
 		if err != nil {
 			return model.Config{}, fmt.Errorf("kronk-resolved-config: %w", err)
@@ -123,15 +124,13 @@ func (m *Models) kronkResolvedConfig(modelID string, mc map[string]ModelConfig, 
 			return model.Config{}, fmt.Errorf("kronk-resolved-config: draft identity: %w", err)
 		}
 		// Catalog identity wins for custom filenames, including conventional
-		// drafts. An uncataloged co-located dspark-* companion keeps its identity.
-		method := DraftMethod{}
-		switch {
-		case entry.Draft.File == filepath.Base(fp.DraftFile):
+		// drafts. Uncataloged co-located companions use canonical prefixes.
+		method := prefixedDraftMethod(fp.DraftFile)
+		if entry.Draft.File == filepath.Base(fp.DraftFile) {
 			method = entry.Draft.Method
-		case strings.HasPrefix(strings.ToLower(filepath.Base(fp.DraftFile)), "dspark-"):
-			method = DraftMethodDSpark
 		}
-		if method == DraftMethodDSpark {
+		if (method == DraftMethodDSpark && mode != model.SpeculationDFlash2) ||
+			(method == DraftMethodDFlash2 && mode != model.SpeculationDSpark) {
 			out.DrafterFile = fp.DraftFile
 		}
 	}
