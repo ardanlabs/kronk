@@ -8,9 +8,21 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 )
 
+type kokoroInput struct {
+	FFNLength     int64 // Encoder intermediate width; weights are shared across layers.
+	GraphBytes    int64 // Provisional observed/source-liveness decoder graph allowance.
+	HostBytes     int64 // Serialized CPU prosody, LSTM readback, harmonic and ISTFT scratch.
+	OutputSamples int64 // Single-segment waveform bound at Kronk's fixed speed 1.0.
+}
+
 // kokoroSegmentTokens includes both BOS pads. b12503 runs whole, noncausal
 // segments; runtime admission must limit each request to 510 mapped phonemes.
 const kokoroSegmentTokens int64 = 512
+
+func configureKokoro(input *Input, profile modelprofile.Profile) {
+	input.NoPersistentCache = true
+	input.kokoro.FFNLength = profile.Dimensions.FeedForwardLength
+}
 
 func kokoroBackboneMemory(input Input) ComputeMemory {
 	tokens := min(kokoroSegmentTokens, max(input.ContextWindow, 1))
@@ -18,7 +30,7 @@ func kokoroBackboneMemory(input Input) ComputeMemory {
 		tokens = min(tokens, input.NUBatch)
 	}
 	embedding, vocabulary := max(input.EmbeddingLength, 1), max(input.VocabularySize, 1)
-	ffn := input.kokoroFFNLength
+	ffn := input.kokoro.FFNLength
 	if ffn <= 0 {
 		ffn = 4 * embedding
 	}
@@ -121,8 +133,8 @@ func kokoroDecoderResult(tensors []gguf.TensorInfo, size int64, cfg Config) (Res
 		Architecture: "clip", ModelSizeBytes: size, ComputeBackend: cfg.ComputeBackend,
 		ComputeKind: modelprofile.ComputeKokoroDecoder, NoPersistentCache: true,
 		Slots: max(cfg.Slots, 1), GPULayers: cfg.GPULayers, Speech: &SpeechConfig{},
-		kokoroGraphBytes: graph, kokoroHostBytes: host, kokoroOutputSamples: samples,
-		speechVoiceBytes: voice,
+		kokoro: kokoroInput{GraphBytes: graph, HostBytes: host, OutputSamples: samples},
+		speech: speechInput{VoiceBytes: voice},
 	}), nil
 }
 
@@ -217,9 +229,9 @@ func kokoroDecoderMemory(input Input) ComputeMemory {
 	// Each helper retains PCM (including vector growth), WAV16 and the
 	// caller's WAV copy; native gen_state retains a separate waveform.
 	// The largest complete voice table is read while constructing input.
-	host := input.kokoroHostBytes + input.speechVoiceBytes
-	host += max(input.Slots, 1) * (24*input.kokoroOutputSamples + 256*1024)
-	graph := input.kokoroGraphBytes
+	host := input.kokoro.HostBytes + input.speech.VoiceBytes
+	host += max(input.Slots, 1) * (24*input.kokoro.OutputSamples + 256*1024)
+	graph := input.kokoro.GraphBytes
 	if !strings.EqualFold(input.ComputeBackend, "metal") {
 		// Only Metal has observational evidence. Other backends receive
 		// provisional 50% graph headroom, not a claim of equivalent liveness.

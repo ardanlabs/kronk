@@ -128,7 +128,7 @@ func (m *Models) BuildIndex(log applog.Logger, checkSHA bool) error {
 			dedicatedMTPRepo := repoMatchesRenameRule(modelFamily)
 
 			var pendingMTP []string
-			var pendingDSpark []string
+			var pendingDrafts []string
 
 			for _, fileEntry := range fileEntries {
 				if fileEntry.IsDir() {
@@ -148,8 +148,8 @@ func (m *Models) BuildIndex(log applog.Logger, checkSHA bool) error {
 				}
 
 				filePath := filepath.Join(m.modelsPath, org, modelFamily, fileEntry.Name())
-				if strings.HasPrefix(strings.ToLower(name), "dspark-") && strings.HasSuffix(strings.ToLower(name), ".gguf") {
-					pendingDSpark = append(pendingDSpark, filePath)
+				if !prefixedDraftMethod(name).IsZero() && strings.HasSuffix(strings.ToLower(name), ".gguf") {
+					pendingDrafts = append(pendingDrafts, filePath)
 					continue
 				}
 				if draftPaths[filePath] {
@@ -179,10 +179,10 @@ func (m *Models) BuildIndex(log applog.Logger, checkSHA bool) error {
 				modelfiles[modelID] = append(modelfiles[modelID], mtpPath)
 			}
 
-			for _, draftPath := range pendingDSpark {
+			for _, draftPath := range pendingDrafts {
 				matched := draftPaths[draftPath]
 				for _, files := range modelfiles {
-					if pickDSparkCompanion([]string{draftPath}, modelFamily, files).File != "" {
+					if pickPrefixedCompanion([]string{draftPath}, modelFamily, files).File != "" {
 						matched = true
 						break
 					}
@@ -235,14 +235,15 @@ func (m *Models) BuildIndex(log applog.Logger, checkSHA bool) error {
 					if entry.Draft.isMTP() {
 						mp.MTPFile = mp.DraftFile
 					}
-					if entry.Draft.Method != DraftMethodDSpark && !entry.Draft.isMTP() {
+					if entry.Draft.Method != DraftMethodDSpark && entry.Draft.Method != DraftMethodDFlash2 && !entry.Draft.isMTP() {
 						mp.MTPFile = ""
 					}
 				}
-				// Retain both installed companion types. The catalog still chooses
-				// what to download; runtime auto prefers an installed DSpark.
+				// Retain MTP alongside the selected DSpark/DFlash2 companion.
+				// Catalog identity wins; uncataloged discovery preserves DSpark
+				// preference before DFlash2, as in the runtime resolver.
 				if entry.Draft.File == "" || entry.Draft.isMTP() {
-					if draft := pickDSparkCompanion(pendingDSpark, modelFamily, files); draft.File != "" {
+					if draft := pickPrefixedCompanion(pendingDrafts, modelFamily, files); draft.File != "" {
 						mp.DraftFile = draft.Original
 					}
 				}

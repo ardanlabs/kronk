@@ -27,6 +27,13 @@ func resolveSpeculationPlan(ctx context.Context, log applog.Logger, cfg Config) 
 		})
 	}
 
+	if mode == SpeculationDFlash2 {
+		if classic || cfg.DrafterFile == "" {
+			return internalspec.Resolve(internalspec.Config{Mode: mode, ClassicConfigured: classic})
+		}
+		return resolveDFlash2SpeculationPlan(ctx, log, cfg)
+	}
+
 	if mode == SpeculationDSpark && (classic || cfg.DrafterFile == "") {
 		return internalspec.Resolve(internalspec.Config{Mode: mode, ClassicConfigured: classic})
 	}
@@ -40,6 +47,12 @@ func resolveSpeculationPlan(ctx context.Context, log applog.Logger, cfg Config) 
 		plan, err := resolveDSparkSpeculationPlan(ctx, log, cfg)
 		if err != nil || plan.Source == internalspec.SourceDSpark {
 			return plan, err
+		}
+		if mode == SpeculationAuto {
+			plan, err = resolveDFlash2SpeculationPlan(ctx, log, cfg)
+			if err != nil || plan.Source == internalspec.SourceDFlash2 {
+				return plan, err
+			}
 		}
 	}
 

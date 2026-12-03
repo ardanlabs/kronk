@@ -57,6 +57,48 @@ func TestPlanRowsPerSequence(t *testing.T) {
 	}
 }
 
+func TestResolveDFlash2(t *testing.T) {
+	for _, tt := range []struct {
+		name                          string
+		mode                          Mode
+		classic, companion, available bool
+		want                          Source
+		wantErr                       string
+	}{
+		{"auto stages unavailable DFlash2", ModeAuto, false, true, false, SourceDFlash2, ""},
+		{"auto selects available DFlash2", ModeAuto, false, true, true, SourceDFlash2, ""},
+		{"auto classic wins", ModeAuto, true, true, true, SourceClassic, ""},
+		{"disabled ignores companion", ModeDisabled, false, true, true, SourceNone, ""},
+		{"explicit MTP ignores companion", ModeMTP, false, true, true, SourceMTP, ""},
+		{"explicit classic ignores companion", ModeClassic, true, true, true, SourceClassic, ""},
+		{"explicit DFlash2 missing", ModeDFlash2, false, false, false, SourceNone, "requires a compatible DFlash2 companion"},
+		{"explicit DFlash2 unavailable", ModeDFlash2, false, true, false, SourceNone, "DFlash2 execution is not yet available"},
+		{"explicit DFlash2 available", ModeDFlash2, false, true, true, SourceDFlash2, ""},
+		{"explicit DFlash2 conflicts with classic", ModeDFlash2, true, true, true, SourceNone, "cannot use a separate draft model"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, err := Resolve(Config{
+				Mode: tt.mode, ClassicConfigured: tt.classic, ClassicNDraft: 5,
+				DFlash2Configured: tt.companion, DFlash2Available: tt.available, DFlash2NDraft: 7,
+				EmbeddedMTPArchitecture: MTPArchitectureQwen35OwnKV, MTPNDraft: 3,
+				MTPAvailable: true, MTPArchitectureEnabled: true,
+			})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("Resolve: got %+v, %v, want %q", plan, err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil || plan.Source != tt.want {
+				t.Fatalf("Resolve: got %+v, %v, want %s", plan, err, tt.want)
+			}
+			if plan.Source == SourceDFlash2 && (plan.Active() != tt.available || plan.NDraft != 7 || plan.MTP() || plan.LoadMTP) {
+				t.Errorf("DFlash2 plan: got %+v, want available=%t count=7 and no MTP", plan, tt.available)
+			}
+		})
+	}
+}
+
 func TestResolveDSpark(t *testing.T) {
 	for _, tt := range []struct {
 		name                          string

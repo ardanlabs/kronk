@@ -45,6 +45,7 @@ var (
 	MPMTP            models.Path
 	MPDraft          models.Path
 	MPDSpark         models.Path
+	MPDFlash2        models.Path
 )
 
 // Setup initializes the test environment. Call from each package's TestMain.
@@ -78,7 +79,8 @@ func Setup() {
 	resolveModel(mdls, "unsloth/LFM2-700M-Q8_0", &MPLFMChat)
 	resolveModel(mdls, "unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL", &MPMTP)
 	resolveModel(mdls, "unsloth/Qwen3-0.6B-Q8_0", &MPDraft)
-	resolveModel(mdls, "ggml-org/Inkling-2-Mini-Q8_0", &MPDSpark)
+	resolveModel(mdls, "unsloth/Inkling-2-Mini-UD-Q8_K_XL", &MPDSpark, model.SpeculationDSpark)
+	resolveModel(mdls, "unsloth/Inkling-2-Mini-UD-Q8_K_XL", &MPDFlash2, model.SpeculationDFlash2)
 
 	printInfo(mdls)
 
@@ -116,11 +118,19 @@ func Setup() {
 // resolveModel populates mp when the model is present on disk. A miss is not
 // fatal here — CI installs only the subset in .github/test-models.txt. Each
 // suite checks its own prerequisites with RequireFixtures before running.
-func resolveModel(mdls *models.Models, name string, mp *models.Path) {
+func resolveModel(mdls *models.Models, name string, mp *models.Path, mode ...model.SpeculationMode) {
 	dp, err := mdls.FullPath(name)
 	if err != nil {
 		fmt.Printf("RetrieveModel %s... MISSING (%s)\n", name, err)
 		return
+	}
+	if len(mode) > 0 {
+		cfg, err := mdls.KronkResolvedConfig(name, map[string]models.ModelConfig{name: {Speculation: mode[0]}})
+		if err != nil {
+			fmt.Printf("RetrieveModel %s (%s)... MISSING (%s)\n", name, mode[0], err)
+			return
+		}
+		dp.DraftFile = cfg.DrafterFile
 	}
 
 	fmt.Printf("RetrieveModel %s...\n", name)
@@ -547,37 +557,33 @@ func CfgGemma4MTPChatMultiSlot() model.Config {
 	}
 }
 
-// CfgDSparkChat returns a single-slot Inkling2 text configuration. Auto mode
-// selects the installed DSpark companion with a three-token proposal bound.
+// CfgInklingChat returns an Inkling2 text configuration with the explicitly
+// selected installed companion and a three-token proposal bound.
 // The per-slot window is bounded at 8192 tokens; the shared workload retains
 // its 5400-word peer padding and three bounded paragraph continuations.
 // Inkling uses reasoning_effort rather than enable_thinking. Request minimum
 // effort, but budget for reasoning because none does not guarantee its absence.
 // The projector is deliberately omitted: this suite qualifies text speculation.
-func CfgDSparkChat() model.Config {
+func CfgInklingChat(mode model.SpeculationMode, slots int) model.Config {
+	mp := MPDFlash2
+	if mode == model.SpeculationDSpark {
+		mp = MPDSpark
+	}
 	return model.Config{
-		ModelFiles:          MPDSpark.ModelFiles,
-		DrafterFile:         MPDSpark.DraftFile,
-		Speculation:         model.SpeculationAuto,
+		ModelFiles:          mp.ModelFiles,
+		DrafterFile:         mp.DraftFile,
+		Speculation:         mode,
 		PtrDraftModel:       &model.DraftModelConfig{NDraft: 3},
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(512),
 		CacheTypeK:          model.GGMLTypeF16,
 		CacheTypeV:          model.GGMLTypeF16,
-		PtrNSeqMax:          new(1),
+		PtrNSeqMax:          new(slots),
 		DefaultParams: model.Params{
 			Thinking:        model.ThinkingDisabled,
 			ReasoningEffort: model.ReasoningEffortNone,
 		},
 	}
-}
-
-// CfgDSparkChatMultiSlot returns the two-slot Inkling2 configuration, retaining
-// 8192 tokens per slot (16384 total native context tokens).
-func CfgDSparkChatMultiSlot() model.Config {
-	cfg := CfgDSparkChat()
-	cfg.PtrNSeqMax = new(2)
-	return cfg
 }
 
 func CfgHybridVisionIMC() model.Config {

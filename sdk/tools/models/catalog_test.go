@@ -1894,6 +1894,7 @@ func TestResolver_DiscoverDraft(t *testing.T) {
 	}{
 		{DraftMethodMTP, "MTP/mtp-Qwen3.8-27B-Q4_0.gguf"},
 		{DraftMethodDSpark, "dspark-Qwen3.8-27B-Q8_0.gguf"},
+		{DraftMethodDFlash2, "dflash2-Qwen3.8-27B-BF16.gguf"},
 	} {
 		t.Run(tt.method.String(), func(t *testing.T) {
 			hfc := &fakeHF{

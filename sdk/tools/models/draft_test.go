@@ -25,7 +25,7 @@ func blockDraftTestNetwork(t *testing.T) {
 	t.Cleanup(func() { transport.CloseIdleConnections(); http.DefaultTransport = previous })
 }
 
-func TestDSparkDiscoveryAndDownload(t *testing.T) {
+func TestCompanionDiscoveryAndDownload(t *testing.T) {
 	blockDraftTestNetwork(t)
 	t.Setenv("KRONK_SKIP_NETWORK_CHECK", "true")
 	for _, tt := range []struct {
@@ -64,6 +64,39 @@ func TestDSparkDiscoveryAndDownload(t *testing.T) {
 		{
 			name: "explicit drafter is standalone", modelID: "dspark-Inkling-2-Mini-Q8_0",
 		},
+		{
+			name: "DFlash2 same directory", companions: []string{"dflash2-Inkling-2-Mini-BF16.gguf"},
+			method: DraftMethodDFlash2, original: "dflash2-Inkling-2-Mini-BF16.gguf",
+		},
+		{
+			name: "DFlash2 tagged selection", source: "target/repo:IQ4_NL",
+			companions: []string{"dflash2-Inkling-2-Mini-IQ4_NL.gguf", "dflash2-Inkling-2-Mini-Q8_0.gguf"},
+			method:     DraftMethodDFlash2, original: "dflash2-Inkling-2-Mini-Q8_0.gguf",
+		},
+		{
+			name: "DFlash2 nested format", directory: "nested/",
+			companions: []string{"dflash2-Inkling-2-Mini-Q8_0.gguf", "nested/dflash2-Inkling-2-Mini-BF16.gguf_file"},
+			method:     DraftMethodDFlash2, original: "nested/dflash2-Inkling-2-Mini-BF16.gguf_file",
+		},
+		{
+			name: "DFlash2 different family", companions: []string{"dflash2-Other-Model-BF16.gguf"},
+		},
+		{
+			name: "DFlash2 different directory", companions: []string{"nested/dflash2-Inkling-2-Mini-BF16.gguf"},
+		},
+		{
+			name:       "DFlash2 preserves DSpark preference",
+			companions: []string{"dflash2-Inkling-2-Mini-Q8_0.gguf", "dspark-Inkling-2-Mini-BF16.gguf"},
+			method:     DraftMethodDSpark, original: "dspark-Inkling-2-Mini-BF16.gguf",
+		},
+		{
+			name:       "DFlash2 preserves MTP preference",
+			companions: []string{"dflash2-Inkling-2-Mini-BF16.gguf", "mtp-Inkling-2-Mini-Q8_0.gguf"},
+			method:     DraftMethodMTP, original: "mtp-Inkling-2-Mini-Q8_0.gguf",
+		},
+		{
+			name: "explicit DFlash2 is standalone", modelID: "dflash2-Inkling-2-Mini-BF16",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			modelID := "Inkling-2-Mini-IQ4_NL"
@@ -89,7 +122,7 @@ func TestDSparkDiscoveryAndDownload(t *testing.T) {
 			withFakeGetter(t, &fakeGetter{contents: contents})
 			m := newTestModels(t)
 			r := NewResolverWithClient(m, filepath.Join(m.BasePath(), "catalog", "catalog.yaml"), &fakeHF{
-				search: map[string][]string{"target|Inkling-2-Mini": {"target/repo"}, "target|dspark-Inkling-2-Mini": {"target/repo"}},
+				search: map[string][]string{"target|Inkling-2-Mini": {"target/repo"}, "target|dspark-Inkling-2-Mini": {"target/repo"}, "target|dflash2-Inkling-2-Mini": {"target/repo"}},
 				metas:  map[string][]string{"target/repo": siblings},
 			})
 			res, err := r.Resolve(t.Context(), source)
@@ -132,7 +165,7 @@ func TestDSparkDiscoveryAndDownload(t *testing.T) {
 func TestGenericDraftDownloadAndRestore(t *testing.T) {
 	blockDraftTestNetwork(t)
 	t.Setenv("KRONK_SKIP_NETWORK_CHECK", "true")
-	for _, method := range []DraftMethod{DraftMethodDSpark, DraftMethodConventional, DraftMethodMTP} {
+	for _, method := range []DraftMethod{DraftMethodDSpark, DraftMethodDFlash2, DraftMethodConventional, DraftMethodMTP} {
 		t.Run(method.String(), func(t *testing.T) {
 			modelFile := filepath.Join(t.TempDir(), "model.gguf")
 			writeCatalogTestGGUF(t, modelFile, nil)
@@ -205,7 +238,7 @@ func TestGenericDraftDownloadAndRestore(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The projection override uses the public generic API and must not
-			// reinterpret a DSpark/conventional companion as MTP.
+			// reinterpret a DSpark/DFlash2/conventional companion as MTP.
 			mp, err = m.DownloadDraftURLsWithProgress(t.Context(), testLog,
 				[]string{"https://huggingface.co/target/repo/resolve/main/model-Q4.gguf"},
 				"https://huggingface.co/target/repo/resolve/main/mmproj.gguf", draft, nil)
@@ -229,7 +262,7 @@ func TestGenericDraftDownloadAndRestore(t *testing.T) {
 }
 
 func TestGenericDraftSummary(t *testing.T) {
-	for _, method := range []DraftMethod{{}, DraftMethodMTP, DraftMethodDSpark, DraftMethodConventional} {
+	for _, method := range []DraftMethod{{}, DraftMethodMTP, DraftMethodDSpark, DraftMethodDFlash2, DraftMethodConventional} {
 		t.Run(method.String(), func(t *testing.T) {
 			entry := CatalogEntry{Provider: "target", Family: "repo", Files: []string{"model.gguf"}, FileSizes: []int64{100}}
 			if !method.IsZero() {
@@ -251,21 +284,25 @@ func TestGenericDraftSummary(t *testing.T) {
 }
 
 func TestPinnedRefreshPreservesGenericDraft(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "catalog.yaml")
-	draft := CatalogDraft{Method: DraftMethodDSpark, File: "custom.gguf", Original: "nested/head.gguf_file", URL: "https://huggingface.co/other/drafts/resolve/main/nested/head.gguf_file", Size: 20}
-	r := newTestResolver(nil, file, &fakeHF{metas: map[string][]string{"target/repo": {"model-Q4.gguf", "mtp-model.gguf"}}})
-	if err := r.Save(Catalog{Version: catalogVersion, Models: map[string]CatalogEntry{"target/model-Q4": {
-		Provider: "target", Family: "repo", Revision: "main", Files: []string{"model-Q4.gguf"}, Draft: draft, DraftChecked: false,
-	}}}); err != nil {
-		t.Fatal(err)
-	}
-	res, err := r.resolvePinned(t.Context(), "target", "repo", "model-Q4", true)
-	if err != nil || res.Draft != draft || res.DraftChecked || res.DownloadDraft != draft.URL {
-		t.Fatalf("fresh resolution: got %+v, %v", res, err)
-	}
-	cat, err := r.Load()
-	if err != nil || cat.Models["target/model-Q4"].Draft != draft || cat.Models["target/model-Q4"].DraftChecked {
-		t.Fatalf("fresh persisted entry: got %+v, %v", cat, err)
+	for _, method := range []DraftMethod{DraftMethodDSpark, DraftMethodDFlash2} {
+		t.Run(method.String(), func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "catalog.yaml")
+			draft := CatalogDraft{Method: method, File: "custom.gguf", Original: "nested/head.gguf_file", URL: "https://huggingface.co/other/drafts/resolve/main/nested/head.gguf_file", Size: 20}
+			r := newTestResolver(nil, file, &fakeHF{metas: map[string][]string{"target/repo": {"model-Q4.gguf", "mtp-model.gguf"}}})
+			if err := r.Save(Catalog{Version: catalogVersion, Models: map[string]CatalogEntry{"target/model-Q4": {
+				Provider: "target", Family: "repo", Revision: "main", Files: []string{"model-Q4.gguf"}, Draft: draft, DraftChecked: false,
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			res, err := r.resolvePinned(t.Context(), "target", "repo", "model-Q4", true)
+			if err != nil || res.Draft != draft || res.DraftChecked || res.DownloadDraft != draft.URL {
+				t.Fatalf("fresh resolution: got %+v, %v", res, err)
+			}
+			cat, err := r.Load()
+			if err != nil || cat.Models["target/model-Q4"].Draft != draft || cat.Models["target/model-Q4"].DraftChecked {
+				t.Fatalf("fresh persisted entry: got %+v, %v", cat, err)
+			}
+		})
 	}
 }
 
@@ -293,9 +330,22 @@ func TestDraftMTPCompatibilityMetadata(t *testing.T) {
 	}
 }
 
-func TestInstalledDSparkAndMTPSelectionPaths(t *testing.T) {
-	for _, method := range []DraftMethod{{}, DraftMethodMTP, DraftMethodDSpark, DraftMethodConventional} {
-		t.Run(method.String(), func(t *testing.T) {
+func TestInstalledCompanionSelectionPaths(t *testing.T) {
+	for _, tt := range []struct {
+		name, file string
+		method     DraftMethod
+		dflash2    bool
+	}{
+		{name: "uncataloged DSpark", file: "dspark-Inkling-2-Mini-Q8_0.gguf"},
+		{name: "uncataloged DFlash2", file: "dflash2-Inkling-2-Mini-Q8_0.gguf", dflash2: true},
+		{name: "MTP with DSpark", method: DraftMethodMTP, file: "dspark-Inkling-2-Mini-Q8_0.gguf"},
+		{name: "cataloged DSpark", method: DraftMethodDSpark, file: "custom-companion.gguf"},
+		{name: "cataloged DFlash2", method: DraftMethodDFlash2, file: "custom-companion.gguf", dflash2: true},
+		{name: "catalog beats prefix", method: DraftMethodDFlash2, file: "dspark-Inkling-2-Mini-Q8_0.gguf", dflash2: true},
+		{name: "conventional", method: DraftMethodConventional, file: "dspark-Inkling-2-Mini-Q8_0.gguf"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			method := tt.method
 			m := newTestModels(t)
 			const id = "owner/Inkling-2-Mini-Q8_0"
 			dir := filepath.Join(m.Path(), "owner", "repo")
@@ -304,15 +354,16 @@ func TestInstalledDSparkAndMTPSelectionPaths(t *testing.T) {
 			}
 			target := filepath.Join(dir, "Inkling-2-Mini-Q8_0.gguf")
 			mtp := filepath.Join(dir, "mtp-Inkling-2-Mini-Q8_0.gguf")
-			dspark := filepath.Join(dir, "dspark-Inkling-2-Mini-Q8_0.gguf")
-			if method == DraftMethodDSpark {
-				dspark = filepath.Join(dir, "custom-companion.gguf")
-			}
-			for _, file := range []string{target, mtp, dspark} {
+			companion := filepath.Join(dir, tt.file)
+			for _, file := range []string{target, mtp, companion} {
 				writeCatalogTestGGUF(t, file, nil)
 			}
+			if method == DraftMethodDFlash2 && tt.file == "custom-companion.gguf" {
+				// Catalog selection wins even with both algorithms installed.
+				writeCatalogTestGGUF(t, filepath.Join(dir, "dspark-Inkling-2-Mini-Q8_0.gguf"), nil)
+			}
 			if !method.IsZero() {
-				file := filepath.Base(dspark)
+				file := filepath.Base(companion)
 				if method == DraftMethodMTP {
 					file = filepath.Base(mtp)
 				}
@@ -328,7 +379,7 @@ func TestInstalledDSparkAndMTPSelectionPaths(t *testing.T) {
 				t.Fatal(err)
 			}
 			mp, err := m.FullPath(id)
-			if err != nil || len(mp.ModelFiles) != 1 || mp.ModelFiles[0] != target || mp.DraftFile != dspark {
+			if err != nil || len(mp.ModelFiles) != 1 || mp.ModelFiles[0] != target || mp.DraftFile != companion {
 				t.Fatalf("installed paths = %+v, %v", mp, err)
 			}
 			wantMTP := mtp
@@ -342,17 +393,28 @@ func TestInstalledDSparkAndMTPSelectionPaths(t *testing.T) {
 			if err != nil || len(files) != 1 {
 				t.Fatalf("companions became standalone models: %+v, %v", files, err)
 			}
-			for _, mode := range []model.SpeculationMode{model.SpeculationAuto, model.SpeculationDSpark, model.SpeculationMTP} {
+			for _, mode := range []model.SpeculationMode{model.SpeculationAuto, model.SpeculationDSpark, model.SpeculationDFlash2, model.SpeculationMTP} {
 				cfg, err := m.KronkResolvedConfig(id, map[string]ModelConfig{id: {Speculation: mode}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				want := dspark
+				want := companion
 				switch {
 				case mode == model.SpeculationMTP:
 					want = wantMTP
 				case method == DraftMethodConventional:
 					want = ""
+				case mode == model.SpeculationDSpark && tt.dflash2, mode == model.SpeculationDFlash2 && !tt.dflash2:
+					want = ""
+					if mode == model.SpeculationDSpark && tt.file == "custom-companion.gguf" {
+						want = filepath.Join(dir, "dspark-Inkling-2-Mini-Q8_0.gguf")
+					}
+				}
+				if want == "" && (mode == model.SpeculationDSpark || mode == model.SpeculationDFlash2) {
+					if !errors.Is(err, ErrModelNotFound) {
+						t.Errorf("missing %s companion: got %v, want ErrModelNotFound", mode, err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
 				}
 				if cfg.DrafterFile != want || cfg.SpeculationMode() != mode {
 					t.Errorf("runtime config: DrafterFile=%q mode=%s, want %q mode=%s", cfg.DrafterFile, cfg.SpeculationMode(), want, mode)
@@ -366,9 +428,75 @@ func TestInstalledDSparkAndMTPSelectionPaths(t *testing.T) {
 	}
 }
 
+func TestInstalledCompanionAlternatives(t *testing.T) {
+	for _, method := range []DraftMethod{DraftMethodDSpark, DraftMethodDFlash2} {
+		t.Run(method.String(), func(t *testing.T) {
+			m := newTestModels(t)
+			const id = "owner/Inkling-2-Mini-UD-Q8_K_XL"
+			dir := filepath.Join(m.Path(), "owner", "repo")
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(dir, "Inkling-2-Mini-UD-Q8_K_XL.gguf")
+			dspark := filepath.Join(dir, "dspark-Inkling-2-Mini-UD-Q8_K_XL.gguf")
+			dflash2 := filepath.Join(dir, "dflash2-Inkling-2-Mini-UD-Q8_K_XL.gguf")
+			for _, file := range []string{target, dspark, dflash2} {
+				writeCatalogTestGGUF(t, file, nil)
+			}
+			selected := dspark
+			if method == DraftMethodDFlash2 {
+				selected = dflash2
+			}
+			r := NewResolver(m, filepath.Join(m.BasePath(), "catalog", "catalog.yaml"))
+			if err := r.Save(Catalog{Version: catalogVersion, Models: map[string]CatalogEntry{id: {
+				Provider: "owner", Family: "repo", Files: []string{filepath.Base(target)},
+				Draft: CatalogDraft{Method: method, File: filepath.Base(selected)}, DraftChecked: true,
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.BuildIndex(testLog, false); err != nil {
+				t.Fatal(err)
+			}
+			for _, tt := range []struct {
+				mode model.SpeculationMode
+				want string
+			}{
+				{model.SpeculationAuto, selected},
+				{model.SpeculationDSpark, dspark},
+				{model.SpeculationDFlash2, dflash2},
+				{model.SpeculationDisabled, ""},
+			} {
+				// Profiles must not change catalog identity or the auto default.
+				profile := id + "/" + tt.mode.String()
+				cfg, err := m.KronkResolvedConfigWithBudget(profile, map[string]ModelConfig{profile: {Speculation: tt.mode}}, AutoTuneBudget{})
+				if err != nil || cfg.DrafterFile != tt.want || len(cfg.ModelFiles) != 1 || cfg.ModelFiles[0] != target {
+					t.Fatalf("%s: got paths %+v, error %v, want companion %q", tt.mode, cfg, err, tt.want)
+				}
+			}
+			mp, err := m.FullPath(id)
+			if err != nil || mp.DraftFile != selected {
+				t.Fatalf("auto default changed: got %+v, %v", mp, err)
+			}
+			if err := os.Remove(dspark); err != nil {
+				t.Fatal(err)
+			}
+			// Another family and a nested companion cannot satisfy this request.
+			writeCatalogTestGGUF(t, filepath.Join(dir, "dspark-Other-Model-Q8_0.gguf"), nil)
+			nested := filepath.Join(dir, "nested")
+			if err := os.MkdirAll(nested, 0755); err != nil {
+				t.Fatal(err)
+			}
+			writeCatalogTestGGUF(t, filepath.Join(nested, filepath.Base(dspark)), nil)
+			if _, err := m.KronkResolvedConfig(id, map[string]ModelConfig{id: {Speculation: model.SpeculationDSpark}}); !errors.Is(err, ErrModelNotFound) {
+				t.Fatalf("missing DSpark: got %v, want ErrModelNotFound", err)
+			}
+		})
+	}
+}
+
 func TestURLOnlyDraftOverride(t *testing.T) {
 	blockDraftTestNetwork(t)
-	for _, method := range []DraftMethod{DraftMethodMTP, DraftMethodDSpark, DraftMethodConventional} {
+	for _, method := range []DraftMethod{DraftMethodMTP, DraftMethodDSpark, DraftMethodDFlash2, DraftMethodConventional} {
 		t.Run(method.String(), func(t *testing.T) {
 			g := &fakeGetter{contents: map[string][]byte{
 				"/target/repo/resolve/main/model-Q4.gguf":       []byte("tiny model"),
@@ -395,5 +523,50 @@ func TestURLOnlyDraftOverride(t *testing.T) {
 				t.Fatalf("draft override persisted: got %+v", draft)
 			}
 		})
+	}
+}
+
+func TestDraftOverridesRetainBothCompanions(t *testing.T) {
+	blockDraftTestNetwork(t)
+	g := &fakeGetter{contents: map[string][]byte{
+		"/target/repo/resolve/main/Inkling-2-Mini-UD-Q8_K_XL.gguf": []byte("tiny model"),
+		"/other/drafts/resolve/main/spark.gguf":                    []byte("spark head"),
+		"/other/drafts/resolve/main/flash.gguf":                    []byte("flash head"),
+	}}
+	withFakeGetter(t, g)
+	m := newTestModels(t)
+	urls := []string{"https://huggingface.co/target/repo/resolve/main/Inkling-2-Mini-UD-Q8_K_XL.gguf"}
+	for _, tt := range []struct {
+		method DraftMethod
+		file   string
+	}{
+		{DraftMethodDSpark, "spark.gguf"},
+		{DraftMethodDFlash2, "flash.gguf"},
+	} {
+		_, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, urls, "", CatalogDraft{
+			Method: tt.method, URL: "https://huggingface.co/other/drafts/resolve/main/" + tt.file,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const id = "target/Inkling-2-Mini-UD-Q8_K_XL"
+	for _, mode := range []model.SpeculationMode{model.SpeculationDSpark, model.SpeculationDFlash2, model.SpeculationAuto} {
+		cfg, err := m.KronkResolvedConfig(id, map[string]ModelConfig{id: {Speculation: mode}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "flash head"
+		if mode == model.SpeculationDSpark {
+			want = "spark head"
+		}
+		data, err := os.ReadFile(cfg.DrafterFile)
+		if err != nil || string(data) != want {
+			t.Errorf("%s installed companion: got %q, %v, want %q", mode, data, err, want)
+		}
+	}
+	cat, err := m.Catalog()
+	if err != nil || cat.Models[id].Draft.Method != DraftMethodDFlash2 {
+		t.Fatalf("catalog default: got %+v, %v, want DFlash2", cat.Models[id].Draft, err)
 	}
 }

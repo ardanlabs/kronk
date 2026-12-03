@@ -1,4 +1,4 @@
-package dspark_test
+package inkling2_test
 
 import (
 	"os"
@@ -10,6 +10,8 @@ import (
 func TestMain(m *testing.M) {
 	testlib.Setup()
 
+	testlib.RequireFixtures(testlib.MPDFlash2.ModelFiles...)
+	testlib.RequireFixtures(testlib.MPDFlash2.DraftFile)
 	testlib.RequireFixtures(testlib.MPDSpark.ModelFiles...)
 	testlib.RequireFixtures(testlib.MPDSpark.DraftFile)
 

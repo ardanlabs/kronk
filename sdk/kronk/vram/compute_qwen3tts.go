@@ -11,6 +11,20 @@ import (
 // qwen3TTSWindowFrames matches b12223's native codec sliding window and helper flush.
 const qwen3TTSWindowFrames int64 = 72
 
+func configureQwen3TTS(input *Input, tensors []gguf.TensorInfo) {
+	input.VocabularySize = 0
+	for _, tensor := range tensors {
+		if tensor.Name == "token_embd.weight" && len(tensor.Dims) == 2 && tensor.Dims[0] == input.EmbeddingLength {
+			// Qwen's table combines text and codec vocabularies; its
+			// output projection has fewer rows than this helper cache.
+			input.VocabularySize = tensor.Dims[1]
+			if tensor.GGMLType != 0 {
+				input.speech.EmbeddingBytes = tensor.Bytes
+			}
+		}
+	}
+}
+
 // qwen3TTSBackboneMemory includes the helper's combined text/codec embedding
 // table, retained prompt capacities and serialized embedding readback.
 // b12223 dequantizes token_embd.weight into an F32 host table per helper.
@@ -22,7 +36,7 @@ func qwen3TTSBackboneMemory(input Input) ComputeMemory {
 	// buffers are sized with the decoder, which determines samples per frame.
 	perSlot := 4*vocabulary*embedding + 12*max(input.ContextWindow, 1)*embedding
 	perSlot += 32*vocabulary + 512*1024
-	memory.WorkspaceCPU += max(input.Slots, 1)*perSlot + input.speechEmbeddingBytes
+	memory.WorkspaceCPU += max(input.Slots, 1)*perSlot + input.speech.EmbeddingBytes
 	if input.GPULayers == -1 {
 		memory.WorkspaceCPU += memory.WorkspaceGPU + memory.RuntimeAllowanceGPU
 		memory.WorkspaceGPU, memory.RuntimeAllowanceGPU, memory.MarginGPU = 0, 0, 0
@@ -180,10 +194,12 @@ func qwen3TTSDecoderResult(tensors []gguf.TensorInfo, size int64, cfg Config) (R
 		Architecture: "clip", ModelSizeBytes: size, ComputeBackend: cfg.ComputeBackend,
 		ComputeKind: modelprofile.ComputeQwen3TTSDecoder, NoPersistentCache: true,
 		Slots: max(cfg.Slots, 1), GPULayers: cfg.GPULayers,
-		Speech: &SpeechConfig{MaxFrames: frames}, speechCodecStateBytes: stateBytes,
-		speechSamplesPerFrame: samplesPerFrame,
-		speechReferenceGraph:  referenceGraph, speechReferenceHost: referenceHost,
-		speechReferenceBytes: referenceBytes,
+		Speech: &SpeechConfig{MaxFrames: frames},
+		speech: speechInput{
+			CodecStateBytes: stateBytes, SamplesPerFrame: samplesPerFrame,
+			ReferenceGraph: referenceGraph, ReferenceHost: referenceHost,
+			ReferenceBytes: referenceBytes,
+		},
 	}), nil
 }
 
@@ -199,14 +215,14 @@ func qwen3TTSDecoderMemory(input Input) ComputeMemory {
 	if input.Speech != nil && input.Speech.MaxFrames != 0 {
 		frames = input.Speech.MaxFrames
 	}
-	workspace := int64(1536*1024*1024) + input.speechReferenceGraph
+	workspace := int64(1536*1024*1024) + input.speech.ReferenceGraph
 	runtime := int64(128 * 1024 * 1024)
 	// Both subcontexts retain host workspace, and each active state retains
 	// one full-window waveform readback even when the last window is partial.
-	host := int64(32*1024*1024) + max(input.Slots, 1)*(4*qwen3TTSWindowFrames*input.speechSamplesPerFrame+256*1024)
+	host := int64(32*1024*1024) + max(input.Slots, 1)*(4*qwen3TTSWindowFrames*input.speech.SamplesPerFrame+256*1024)
 	// Shared last reference plus deep-copied reference codes per helper.
 	// The retained input bitmap and WAV are independent of generated output.
-	host += input.speechReferenceHost + (max(input.Slots, 1)+1)*input.speechReferenceBytes
+	host += input.speech.ReferenceHost + (max(input.Slots, 1)+1)*input.speech.ReferenceBytes
 	host += speechReferenceAudioMemory(input.Slots, 24000)
 	// Other backends have not been measured. Provisionally add 50% to shared
 	// arenas and host scratch before applying the normal 10% margin.
@@ -218,8 +234,8 @@ func qwen3TTSDecoderMemory(input Input) ComputeMemory {
 	}
 	// Native PCM/vector growth, WAV16, and the caller-owned Go WAV copy.
 	// Output scales with the requested frame cap, not the fixed codec window.
-	host += max(input.Slots, 1) * (24*frames*input.speechSamplesPerFrame + 128)
-	workspace += max(input.Slots, 1) * input.speechCodecStateBytes
+	host += max(input.Slots, 1) * (24*frames*input.speech.SamplesPerFrame + 128)
+	workspace += max(input.Slots, 1) * input.speech.CodecStateBytes
 	if input.GPULayers == -1 {
 		host += workspace + runtime
 		workspace, runtime = 0, 0

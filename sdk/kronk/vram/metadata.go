@@ -35,71 +35,53 @@ func buildFromMetadata(metadata map[string]string, shards [][]gguf.TensorInfo, m
 	}
 
 	if profile.Role == modelprofile.RoleVisionEncoder {
-		if metadata["clip.has_gen_audio_encoder"] == "true" {
-			switch profile.ComputeKind {
-			case modelprofile.ComputeChatterboxTurboDecoder:
-				return chatterboxTurboDecoderResult(tensors, modelSizeBytes, cfg)
-			case modelprofile.ComputeQwen3TTSDecoder:
-				return qwen3TTSDecoderResult(tensors, modelSizeBytes, cfg)
-			case modelprofile.ComputeKokoroDecoder:
-				return kokoroDecoderResult(tensors, modelSizeBytes, cfg)
-			case modelprofile.ComputeTinyVocaDecoder:
-				return tinyVocaDecoderResult(metadata, tensors, modelSizeBytes, cfg)
-			default:
-				return Result{}, fmt.Errorf("build-from-metadata: unsupported speech decoder allocation family")
-			}
-		}
-
-		// A projector also reserves a compute arena. Retain the common
-		// small-model floor; image-dependent peaks remain approximate.
-		compute := EstimateComputeBuffer(Input{ModelSizeBytes: modelSizeBytes})
-		return Result{
-			Input:            Input{ModelSizeBytes: modelSizeBytes},
-			TotalVRAM:        modelSizeBytes + compute,
-			ModelWeightsGPU:  modelSizeBytes,
-			ComputeBufferEst: compute,
-		}, nil
+		return projectorResult(profile, metadata, tensors, modelSizeBytes, cfg)
 	}
 
-	if profile.Purpose == modelprofile.PurposeSpeech || profile.ComputeKind == modelprofile.ComputeChatterboxTurboBackbone {
-		if profile.ComputeKind != modelprofile.ComputeChatterboxTurboBackbone && profile.ComputeKind != modelprofile.ComputeQwen3TTSBackbone && profile.ComputeKind != modelprofile.ComputeKokoroBackbone && profile.ComputeKind != modelprofile.ComputeTinyVocaBackbone {
-			return Result{}, fmt.Errorf("build-from-metadata: unsupported speech backbone allocation family")
-		}
+	cfg, err := normalizeSpeechConfig(profile, cfg)
+	if err != nil {
+		return Result{}, err
+	}
+
+	input := inputFromProfile(profile, shards, tensors, modelSizeBytes, cfg)
+	if err := configureArchitectureInput(&input, profile, metadata, tensors); err != nil {
+		return Result{}, fmt.Errorf("build-from-metadata: %w", err)
+	}
+
+	return Calculate(input), nil
+}
+
+// projectorResult separates decoder-specific constructors from ordinary vision
+// projectors, which do not use language-model context normalization.
+func projectorResult(profile modelprofile.Profile, metadata map[string]string, tensors []gguf.TensorInfo, modelSizeBytes int64, cfg Config) (Result, error) {
+	if metadata["clip.has_gen_audio_encoder"] == "true" {
 		switch profile.ComputeKind {
-		case modelprofile.ComputeKokoroBackbone:
-			// Kokoro's duration predictor, not the autoregressive frame cap,
-			// determines waveform length. Keep the speech marker for planners.
-			cfg.Speech = &SpeechConfig{}
-		case modelprofile.ComputeTinyVocaBackbone:
-			if err := tinyVocaSpeechLimits(cfg.Speech); err != nil {
-				return Result{}, err
-			}
-			cfg.Speech = &SpeechConfig{MaxFrames: 512}
+		case modelprofile.ComputeChatterboxTurboDecoder:
+			return chatterboxTurboDecoderResult(tensors, modelSizeBytes, cfg)
+		case modelprofile.ComputeQwen3TTSDecoder:
+			return qwen3TTSDecoderResult(tensors, modelSizeBytes, cfg)
+		case modelprofile.ComputeKokoroDecoder:
+			return kokoroDecoderResult(tensors, modelSizeBytes, cfg)
+		case modelprofile.ComputeTinyVocaDecoder:
+			return tinyVocaDecoderResult(metadata, tensors, modelSizeBytes, cfg)
 		default:
-			frames, err := speechFrames(cfg.Speech)
-			if err != nil {
-				return Result{}, err
-			}
-			cfg.Speech = &SpeechConfig{MaxFrames: frames}
-		}
-		if cfg.ContextWindow <= 0 {
-			cfg.ContextWindow = 2048
-		}
-		if cfg.NUBatch <= 0 {
-			cfg.NUBatch = 512
-		}
-		if cfg.Slots <= 0 {
-			cfg.Slots = 1
-		}
-		if cfg.BytesPerElement <= 0 {
-			cfg.BytesPerElement = BytesPerElementF16
+			return Result{}, fmt.Errorf("build-from-metadata: unsupported speech decoder allocation family")
 		}
 	}
+	// A projector also reserves a compute arena. Retain the common
+	// small-model floor; image-dependent peaks remain approximate.
+	compute := EstimateComputeBuffer(Input{ModelSizeBytes: modelSizeBytes})
+	return Result{
+		Input:            Input{ModelSizeBytes: modelSizeBytes},
+		TotalVRAM:        modelSizeBytes + compute,
+		ModelWeightsGPU:  modelSizeBytes,
+		ComputeBufferEst: compute,
+	}, nil
+}
 
-	if profile.ComputeKind != modelprofile.ComputeChatterboxTurboBackbone && profile.ComputeKind != modelprofile.ComputeQwen3TTSBackbone && profile.ComputeKind != modelprofile.ComputeKokoroBackbone && profile.ComputeKind != modelprofile.ComputeTinyVocaBackbone {
-		cfg.Speech = nil
-	}
-
+// inputFromProfile keeps the shared profile/config translation and capacity
+// normalization together. Family-specific preparation follows this mapping.
+func inputFromProfile(profile modelprofile.Profile, shards [][]gguf.TensorInfo, tensors []gguf.TensorInfo, modelSizeBytes int64, cfg Config) Input {
 	blockCount := profile.Dimensions.BlockCount
 	headCountKV := profile.Dimensions.HeadCountKV
 	keyLength := profile.Dimensions.KeyLength
@@ -165,24 +147,6 @@ func buildFromMetadata(metadata map[string]string, shards [][]gguf.TensorInfo, m
 		}
 	}
 
-	var speechEmbeddingBytes int64
-	if profile.ComputeKind == modelprofile.ComputeQwen3TTSBackbone {
-		vocabularySize = 0
-		for _, tensor := range tensors {
-			if tensor.Name == "token_embd.weight" && len(tensor.Dims) == 2 && tensor.Dims[0] == embeddingLength {
-				// Qwen's table combines text and codec vocabularies; its
-				// output projection has fewer rows than this helper cache.
-				vocabularySize = tensor.Dims[1]
-				if tensor.GGMLType != 0 {
-					speechEmbeddingBytes = tensor.Bytes
-				}
-			}
-		}
-	}
-	if cfg.Speech != nil && (vocabularySize <= 0 || embeddingLength <= 0) {
-		return Result{}, fmt.Errorf("build-from-metadata: speech requires vocabulary and embedding dimensions")
-	}
-
 	input := Input{
 		WeightLoading:               cfg.WeightLoading,
 		LazyTable:                   LazyTableForShards(profile, shards),
@@ -237,7 +201,6 @@ func buildFromMetadata(metadata map[string]string, shards [][]gguf.TensorInfo, m
 		NBatch:                      cfg.NBatch,
 		NUBatch:                     cfg.NUBatch,
 		Speech:                      cfg.Speech,
-		speechEmbeddingBytes:        speechEmbeddingBytes,
 		OutputRows:                  outputRows,
 		KVUnified:                   cfg.KVUnified,
 		EmbeddingLength:             embeddingLength,
@@ -253,43 +216,28 @@ func buildFromMetadata(metadata map[string]string, shards [][]gguf.TensorInfo, m
 		SWAFull:                     cfg.SWAFull,
 		VTransposed:                 cfg.VTransposed,
 	}
+	return input
+}
 
-	if profile.ComputeKind == modelprofile.ComputeKokoroBackbone {
-		input.NoPersistentCache = true
-		input.kokoroFFNLength = profile.Dimensions.FeedForwardLength
+// configureArchitectureInput wires estimator-owned preparation without another
+// architecture registry. Companion checks remain ordered and independent.
+func configureArchitectureInput(input *Input, profile modelprofile.Profile, metadata map[string]string, tensors []gguf.TensorInfo) error {
+	switch profile.ComputeKind {
+	case modelprofile.ComputeQwen3TTSBackbone:
+		configureQwen3TTS(input, tensors)
+	case modelprofile.ComputeKokoroBackbone:
+		configureKokoro(input, profile)
+	case modelprofile.ComputeTinyVocaBackbone:
+		configureTinyVoca(input, profile)
+	case modelprofile.ComputeClefOmni:
+		configureClefOmni(input, profile, metadata)
 	}
-
-	if profile.ComputeKind == modelprofile.ComputeTinyVocaBackbone {
-		input.NoPersistentCache = true
-		input.tinyVocaFFNLength = profile.Dimensions.FeedForwardLength
+	if input.Speech != nil && (input.VocabularySize <= 0 || input.EmbeddingLength <= 0) {
+		return fmt.Errorf("speech requires vocabulary and embedding dimensions")
 	}
-
-	if profile.ComputeKind == modelprofile.ComputeClefOmni {
-		// The Qwen3VL MoE loader accepts per-layer expert widths and
-		// otherwise divides the aggregate FFN width by experts used.
-		widths, _ := gguf.ParseInt64OrArray(metadata, profile.Architecture+".expert_feed_forward_length")
-		for _, width := range widths {
-			input.clefOmniExpertFFNLength = max(input.clefOmniExpertFFNLength, width)
-		}
-		if input.clefOmniExpertFFNLength <= 0 && moeInfo.ExpertUsedCount > 0 {
-			input.clefOmniExpertFFNLength = profile.Dimensions.FeedForwardLength / moeInfo.ExpertUsedCount
-		}
+	configureLFM3(input, profile)
+	if err := configureDSpark(input, metadata, tensors); err != nil {
+		return err
 	}
-
-	if profile.Architecture == "lfm3" {
-		execution := modelprofile.DecisionContractFor(profile.Decision.Type).Execution
-		if execution.Batch == modelprofile.DecisionBatchWholePrompt && execution.SingleSequence {
-			// Keep this estimate scoped to LFM3. The execution contract
-			// requires one whole-context batch and one final readout.
-			input.NUBatch = cfg.ContextWindow
-			input.Slots = 1
-			input.OutputRows = 1
-		}
-	}
-
-	if err := configureDSpark(&input, metadata, tensors); err != nil {
-		return Result{}, fmt.Errorf("build-from-metadata: %w", err)
-	}
-
-	return Calculate(input), nil
+	return configureDFlash2(input, metadata, tensors)
 }

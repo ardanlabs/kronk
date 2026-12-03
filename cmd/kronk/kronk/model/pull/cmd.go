@@ -28,8 +28,8 @@ in full when the resolver expands them. Successful pulls update the catalog so
 the next request becomes a cache hit.
 
 Use --proj <URL> to pin a projection file. Use --draft <URL> with
---draft-method <mtp|dspark|conventional> to pin a draft companion.
-Companions are installed as <method>-<target-model-id>.gguf. DSpark download
+--draft-method <mtp|dspark|dflash2|conventional> to pin a draft companion.
+Companions are installed as <method>-<target-model-id>.gguf. Companion download
 support does not establish compatibility: inference requires a qualified matching
 target and companion. Compatible companions activate in speculation auto mode;
 use speculation disabled for target-only execution.
@@ -56,7 +56,7 @@ func init() {
 	Cmd.Flags().Bool("local", false, "Run without the model server")
 	Cmd.Flags().String("proj", "", "Fully qualified projection (mmproj) URL to pin")
 	Cmd.Flags().String("draft", "", "Fully qualified draft companion URL to pin (requires --draft-method)")
-	Cmd.Flags().String("draft-method", "", "Draft companion method: mtp, dspark, or conventional (requires --draft)")
+	Cmd.Flags().String("draft-method", "", "Draft companion method: mtp, dspark, dflash2, or conventional (requires --draft)")
 }
 
 func run(cmd *cobra.Command, args []string) error {

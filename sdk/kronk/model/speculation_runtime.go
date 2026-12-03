@@ -5,6 +5,7 @@ import (
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	classicengine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/classic"
+	dflash2engine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/dflash2"
 	dsparkengine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/dspark"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/mtp"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
@@ -25,6 +26,10 @@ func newSpeculationController(e *batchEngine) speculation.Controller {
 	case speculation.SourceDSpark:
 		if e.model.draft != nil {
 			return dsparkengine.New(e)
+		}
+	case speculation.SourceDFlash2:
+		if e.model.draft != nil {
+			return dflash2engine.New(e)
 		}
 	}
 	return speculation.NewDisabled(e)

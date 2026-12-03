@@ -26,11 +26,25 @@ func (d *mtpAdapter) mtpBackend() mtpengine.Backend      { return d.b }
 func (d *mtpAdapter) mtpResources() *mtpengine.Resources { return d.r }
 func (d *mtpAdapter) unload()                            { d.r.Free() }
 
-func (d *mtpAdapter) draftCheckpointState(s *slot, position llama.Pos) []float32 {
-	if s.draftNPast != position {
+func (*mtpAdapter) startDraftSequence(llama.SeqId) error { return nil }
+
+func (d *mtpAdapter) clearDraftSequence(seq llama.SeqId) error {
+	if d.b.SharedKV() {
 		return nil
 	}
-	return s.mtp.CheckpointState(d.r.EmbeddingSize())
+	removed, err := llama.MemorySeqRm(d.c.mem, seq, -1, -1)
+	if !removed && err == nil {
+		err = fmt.Errorf("clearing MTP sequence %d: native removal rejected", seq)
+	}
+	return err
+}
+
+func (d *mtpAdapter) draftCheckpointState(s *slot, position llama.Pos) ([]float32, bool) {
+	if s.draftNPast != position {
+		return nil, false
+	}
+	state := s.mtp.CheckpointState(d.r.EmbeddingSize())
+	return state, len(state) > 0
 }
 
 func (d *mtpAdapter) restoreDraftCheckpoint(s *slot, position llama.Pos, state []float32) bool {
@@ -44,6 +58,29 @@ func (d *mtpAdapter) restoreDraftCheckpoint(s *slot, position llama.Pos, state [
 func (*mtpAdapter) clearDraftCheckpoint(s *slot) {
 	s.draftNPast = 0
 	s.mtp.Disable("imc-hit")
+}
+
+func (d *mtpAdapter) retainDraftSequence(s *slot) ([]float32, bool) {
+	state, ready := d.draftCheckpointState(s, s.nPast)
+	if !ready || d.resumeDraftSequence(s, s.nPast, state) != "" {
+		return nil, false
+	}
+	s.mtp.PendingHidden = nil
+	return state, true
+}
+
+func (d *mtpAdapter) resumeDraftSequence(s *slot, position llama.Pos, state []float32) string {
+	if len(state) != d.r.EmbeddingSize() {
+		return "mtp-hidden-state"
+	}
+	if !d.b.SharedKV() {
+		last, err := llama.MemorySeqPosMax(d.c.mem, s.seqID)
+		if err != nil || last != position-1 {
+			return "mtp-coverage"
+		}
+	}
+	s.mtp.PendingHidden = state
+	return ""
 }
 
 // mtpDrafter borrows the target model and owns a separate draft KV cache.
@@ -146,9 +183,12 @@ func loadMTP(ctx context.Context, log applog.Logger, cfg Config, targetCtx llama
 }
 
 var (
-	_ mtpBackendDrafter   = (*mtpDrafter)(nil)
-	_ mtpBackendDrafter   = (*separateMTPDrafter)(nil)
-	_ mtpBackendDrafter   = (*sharedMTPDrafter)(nil)
-	_ draftKVExternalizer = (*mtpDrafter)(nil)
-	_ draftKVExternalizer = (*separateMTPDrafter)(nil)
+	_ mtpBackendDrafter     = (*mtpDrafter)(nil)
+	_ mtpBackendDrafter     = (*separateMTPDrafter)(nil)
+	_ mtpBackendDrafter     = (*sharedMTPDrafter)(nil)
+	_ draftKVExternalizer   = (*mtpDrafter)(nil)
+	_ draftKVExternalizer   = (*separateMTPDrafter)(nil)
+	_ draftResidentSequence = (*mtpDrafter)(nil)
+	_ draftResidentSequence = (*separateMTPDrafter)(nil)
+	_ draftResidentSequence = (*sharedMTPDrafter)(nil)
 )

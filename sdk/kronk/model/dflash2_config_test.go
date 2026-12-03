@@ -1,0 +1,183 @@
+package model
+
+import (
+	"maps"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
+	internalspec "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
+	"github.com/ardanlabs/kronk/sdk/kronk/vram"
+	"github.com/hybridgroup/yzma/pkg/llama"
+)
+
+func TestDFlash2SelectionCompatibility(t *testing.T) {
+	targetMetadata := map[string]any{
+		"general.architecture": "inkling2_loop", "inkling2_loop.embedding_length": uint32(2304),
+		"inkling2_loop.block_count": uint32(24), "inkling2_loop.attention.head_count": uint32(8),
+		"inkling2_loop.attention.head_count_kv": uint32(2), "inkling2_loop.attention.key_length": uint32(128),
+		"inkling2_loop.attention.value_length": uint32(128), "inkling2_loop.attention.sliding_window": uint32(128),
+		"inkling2_loop.attention.sliding_window_pattern": "[" + strings.Repeat("false ", 24) + "]",
+		"inkling2_loop.shortconv.l_cache":                uint32(3), "inkling2_loop.attn_res.block_size": uint32(6),
+		"inkling2_loop.loop.start": uint32(6), "inkling2_loop.loop.end": uint32(18),
+		"inkling2_loop.loop.count": uint32(3), "inkling2_loop.loop.gate_rank": uint32(64),
+		"tokenizer.ggml.model": "bpe", "tokenizer.ggml.tokens": "[alpha beta gamma]",
+	}
+	draftMetadata := map[string]any{
+		"general.architecture": "dflash", "dflash.embedding_length": uint32(2304),
+		"dflash.block_size": uint32(8), "dflash.target_layers": "[5 23 41 48]",
+		"dflash.selector_rank": uint32(256), "dflash.selector_top_k": uint32(16),
+		"dflash.conv_kernel_size": uint32(2), "dflash.conv_group_size": uint32(16),
+		"dflash.selector_softcap_after_correction": "true",
+		"tokenizer.ggml.model":                     "bpe", "tokenizer.ggml.tokens": "[alpha beta gamma]",
+		"tokenizer.ggml.mask_token_id": uint32(0),
+	}
+	for _, tt := range []struct {
+		name, key, tensor string
+		value             any
+		dims              []int64
+		requested, want   int
+		wantErr           string
+	}{
+		{name: "default", want: 3},
+		{name: "override below default", requested: 2, want: 2},
+		{name: "override above default", requested: 5, want: 5},
+		{name: "trained bound", requested: 12, want: 7},
+		{name: "metadata driven bound", key: "dflash.block_size", value: uint32(3), requested: 12, want: 2},
+		{name: "DSpark metadata", key: "dflash.has_markov_context", value: "true", wantErr: "has_markov_context"},
+		{name: "DSpark tensors despite selector metadata", tensor: "markov_w1.weight", dims: []int64{1}, wantErr: "unqualified"},
+		{name: "other companion", key: "general.architecture", value: "qwen35", wantErr: "architectures"},
+		{name: "width mismatch", key: "dflash.embedding_length", value: uint32(2048), wantErr: "embedding width"},
+		{name: "token order mismatch", key: "tokenizer.ggml.tokens", value: "[beta alpha gamma]", wantErr: "tokenizer metadata"},
+		{name: "missing tokenizer", key: "tokenizer.ggml.tokens", wantErr: "tokenizer metadata"},
+		{name: "missing mask", key: "tokenizer.ggml.mask_token_id", wantErr: "mask token ID"},
+		{name: "terminal visit exceeded", key: "dflash.target_layers", value: "[5 49]", wantErr: "target layer"},
+		{name: "duplicate visit", key: "dflash.target_layers", value: "[5 23 5]", wantErr: "target layer"},
+		{name: "empty visits", key: "dflash.target_layers", value: "[]", wantErr: "target layers"},
+		{name: "causal graph", key: "dflash.attention.causal", value: "true", wantErr: "attention.causal"},
+		{name: "wrong softcap order", key: "dflash.selector_softcap_after_correction", value: "false", wantErr: "softcap"},
+		{name: "missing selector top-k", key: "dflash.selector_top_k", wantErr: "selector_top_k"},
+		{name: "lattice exceeds stride", key: "dflash.selector_top_k", value: uint32(48), wantErr: "dimensions"},
+		{name: "invalid convolution group", key: "dflash.conv_group_size", value: uint32(17), wantErr: "dimensions"},
+		{name: "anchor-only block", key: "dflash.block_size", value: uint32(1), wantErr: "dimensions"},
+		{name: "missing selector", tensor: "selector_hidden.weight", wantErr: "selector_hidden"},
+		{name: "wrong selector rank", tensor: "selector_hidden.weight", dims: []int64{2304, 128}, wantErr: "selector_hidden"},
+		{name: "missing embed norm", tensor: "token_embd_norm.weight", wantErr: "token_embd_norm"},
+		{name: "codebook mismatch", tensor: "selector_successor.weight", dims: []int64{256, 4}, wantErr: "codebooks"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			metadata := maps.Clone(draftMetadata)
+			if tt.key != "" {
+				metadata[tt.key] = tt.value
+				if tt.value == nil {
+					delete(metadata, tt.key)
+				}
+			}
+			dimensions := map[string][]int64{
+				"token_embd_norm.weight": {2304}, "selector_hidden.weight": {2304, 256},
+				"selector_predecessor.weight": {256, 3}, "selector_successor.weight": {256, 3},
+			}
+			if tt.tensor != "" {
+				dimensions[tt.tensor] = tt.dims
+				if tt.dims == nil {
+					delete(dimensions, tt.tensor)
+				}
+			}
+			var tensors []gguf.TensorInfo
+			for name, dims := range dimensions {
+				tensors = append(tensors, gguf.TensorInfo{Name: name, Dims: dims})
+			}
+			dir := t.TempDir()
+			target, draft := filepath.Join(dir, "target.gguf"), filepath.Join(dir, "companion.gguf")
+			writeTestGGUF(t, target, targetMetadata)
+			writeTestGGUFWithTensors(t, draft, metadata, tensors...)
+			cfg := NewConfig(WithModelFiles([]string{target}), WithDrafterFile(draft))
+			cfg.PtrDraftModel = &DraftModelConfig{NDraft: tt.requested}
+			plan, err := resolveSpeculationPlan(t.Context(), nil, cfg)
+			wantSource := internalspec.SourceDFlash2
+			wantRows := 1 + tt.want
+			if tt.wantErr != "" {
+				wantSource = internalspec.SourceNone
+				wantRows = 1
+			}
+			if err != nil || plan.Source != wantSource || plan.Active() != (tt.wantErr == "") || plan.RowsPerSequence() != wantRows || plan.LoadMTP {
+				t.Fatalf("auto plan: got %+v, %v, want %s with %d rows", plan, err, wantSource, wantRows)
+			}
+			if tt.wantErr == "" {
+				if plan.NDraft != tt.want {
+					t.Errorf("proposal bound: got %d, want %d", plan.NDraft, tt.want)
+				}
+				inactive := plan
+				inactive.Available = false
+				d, err := selectAndLoadDraft(t.Context(), nil, cfg, 0, 0, llama.ContextParams{}, inactive)
+				if err != nil || d != nil {
+					t.Fatalf("inactive load: got %v, %v, want nil drafter", d, err)
+				}
+				cfg.speculationPlan = inactive
+				memory, err := CompanionMemory(cfg, vram.Config{ContextWindow: 128, Slots: 2})
+				if err != nil || memory.UnifiedFootprint() != 0 || RecurrentStateCopies(cfg, false) != 1 || SpeculativeContextCount(cfg) != 1 {
+					t.Errorf("inactive resources: got memory %d, error %v, rollback %d, contexts %d", memory.UnifiedFootprint(), err, RecurrentStateCopies(cfg, false), SpeculativeContextCount(cfg))
+				}
+			}
+			cfg.Speculation = SpeculationDFlash2
+			explicit, err := resolveSpeculationPlan(t.Context(), nil, cfg)
+			switch {
+			case tt.wantErr != "":
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("explicit DFlash2: got %v, want %q", err, tt.wantErr)
+				}
+			case err != nil || !explicit.Active() || explicit.Source != internalspec.SourceDFlash2 || explicit.NDraft != tt.want:
+				t.Errorf("explicit DFlash2: got %+v/%v, want active count %d", explicit, err, tt.want)
+			}
+			cfg.Speculation = SpeculationDSpark
+			if _, err := resolveSpeculationPlan(t.Context(), nil, cfg); err == nil {
+				t.Error("explicit DSpark accepted a selector companion")
+			}
+		})
+	}
+}
+
+func TestDFlash2MissingCompanion(t *testing.T) {
+	cfg := NewConfig(WithSpeculationMode(SpeculationDFlash2))
+	if _, err := resolveSpeculationPlan(t.Context(), nil, cfg); err == nil || !strings.Contains(err.Error(), "requires a compatible DFlash2 companion") {
+		t.Fatalf("missing configuration: got %v, want companion error", err)
+	}
+	cfg.DrafterFile = filepath.Join(t.TempDir(), "missing.gguf")
+	cfg.ModelFiles = []string{cfg.DrafterFile}
+	if _, err := resolveSpeculationPlan(t.Context(), nil, cfg); err == nil || !strings.Contains(err.Error(), "missing.gguf") {
+		t.Fatalf("missing artifact: got %v, want artifact path", err)
+	}
+	cfg.PtrDraftModel = &DraftModelConfig{ModelFiles: []string{"classic.gguf"}}
+	if _, err := resolveSpeculationPlan(t.Context(), nil, cfg); err == nil || !strings.Contains(err.Error(), "cannot use a separate draft model") {
+		t.Fatalf("classic conflict: got %v, want configuration error", err)
+	}
+}
+
+func TestDFlash2TargetMemoryBounds(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		mode      SpeculationMode
+		available bool
+		embedded  bool
+		want      int64
+	}{
+		{"auto inactive", SpeculationAuto, false, false, 1},
+		{"explicit inactive", SpeculationDFlash2, false, false, 1},
+		{"disabled", SpeculationDisabled, true, false, 1},
+		{"active", SpeculationDFlash2, true, false, 6},
+		{"auto active", SpeculationAuto, true, false, 6},
+		{"no embedded context", SpeculationDFlash2, true, true, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := NewConfig(WithSpeculationMode(tt.mode))
+			cfg.speculationPlan = internalspec.Plan{Source: internalspec.SourceDFlash2, Available: tt.available, NDraft: 5}
+			if got := RecurrentStateCopies(cfg, tt.embedded); got != tt.want {
+				t.Errorf("target rollback/output bound: got %d, want %d", got, tt.want)
+			}
+			if got := SpeculativeContextCount(cfg); got != 1 {
+				t.Errorf("target-shaped contexts: got %d, want 1", got)
+			}
+		})
+	}
+}

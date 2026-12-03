@@ -528,6 +528,51 @@ func TestDownloadSplits_IndexStale_FileDeleted(t *testing.T) {
 	}
 }
 
+func TestDownloadProjectionAfterNetworkProbeFailure(t *testing.T) {
+	blockDraftTestNetwork(t)
+	t.Setenv("KRONK_SKIP_NETWORK_CHECK", "true")
+
+	file := filepath.Join(t.TempDir(), "model.gguf")
+	writeCatalogTestGGUF(t, file, nil)
+	body, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const modelURL = "https://huggingface.co/provider/family/resolve/main/model-Q8_0.gguf"
+	const projURL = "https://huggingface.co/provider/family/resolve/main/mmproj-F16.gguf"
+	projection := []byte("projection bytes")
+	g := &fakeGetter{contents: map[string][]byte{
+		"/provider/family/resolve/main/model-Q8_0.gguf": body,
+		"/provider/family/resolve/main/mmproj-F16.gguf": projection,
+	}}
+	withFakeGetter(t, g)
+	var modelDownloaded bool
+	hasNetworkFn = func() bool { return !modelDownloaded }
+	downloadFn = func(ctx context.Context, src, dest string, progress downloader.ProgressFunc, interval int64) (bool, error) {
+		downloaded, err := g.download(ctx, src, dest, progress, interval)
+		if strings.HasPrefix(src, modelURL) {
+			modelDownloaded = true
+		}
+		return downloaded, err
+	}
+
+	m := newTestModels(t)
+	mp, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, []string{modelURL}, projURL, CatalogDraft{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(mp.ProjFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, projection) {
+		t.Fatalf("projection: got %q, want %q", got, projection)
+	}
+	if err := checkModelStrict(t.Context(), testLog, mp.ProjFile); err != nil {
+		t.Fatalf("projection integrity: %v", err)
+	}
+}
+
 func TestDownload_MissingCompanion_ReDownloads(t *testing.T) {
 	// Fail on any real HTTP connection, even in best-effort enrichment paths
 	// whose errors would otherwise be logged and swallowed.

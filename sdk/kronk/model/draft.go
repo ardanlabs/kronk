@@ -1,6 +1,9 @@
 package model
 
 import (
+	"context"
+
+	"github.com/ardanlabs/kronk/sdk/kronk/applog"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
@@ -32,6 +35,37 @@ type drafter interface {
 	unload()
 }
 
+// draftSequenceLifecycle pairs companion sequence cleanup with the target.
+// Start may retain checkpoint-restored state; clear must respect KV ownership.
+// The caller drains pending decode and holds decodeMu for both operations.
+type draftSequenceLifecycle interface {
+	drafter
+	startDraftSequence(seq llama.SeqId) error
+	clearDraftSequence(seq llama.SeqId) error
+}
+
+// draftResidentSequence validates live continuation separately from checkpoint
+// externalization. Shared-KV strategies can retain state without serializing it.
+// The caller drains pending decode and holds decodeMu for both operations.
+type draftResidentSequence interface {
+	draftSequenceLifecycle
+
+	// retainDraftSequence transfers any request-owned continuation state only
+	// when the sidecar covers s.nPast. Resource-owned state stays in place.
+	retainDraftSequence(s *slot) (state []float32, ok bool)
+
+	// resumeDraftSequence validates live coverage before consuming transferred
+	// state. A nonempty reason rejects reuse without changing the live state.
+	resumeDraftSequence(s *slot, position llama.Pos, state []float32) string
+}
+
+// draftPromptCache owns independently reusable draft prompt state. It is
+// distinct from target-paired sequence state and checkpoint externalization.
+type draftPromptCache interface {
+	drafter
+	finishDraftPrompt(ctx context.Context, log applog.Logger, s *slot)
+}
+
 // draftKVExternalizer is implemented ONLY by strategies that OWN their
 // draft KV cache and participate in IMC draft-KV state externalization
 // (snapshot to / restore from a RAM checkpoint in lock-step with the target seq).
@@ -50,9 +84,10 @@ type draftKVExternalizer interface {
 	// safely serialized/restored. Only own-draft-KV strategies expose it.
 	draftKVCtx() llama.Context
 
-	// draftCheckpointState returns the borrowed algorithm state paired with
-	// the exact accepted prefix, or nil when it cannot be checkpointed.
-	draftCheckpointState(s *slot, position llama.Pos) []float32
+	// draftCheckpointState returns borrowed algorithm state and whether the
+	// exact accepted prefix can be checkpointed. KV-only state is nil/true;
+	// strategies requiring an auxiliary vector must reject its absence.
+	draftCheckpointState(s *slot, position llama.Pos) (state []float32, ok bool)
 
 	// restoreDraftCheckpoint validates and restores algorithm state after a
 	// complete native KV transfer. It must not retain the borrowed state slice.
@@ -92,6 +127,27 @@ func (*classicDrafter) kind() draftKind    { return draftClassic }
 func (*classicDrafter) mtp() bool          { return false }
 func (d *classicDrafter) core() *draftCore { return d.c }
 
+func (d *classicDrafter) finishDraftPrompt(ctx context.Context, log applog.Logger, s *slot) {
+	trimPos := llama.Pos(len(s.draftCachedTokens))
+	switch {
+	case trimPos > 0:
+		removed, rmErr := llama.MemorySeqRm(d.c.mem, s.seqID, trimPos, -1)
+		switch {
+		case rmErr != nil || !removed:
+			llama.MemorySeqRm(d.c.mem, s.seqID, -1, -1)
+			s.draftCachedTokens = s.draftCachedTokens[:0]
+			log(ctx, "speculative", "status", "draft-kv-trim-fallback-clear",
+				"slot", s.id, "seq", s.seqID, "trim_pos", trimPos, "err", rmErr)
+		default:
+			log(ctx, "speculative", "status", "draft-kv-trimmed",
+				"slot", s.id, "seq", s.seqID, "trim_pos", trimPos)
+		}
+	default:
+		llama.MemorySeqRm(d.c.mem, s.seqID, -1, -1)
+		log(ctx, "speculative", "status", "draft-kv-cleared", "slot", s.id, "seq", s.seqID)
+	}
+}
+
 func (d *classicDrafter) unload() {
 	d.c.freeCommon()
 	llama.Free(d.c.lctx)
@@ -102,3 +158,4 @@ func (d *classicDrafter) unload() {
 // =============================================================================
 
 var _ drafter = (*classicDrafter)(nil)
+var _ draftPromptCache = (*classicDrafter)(nil)

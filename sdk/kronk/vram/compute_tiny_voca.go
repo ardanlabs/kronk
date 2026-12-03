@@ -7,6 +7,13 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 )
 
+type tinyVocaInput struct {
+	FFNLength  int64 // Noncausal encoder intermediate width.
+	GraphBytes int64 // Source-derived duration and frame-stack graph allowance.
+	HostBytes  int64 // Shared frame states, host tables and source-filter scratch.
+	TableBytes int64 // Per-helper token/stress tables and padded segment storage.
+}
+
 // b12503 (4577932fab59), models/models.h and mtmd.cpp: duration <= 400
 // frames/token at speed 1; successful utterances have <= 3000 frames; hop 256.
 // Runtime admission must enforce BOTH padded bounds, including sentence pads
@@ -17,6 +24,11 @@ const (
 	tinyVocaMaxFrames     int64 = 3000
 	tinyVocaOutputSamples int64 = tinyVocaRequestTokens * 400 * 256
 )
+
+func configureTinyVoca(input *Input, profile modelprofile.Profile) {
+	input.NoPersistentCache = true
+	input.tinyVoca.FFNLength = profile.Dimensions.FeedForwardLength
+}
 
 func tinyVocaSpeechLimits(cfg *SpeechConfig) error {
 	if cfg != nil && cfg.MaxFrames != 0 && cfg.MaxFrames != 512 {
@@ -36,7 +48,7 @@ func tinyVocaStackGraph(rows, width, ffn, heads, layers, vocabulary int64) int64
 
 func tinyVocaBackboneMemory(input Input) ComputeMemory {
 	width, vocabulary := max(input.EmbeddingLength, 1), max(input.VocabularySize, 1)
-	ffn := input.tinyVocaFFNLength
+	ffn := input.tinyVoca.FFNLength
 	if ffn <= 0 {
 		ffn = 4 * width
 	}
@@ -119,7 +131,7 @@ func tinyVocaDecoderResult(metadata map[string]string, tensors []gguf.TensorInfo
 		Architecture: "clip", ModelSizeBytes: size, ComputeBackend: cfg.ComputeBackend,
 		ComputeKind: modelprofile.ComputeTinyVocaDecoder, NoPersistentCache: true,
 		Slots: max(cfg.Slots, 1), GPULayers: cfg.GPULayers, Speech: &SpeechConfig{MaxFrames: 512},
-		tinyVocaGraphBytes: graph, tinyVocaHostBytes: host, tinyVocaTableBytes: tables,
+		tinyVoca: tinyVocaInput{GraphBytes: graph, HostBytes: host, TableBytes: tables},
 	}), nil
 }
 
@@ -127,8 +139,8 @@ func tinyVocaDecoderMemory(input Input) ComputeMemory {
 	// Helper PCM vector capacity (2x), native gen_state output, WAV16 and
 	// caller-owned WAV copies coexist. Round to six F32 waveform equivalents
 	// per slot, bounding the sum across sentences, not just one utterance.
-	host := input.tinyVocaHostBytes + max(input.Slots, 1)*(24*tinyVocaOutputSamples+input.tinyVocaTableBytes)
-	return tinyVocaMemory(input, input.tinyVocaGraphBytes, host)
+	host := input.tinyVoca.HostBytes + max(input.Slots, 1)*(24*tinyVocaOutputSamples+input.tinyVoca.TableBytes)
+	return tinyVocaMemory(input, input.tinyVoca.GraphBytes, host)
 }
 
 func tinyVocaMemory(input Input, graph, host int64) ComputeMemory {

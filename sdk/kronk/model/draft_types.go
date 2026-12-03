@@ -10,6 +10,7 @@ var (
 	draftMTPQwenSeparate = draftKind{value: 2} // Separate-file own-KV MTP head.
 	draftMTPGemma4       = draftKind{value: 3} // Separate-file shared-KV assistant.
 	draftDSpark          = draftKind{value: 4} // Independent Markov-DFlash sidecar.
+	draftDFlash2         = draftKind{value: 5} // Independent selector-lattice sidecar.
 )
 
 func (dk draftKind) String() string {
@@ -24,6 +25,8 @@ func (dk draftKind) String() string {
 		return "mtp-gemma4-shared"
 	case draftDSpark:
 		return "dspark"
+	case draftDFlash2:
+		return "dflash2"
 	default:
 		return "unknown"
 	}

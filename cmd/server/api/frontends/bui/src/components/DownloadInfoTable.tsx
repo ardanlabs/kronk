@@ -62,7 +62,7 @@ export default function DownloadInfoTable({ meta, urls }: Props) {
           <>
             <tr>
               <th>{labelWithTip('Draft method', 'catalogDraftMethod')}</th>
-              <td>{meta.draft.method === 'dspark' ? 'DSpark' : meta.draft.method === 'mtp' ? 'MTP' : meta.draft.method === 'conventional' ? 'Conventional' : 'Not specified'}</td>
+              <td>{meta.draft.method === 'dflash2' ? 'DFlash2' : meta.draft.method === 'dspark' ? 'DSpark' : meta.draft.method === 'mtp' ? 'MTP' : meta.draft.method === 'conventional' ? 'Conventional' : 'Not specified'}</td>
             </tr>
             <tr>
               <th>{labelWithTip('Draft URL', 'catalogDraftURL')}</th>

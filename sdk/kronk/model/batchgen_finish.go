@@ -23,7 +23,7 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 	// target rows and synchronize the accepted sidecar prefix. Keep the slot
 	// alive until the controller's finalization pass; errors clear immediately.
 	if err == nil && s.job.ctx.Err() == nil && s.processingSpecToken &&
-		len(s.specDraftTokens) > 0 && e.tracksResidentText(s) {
+		len(s.specDraftTokens) > 0 && e.speculation.DeferFinish(e.tracksResidentText(s)) {
 		s.specFinishPending = true
 		return
 	}
@@ -64,7 +64,7 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 			e.model.log(ctx, "finish-slot", "status", "sequence-cleanup-failed", "slot", slotID, "seq", seqID, "err", cleanupErr)
 		case s.resident == nil:
 			e.model.log(ctx, "finish-slot", "status", "seq-cleared", "slot", slotID, "seq", seqID)
-			if e.model.draft != nil && (e.model.draft.mtp() || e.model.draft.kind() == draftDSpark) {
+			if _, paired := e.model.draft.(draftSequenceLifecycle); paired {
 				e.model.log(ctx, "speculative", "status", "draft-kv-cleared", "slot", slotID, "seq", seqID)
 			}
 		}
@@ -203,31 +203,8 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 		elapsed = time.Since(s.startTime)
 	}
 
-	// Classic drafting retains its existing prompt-prefix reuse policy.
-	// DSpark and MTP are retained or cleared as a pair with the target after
-	// final delivery, rather than trimmed independently before completion.
-	if e.model.draft != nil && !e.model.draft.mtp() && e.model.draft.kind() != draftDSpark {
-		if !mtpUsesSharedKV(e.model.draft) {
-			trimPos := llama.Pos(len(s.draftCachedTokens))
-			switch {
-			case trimPos > 0:
-				removed, rmErr := llama.MemorySeqRm(e.model.draft.core().mem, s.seqID, trimPos, -1)
-				switch {
-				case rmErr != nil || !removed:
-					llama.MemorySeqRm(e.model.draft.core().mem, s.seqID, -1, -1)
-					s.draftCachedTokens = s.draftCachedTokens[:0]
-					e.model.log(ctx, "speculative", "status", "draft-kv-trim-fallback-clear",
-						"slot", slotID, "seq", seqID, "trim_pos", trimPos, "err", rmErr)
-				default:
-					e.model.log(ctx, "speculative", "status", "draft-kv-trimmed",
-						"slot", slotID, "seq", seqID, "trim_pos", trimPos)
-				}
-			default:
-				llama.MemorySeqRm(e.model.draft.core().mem, s.seqID, -1, -1)
-				e.model.log(ctx, "speculative", "status", "draft-kv-cleared",
-					"slot", slotID, "seq", seqID)
-			}
-		}
+	if cache, ok := e.model.draft.(draftPromptCache); ok {
+		cache.finishDraftPrompt(ctx, e.model.log, s)
 	}
 
 	// The session owns its portable checkpoint, not any retained slot state.

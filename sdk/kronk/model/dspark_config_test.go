@@ -145,6 +145,10 @@ func TestDSparkSelectionCompatibility(t *testing.T) {
 			if got := RecurrentStateCopies(cfg, false); got != int64(wantRows) {
 				t.Errorf("target rollback rows: got %d, want %d", got, wantRows)
 			}
+			cfg.Speculation = SpeculationDFlash2
+			if _, err := resolveSpeculationPlan(t.Context(), nil, cfg); err == nil || !strings.Contains(err.Error(), "has_markov_context") {
+				t.Errorf("DFlash2 accepted DSpark metadata: got %v, want Markov rejection", err)
+			}
 		})
 	}
 }

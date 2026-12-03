@@ -18,7 +18,7 @@ import (
 // evidence. This validates the harness, not model quality or Kronk inference.
 func TestQuickCheckTwoSlots(t *testing.T) {
 	releaseTestRepo(t)
-	for _, defect := range []string{"", "serialized", "wrong-recovery-slot", "no-survivor-progress", "missing-cancel-ack", "foreign-session", "arbitrary-output", "arbitrary-output-bad-evidence", "dspark", "resident", "dspark-resident", "resident-wrong-owner"} {
+	for _, defect := range []string{"", "serialized", "wrong-recovery-slot", "no-survivor-progress", "missing-cancel-ack", "foreign-session", "arbitrary-output", "arbitrary-output-bad-evidence", "dspark", "dflash2", "resident", "dflash2-resident", "resident-wrong-owner"} {
 		t.Run(defect, func(t *testing.T) { checkTwoSlotFixture(t, defect) })
 	}
 }
@@ -26,15 +26,22 @@ func TestQuickCheckTwoSlots(t *testing.T) {
 func checkTwoSlotFixture(t *testing.T, defect string) {
 	t.Helper()
 	selector := "MoE/2s/IMC+/MTP+/img+"
-	dspark := strings.HasPrefix(defect, "dspark")
+	inkling := strings.HasPrefix(defect, "dflash2") || defect == "dspark"
+	backend, alias := "dflash2", "QUICK-CHECK-2S"
+	if defect == "dspark" {
+		backend, alias = "dspark", "QUICK-CHECK-DSPARK-2S"
+	}
 	resident := strings.Contains(defect, "resident")
 	if resident {
 		selector = "MoE/2s/IMC+/MTP+/img-"
 	}
-	if dspark {
-		selector = "Inkling/2s/IMC+/DSpark+/img-"
+	if inkling {
+		selector = "Inkling-UD/2s/IMC+/DFlash2+/img-"
+		if defect == "dspark" {
+			selector = "Inkling-UD/2s/IMC+/DSpark+/img-"
+		}
 	}
-	passing := defect == "" || defect == "arbitrary-output" || defect == "foreign-session" || dspark || defect == "resident"
+	passing := defect == "" || defect == "arbitrary-output" || defect == "foreign-session" || inkling || defect == "resident"
 	root := t.TempDir()
 	logPath := filepath.Join(root, "server.log")
 	serverLog, err := os.Create(logPath)
@@ -81,10 +88,10 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 					}
 					slots = append(slots, map[string]any{"id": id, "phase": phase})
 				}
-				json.NewEncoder(w).Encode([]map[string]any{{"model_id": model, "mtp": !dspark, "ndraft": 3, "slots": slots}})
+				json.NewEncoder(w).Encode([]map[string]any{{"model_id": model, "mtp": !inkling, "ndraft": 3, "slots": slots}})
 			default:
 				metadata := map[string]string{"general.architecture": "qwen35moe", "qwen35moe.expert_count": "256"}
-				if dspark {
+				if inkling {
 					metadata = map[string]string{"general.architecture": "inkling2_loop", "inkling2_loop.expert_count": "256"}
 				}
 				json.NewEncoder(w).Encode(map[string]any{"has_projection": true, "model_config": map[string]any{"incremental-cache": true, "nseq-max": 2}, "metadata": metadata})
@@ -104,7 +111,7 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		if len(body.Messages) == 1 {
 			wantBudget = 8
 		}
-		if dspark {
+		if inkling {
 			wantBudget = 2048
 		}
 		if body.MaxTokens != wantBudget {
@@ -117,12 +124,12 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 				}
 				text, _ := json.Marshal(msg.Content)
 				for _, constraint := range []string{"60–80 words", "180 words", "four short paragraphs", "four paragraphs", "length and paragraph count"} {
-					if dspark && bytes.Contains(text, []byte(constraint)) {
+					if inkling && bytes.Contains(text, []byte(constraint)) {
 						t.Errorf("Inkling request retained counting constraint %q", constraint)
 					}
 				}
 			}
-			if !dspark && !strings.Contains(body.Messages[0].Content.(string), "Follow the requested length and paragraph count.") {
+			if !inkling && !strings.Contains(body.Messages[0].Content.(string), "Follow the requested length and paragraph count.") {
 				t.Error("MTP system writing constraints changed")
 			}
 		}
@@ -175,7 +182,7 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		emit("request-lifecycle", "started", map[string]any{"stage": 4})
 		stable := map[string]int{"cold": 10050, "replay": 10050, "fresh-session": 10070, "append": 10300, "peer-append": 10320, "survivor": 10600, "cancel": 10620, "recovery": 10050}[phase]
 		reused := map[string]int{"replay": 10050, "fresh-session": 10000, "append": 10050, "peer-append": 10070, "survivor": 10300, "cancel": 10320, "recovery": 10000}[phase]
-		media := !dspark && !resident && phase != "warmup" && phase != "cold" && phase != "replay" && phase != "recovery"
+		media := !inkling && !resident && phase != "warmup" && phase != "cold" && phase != "replay" && phase != "recovery"
 		actualReused := reused
 		residentHit := resident && (phase == "append" || phase == "peer-append")
 		if residentHit {
@@ -206,8 +213,9 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 			kind, reason, reused = "append", "system-cache-prefix", 10000
 		}
 		if phase == "warmup" {
-			if dspark {
-				emit("draft-model-dspark", "loaded", map[string]any{"file": "dspark-Inkling-2-Mini-Q8_0.gguf", "execution": "text", "nDraft": 3})
+			if inkling {
+				emit("speculation", "", map[string]any{"source": backend, "active": true, "execution": "text"})
+				emit("draft-model-"+backend, "loaded", map[string]any{"file": backend + "-Inkling-2-Mini-UD-Q8_K_XL.gguf", "nDraft": 3, "nCtx": 16384})
 			} else {
 				emit("draft-model-mtp", "loaded", map[string]any{"backend": "qwen35-own-kv"})
 			}
@@ -282,7 +290,7 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 			w.(http.Flusher).Flush()
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
-		if dspark && (phase == "survivor" || phase == "cancel") {
+		if inkling && (phase == "survivor" || phase == "cancel") {
 			// Inkling can reason until after its peer's answer has ended.
 			// Cancellation must not wait for this request's answer content.
 			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Reviewing the current handover.\"}}]}\n\n")
@@ -294,7 +302,7 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 			select {
 			case <-recoveryStarted:
 				if defect != "no-survivor-progress" {
-					if dspark {
+					if inkling {
 						chunk(answer)
 					}
 					chunk(" Additional checks preserve this conversation.")
@@ -318,7 +326,7 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		emit("batch-engine", "slot-finished", map[string]any{"elapsed": "2ms", "imc_actual_reused_tokens": actualReused, "total_prompt": stable + 50, "output_tokens": 20, "draft_tokens": drafts, "draft_accepted_tokens": accepted, "draft_resume_source": resume})
 		if resident && phase != "warmup" && phase != "cancel" && !(defect == "resident-wrong-owner" && phase == "replay") {
 			hidden := 2048
-			if dspark {
+			if inkling {
 				hidden = 0
 			}
 			emit("finish-slot", "seq-retained", map[string]any{"resident_tokens": stable + 69, "next_position": stable + 69, "draft_position": stable + 69, "hidden_values": hidden})
@@ -375,13 +383,13 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		if (cell.Status == "PASS") != passing || (passing && (len(cell.Repetitions) != 1 || len(cell.Repetitions[0].Results) != 8 || cell.Measurements["workload"]["elapsed_seconds"].Median <= 0)) {
 			t.Fatalf("unexpected two-slot report: %s", data)
 		}
-		if passing && !dspark && cell.Measurements["workload"]["reference_seconds"].Median <= 0 {
+		if passing && !inkling && cell.Measurements["workload"]["reference_seconds"].Median <= 0 {
 			t.Fatal("calibrated two-slot cell must publish Normalized", string(data))
 		}
-		if dspark && (cell.Model != "ggml-org/Inkling-2-Mini-Q8_0/QUICK-CHECK-2S" || cell.MTPBackend != "dspark" || cell.ReferenceTokens != (normalizationReference{}) || cell.Workload != "operations-inkling-concurrent-v3") {
-			t.Fatalf("incorrect two-slot DSpark fixture identity: %+v", cell)
+		if inkling && (cell.Model != inklingModelID+"/"+alias || cell.MTPBackend != backend || cell.ReferenceTokens != (normalizationReference{}) || cell.Workload != "operations-inkling-ud-concurrent-v1") {
+			t.Fatalf("incorrect two-slot Inkling fixture identity: %+v", cell)
 		}
-		if dspark {
+		if inkling {
 			metrics := cell.Measurements["cancel"]
 			if metrics["first_output_seconds"].Median <= 0 || metrics["first_content_seconds"].Samples != 0 {
 				t.Fatalf("reasoning-only cancellation must aggregate output timing, not answer timing: %+v", metrics)

@@ -77,7 +77,7 @@ func extractQuantTag(modelID string) string {
 //   - mmproj: pick a sibling matching mmproj*F16*.gguf for the chosen
 //     model; preferred in this order: same directory + matching base id,
 //     same directory, any matching F16 mmproj, any F16 mmproj.
-//   - draft: pick a matching MTP companion, or a same-directory DSpark
+//   - draft: pick a matching MTP companion, or a same-directory DSpark/DFlash2
 //     companion when no MTP companion matches (see pickDraftCompanion).
 //
 // repo is the HuggingFace repo segment; it is used to decide whether a
@@ -198,16 +198,15 @@ func fileMatchesTag(file, tag string) bool {
 // sides so unrelated names containing "mmproj" inside another word do
 // not get misclassified.
 //
-// Leading "mtp-" and "dspark-" files are draft companions, not model
+// Leading "mtp-", "dspark-", and "dflash2-" files are draft companions, not model
 // candidates, unless explicitly requested as standalone models. Dedicated
-// MTP repositories retain their existing standalone behavior. DSpark also
-// accepts the upstream .gguf_file extension, only as a companion artifact.
+// MTP repositories retain their existing standalone behavior. DSpark/DFlash2 also
+// accept the upstream .gguf_file extension, only as a companion artifact.
 func classifySiblings(siblings []string, repo, modelID string) (gguf, proj, drafts []string) {
 	mtpStandalone := mtpStandaloneContext(repo, modelID)
-	dsparkStandalone := strings.HasPrefix(strings.ToLower(modelID), "dspark-")
 	for _, s := range siblings {
-		dspark := strings.HasPrefix(strings.ToLower(path.Base(s)), "dspark-")
-		if dspark && !dsparkStandalone &&
+		method := prefixedDraftMethod(s)
+		if !method.IsZero() && prefixedDraftMethod(modelID) != method &&
 			(strings.HasSuffix(strings.ToLower(s), ".gguf") || strings.HasSuffix(strings.ToLower(s), ".gguf_file")) {
 			drafts = append(drafts, s)
 			continue
@@ -232,30 +231,43 @@ func classifySiblings(siblings []string, repo, modelID string) (gguf, proj, draf
 	return gguf, proj, drafts
 }
 
-// pickDraftCompanion preserves MTP selection, then looks for a DSpark
+// pickDraftCompanion preserves MTP selection, then looks for a DSpark/DFlash2
 // companion in the target's directory with the same family. Directory matching
 // prevents mixing mainline and vendor-specific drafter formats. Q8_0 is
-// preferred among DSpark variants; remaining ties use upstream path order.
+// preferred within each method; remaining ties use upstream path order.
 func pickDraftCompanion(drafts []string, repo string, files []string) CatalogDraft {
 	target := files[0]
 	if mtp := pickMTPCompanion(drafts, target); mtp != "" {
 		return mtpDraft(localDraftName(DraftMethodMTP, repo, mtp, files), mtp)
 	}
-	return pickDSparkCompanion(drafts, repo, files)
+	return pickPrefixedCompanion(drafts, repo, files)
 }
 
-// pickDSparkCompanion selects only a same-directory, same-family DSpark
-// artifact. It is also used when indexing both installed companion types.
-func pickDSparkCompanion(drafts []string, repo string, files []string) CatalogDraft {
+// prefixedDraftMethod recognizes canonical companion prefixes. Arbitrarily named
+// artifacts require catalog metadata; filenames do not qualify native execution.
+func prefixedDraftMethod(file string) DraftMethod {
+	name := strings.ToLower(path.Base(file))
+	for _, method := range []DraftMethod{DraftMethodDSpark, DraftMethodDFlash2} {
+		if strings.HasPrefix(name, method.String()+"-") {
+			return method
+		}
+	}
+	return DraftMethod{}
+}
+
+// pickPrefixedCompanion selects a same-directory, same-family companion,
+// preserving DSpark preference before DFlash2. The catalog overrides discovery.
+func pickPrefixedCompanion(drafts []string, repo string, files []string) CatalogDraft {
 	target := files[0]
 	family := stripQuantSuffix(siblingModelID(target))
 	var matches []string
 	for _, file := range drafts {
 		id := siblingModelID(file)
-		if !strings.HasPrefix(strings.ToLower(id), "dspark-") || dirSlash(file) != dirSlash(target) {
+		method := prefixedDraftMethod(file)
+		if method.IsZero() || dirSlash(file) != dirSlash(target) {
 			continue
 		}
-		if strings.EqualFold(stripQuantSuffix(id[len("dspark-"):]), family) {
+		if strings.EqualFold(stripQuantSuffix(id[len(method.String())+1:]), family) {
 			matches = append(matches, file)
 		}
 	}
@@ -264,14 +276,22 @@ func pickDSparkCompanion(drafts []string, repo string, files []string) CatalogDr
 	}
 	slices.Sort(matches)
 	chosen := matches[0]
+	// Keep an existing DSpark choice when both methods are available.
 	for _, file := range matches {
-		if strings.EqualFold(extractQuantTag(siblingModelID(file)), "Q8_0") {
+		if prefixedDraftMethod(file) == DraftMethodDSpark {
+			chosen = file
+			break
+		}
+	}
+	method := prefixedDraftMethod(chosen)
+	for _, file := range matches {
+		if prefixedDraftMethod(file) == method && strings.EqualFold(extractQuantTag(siblingModelID(file)), "Q8_0") {
 			chosen = file
 			break
 		}
 	}
 	return CatalogDraft{
-		Method: DraftMethodDSpark, File: localDraftName(DraftMethodDSpark, repo, chosen, files), Original: chosen,
+		Method: method, File: localDraftName(method, repo, chosen, files), Original: chosen,
 	}
 }
 

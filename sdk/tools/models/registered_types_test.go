@@ -19,6 +19,7 @@ func TestRegisteredArtifactTypes(t *testing.T) {
 		{"companion", MTPSourceCompanion, new(MTPSource), "companion"},
 		{"draft mtp", DraftMethodMTP, new(DraftMethod), "mtp"},
 		{"draft dspark", DraftMethodDSpark, new(DraftMethod), "dspark"},
+		{"draft dflash2", DraftMethodDFlash2, new(DraftMethod), "dflash2"},
 		{"draft conventional", DraftMethodConventional, new(DraftMethod), "conventional"},
 		{"draft zero", DraftMethod{}, new(DraftMethod), ""},
 		{"draft role", IntegrityRoleDraft, new(IntegrityRole), "draft"},

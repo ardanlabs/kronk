@@ -1,27 +1,39 @@
 package model
 
 import (
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	"github.com/ardanlabs/kronk/sdk/kronk/vram"
 	yzmaspec "github.com/hybridgroup/yzma/exp/speculative"
 )
 
 // CompanionMemory estimates independently shaped companion allocations in
-// addition to target-context accounting. Currently this covers DSpark's own
-// context and feature storage; target-shaped MTP contexts are accounted through
+// addition to target-context accounting. This covers DSpark/DFlash2 independent
+// contexts and feature storage; target-shaped MTP contexts are accounted through
 // SpeculativeContextCount. Disabled or unselected companions contribute nothing.
 func CompanionMemory(cfg Config, target vram.Config) (vram.Result, error) {
-	if (cfg.SpeculationMode() != SpeculationAuto && cfg.SpeculationMode() != SpeculationDSpark) || cfg.DrafterFile == "" ||
+	if (cfg.SpeculationMode() != SpeculationAuto && cfg.SpeculationMode() != SpeculationDSpark && cfg.SpeculationMode() != SpeculationDFlash2) || cfg.DrafterFile == "" ||
 		cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate() {
 		return vram.Result{}, nil
 	}
-	if _, err := dsparkProposalLimit(cfg); err != nil {
-		return vram.Result{}, nil
+
+	switch {
+	case cfg.speculationPlan.Source == speculation.SourceDFlash2, cfg.SpeculationMode() == SpeculationDFlash2:
+		// Detection alone must not charge resources that are never loaded.
+		if !cfg.speculationPlan.Active() {
+			return vram.Result{}, nil
+		}
+	default:
+		if _, err := dsparkProposalLimit(cfg); err != nil {
+			return vram.Result{}, nil
+		}
 	}
+
 	target.ComputeContexts = 1
 	target.RecurrentStateCopies = 1
 	target.EmbeddedMTPStateCopies = 1
 	target.MoECacheSize = 0
 	target.MTPContext = false
+
 	return vram.FromFiles([]string{cfg.DrafterFile}, target)
 }
 
@@ -36,6 +48,14 @@ func RecurrentStateCopies(cfg Config, embeddedMTP bool) int64 {
 	if mode == SpeculationDisabled {
 		return 1
 	}
+
+	if cfg.speculationPlan.Source == speculation.SourceDFlash2 || mode == SpeculationDFlash2 {
+		if !embeddedMTP && cfg.speculationPlan.Active() {
+			return int64(1 + cfg.speculationPlan.NDraft)
+		}
+		return 1
+	}
+
 	if !embeddedMTP && (mode == SpeculationAuto || mode == SpeculationDSpark) && cfg.DrafterFile != "" &&
 		(cfg.PtrDraftModel == nil || !cfg.PtrDraftModel.IsSeparate()) {
 		if count, err := dsparkProposalLimit(cfg); err == nil {
@@ -57,6 +77,7 @@ func RecurrentStateCopies(cfg Config, embeddedMTP bool) int64 {
 		}
 		return int64(1 + nDraft)
 	}
+
 	if mode != SpeculationClassic && cfg.DrafterFile != "" && yzmaspec.Available() && mtpFilesEnabled([]string{cfg.DrafterFile}) {
 		return int64(1 + mtpNDraft(cfg))
 	}
@@ -69,7 +90,7 @@ func RecurrentStateCopies(cfg Config, embeddedMTP bool) int64 {
 // a second target-shaped context. A separate classic drafter is estimated from
 // its own GGUF, while embedded MTP is detected from the target's NextN metadata.
 func SpeculativeContextCount(cfg Config) int64 {
-	if cfg.SpeculationMode() == SpeculationDisabled || cfg.SpeculationMode() == SpeculationClassic || cfg.SpeculationMode() == SpeculationDSpark {
+	if cfg.SpeculationMode() == SpeculationDisabled || cfg.SpeculationMode() == SpeculationClassic || cfg.SpeculationMode() == SpeculationDSpark || cfg.SpeculationMode() == SpeculationDFlash2 {
 		return 1
 	}
 	if cfg.DrafterFile != "" && mtpFilesEnabled([]string{cfg.DrafterFile}) {

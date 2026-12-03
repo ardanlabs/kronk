@@ -6,6 +6,11 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 )
 
+type dsparkInput struct {
+	BlockSize    int64 // Qualified Markov sidecar's block capacity.
+	FeatureWidth int64 // Concatenated target extraction width.
+}
+
 // configureDSpark recognizes the host-synchronized, own-KV Markov sidecar.
 // Borrowed token/output tables are not part of this model's weight residency.
 func configureDSpark(input *Input, metadata map[string]string, tensors []gguf.TensorInfo) error {
@@ -31,9 +36,8 @@ func configureDSpark(input *Input, metadata map[string]string, tensors []gguf.Te
 		return errors.New("dspark requires extraction and embedding dimensions")
 	}
 	input.VocabularySize = max(input.VocabularySize, vocabulary)
-	input.dsparkBlockSize = block
-	input.dsparkFeatureWidth = int64(len(layers)) * input.EmbeddingLength
-	input.OutputRows = min(block*max(input.Slots, 1), dsparkBatch(*input))
+	input.dspark = dsparkInput{BlockSize: block, FeatureWidth: int64(len(layers)) * input.EmbeddingLength}
+	input.OutputRows = min(block*max(input.Slots, 1), companionBatch(*input))
 	// No target rollback state or appended MTP layers live in this context.
 	input.RecurrentStateCopies = 1
 	input.ComputeContexts = 1
@@ -43,7 +47,7 @@ func configureDSpark(input *Input, metadata map[string]string, tensors []gguf.Te
 	return nil
 }
 
-func dsparkBatch(input Input) int64 {
+func companionBatch(input Input) int64 {
 	if input.NBatch > 0 {
 		return input.NBatch
 	}
@@ -56,7 +60,7 @@ func dsparkBatch(input Input) int64 {
 // dsparkComputeMemory separates allocation-shaped host storage from unmeasured
 // graph allowances. KV uses the ordinary independent per-layer cache policy.
 func dsparkComputeMemory(input Input) ComputeMemory {
-	batch := dsparkBatch(input)
+	batch := companionBatch(input)
 	physical := input.NUBatch
 	if physical <= 0 {
 		physical = DefaultNUBatch
@@ -65,7 +69,7 @@ func dsparkComputeMemory(input Input) ComputeMemory {
 	graph := input
 	graph.NUBatch = physical
 	memory := llamaComputeMemory(graph)
-	width, features := input.EmbeddingLength, input.dsparkFeatureWidth
+	width, features := input.EmbeddingLength, input.dspark.FeatureWidth
 	rows := min(input.OutputRows, batch)
 	// Target per-layer extraction slabs, the copied concatenated tray, and
 	// BatchExt feature storage each cover ALL logical batch rows, not slots.
@@ -73,13 +77,13 @@ func dsparkComputeMemory(input Input) ComputeMemory {
 	// Markov ring entries retain a position tag (conservatively eight bytes).
 	host := 12*batch*features + 4*batch*width
 	// One reusable anchor/prediction state block, independent of sequence count.
-	host += 4 * input.dsparkBlockSize * width
+	host += 4 * input.dspark.BlockSize * width
 	// Shared target sampling may retain a float32 law, native-int indices and
 	// a padded index/logit heap. Sparse proposal copies are bounded by their
 	// packed native row width; one residual law is needed during verification.
 	host += 28*input.VocabularySize + 4*width
-	host += 4 * max(input.Slots, 1) * (input.dsparkBlockSize - 1) * width
-	host += max(input.Slots, 1) * (input.dsparkBlockSize + 1) * (4*width + 8)
+	host += 4 * max(input.Slots, 1) * (input.dspark.BlockSize - 1) * width
+	host += max(input.Slots, 1) * (input.dspark.BlockSize + 1) * (4*width + 8)
 	// Native output buffers coexist with graph logits and dense NextN rows.
 	host += 4 * rows * input.VocabularySize
 	memory.WorkspaceCPU += host

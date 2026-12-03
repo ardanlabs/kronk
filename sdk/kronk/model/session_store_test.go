@@ -59,12 +59,14 @@ func TestIMCReclaimsOversizedBuffersOnlyOnShorterRebuild(t *testing.T) {
 				cancel       bool
 				finalSize    int
 				draft        bool
+				kvOnly       bool
 				missingDraft bool
 				reassign     bool
 				wantRelease  bool
 			}{
 				{name: "three mature publications", messages: []int{20, 22, 24}, size: 600, incoming: 2, wantRelease: true},
 				{name: "draft qualifies independently", messages: []int{20, 22, 24}, size: 600, incoming: 2, draft: true, wantRelease: true},
+				{name: "KV-only draft qualifies independently", messages: []int{20, 22, 24}, size: 600, incoming: 2, draft: true, kvOnly: true, wantRelease: true},
 				{name: "missing draft publication", messages: []int{20, 22, 24}, size: 600, incoming: 2, draft: true, missingDraft: true},
 				{name: "rounded quarter reduction", messages: []int{20, 22, 24}, size: 675, incoming: 2, wantRelease: true},
 				{name: "capacity slack alone", messages: []int{20, 22, 24}, size: 676, incoming: 2},
@@ -88,6 +90,7 @@ func TestIMCReclaimsOversizedBuffersOnlyOnShorterRebuild(t *testing.T) {
 						m.imcCommitSession(ctx, s, "history", 1, messages, []llama.Token{7}, false, nil, "render")
 						for store, size := range map[*imcCheckpoint]int{s.kvState: targetBytes, s.draftKVState: draftBytes} {
 							if size == 0 {
+								resetTestStore(t, store)
 								continue
 							}
 							buf := prepareTestStore(t, store, size)
@@ -97,7 +100,7 @@ func TestIMCReclaimsOversizedBuffersOnlyOnShorterRebuild(t *testing.T) {
 							commitTestStore(t, store, size)
 						}
 						s.pendingH = []float32{1}
-						if draftBytes == 0 {
+						if draftBytes == 0 || tt.kvOnly {
 							s.pendingH = nil
 						}
 						m.imcPublishSession(s)

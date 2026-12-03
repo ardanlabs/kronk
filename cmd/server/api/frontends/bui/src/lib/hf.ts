@@ -41,7 +41,7 @@ export function isMMProjFile(filename: string): boolean {
 // standalone models and must remain visible in the picker.
 export function isDraftCompanion(filename: string, repo: string): boolean {
   const base = (filename.split('/').pop() ?? filename).toLowerCase();
-  const method = /^(mtp|dspark)[-_]/.exec(base)?.[1];
+  const method = /^(mtp|dspark|dflash2)[-_]/.exec(base)?.[1];
   if (!method) return false;
   return !new RegExp(`(^|[-_])${method}([-_]|$)`, 'i').test(repo);
 }

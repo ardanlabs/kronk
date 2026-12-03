@@ -20,13 +20,16 @@ type dsparkDrafter struct {
 	log applog.Logger
 }
 
-func (*dsparkDrafter) sealedDrafter()              {}
-func (*dsparkDrafter) kind() draftKind             { return draftDSpark }
-func (*dsparkDrafter) mtp() bool                   { return false }
-func (d *dsparkDrafter) core() *draftCore          { return d.c }
-func (d *dsparkDrafter) draftKVCtx() llama.Context { return d.r.Context }
-func (d *dsparkDrafter) draftCheckpointState(s *slot, position llama.Pos) []float32 {
-	return d.r.CheckpointState(s.seqID, position)
+func (*dsparkDrafter) sealedDrafter()                             {}
+func (*dsparkDrafter) kind() draftKind                            { return draftDSpark }
+func (*dsparkDrafter) mtp() bool                                  { return false }
+func (d *dsparkDrafter) core() *draftCore                         { return d.c }
+func (d *dsparkDrafter) draftKVCtx() llama.Context                { return d.r.Context }
+func (d *dsparkDrafter) startDraftSequence(seq llama.SeqId) error { return d.r.Reset(seq) }
+func (d *dsparkDrafter) clearDraftSequence(seq llama.SeqId) error { return d.r.Reset(seq) }
+func (d *dsparkDrafter) draftCheckpointState(s *slot, position llama.Pos) ([]float32, bool) {
+	state := d.r.CheckpointState(s.seqID, position)
+	return state, len(state) > 0
 }
 func (d *dsparkDrafter) restoreDraftCheckpoint(s *slot, position llama.Pos, state []float32) bool {
 	return d.r.RestoreCheckpoint(s.seqID, position, state)
@@ -34,6 +37,19 @@ func (d *dsparkDrafter) restoreDraftCheckpoint(s *slot, position llama.Pos, stat
 func (d *dsparkDrafter) clearDraftCheckpoint(s *slot) {
 	d.r.ClearCheckpoint(s.seqID)
 }
+
+func (d *dsparkDrafter) retainDraftSequence(s *slot) ([]float32, bool) {
+	return nil, d.resumeDraftSequence(s, s.nPast, nil) == ""
+}
+
+func (d *dsparkDrafter) resumeDraftSequence(s *slot, position llama.Pos, _ []float32) string {
+	last, err := llama.MemorySeqPosMax(d.c.mem, s.seqID)
+	if err != nil || last != position-1 || len(d.r.CheckpointState(s.seqID, position)) == 0 {
+		return "dspark-coverage"
+	}
+	return ""
+}
+
 func (d *dsparkDrafter) unload() {
 	if err := d.r.Free(); err != nil {
 		d.log(context.Background(), "draft-model-dspark", "status", "cleanup-error", "err", err)
@@ -87,3 +103,5 @@ func loadDSpark(ctx context.Context, log applog.Logger, cfg Config, targetCtx ll
 }
 
 var _ draftKVExternalizer = (*dsparkDrafter)(nil)
+var _ draftSequenceLifecycle = (*dsparkDrafter)(nil)
+var _ draftResidentSequence = (*dsparkDrafter)(nil)

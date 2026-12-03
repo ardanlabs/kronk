@@ -52,7 +52,7 @@ Do not report a successful recovery merely because the service accepted a reques
 // Exact lengths trigger extended reasoning even at its minimum reasoning effort.
 // Keep the existing MTP prompts byte-for-byte unchanged for timing comparisons.
 func (r report) reviewPrompt(text string) string {
-	if !r.isDSpark() {
+	if !r.isInkling() {
 		return text
 	}
 	text = strings.ReplaceAll(text, "Follow the requested length and paragraph count.", "Keep the review concise.")

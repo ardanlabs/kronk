@@ -26,10 +26,11 @@ draft work is expensive or acceptance is poor. Always measure with the model,
 sampling settings, hardware, and prompts used in production.
 
 Kronk supports classic speculative decoding with a separate draft model,
-Multi-Token Prediction (MTP), and DSpark. MTP uses a prediction head designed
-for the target rather than a general-purpose smaller language model. DSpark
-uses a matching companion to propose a block of tokens from the target's
-accepted text prefix.
+Multi-Token Prediction (MTP), DSpark, and DFlash2. MTP uses a prediction head
+designed for the target rather than a general-purpose smaller language model.
+DSpark and DFlash2 use matching companions to propose blocks of tokens from
+the target's accepted text prefix. They are different drafting algorithms and
+require their respective compatible sidecars; the files are not interchangeable.
 
 The target accepts a verified prefix of the proposals and supplies a replacement
 or bonus token. Rejected proposals do not become authoritative output.
@@ -37,17 +38,17 @@ or bonus token. Rejected proposals do not become authoritative output.
 ![Speculative decoding proposal, target verification, acceptance, and state synchronization](https://raw.githubusercontent.com/ardanlabs/kronk/main/.manual/images/chapter-06/speculative-decoding.svg)
 
 Classic speculative sampling uses the target and draft distributions to decide
-acceptance and replacement. DSpark uses target token-match verification for
+acceptance and replacement. DSpark and DFlash2 use target token-match verification for
 greedy text and rejection sampling with its sparse proposal distribution at
 positive temperature. Kronk's MTP path uses exact token-match verification
-against the target sampler. All three paths keep the target authoritative and emit
+against the target sampler. All four paths keep the target authoritative and emit
 an accepted prefix of zero to `ndraft` candidates followed by a target-derived
 replacement or bonus token.
 
 When a request supplies `seed`, Kronk derives request-local random streams for
 the target sampler, classic draft sampler, and speculative acceptance and
 replacement decisions. This prevents concurrent requests from consuming one
-another's random stream. DSpark also uses request-scoped draws for proposals
+another's random stream. DSpark and DFlash2 also use request-scoped draws for proposals
 and verification. A seed does not promise byte-identical output to disabled
 speculation or across batching configurations and backends. Even independent
 target-only greedy runs can make different close token decisions with different
@@ -56,12 +57,13 @@ for the repeatability contract and its environment constraints.
 
 ### 6.2 Drafter Sources and Selection
 
-Kronk can load a drafter from five sources:
+Kronk can load a drafter from six sources:
 
 | Source | How it is supplied | Slots |
 | ------ | ------------------ | ----- |
 | **Classic separate draft** | A `draft-model` configuration names another compatible GGUF. | Requires `nseq-max: 1` |
 | **DSpark companion** | A qualified, matching DSpark sidecar is downloaded with the target. | Supports multiple slots |
+| **DFlash2 companion** | A matching DFlash2 selector sidecar is downloaded with the target. | Supports multiple slots |
 | **Shared-KV companion MTP assistant** | A model-specific assistant GGUF, currently used by Gemma4 models, is discovered with the downloaded target. | Supports multiple slots |
 | **Own-KV companion MTP head** | A supported MTP GGUF under the repository's `MTP/` folder, currently used by Qwen3.8-27B, is downloaded with the target. | Supports multiple slots |
 | **Embedded MTP head** | The target GGUF contains supported head weights, including Qwen3.5, Qwen3.6, Qwen3.8 Flash Next (`qwen4exp`), and NVIDIA Nemotron 3 Super models. | Supports multiple slots |
@@ -69,19 +71,20 @@ Kronk can load a drafter from five sources:
 Only one drafter can be active. A `draft-model` block containing a
 `model-id` explicitly selects the classic separate draft and takes precedence
 over companion and embedded forms in `auto`. Without one, Kronk uses the
-compatible companion selected for the target (DSpark or MTP), then checks the
+compatible companion selected for the target (DSpark, DFlash2, or MTP), then checks the
 target for an embedded MTP head. If no source is
 available, the model runs normally without speculation.
 
-A `draft-model` block containing only `ndraft` is different: it changes the MTP
-or DSpark draft ceiling and does not select a classic draft or disable drafting.
+A `draft-model` block containing only `ndraft` is different: it changes the MTP,
+DSpark, or DFlash2 draft ceiling and does not select a classic draft or disable drafting.
 
 The model-level `speculation` setting selects the implementation. `auto` keeps
 the normal priority order, `disabled` runs target-only, `classic` requires a
 separate draft model, and `mtp` requires a compatible companion or embedded
-head. `dspark` requires a compatible DSpark sidecar; a missing or incompatible
-sidecar fails model loading rather than silently selecting another method.
-`disabled` turns off all drafting, including classic, MTP, and DSpark, even
+head. `dspark` and `dflash2` require their respective compatible sidecars; a
+missing or incompatible sidecar fails model loading rather than silently
+selecting another method.
+`disabled` turns off all drafting, including classic, MTP, DSpark, and DFlash2, even
 when companion files remain installed. Explicit selection makes it possible
 to benchmark the same target with drafting enabled and disabled without
 changing downloaded model files. Requiring a method does not override its
@@ -162,11 +165,13 @@ create an MTP head that is not present.
 
 #### 6.3.3 DSpark
 
-The currently qualified pair is the `ggml-org/Inkling-2-Mini-GGUF` target
+The previously qualified pair is the `ggml-org/Inkling-2-Mini-GGUF` target
 `Inkling-2-Mini-Q8_0.gguf` and matching
-`dspark-Inkling-2-Mini-Q8_0.gguf` companion. Use the shipped catalog entry
-`ggml-org/Inkling-2-Mini-Q8_0`; it supplies the companion's explicit upstream
-URL and installs that filename next to the target. Similar filenames or a
+`dspark-Inkling-2-Mini-Q8_0.gguf` companion. The shipped Inkling catalog now
+selects DFlash2 instead. To use DSpark, explicitly select a compatible DSpark
+companion through the catalog or pull override described in
+[Chapter 8 §8.6](https://www.kronkai.com/manual#86-catalog-operations).
+Similar filenames or a
 `capabilities.draft: dspark` declaration alone do not establish compatibility.
 
 DSpark supports greedy text (`temperature: 0`) and positive-temperature text
@@ -176,10 +181,35 @@ and the companion's sparse proposal distribution for acceptance and rejection
 replacement; it is not MTP's exact-token-match approximation. Unsupported
 samplers and media requests run target-only with a visible fallback reason.
 
-Current execution qualification covers this known pair on CPU and Metal only.
+Existing DSpark execution qualification covers this known pair on CPU and Metal only.
 It does not establish support for other targets, companions, quantizations,
 CUDA, or Vulkan. No speedup is claimed: accepted proposals still have drafting
 and verification costs. Measure end-to-end results on your workload.
+
+#### 6.3.4 DFlash2
+
+The shipped catalog pairs `ggml-org/Inkling-2-Mini-Q8_0` and
+`unsloth/Inkling-2-Mini-UD-Q8_K_XL` with
+`maternion/Inkling-2-Mini-DFlash2-GGUF`'s
+`Inkling-2-Mini-DFlash2-Draft-BF16.gguf`, derived from Inco AI's DFlash2
+weights. The companion remains BF16 regardless of the target's quantization
+or its target-derived installed filename. Its URL tracks the upstream `main`
+revision, not a pinned commit.
+
+DFlash2 supports greedy text and positive-temperature text with `temperature`,
+`top_k`, `top_p`, and `min_p`, plus existing token suppression. At positive
+temperature, acceptance and replacement use the target distribution and the
+sidecar's conditional sparse proposal distribution. Unsupported sampling
+controls or media run target-only with a visible reason. Only a matching
+Inkling2 target/companion pair is supported; a DFlash-family name alone does
+not establish compatibility.
+
+Manual Metal runs have demonstrated sampled drafting, accepted proposals,
+tool-call completions, and resident multi-turn continuation on both catalog
+targets. These observations are not a complete qualification of checkpoint
+restoration, cancellation recovery, multi-slot isolation, or other backends.
+Configured CI coverage is not evidence of a passing native run. Measure
+throughput against a comparable target-only workload before claiming a speedup.
 
 ### 6.4 Draft Size and Classic Adaptive Throttling
 
@@ -193,14 +223,15 @@ Defaults are:
 - **Classic separate draft:** 5
 - **MTP:** 3
 - **DSpark:** 3, capped at the companion's trained proposal limit
+- **DFlash2:** 3, capped at the companion's trained proposal limit
 
-For DSpark, an omitted or zero `ndraft` uses 3, matching llama-server. A
+For DSpark and DFlash2, an omitted or zero `ndraft` uses 3. A
 positive value caps proposals at the smaller of that value and the trained
 limit; asking for 10 does not turn the seven-proposal sidecar into a
 ten-proposal sidecar. A negative value is rejected. Context, output, and batch
 capacity can reduce the actual number proposed in a round. `ndraft: 0` does
-not disable DSpark; use `speculation: disabled` for target-only execution.
-The qualified Inkling companion supports up to 7 proposals (trained block size
+not disable drafting; use `speculation: disabled` for target-only execution.
+The previously qualified Inkling DSpark companion supports up to 7 proposals (trained block size
 8, including one anchor). A count-only `draft-model` override does not change
 Inkling's preferred physical batch size of 512; an explicit
 `physical-batch-size` or image-capacity floor still takes precedence.
@@ -289,7 +320,7 @@ companion nor an embedded MTP head is available, the override has no effect.
 See [Chapter 3](https://www.kronkai.com/manual#chapter-3-model-configuration) for the complete model
 configuration format.
 
-#### 6.5.4 DSpark: download, require, limit, or disable
+#### 6.5.4 DFlash2: download, require, limit, or disable
 
 With the server stopped, download the catalog's exact target and declared
 companions into Kronk's normal model store:
@@ -299,23 +330,26 @@ kronk model pull ggml-org/Inkling-2-Mini-Q8_0 --local
 ```
 
 Omit `--local` to pull through a running server. The target is from
-`ggml-org/Inkling-2-Mini-GGUF`; the catalog pins the sidecar URL in
-`unsloth/Inkling-2-Mini-GGUF` under
-`Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf_file` and installs it as
-`dspark-Inkling-2-Mini-Q8_0.gguf`. The catalog also downloads the declared
-projector; its presence does not make DSpark media generation supported.
+`ggml-org/Inkling-2-Mini-GGUF`; the catalog selects
+`Inkling-2-Mini-DFlash2-Draft-BF16.gguf` from
+`maternion/Inkling-2-Mini-DFlash2-GGUF` and installs it as
+`dflash2-Inkling-2-Mini-Q8_0.gguf`. To use the Unsloth target, pull
+`unsloth/Inkling-2-Mini-UD-Q8_K_XL` instead; its companion is installed as
+`dflash2-Inkling-2-Mini-UD-Q8_K_XL.gguf` in that target's directory.
+The catalog also downloads the declared projector; its presence does not make
+DFlash2 media generation supported.
 See [Chapter 8 §8.6](https://www.kronkai.com/manual#86-catalog-operations) for
 explicit companion URL overrides.
 
-The qualified companion activates with the default `speculation: auto`.
+The compatible companion activates with the default `speculation: auto`.
 It defaults to three proposals without a `draft-model` block. To require
-DSpark and explicitly request five proposals, use:
+DFlash2 and explicitly request five proposals, use:
 
 ```yaml
 version: 1
 models:
   ggml-org/Inkling-2-Mini-Q8_0:
-    speculation: dspark
+    speculation: dflash2
     draft-model:
       ndraft: 5
 ```
@@ -335,8 +369,8 @@ models:
 Restart the server after changing the model configuration so the comparison
 uses a newly loaded model.
 
-The SDK uses one `DrafterFile` / `WithDrafterFile` companion path for either
-DSpark or MTP, not a separate DSpark-file option. With the default model store,
+The SDK uses one `DrafterFile` / `WithDrafterFile` companion path for
+DSpark, DFlash2, or MTP, not a separate algorithm-specific file option. With the default model store,
 the equivalent configuration is:
 
 ```go
@@ -345,8 +379,8 @@ the equivalent configuration is:
 dir := filepath.Join(home, ".kronk", "models", "ggml-org", "Inkling-2-Mini-GGUF")
 cfg := model.NewConfig(
     model.WithModelFiles([]string{filepath.Join(dir, "Inkling-2-Mini-Q8_0.gguf")}),
-    model.WithDrafterFile(filepath.Join(dir, "dspark-Inkling-2-Mini-Q8_0.gguf")),
-    model.WithSpeculationMode(model.SpeculationDSpark),
+    model.WithDrafterFile(filepath.Join(dir, "dflash2-Inkling-2-Mini-Q8_0.gguf")),
+    model.WithSpeculationMode(model.SpeculationDFlash2),
     model.WithDraftModel(&model.DraftModelConfig{NDraft: 3}),
 )
 ```
@@ -421,12 +455,16 @@ controls and `unsupported-media` for media requests. `accepted-prefix-unavailabl
 the complete compatible sidecar prefix state is unavailable, including after
 target-prefix cache reuse without a complete sidecar/Markov restore. In that
 case target-only generation is intentional, not cached DSpark acceleration.
+DFlash2 reports the same unsupported-sampling/media reasons. It also uses
+`accepted-prefix-unavailable` when compatible accepted-prefix coverage cannot
+be restored or synchronized. DFlash2's companion checkpoints are KV-only;
+unlike DSpark, they do not require a Markov-state vector.
 Zero or omitted draft counts must not be presented as evidence of acceleration.
 When several fallback conditions apply, the reported reason can reflect the
 first condition encountered rather than every incompatible feature.
 
 Startup events under `draft-model`, `draft-model-mtp`,
-`draft-model-mtp-separate`, `draft-model-mtp-shared`, `draft-model-dspark`, and
+`draft-model-mtp-separate`, `draft-model-mtp-shared`, `draft-model-dspark`, `draft-model-dflash2`, and
 `speculation` show which source loaded or why drafting was skipped. See
 [Chapter 15](https://www.kronkai.com/manual#chapter-15-observability) for logging and metrics configuration.
 
@@ -436,7 +474,7 @@ Startup events under `draft-model`, `draft-model-mtp`,
   target entry.
 - **Some sampling controls bypass classic speculation.** Requests using grammar,
   adaptive-p, DRY, frequency/presence penalties, a nondefault repeat penalty,
-  or XTC run target-only. This restriction also applies to DSpark, with the
+  or XTC run target-only. This restriction also applies to DSpark and DFlash2, with the
   visible reason `unsupported-sampling`; it does not apply to MTP.
 - **Tokenizer compatibility remains the user's responsibility.** Kronk rejects
   unequal vocabulary sizes, but that check cannot establish identical token
@@ -465,9 +503,15 @@ Startup events under `draft-model`, `draft-model-mtp`,
   or incompatible companion state still runs target-only with
   `accepted-prefix-unavailable`; target cache reuse alone is not evidence that
   DSpark ran. Check `draft_tokens` and the fallback reason on each response.
-- **DSpark is text-only.** Media input, including cached media prefixes,
+- **DFlash2 supports paired checkpoints and resident continuation.** Compatible
+  text prefixes can retain or restore independent companion KV alongside the
+  target prefix. No auxiliary Markov vector is required. Missing or incompatible
+  accepted-prefix state uses target-only generation rather than stale proposals.
+  Native restore/recovery and cross-slot qualification remain separate from
+  the demonstrated resident multi-turn runs.
+- **DSpark and DFlash2 are text-only.** Media input, including cached media prefixes,
   visibly falls back to target-only execution. The target's image capability
-  does not extend DSpark's supported inputs.
+  does not extend either sidecar's supported inputs.
 - **MTP supports media input, including M-RoPE images.** Compatible draft state
   can also be retained for IMC reuse. Incompatible draft input widths or failed synchronization fall back to
   target-only execution for that request. Classic separate drafts still cannot
@@ -475,7 +519,7 @@ Startup events under `draft-model`, `draft-model-mtp`,
   [Chapter 11](https://www.kronkai.com/manual#chapter-11-multimodal-models).
 - **Drafting consumes resources.** A classic draft loads another model and KV
   cache. MTP heads and companion assistants also require compute and memory.
-  DSpark also loads a companion and retains its accepted-prefix state.
+  DSpark and DFlash2 also load a companion and retain accepted-prefix state.
   Hybrid recurrent targets retain current state plus rollback copies sized by
   the MTP draft ceiling. Automatic detection does not guarantee a performance
   improvement.
