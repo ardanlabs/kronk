@@ -232,6 +232,7 @@ type sourceBlock struct {
 	kind      string
 	headings  []sourceHeading
 	section   int
+	ancestors []sourceBlock
 }
 
 type sourceBlocks struct {
@@ -259,7 +260,7 @@ func (s *sourceBlocks) heading(text string, level int) {
 
 func (s *sourceBlocks) append(reference, text, kind string) {
 	if strings.TrimSpace(text) != "" {
-		s.blocks = append(s.blocks, sourceBlock{reference, text, kind, slices.Clone(s.headings), s.section})
+		s.blocks = append(s.blocks, sourceBlock{reference, text, kind, slices.Clone(s.headings), s.section, nil})
 	}
 }
 
@@ -322,7 +323,7 @@ func SourceUnits(document providers.Document, goal preparation.Goal) ([]preparat
 		start, end := i, i
 		evidence := renderSource(source.blocks, i, start, end)
 		if utf8.RuneCountInString(evidence) > sourceEvidenceRunes {
-			source.exclude(block.reference, "required focal block, heading ancestry and markers exceed 3000 rune evidence budget")
+			source.exclude(block.reference, "required focal block, heading/list ancestry and markers exceed 3000 rune evidence budget")
 			continue
 		}
 		// Optional neighbors are never cut or replaced by more distant blocks.
@@ -348,6 +349,15 @@ func renderSource(blocks []sourceBlock, focal, start, end int) string {
 	fmt.Fprintf(&out, "[SOURCE %s]\n", blocks[focal].reference)
 	for _, heading := range blocks[focal].headings {
 		out.WriteString(heading.text)
+		out.WriteString("\n\n")
+	}
+	for _, ancestor := range blocks[focal].ancestors {
+		if slices.ContainsFunc(blocks[start:end+1], func(block sourceBlock) bool {
+			return block.reference == ancestor.reference
+		}) {
+			continue
+		}
+		out.WriteString(ancestor.text)
 		out.WriteString("\n\n")
 	}
 	for i := start; i <= end; i++ {
@@ -414,6 +424,7 @@ func (s *sourceBlocks) docling(data []byte) error {
 	}
 	state := make(map[string]uint8)
 	pictureDepth := 0
+	var parents []sourceBlock
 	var visit func(string, bool, int) error
 	visit = func(reference string, omitted bool, depth int) error {
 		if depth > 256 {
@@ -425,6 +436,7 @@ func (s *sourceBlocks) docling(data []byte) error {
 		}
 		state[reference] = 1
 		node := nodes[reference]
+		parentCount := len(parents)
 		pictureStart := len(s.blocks)
 		pictureHeadings, pictureSection := slices.Clone(s.headings), s.section
 		picture := !omitted && strings.HasPrefix(reference, "#/pictures/")
@@ -466,6 +478,20 @@ func (s *sourceBlocks) docling(data []byte) error {
 					kind = "text"
 				}
 				s.append(reference, *node.Text, kind)
+				if kind == "list_item" && pictureDepth == 0 && strings.TrimSpace(*node.Text) != "" {
+					for _, parent := range parents {
+						if parent.section == s.section {
+							s.blocks[len(s.blocks)-1].ancestors = append(
+								s.blocks[len(s.blocks)-1].ancestors, parent,
+							)
+						}
+					}
+					parents = append(parents, sourceBlock{
+						reference: reference,
+						text:      *node.Text,
+						section:   s.section,
+					})
+				}
 			default:
 				s.exclude(reference, "unsupported Docling label: "+node.Label)
 				s.section++
@@ -476,6 +502,7 @@ func (s *sourceBlocks) docling(data []byte) error {
 				return err
 			}
 		}
+		parents = parents[:parentCount]
 		if picture {
 			pictureDepth--
 			var text []string

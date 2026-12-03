@@ -543,6 +543,84 @@ func TestSourceUnitsMarkdownStructure(t *testing.T) {
 	}
 }
 
+func TestSourceUnitsDeclaredListAncestry(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		parent string
+		fits   bool
+	}{
+		{"short parent", "Members pay a 99-credit annual subscription.", true},
+		{"fitting Unicode parent", strings.Repeat("界", 2600), true},
+		{"oversized parent", strings.Repeat("界", 3300), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const middle = "Certified staff only."
+			const focal = "Individual access costs 17 credits."
+			document := providers.Document{StructuredJSON: []byte(fmt.Sprintf(`{
+  "schema_name": "DoclingDocument",
+  "body": {"self_ref":"#/body","children":[{"$ref":"#/texts/0"},{"$ref":"#/texts/3"}]},
+  "groups": [
+    {"self_ref":"#/groups/0","label":"list","children":[{"$ref":"#/texts/1"}]},
+    {"self_ref":"#/groups/1","label":"list","children":[{"$ref":"#/texts/2"}]}
+  ],
+  "texts": [
+    {"self_ref":"#/texts/0","label":"list_item","text":%q,"children":[{"$ref":"#/groups/0"}]},
+    {"self_ref":"#/texts/1","label":"list_item","text":%q,"children":[{"$ref":"#/groups/1"}]},
+    {"self_ref":"#/texts/2","label":"list_item","text":%q},
+    {"self_ref":"#/texts/3","label":"list_item","text":"Visitor gate closes at 16."}
+  ]
+}`, tc.parent, middle, focal))}
+			for _, goal := range []struct {
+				value preparation.Goal
+				want  []string
+			}{
+				{preparation.GoalQuestionAnswer, []string{focal}},
+				{preparation.GoalNumericPrediction, []string{"17"}},
+			} {
+				t.Run(string(goal.value), func(t *testing.T) {
+					units, exclusions, err := extract.SourceUnits(document, goal.value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					outer := slices.IndexFunc(units, func(u preparation.SourceUnit) bool {
+						return u.Reference == "#/texts/3"
+					})
+					if outer < 0 {
+						t.Fatal("unrelated root was excluded")
+					}
+					if strings.Contains(units[outer].Evidence, tc.parent) || strings.Contains(units[outer].Evidence, middle) {
+						t.Fatal("list ancestry leaked into another root")
+					}
+					child := slices.IndexFunc(units, func(u preparation.SourceUnit) bool {
+						return u.Reference == "#/texts/2"
+					})
+					if !tc.fits {
+						if child >= 0 {
+							t.Fatal("child retained without fitting required ancestry")
+						}
+						if !slices.ContainsFunc(exclusions, func(e preparation.SourceExclusion) bool {
+							return e.Reference == "#/texts/2" && strings.Contains(e.Reason, "3000")
+						}) {
+							t.Fatal("missing evidence-budget exclusion")
+						}
+						return
+					}
+					if child < 0 {
+						t.Fatal("child with fitting ancestry was excluded")
+					}
+					unit := units[child]
+					if !strings.Contains(unit.Evidence, tc.parent) || strings.Count(unit.Evidence, middle) != 1 {
+						t.Fatalf("missing or duplicated ancestry: %s", unit.Evidence)
+					}
+					if !slices.Equal(unit.Targets, goal.want) {
+						t.Fatalf("targets = %q; want %q", unit.Targets, goal.want)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestSourceUnitsWholeBlockBudgets(t *testing.T) {
 	for _, size := range []int{400, 401, 800, 801, 1201, 2900, 3000} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
