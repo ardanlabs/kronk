@@ -929,10 +929,13 @@ func (m *Models) pull(ctx context.Context, loc Locator, kind pullKind, progress 
 		// suppress progress for this pull.
 		progress = nil
 
-		// Offline: trust the sha already on disk; downloads of the body
-		// will pick it up via the standard CheckModel path.
+		// Offline: reuse a sha pointer only when it is actually on disk.
+		// A failed probe must not skip fetching a missing pointer; let the
+		// downloader attempt the transfer and report any network error.
 		if !hasNetworkFn() {
-			return destFile, false, nil
+			if _, err := os.Stat(destFile); err == nil {
+				return destFile, false, nil
+			}
 		}
 
 	case pullBody:
