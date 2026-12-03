@@ -39,30 +39,38 @@ func resolveDFlash2SpeculationPlan(ctx context.Context, log applog.Logger, cfg C
 
 // dflash2ProposalLimit reads model-owned files; the algorithm owns compatibility.
 func dflash2ProposalLimit(cfg Config) (int, error) {
-	if len(cfg.ModelFiles) == 0 {
-		return 0, fmt.Errorf("no target model files provided")
-	}
-	var metadata [2]map[string]string
-	var tensors []gguf.TensorInfo
-	for i, file := range []string{cfg.ModelFiles[0], cfg.DrafterFile} {
-		data, err := gguf.ReadHeaderBytes(file)
-		if err != nil {
-			return 0, fmt.Errorf("read %q: %w", file, err)
-		}
-		metadata[i], err = gguf.ParseMetadata(data)
-		if err != nil {
-			return 0, fmt.Errorf("parse %q: %w", file, err)
-		}
-		if i == 1 {
-			_, tensors, err = gguf.ParseHeaderAndTensors(data, 0)
-			if err != nil {
-				return 0, fmt.Errorf("parse tensor directory %q: %w", file, err)
-			}
-		}
+	metadata, tensors, err := readDFlash2Artifacts(cfg)
+	if err != nil {
+		return 0, err
 	}
 	requested := 0
 	if cfg.PtrDraftModel != nil && !cfg.PtrDraftModel.IsSeparate() {
 		requested = cfg.PtrDraftModel.NDraft
 	}
 	return dflash2engine.ProposalLimit(metadata[0], metadata[1], tensors, requested)
+}
+
+func readDFlash2Artifacts(cfg Config) ([2]map[string]string, []gguf.TensorInfo, error) {
+	var metadata [2]map[string]string
+	var tensors []gguf.TensorInfo
+	if len(cfg.ModelFiles) == 0 {
+		return metadata, nil, fmt.Errorf("no target model files provided")
+	}
+	for i, file := range []string{cfg.ModelFiles[0], cfg.DrafterFile} {
+		data, err := gguf.ReadHeaderBytes(file)
+		if err != nil {
+			return metadata, nil, fmt.Errorf("read %q: %w", file, err)
+		}
+		metadata[i], err = gguf.ParseMetadata(data)
+		if err != nil {
+			return metadata, nil, fmt.Errorf("parse %q: %w", file, err)
+		}
+		if i == 1 {
+			_, tensors, err = gguf.ParseHeaderAndTensors(data, 0)
+			if err != nil {
+				return metadata, nil, fmt.Errorf("parse tensor directory %q: %w", file, err)
+			}
+		}
+	}
+	return metadata, tensors, nil
 }

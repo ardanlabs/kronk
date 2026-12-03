@@ -8,6 +8,7 @@ import (
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	internalspec "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
+	"github.com/ardanlabs/kronk/sdk/kronk/vram"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
@@ -109,6 +110,11 @@ func TestDFlash2SelectionCompatibility(t *testing.T) {
 				if err != nil || d != nil {
 					t.Fatalf("inactive load: got %v, %v, want nil drafter", d, err)
 				}
+				cfg.speculationPlan = plan
+				memory, err := CompanionMemory(cfg, vram.Config{ContextWindow: 128, Slots: 2})
+				if err != nil || memory.UnifiedFootprint() != 0 || RecurrentStateCopies(cfg, false) != 1 || SpeculativeContextCount(cfg) != 1 {
+					t.Errorf("inactive resources: got memory %d, error %v, rollback %d, contexts %d", memory.UnifiedFootprint(), err, RecurrentStateCopies(cfg, false), SpeculativeContextCount(cfg))
+				}
 			}
 			cfg.Speculation = SpeculationDFlash2
 			wantErr := tt.wantErr
@@ -139,5 +145,33 @@ func TestDFlash2MissingCompanion(t *testing.T) {
 	cfg.PtrDraftModel = &DraftModelConfig{ModelFiles: []string{"classic.gguf"}}
 	if _, err := resolveSpeculationPlan(t.Context(), nil, cfg); err == nil || !strings.Contains(err.Error(), "cannot use a separate draft model") {
 		t.Fatalf("classic conflict: got %v, want configuration error", err)
+	}
+}
+
+func TestDFlash2TargetMemoryBounds(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		mode      SpeculationMode
+		available bool
+		embedded  bool
+		want      int64
+	}{
+		{"auto inactive", SpeculationAuto, false, false, 1},
+		{"explicit inactive", SpeculationDFlash2, false, false, 1},
+		{"disabled", SpeculationDisabled, true, false, 1},
+		{"active", SpeculationDFlash2, true, false, 6},
+		{"auto active", SpeculationAuto, true, false, 6},
+		{"no embedded context", SpeculationDFlash2, true, true, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := NewConfig(WithSpeculationMode(tt.mode))
+			cfg.speculationPlan = internalspec.Plan{Source: internalspec.SourceDFlash2, Available: tt.available, NDraft: 5}
+			if got := RecurrentStateCopies(cfg, tt.embedded); got != tt.want {
+				t.Errorf("target rollback/output bound: got %d, want %d", got, tt.want)
+			}
+			if got := SpeculativeContextCount(cfg); got != 1 {
+				t.Errorf("target-shaped contexts: got %d, want 1", got)
+			}
+		})
 	}
 }

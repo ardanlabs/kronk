@@ -1,5 +1,22 @@
 package vram
 
+import (
+	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
+	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
+)
+
+func configureClefOmni(input *Input, profile modelprofile.Profile, metadata map[string]string) {
+	// The Qwen3VL MoE loader accepts per-layer expert widths and
+	// otherwise divides the aggregate FFN width by experts used.
+	widths, _ := gguf.ParseInt64OrArray(metadata, profile.Architecture+".expert_feed_forward_length")
+	for _, width := range widths {
+		input.clefOmniExpertFFNLength = max(input.clefOmniExpertFFNLength, width)
+	}
+	if input.clefOmniExpertFFNLength <= 0 && profile.MoE.ExpertUsedCount > 0 {
+		input.clefOmniExpertFFNLength = profile.Dimensions.FeedForwardLength / profile.MoE.ExpertUsedCount
+	}
+}
+
 // clefOmniComputeMemory reserves batch-local attention like Clef, but adds the
 // routed Qwen3-Omni thinker FFN rather than assuming Clef's Qwen3.5 backbone.
 // This is a source-derived allowance, not a measured native allocation peak.

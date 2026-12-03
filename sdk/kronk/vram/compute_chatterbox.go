@@ -15,6 +15,19 @@ type SpeechConfig struct {
 	MaxFrames int64
 }
 
+// speechInput holds allocation facts shared by speech estimators, separate
+// from the caller's SpeechConfig limits.
+type speechInput struct {
+	ReferenceTokens int64 // Largest preset or accepted audio reference, in codec frames.
+	ReferenceBytes  int64 // Largest reference copied into each helper and the shared last-reference state.
+	ReferenceGraph  int64 // Unmeasured, dimension-based shared encoding graph allowance.
+	ReferenceHost   int64 // Serialized reference preprocessing/readback scratch.
+	VoiceBytes      int64 // Materialized preset voice payload.
+	EmbeddingBytes  int64 // Encoded embedding readback during lazy helper initialization.
+	CodecStateBytes int64 // F32 persistent codec state per active helper.
+	SamplesPerFrame int64 // Waveform expansion derived from decoder convolution strides.
+}
+
 // Speech accepts at most 30 seconds of PCM16 mono, 8–48 kHz, in an 8 MiB
 // WAV. Keep these fixed admission limits in the reservation even for requests
 // without a reference. Each slot retains the caller's WAV and native F32 bitmap.
@@ -35,6 +48,54 @@ func speechReferenceAudioMemory(slots, sampleRate int64) int64 {
 // scratch/alignment and non-convolution graph operations still need validation.
 func speechReferenceConvGraph(dims []int64, steps int64) int64 {
 	return 4 * steps * (dims[0]*dims[1] + 2*dims[1] + 8*dims[2])
+}
+
+// normalizeSpeechConfig validates speech-family limits before shared context
+// sizing. Non-speech allocation families discard unrelated speech settings.
+func normalizeSpeechConfig(profile modelprofile.Profile, cfg Config) (Config, error) {
+	switch profile.ComputeKind {
+	case modelprofile.ComputeChatterboxTurboBackbone, modelprofile.ComputeQwen3TTSBackbone,
+		modelprofile.ComputeKokoroBackbone, modelprofile.ComputeTinyVocaBackbone:
+	default:
+		if profile.Purpose == modelprofile.PurposeSpeech {
+			return Config{}, fmt.Errorf("build-from-metadata: unsupported speech backbone allocation family")
+		}
+		cfg.Speech = nil
+		return cfg, nil
+	}
+	if profile.Purpose != modelprofile.PurposeSpeech && profile.ComputeKind != modelprofile.ComputeChatterboxTurboBackbone {
+		return cfg, nil
+	}
+	switch profile.ComputeKind {
+	case modelprofile.ComputeKokoroBackbone:
+		// Kokoro's duration predictor, not the autoregressive frame cap,
+		// determines waveform length. Keep the speech marker for planners.
+		cfg.Speech = &SpeechConfig{}
+	case modelprofile.ComputeTinyVocaBackbone:
+		if err := tinyVocaSpeechLimits(cfg.Speech); err != nil {
+			return Config{}, err
+		}
+		cfg.Speech = &SpeechConfig{MaxFrames: 512}
+	default:
+		frames, err := speechFrames(cfg.Speech)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.Speech = &SpeechConfig{MaxFrames: frames}
+	}
+	if cfg.ContextWindow <= 0 {
+		cfg.ContextWindow = 2048
+	}
+	if cfg.NUBatch <= 0 {
+		cfg.NUBatch = 512
+	}
+	if cfg.Slots <= 0 {
+		cfg.Slots = 1
+	}
+	if cfg.BytesPerElement <= 0 {
+		cfg.BytesPerElement = BytesPerElementF16
+	}
+	return cfg, nil
 }
 
 func speechFrames(cfg *SpeechConfig) (int64, error) {
@@ -179,10 +240,12 @@ func chatterboxTurboDecoderResult(tensors []gguf.TensorInfo, size int64, cfg Con
 		Architecture: "clip", ModelSizeBytes: size, ComputeBackend: cfg.ComputeBackend,
 		ComputeKind:       modelprofile.ComputeChatterboxTurboDecoder,
 		NoPersistentCache: true, Slots: max(cfg.Slots, 1), GPULayers: cfg.GPULayers,
-		Speech:                &SpeechConfig{MaxFrames: frames},
-		speechReferenceTokens: referenceTokens, speechVoiceBytes: voiceBytes,
-		speechReferenceBytes: largestReference,
-		speechReferenceGraph: referenceGraph, speechReferenceHost: referenceHost,
+		Speech: &SpeechConfig{MaxFrames: frames},
+		speech: speechInput{
+			ReferenceTokens: referenceTokens, VoiceBytes: voiceBytes,
+			ReferenceBytes: largestReference,
+			ReferenceGraph: referenceGraph, ReferenceHost: referenceHost,
+		},
 	}
 	return Calculate(input), nil
 }
@@ -200,7 +263,7 @@ func chatterboxTurboDecoderMemory(input Input) ComputeMemory {
 		frames = input.Speech.MaxFrames
 	}
 	generated := frames + 3
-	flowTokens := generated + input.speechReferenceTokens
+	flowTokens := generated + input.speech.ReferenceTokens
 	samples := 960 * generated
 	// b12223 fixes the flow positional width at 512 and mel width at 80,
 	// independent of clip.gen.audio metadata. Reference payloads, unlike
@@ -211,11 +274,11 @@ func chatterboxTurboDecoderMemory(input Input) ComputeMemory {
 	hostWaveform := 4*(80*mel+mel+samples+36*stft+samples) + 16*(4*stft+16)
 	// Presets remain materialized; the shared last-reference payload coexists
 	// with the deep copy in every active helper (mtmd_gen_state_set_ref).
-	references := input.speechVoiceBytes + (max(input.Slots, 1)+1)*input.speechReferenceBytes
+	references := input.speech.VoiceBytes + (max(input.Slots, 1)+1)*input.speech.ReferenceBytes
 	// Positional/noise upload scratch and already materialized preset rows.
-	host := hostWaveform + 4*512*(4*flowTokens-1) + references + input.speechReferenceHost
+	host := hostWaveform + 4*512*(4*flowTokens-1) + references + input.speech.ReferenceHost
 	host += speechReferenceAudioMemory(input.Slots, 16000)
-	workspace := int64(531*1024*1024) + input.speechReferenceGraph
+	workspace := int64(531*1024*1024) + input.speech.ReferenceGraph
 	runtime := int64(128 * 1024 * 1024)
 	// Other backends have not been measured. Provisionally add 50% to shared
 	// arenas and host scratch before applying the normal 10% margin.

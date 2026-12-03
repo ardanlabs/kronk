@@ -60,8 +60,10 @@ func selectMemoryPolicy(input Input) memoryPolicy {
 	}
 
 	switch {
-	case input.dsparkBlockSize > 0:
+	case input.dspark.BlockSize > 0:
 		policy.compute = dsparkComputeMemory
+	case input.dflash2.BlockSize > 0:
+		policy.compute = dflash2ComputeMemory
 	case input.ComputeKind == modelprofile.ComputeChatterboxTurboBackbone:
 		policy.compute = chatterboxTurboBackboneMemory
 	case input.ComputeKind == modelprofile.ComputeChatterboxTurboDecoder:

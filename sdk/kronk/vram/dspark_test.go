@@ -40,7 +40,7 @@ func TestDSparkFromFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := gpu.Input
-	if in.dsparkFeatureWidth != 9216 || in.OutputRows != 24 || in.VocabularySize != 200058 ||
+	if in.dspark.FeatureWidth != 9216 || in.OutputRows != 24 || in.VocabularySize != 200058 ||
 		in.ComputeContexts != 1 || in.RecurrentStateCopies != 1 || in.MTPContext {
 		t.Fatalf("sidecar normalization: got %+v", in)
 	}
@@ -87,7 +87,7 @@ func TestDSparkFromFiles(t *testing.T) {
 func TestDSparkAllocationAxes(t *testing.T) {
 	input := Input{Architecture: "dflash", EmbeddingLength: 2304, VocabularySize: 200058,
 		ContextWindow: 4096, Slots: 3, NBatch: 97, NUBatch: 13,
-		dsparkBlockSize: 8, dsparkFeatureWidth: 9216, OutputRows: 24}
+		dspark: dsparkInput{BlockSize: 8, FeatureWidth: 9216}, OutputRows: 24}
 	base := dsparkComputeMemory(input)
 	for _, tt := range []struct {
 		name                   string
@@ -100,7 +100,7 @@ func TestDSparkAllocationAxes(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			changed := input
-			changed.NBatch, changed.Slots, changed.dsparkFeatureWidth = tt.batch, tt.slots, tt.features
+			changed.NBatch, changed.Slots, changed.dspark.FeatureWidth = tt.batch, tt.slots, tt.features
 			// Remove the common graph heuristic to isolate allocation formulas.
 			got := dsparkComputeMemory(changed).WorkspaceCPU - base.WorkspaceCPU
 			got -= llamaComputeMemory(changed).WorkspaceCPU - llamaComputeMemory(input).WorkspaceCPU
@@ -130,7 +130,7 @@ func TestDSparkEstimateScope(t *testing.T) {
 			t.Fatal(err)
 		}
 		after := Calculate(in)
-		if after.UnifiedFootprint() != before.UnifiedFootprint() || in.dsparkBlockSize != 0 {
+		if after.UnifiedFootprint() != before.UnifiedFootprint() || in.dspark.BlockSize != 0 {
 			t.Errorf("%s without qualified sidecar: estimate changed", architecture)
 		}
 	}
@@ -159,7 +159,7 @@ func TestDSparkMetadataLimits(t *testing.T) {
 	}{
 		{0, 17, 17}, {19, 17, 19}, {0, 0, DefaultNUBatch},
 	} {
-		if got := dsparkBatch(Input{NBatch: tt.batch, NUBatch: tt.physical}); got != tt.want {
+		if got := companionBatch(Input{NBatch: tt.batch, NUBatch: tt.physical}); got != tt.want {
 			t.Errorf("logical batch fallback: got %d, want %d", got, tt.want)
 		}
 	}

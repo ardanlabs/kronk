@@ -18,8 +18,10 @@ func selectAndLoadDraft(ctx context.Context, log applog.Logger, cfg Config, targ
 		return nil, nil
 
 	case internalspec.SourceDFlash2:
-		// DFlash2 is detection-only until its execution controller is available.
-		return nil, nil
+		if !plan.Active() {
+			return nil, nil
+		}
+		return loadDFlash2(ctx, log, cfg, targetCtx, targetModel, targetCtxParams, plan)
 
 	case internalspec.SourceDSpark:
 		return loadDSpark(ctx, log, cfg, targetCtx, targetModel, targetCtxParams, plan)

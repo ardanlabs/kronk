@@ -54,7 +54,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>func CompanionMemory(cfg Config, target vram.Config) (vram.Result, error)</code>
               </pre>
-              <p className="doc-description">CompanionMemory estimates independently shaped companion allocations in addition to target-context accounting. Currently this covers DSpark's own context and feature storage; target-shaped MTP contexts are accounted through SpeculativeContextCount. Disabled or unselected companions contribute nothing.</p>
+              <p className="doc-description">CompanionMemory estimates independently shaped companion allocations in addition to target-context accounting. This covers DSpark/DFlash2 independent contexts and feature storage; target-shaped MTP contexts are accounted through SpeculativeContextCount. Disabled or unselected companions contribute nothing.</p>
             </div>
 
             <div className="doc-section" id="func-inityzmaworkarounds">

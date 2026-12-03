@@ -1,6 +1,24 @@
 package vram
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
+)
+
+func configureLFM3(input *Input, profile modelprofile.Profile) {
+	if profile.Architecture != "lfm3" {
+		return
+	}
+	execution := modelprofile.DecisionContractFor(profile.Decision.Type).Execution
+	if execution.Batch == modelprofile.DecisionBatchWholePrompt && execution.SingleSequence {
+		// Keep this estimate scoped to LFM3. The execution contract
+		// requires one whole-context batch and one final readout.
+		input.NUBatch = input.ContextWindow
+		input.Slots = 1
+		input.OutputRows = 1
+	}
+}
 
 // lfm3ComputeMemory is an uncalibrated, conservative workspace allowance, not
 // LFM2's measured policy. b11960 builds separate full/SWA masks and gated Q/K
