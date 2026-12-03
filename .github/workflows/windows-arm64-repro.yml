@@ -1,4 +1,4 @@
-name: Windows ARM64 startup test
+name: Windows ARM64 startup and inference test
 
 # Investigation only: do not enable this on main or release tags.
 on:
@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   reproduce:
-    name: Test native ARM64 CLI startup
+    name: Test native ARM64 startup and CPU inference
     runs-on: windows-11-arm
     timeout-minutes: 20
     defaults:
@@ -31,6 +31,7 @@ jobs:
         shell: pwsh
     env:
       GOTOOLCHAIN: local
+      KRONK_PROCESSOR: cpu
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
@@ -117,3 +118,20 @@ jobs:
         run: |
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           & "$env:RUNNER_TEMP/ffi-path.exe"
+
+      - name: Install native ARM64 CPU libraries
+        run: '& "$env:RUNNER_TEMP/kronk.exe" libs --local'
+
+      - name: Download inference model
+        run: '& "$env:RUNNER_TEMP/kronk.exe" model pull unsloth/Qwen3-0.6B-Q8_0 --local'
+
+      # Reuse the existing streaming/non-streaming generation and logprobs test.
+      # Compile before isolating PATH so Go itself remains available for the build.
+      - name: Build inference test
+        run: go test -c -o "$env:RUNNER_TEMP/inference.test.exe" ./sdk/kronk/model
+
+      - name: Test inference without third-party DLL directories
+        working-directory: ${{ runner.temp }}
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          & "$env:RUNNER_TEMP/inference.test.exe" -test.run '^TestGrammarLogprobsHTTP$' -test.v -test.timeout 5m
