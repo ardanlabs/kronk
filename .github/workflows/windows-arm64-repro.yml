@@ -12,7 +12,7 @@ on:
       - ".go-version"
       - ".github/workflows/windows-arm64-repro.yml"
       - ".github/scripts/ffi-path/**"
-      - ".github/patches/ffi-windows-arm64.patch"
+      - ".github/patches/**"
 
 permissions:
   contents: read
