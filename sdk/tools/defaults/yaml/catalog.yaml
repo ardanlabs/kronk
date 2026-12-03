@@ -92,17 +92,17 @@ models:
     mmproj_orig: mmproj-Inkling-2-Mini-BF16.gguf
     mmproj_size: 641805984
     draft:
-      method: dspark
-      file: dspark-Inkling-2-Mini-Q8_0.gguf
-      original: Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf_file
-      url: https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf_file
-      size: 503889952
+      method: dflash2
+      file: dflash2-Inkling-2-Mini-Q8_0.gguf
+      original: Inkling-2-Mini-DFlash2-Draft-BF16.gguf
+      url: https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf
+      size: 1001164896
     draft_checked: true
     model_type: MoE
     architecture: inkling2_loop
     sequence_processing: Hybrid
     capabilities:
-      draft: dspark
+      draft: dflash2
       endpoint: chat_completion
       images: true
       streaming: true
@@ -121,10 +121,11 @@ models:
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 639348160
     draft:
-      method: dspark
-      file: dspark-Inkling-2-Mini-UD-Q8_K_XL.gguf
-      original: dspark-Inkling-2-Mini-Q8_0.gguf
-      size: 503889952
+      method: dflash2
+      file: dflash2-Inkling-2-Mini-UD-Q8_K_XL.gguf
+      original: Inkling-2-Mini-DFlash2-Draft-BF16.gguf
+      url: https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf
+      size: 1001164896
     draft_checked: true
     model_type: MoE
     architecture: inkling2_loop
@@ -135,7 +136,7 @@ models:
       streaming: true
       reasoning: true
       tooling: true
-      draft: dspark
+      draft: dflash2
     resolved_at: 2026-12-02T20:35:42.432015Z
   ggml-org/Julia-1-Q8_0:
     provider: ggml-org

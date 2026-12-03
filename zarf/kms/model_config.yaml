@@ -206,8 +206,8 @@ kms:
   insecure-logging: true
 
 models:
-  # nseq-max: 1  ~46GB VRAM
-  # nseq-max: 2  ~50GB VRAM
+  # nseq-max: 1  ~41GB VRAM
+  # nseq-max: 2  ~46GB VRAM
   unsloth/Inkling-2-Mini-UD-Q8_K_XL/AGENT:
     nseq-max: 2
     context-window: 131072

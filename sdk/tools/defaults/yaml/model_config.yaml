@@ -205,9 +205,9 @@ version: 2
 kms: {}
 
 models:
-  # nseq-max: 1  ~46GB VRAM
-  # nseq-max: 2  ~50GB VRAM
-  ggml-org/Inkling-2-Mini-Q8_0/AGENT:
+  # nseq-max: 1  ~41GB VRAM
+  # nseq-max: 2  ~46GB VRAM
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL/AGENT:
     nseq-max: 1
     context-window: 131072
     sampling-parameters:
