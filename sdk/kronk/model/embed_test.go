@@ -67,7 +67,7 @@ func TestEmbeddingsOutputWidth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("full embeddings: %v", err)
 	}
-	reduced, err := m.Embeddings(t.Context(), D{"input": inputs, "dimensions": float64(wantDim - 1)})
+	reduced, err := m.Embeddings(t.Context(), D{"input": inputs, "dimensions": wantDim - 1})
 	if err != nil {
 		t.Fatalf("reduced embeddings: %v", err)
 	}
