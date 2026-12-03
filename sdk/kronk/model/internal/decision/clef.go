@@ -21,10 +21,15 @@ const (
 type clefProtocol struct {
 	runtime  *Runtime
 	template systemOneTemplate
+	encode   func(string) []llama.Token
 }
 
 func (p *clefProtocol) SupportsImages() bool {
 	return true
+}
+
+func (p *clefProtocol) SupportsAudio() bool {
+	return p.runtime.Protocol == "cloudflare-clef-omni"
 }
 
 func newClefProtocol(m *Runtime) (*clefProtocol, error) {
@@ -35,7 +40,9 @@ func newClefProtocol(m *Runtime) (*clefProtocol, error) {
 	if width := llama.ModelNEmbdOut(m.Model); width != 1 {
 		return nil, fmt.Errorf("init-clef: invalid output embedding width %d", width)
 	}
-	return &clefProtocol{runtime: m, template: tmpl}, nil
+	return &clefProtocol{runtime: m, template: tmpl, encode: func(text string) []llama.Token {
+		return llama.Tokenize(m.Vocab, text, false, true)
+	}}, nil
 }
 
 func (p *clefProtocol) Decide(ctx context.Context, req DecisionRequest) (DecisionResponse, error) {
@@ -58,6 +65,9 @@ func (p *clefProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 	optionsByQuestion := make([][]systemOneOption, len(req.Questions))
 	totalOptions := 0
 	for i, question := range req.Questions {
+		if _, spoken := question.Instructions.(DecisionAudioInstructions); spoken {
+			return DecisionResponse{}, fmt.Errorf("%w: Clef requires text or structured instructions; audio is supported only in state files", ErrDecisionRequest)
+		}
 		options, err := decisionRawSystemOneOptions(question, true)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
@@ -103,7 +113,8 @@ func (p *clefProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 	}
 
 	var tokens []llama.Token
-	var orders []llama.DecisionOrder
+	var spans []int32
+	var spanTypes []llama.PoolSpanType
 	var prefixRows []PrefixRow
 	var position int
 	pieces := strings.Split(prompt, clefSeparator)
@@ -127,28 +138,33 @@ func (p *clefProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 		if len(req.Images) > 0 && strings.Contains(piece, mtmd.DefaultMarker()) {
 			return DecisionResponse{}, fmt.Errorf("%w: image marker outside the decision media prefix", ErrDecisionRequest)
 		}
-		order := llama.DecisionOrderNone
+		typ := llama.PoolSpanTypeDefault
 		switch {
 		case strings.HasPrefix(piece, clefQuestionMark):
 			piece = strings.TrimPrefix(piece, clefQuestionMark)
 			if questionIndex >= len(req.Questions) {
 				return DecisionResponse{}, fmt.Errorf("decision: unexpected layout of the decision prompt")
 			}
-			order = clefQuestionOrder(req.Questions[questionIndex].Type)
+			typ = clefQuestionSpanType(req.Questions[questionIndex].Type)
 			questionIndex++
 		case strings.HasPrefix(piece, clefOptionMark):
 			piece = strings.TrimPrefix(piece, clefOptionMark)
-			order = llama.DecisionOrderOption
+			typ = llama.PoolSpanTypeDecisionOption
 			optionCount++
 		}
 
-		pieceTokens := llama.Tokenize(p.runtime.Vocab, piece, false, true)
-		if order != llama.DecisionOrderNone && len(pieceTokens) == 0 {
+		pieceTokens := p.encode(piece)
+		if typ != llama.PoolSpanTypeDefault && len(pieceTokens) == 0 {
 			return DecisionResponse{}, fmt.Errorf("decision: instructions and options must not be empty")
+		}
+		var span int32
+		if typ != llama.PoolSpanTypeDefault {
+			spanTypes = append(spanTypes, typ)
+			span = int32(len(spanTypes))
 		}
 		tokens = append(tokens, pieceTokens...)
 		for range pieceTokens {
-			orders = append(orders, order)
+			spans = append(spans, span)
 		}
 	}
 	if questionIndex != len(req.Questions) || optionCount != totalOptions {
@@ -161,7 +177,7 @@ func (p *clefProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 		return DecisionResponse{}, fmt.Errorf("decision: %w: input needs %d tokens, limit is %d", ErrDecisionBudget, len(tokens), p.runtime.ContextWindow)
 	}
 
-	work := []Work{{Tokens: tokens, PrefixRows: prefixRows, Position: position, DecisionOrder: orders, JointScores: totalOptions}}
+	work := []Work{{Tokens: tokens, PrefixRows: prefixRows, Position: position, PoolSpans: spans, PoolSpanTypes: spanTypes, JointScores: totalOptions}}
 	readouts, err := p.runtime.Run(ctx, work)
 	if err != nil {
 		return DecisionResponse{}, fmt.Errorf("decision: clef readout: %w", err)
@@ -193,14 +209,14 @@ func (p *clefProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 	}, nil
 }
 
-func clefQuestionOrder(questionType DecisionQuestionType) llama.DecisionOrder {
+func clefQuestionSpanType(questionType DecisionQuestionType) llama.PoolSpanType {
 	switch questionType {
 	case DecisionQuestionTypeNoul:
-		return llama.DecisionOrderQuestionNoul
+		return llama.PoolSpanTypeDecisionQuestionNoul
 	case DecisionQuestionTypeChoice:
-		return llama.DecisionOrderQuestionChoice
+		return llama.PoolSpanTypeDecisionQuestionChoice
 	case DecisionQuestionTypeScore:
-		return llama.DecisionOrderQuestionScore
+		return llama.PoolSpanTypeDecisionQuestionScore
 	default:
 		panic("validated decision question has unknown type")
 	}

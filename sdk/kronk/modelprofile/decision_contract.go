@@ -43,7 +43,7 @@ func DecisionContractFor(protocol string) DecisionContract {
 	switch protocol {
 	case "laya", "kev":
 		contract.Execution = DecisionExecution{Batch: DecisionBatchPhysical, Embeddings: true}
-	case "clef":
+	case "clef", "cloudflare-clef-omni":
 		contract.Execution = DecisionExecution{Batch: DecisionBatchPhysical, Embeddings: true, AllTokenOutputs: true}
 	case "vllm-decision2":
 		contract.Execution = DecisionExecution{Batch: DecisionBatchWholePrompt, Embeddings: true, AllTokenOutputs: true}

@@ -16,8 +16,9 @@ type extendedBatchEntry struct {
 	sequenceID       llama.SeqId
 	extraSequenceIDs []llama.SeqId
 	output           extendedBatchOutput
-	decisionOrder    llama.DecisionOrder
-	decisionGroup    int32
+	poolSpan         int32
+	poolSpanType     llama.PoolSpanType
+	attentionScope   int32
 }
 
 // extendedBatch owns one context-bound llama BatchExt and the logical entries
@@ -268,13 +269,16 @@ func (b *extendedBatch) renderEntry(entry extendedBatchEntry) (int32, error) {
 	if err := llama.BatchExtSetPos(b.native, idx, entry.positions[:entry.positionCount]...); err != nil {
 		return idx, err
 	}
-	if entry.decisionOrder != llama.DecisionOrderNone {
-		if err := llama.BatchExtSetDecisionOrder(b.native, idx, entry.decisionOrder); err != nil {
+	if entry.poolSpan != 0 {
+		if err := llama.BatchExtSetPoolSpan(b.native, idx, entry.poolSpan); err != nil {
+			return idx, err
+		}
+		if err := llama.BatchExtSetPoolSpanType(b.native, entry.poolSpan, entry.poolSpanType); err != nil {
 			return idx, err
 		}
 	}
-	if entry.decisionGroup != 0 {
-		if err := llama.BatchExtSetDecisionGroup(b.native, idx, entry.decisionGroup); err != nil {
+	if entry.attentionScope != 0 {
+		if err := llama.BatchExtSetAttnScope(b.native, idx, entry.attentionScope); err != nil {
 			return idx, err
 		}
 	}

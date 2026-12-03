@@ -331,6 +331,8 @@ var (
 	ComputeTinyVocaDecoder = newComputeKind(22)
 	// ComputeInkling identifies Inkling2's generic workspace allowance and native cache layout.
 	ComputeInkling = newComputeKind(23)
+	// ComputeClefOmni identifies Clef-omni's batch-local attention and routed MoE workspaces.
+	ComputeClefOmni = newComputeKind(24)
 )
 
 func newComputeKind(value uint8) ComputeKind {

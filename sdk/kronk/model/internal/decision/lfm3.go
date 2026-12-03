@@ -49,11 +49,11 @@ func (p *lfm3D1Protocol) Decide(ctx context.Context, req DecisionRequest) (Decis
 	return p.runQuestions(ctx, req, questions)
 }
 
-// runQuestions follows D1's pack_set layout: shared state is group zero,
-// and each question can attend only to the state and its own nonzero group.
-// Groups isolate full attention, not KV sequences or unrelated requests.
+// runQuestions follows D1's pack_set layout: shared state is scope zero,
+// and each question can attend only to the state and its own nonzero scope.
+// Scopes isolate full attention, not KV sequences or unrelated requests.
 func (p *lfm3D1Protocol) runQuestions(ctx context.Context, req DecisionRequest, questions []finalTokenQuestion) (DecisionResponse, error) {
-	pack := p.runtime.DecisionGroups && len(questions) > 1
+	pack := p.runtime.AttentionScopes && len(questions) > 1
 	for _, question := range req.Questions {
 		if _, spoken := question.Instructions.(DecisionAudioInstructions); spoken {
 			pack = false
@@ -92,7 +92,7 @@ func (p *lfm3D1Protocol) runQuestions(ctx context.Context, req DecisionRequest, 
 				group := int32(len(set.Readouts) + 1)
 				set.Tokens = append(set.Tokens, tokens...)
 				for range tokens {
-					set.DecisionGroups = append(set.DecisionGroups, group)
+					set.AttentionScopes = append(set.AttentionScopes, group)
 				}
 				var candidates []llama.Token
 				for _, group := range question.groups {
@@ -112,13 +112,13 @@ func (p *lfm3D1Protocol) runQuestions(ctx context.Context, req DecisionRequest, 
 		if first <= 0 || first >= item.rowCount() {
 			return DecisionResponse{}, fmt.Errorf("decision: unexpected LFM3 d1 question boundary")
 		}
-		item.DecisionGroups = make([]int32, len(item.Tokens))
+		item.AttentionScopes = make([]int32, len(item.Tokens))
 		for j := first; j < item.rowCount(); j++ {
 			if j < len(item.PrefixRows) {
-				item.PrefixRows[j].DecisionGroup = 1
+				item.PrefixRows[j].AttentionScope = 1
 				continue
 			}
-			item.DecisionGroups[j-len(item.PrefixRows)] = 1
+			item.AttentionScopes[j-len(item.PrefixRows)] = 1
 		}
 		work = append(work, item)
 	}

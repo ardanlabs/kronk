@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/decision"
 )
@@ -12,9 +13,9 @@ func initDecisionProtocol(m *Model) error {
 		Model: m.model, Vocab: m.vocab,
 		ModelID: m.responseModelID(), Protocol: m.modelInfo.decisionProtocol.String(),
 		AddBOSToken: m.addBOSToken, ContextWindow: m.decision.contextWindow,
-		DecisionGroups: m.decision.mem == 0,
-		Calibration:    m.modelInfo.profile.Decision,
-		Run:            m.runDecisionWork,
+		AttentionScopes: m.decision.mem == 0,
+		Calibration:     m.modelInfo.profile.Decision,
+		Run:             m.runDecisionWork,
 		RenderChat: func(ctx context.Context, prompt string) (string, error) {
 			return m.applyJinjaTemplate(ctx, D{
 				"messages":             []D{{"role": RoleUser, "content": prompt}},
@@ -45,14 +46,14 @@ func (m *Model) runDecisionWork(ctx context.Context, plans []decision.Work) ([][
 				token: row.Token, hasToken: row.HasToken,
 				embedding: row.Embedding, embdWidth: len(row.Embedding),
 				positions: row.Positions, positionCount: row.PositionCount,
-				decisionGroup: row.DecisionGroup,
+				attentionScope: row.AttentionScope,
 			}
 		}
 		work[i] = decisionWork{
 			tokens: plan.Tokens, prefixRows: prefix, position: plan.Position,
 			prefixLen: plan.PrefixLen, readouts: readouts,
-			decisionOrder: plan.DecisionOrder, jointScores: plan.JointScores,
-			decisionGroups: plan.DecisionGroups,
+			poolSpans: plan.PoolSpans, poolSpanTypes: plan.PoolSpanTypes, jointScores: plan.JointScores,
+			attentionScopes: plan.AttentionScopes,
 		}
 	}
 	return m.decision.run(ctx, work)
@@ -113,6 +114,15 @@ func (m *Model) Decision(ctx context.Context, req DecisionRequest) (DecisionResp
 		if m.mtmdMetaCtx == 0 || !m.mtmdCapabilities.Audio {
 			return DecisionResponse{}, fmt.Errorf("%w: decision audio requires a compatible audio projector", ErrDecisionRequest)
 		}
+	}
+	if m.modelInfo.decisionProtocol == DecisionProtocolClefOmni {
+		// The joint head was trained with images before audio. Preserve the
+		// order within each kind without mutating the caller's file slices.
+		req.Files = slices.Concat(req.Images, req.Files)
+		req.Images = nil
+		slices.SortStableFunc(req.Files, func(a, b []byte) int {
+			return int(mediaTypeFromMagicBytes(a).value) - int(mediaTypeFromMagicBytes(b).value)
+		})
 	}
 	return m.protocol.Decide(ctx, req)
 }

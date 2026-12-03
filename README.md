@@ -117,11 +117,17 @@ Here are some of the known compatible versions:
 
 | kronk  | yzma    | llama.cpp | bucky  | whisper.cpp | malina | stable-diffusion.cpp |
 | ------ | ------- | --------- | ------ | ----------- | ------ | -------------------- |
-| 1.33.4 | a453962 | b12898    | v1.1.7 | v1.9.6      | v1.2.5 | master-1122-3b12781  |
+| 1.33.4 | a98c023 | b12930    | v1.1.7 | v1.9.6      | v1.2.6 | master-1171-f93d45b  |
 | 1.33.3 | fb277bd | b12675    | v1.1.7 | v1.9.6      | v1.2.5 | master-1122-3b12781  |
 | 1.33.2 | 7600f25 | b12283    | v1.1.5 | v1.9.5      | v1.2.1 | master-1088-32d516c  |
 | 1.33.1 | 18f0b31 | b11960    | v1.1.5 | v1.9.5      | v1.1.9 | master-1017-be48649  |
 | 1.33.0 | 4e61a12 | b11797    | v1.1.5 | v1.9.5      | v1.1.8 | master-975-95b3090   |
+
+Malina v1.2.6 pins `master-1171-f93d45b@sha256:8f7564514af5151ba20a04693ef3b375db9b4fdaa5a8ed4be026c200df1dadf9`.
+Its tagged-union DGL input ABI is incompatible with the v1.2.5 native bundle.
+Run `kronk malina libs --local` after upgrading, then restart. User-managed
+library paths are read-only to Kronk: rebuild or replace them with the pinned
+revision yourself. Do not mix old bindings with new libraries or vice versa.
 
 ## Documentation and Examples
 

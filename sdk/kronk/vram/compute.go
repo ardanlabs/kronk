@@ -107,6 +107,9 @@ func selectMemoryPolicy(input Input) memoryPolicy {
 	case input.ComputeKind == modelprofile.ComputeClef:
 		policy.compute = clefComputeMemory
 		policy.cache = noPersistentCache
+	case input.ComputeKind == modelprofile.ComputeClefOmni:
+		policy.compute = clefOmniComputeMemory
+		policy.cache = noPersistentCache
 	case input.ComputeKind == modelprofile.ComputeModernBERT:
 		policy.compute = modernbertComputeMemory
 		policy.cache = noPersistentCache

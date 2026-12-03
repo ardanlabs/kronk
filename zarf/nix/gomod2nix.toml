@@ -56,8 +56,8 @@ schema = 3
     version = "v1.14.0"
     hash = "sha256-SojgWQ3CbBYtmjQgZNvyqsmcz2t9zOF9gfpwcH1gYPQ="
   [mod."github.com/ardanlabs/malina"]
-    version = "v1.2.5"
-    hash = "sha256-Kxvp3b7qCwZDTsOQ+gCx1KlS8y1Pt7EWz249tbCVhoA="
+    version = "v1.2.6"
+    hash = "sha256-xUEiFHTaZ2Bp3MY5iFT4el02G6eoInqBjpDWNgtcSvI="
   [mod."github.com/arl/statsviz"]
     version = "v0.8.2"
     hash = "sha256-8KmSQolXTl2aBo9bY8/dmby82ItHVHiYLRu/UNGRF8Q="
@@ -71,8 +71,8 @@ schema = 3
     version = "v1.7.29"
     hash = "sha256-oKFda/W6XGYwNix+Ux1Be5kolVwoMHs+xY6vrkLBKD4="
   [mod."github.com/aws/aws-sdk-go-v2/config"]
-    version = "v1.33.25"
-    hash = "sha256-x0HlcyoroNqnKusmAHrCIJOK4gqTblhKv1a6N3JD9J0="
+    version = "v1.33.26"
+    hash = "sha256-YzEPK/Uh6Gh33VxXnQpuVWSjTPDnn4Jspxd+n1b1uCI="
   [mod."github.com/aws/aws-sdk-go-v2/credentials"]
     version = "v1.21.7"
     hash = "sha256-dJyypqsVZFe9nsVfHcBEuNjupez8koVOlZFGRB9rKvQ="
@@ -116,8 +116,8 @@ schema = 3
     version = "v1.54.0"
     hash = "sha256-FhezO6+8YWn24Gb66IBEkd4kIm2YORsz9sRngzTU9+g="
   [mod."github.com/aws/smithy-go"]
-    version = "v1.28.12"
-    hash = "sha256-MOM1S76czEZOF4F5WcwqkzK+FALIGW38QsqF+vcYUt0="
+    version = "v1.28.13"
+    hash = "sha256-iCQobaq8HYoxGTYAZEijTAscPsSfXoKd7w8PIus8/2M="
   [mod."github.com/beorn7/perks"]
     version = "v1.0.1"
     hash = "sha256-h75GUqfwJKngCJQVE5Ao5wnO3cfKD9lSIteoLp/3xJ4="
@@ -227,8 +227,8 @@ schema = 3
     version = "v0.3.26"
     hash = "sha256-Zl9G06IlfN8KSyOvDoeUxqgudFCGvtL0tFER0wfKoIw="
   [mod."github.com/googleapis/gax-go/v2"]
-    version = "v2.27.0"
-    hash = "sha256-QeAIji8DHk227kAw/L0mgkTCXzTy+b7SXht1Ba3Vkl4="
+    version = "v2.27.1"
+    hash = "sha256-S9KeMLm7/qY2/QfnlCxYZW0cj8flDpnzObq28wk7FOA="
   [mod."github.com/gorilla/websocket"]
     version = "v1.5.4-0.20240701034025-d67f41855da4"
     hash = "sha256-nr3MGZ/Ne2RBr/MvQ1g2dl4hZcomIj2kHUXMZk1ZbaU="
@@ -251,8 +251,8 @@ schema = 3
     version = "v1.9.0"
     hash = "sha256-sRr/50k8Wra0PJLCJgSkIxvR+ce3PItx4HpFvVijGYk="
   [mod."github.com/hybridgroup/yzma"]
-    version = "v1.34.1-0.20261201164918-3018be243777"
-    hash = "sha256-fINRGdH8eU/J8MsaWJGX/ueRxCm+WtEI4l30NR1o2SY="
+    version = "v1.34.1-0.20261202114151-a98c023f17a7"
+    hash = "sha256-FNC5JJEsRW/5go6R+VFo64yetjWsfG9UPbdrep672yI="
   [mod."github.com/icza/bitio"]
     version = "v1.1.0"
     hash = "sha256-CtV/dr1L46cZ65EnK9DrBduZCaMnTGf4N2MnElCymtM="
@@ -467,13 +467,13 @@ schema = 3
     version = "v0.317.0"
     hash = "sha256-jAjgmeQnpwEPA935d1EiRzmLmQHGD3Bb9JUNCGDtBZI="
   [mod."google.golang.org/genproto"]
-    version = "v0.0.0-20261130183617-828f6ef09496"
-    hash = "sha256-r2bqMDxg+W3NLHp8b7DZH5xTvEHl9AWjwdhabBnodlw="
+    version = "v0.0.0-20261202194610-22e8acf14972"
+    hash = "sha256-sccVf5a1UQhiAZhAM2/o5/cuw5LPBE75hNp3l75j6bw="
   [mod."google.golang.org/genproto/googleapis/api"]
-    version = "v0.0.0-20261130183617-828f6ef09496"
+    version = "v0.0.0-20261202194610-22e8acf14972"
     hash = "sha256-MdcYf84AdxTLShJMpb9QbUMWMOWf37ayB2WL7Ub/1d0="
   [mod."google.golang.org/genproto/googleapis/rpc"]
-    version = "v0.0.0-20261130183617-828f6ef09496"
+    version = "v0.0.0-20261202194610-22e8acf14972"
     hash = "sha256-qBJJ3Go2HqyEE+jp6FMafhXbMBbA/PIXvbdROnLPAYA="
   [mod."google.golang.org/grpc"]
     version = "v1.85.0"

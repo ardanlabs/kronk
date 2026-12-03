@@ -165,6 +165,7 @@ type Input struct {
 	tinyVocaTableBytes          int64                    // Per-helper token/stress tables and padded segment storage.
 	dsparkBlockSize             int64                    // Qualified Markov sidecar's block capacity.
 	dsparkFeatureWidth          int64                    // Concatenated target extraction width.
+	clefOmniExpertFFNLength     int64                    // Largest routed expert intermediate width in the thinker.
 }
 
 // Result contains the calculated VRAM requirements.

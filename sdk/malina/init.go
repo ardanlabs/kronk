@@ -72,6 +72,9 @@ func Initialized() bool {
 // dynamic backends. KRONK_MALINA_LIB_PATH (or legacy MALINA_LIB) is used when
 // no library path is supplied. Malina can be used on its own; when also using
 // Kronk, call kronk.Init before malina.Init.
+// Install the exact native bundle pinned by sdk/tools/malina/libs before calling
+// Init. User-managed library paths must be rebuilt or replaced when upgrading
+// the bindings; loading symbols alone does not establish ABI compatibility.
 func Init(opts ...InitOption) error {
 	initState.Lock()
 	defer initState.Unlock()

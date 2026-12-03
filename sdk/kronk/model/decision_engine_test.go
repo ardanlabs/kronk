@@ -168,7 +168,8 @@ func TestStageDecisionJointPart(t *testing.T) {
 	part := decisionPart{
 		tokens:        []llama.Token{11, 12, 13},
 		sequence:      2,
-		decisionOrder: []llama.DecisionOrder{llama.DecisionOrderQuestionChoice, llama.DecisionOrderQuestionChoice, llama.DecisionOrderOption},
+		poolSpans:     []int32{1, 2, 3},
+		poolSpanTypes: []llama.PoolSpanType{llama.PoolSpanTypeDecisionQuestionChoice, llama.PoolSpanTypeDecisionOption, llama.PoolSpanTypeDecisionOption},
 		jointScores:   2,
 	}
 
@@ -176,15 +177,15 @@ func TestStageDecisionJointPart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stage decision joint part: %v", err)
 	}
-	if !slices.Equal(indices[0], []int32{0, 1, 2}) {
-		t.Fatalf("output indices: got %v, want [0 1 2]", indices[0])
+	if !slices.Equal(indices[0], []int32{2, 3}) {
+		t.Fatalf("option span IDs: got %v, want [2 3]", indices[0])
 	}
 	for i, entry := range batch.entries {
 		if entry.output != extendedBatchOutputEmbeddings {
 			t.Errorf("entry[%d] output: got %d, want embeddings", i, entry.output.value)
 		}
-		if entry.decisionOrder != part.decisionOrder[i] {
-			t.Errorf("entry[%d] decision order: got %d, want %d", i, entry.decisionOrder, part.decisionOrder[i])
+		if entry.poolSpan != part.poolSpans[i] || entry.poolSpanType != part.poolSpanTypes[i] {
+			t.Errorf("entry[%d] span: got %d/%d, want %d/%d", i, entry.poolSpan, entry.poolSpanType, part.poolSpans[i], part.poolSpanTypes[i])
 		}
 	}
 }
@@ -199,26 +200,27 @@ func TestStageDecisionMediaPart(t *testing.T) {
 		},
 		// Three physical prefix rows advance only two logical positions.
 		position: 2, sequence: 7, tokens: []llama.Token{42, 43},
-		decisionOrder: []llama.DecisionOrder{llama.DecisionOrderQuestionNoul, llama.DecisionOrderOption},
+		poolSpans:     []int32{1, 2},
+		poolSpanTypes: []llama.PoolSpanType{llama.PoolSpanTypeDecisionQuestionNoul, llama.PoolSpanTypeDecisionOption},
 		jointScores:   1,
 	}
 	indices, err := stageDecisionParts(&batch, []decisionPart{part})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(indices[0], []int32{0, 1, 2, 3, 4}) {
-		t.Fatalf("outputs: got %v, want all five rows", indices)
+	if !slices.Equal(indices[0], []int32{2}) {
+		t.Fatalf("option span IDs: got %v, want [2]", indices)
 	}
 	for i, row := range batch.entries {
 		if row.sequenceID != 7 || row.output != extendedBatchOutputEmbeddings {
 			t.Errorf("row[%d]: got sequence=%d output=%v, want 7/embeddings", i, row.sequenceID, row.output)
 		}
 		if i < 3 {
-			if row.decisionOrder != llama.DecisionOrderNone || row.positions != part.prefixRows[i].positions {
-				t.Errorf("prefix[%d]: got order=%v positions=%v", i, row.decisionOrder, row.positions)
+			if row.poolSpan != 0 || row.positions != part.prefixRows[i].positions {
+				t.Errorf("prefix[%d]: got span=%v positions=%v", i, row.poolSpan, row.positions)
 			}
-		} else if row.positions[0] != llama.Pos(i-1) || row.decisionOrder != part.decisionOrder[i-3] {
-			t.Errorf("text[%d]: got position=%d order=%v", i, row.positions[0], row.decisionOrder)
+		} else if row.positions[0] != llama.Pos(i-1) || row.poolSpan != part.poolSpans[i-3] {
+			t.Errorf("text[%d]: got position=%d span=%v", i, row.positions[0], row.poolSpan)
 		}
 	}
 	part.prefixRows[1].embedding[0] = 99
@@ -231,7 +233,8 @@ func TestDecisionMediaBudget(t *testing.T) {
 	engine := decisionEngine{contextWindow: 10, maxTokens: 5, nVocab: 64}
 	work := decisionWork{
 		tokens: []llama.Token{1, 2}, prefixRows: make([]extendedBatchEntry, 3),
-		decisionOrder: []llama.DecisionOrder{llama.DecisionOrderQuestionNoul, llama.DecisionOrderOption}, jointScores: 1,
+		poolSpans:     []int32{1, 2},
+		poolSpanTypes: []llama.PoolSpanType{llama.PoolSpanTypeDecisionQuestionNoul, llama.PoolSpanTypeDecisionOption}, jointScores: 1,
 	}
 	if err := engine.validate([]decisionWork{work}); err != nil {
 		t.Fatalf("exact fit: %v", err)

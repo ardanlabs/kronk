@@ -69,6 +69,7 @@ func TestBundleNameConstants(t *testing.T) {
 		BundleFlux2Klein4B,
 		BundleFlux2Klein9B,
 		BundleFlux2KleinBase4B,
+		BundleKandinskyImageSR20,
 		BundleLLaDAImageTurbo,
 		BundleMOSSImageEditHQ,
 		BundleMOSSImageSFT,
@@ -187,6 +188,7 @@ func TestBundleBasicTextToImage(t *testing.T) {
 		{name: "animation workflow", id: BundleAnimateDiffSD15, want: false},
 		{name: "speech to video workflow", id: BundleWan22S2V14B, want: false},
 		{name: "upscaler only", id: BundleRealESRGANX4Anime, want: false},
+		{name: "diffusion super-resolution only", id: BundleKandinskyImageSR20, want: false},
 	}
 
 	for _, tt := range tests {

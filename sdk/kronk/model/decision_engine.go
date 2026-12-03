@@ -20,14 +20,15 @@ type decisionReadout struct {
 }
 
 type decisionWork struct {
-	tokens         []llama.Token
-	prefixRows     []extendedBatchEntry // Owned media prefix; never borrows MTMD buffers.
-	position       int                  // Logical position of the first text token after the prefix.
-	prefixLen      int
-	readouts       []decisionReadout
-	decisionOrder  []llama.DecisionOrder
-	decisionGroups []int32
-	jointScores    int
+	tokens          []llama.Token
+	prefixRows      []extendedBatchEntry // Owned media prefix; never borrows MTMD buffers.
+	position        int                  // Logical position of the first text token after the prefix.
+	prefixLen       int
+	readouts        []decisionReadout
+	poolSpans       []int32
+	poolSpanTypes   []llama.PoolSpanType
+	attentionScopes []int32
+	jointScores     int
 }
 
 func (w decisionWork) rowCount() int {
@@ -166,8 +167,8 @@ func (e *decisionEngine) validate(work []decisionWork) error {
 		if len(item.tokens) == 0 {
 			return fmt.Errorf("decision work[%d] has no tokens", i)
 		}
-		if len(item.decisionGroups) != 0 && len(item.decisionGroups) != len(item.tokens) {
-			return fmt.Errorf("decision work[%d] has %d decision groups for %d tokens", i, len(item.decisionGroups), len(item.tokens))
+		if len(item.attentionScopes) != 0 && len(item.attentionScopes) != len(item.tokens) {
+			return fmt.Errorf("decision work[%d] has %d attention scopes for %d tokens", i, len(item.attentionScopes), len(item.tokens))
 		}
 
 		if item.rowCount() > e.contextWindow || item.rowCount() > e.maxTokens {
@@ -188,14 +189,28 @@ func (e *decisionEngine) validate(work []decisionWork) error {
 			if item.jointScores > len(item.tokens) {
 				return fmt.Errorf("decision work[%d] needs %d joint scores from %d tokens", i, item.jointScores, len(item.tokens))
 			}
-			if len(item.decisionOrder) != len(item.tokens) {
-				return fmt.Errorf("decision work[%d] has %d decision orders for %d tokens", i, len(item.decisionOrder), len(item.tokens))
+			if len(item.poolSpans) != len(item.tokens) {
+				return fmt.Errorf("decision work[%d] has %d pool spans for %d tokens", i, len(item.poolSpans), len(item.tokens))
+			}
+			var options int
+			for _, typ := range item.poolSpanTypes {
+				if typ == llama.PoolSpanTypeDecisionOption {
+					options++
+				}
+			}
+			if options != item.jointScores {
+				return fmt.Errorf("decision work[%d] has %d option spans for %d joint scores", i, options, item.jointScores)
+			}
+			for _, span := range item.poolSpans {
+				if span < 0 || int(span) > len(item.poolSpanTypes) {
+					return fmt.Errorf("decision work[%d] has invalid pool span %d", i, span)
+				}
 			}
 			continue
 		}
 
-		if len(item.decisionOrder) != 0 {
-			return fmt.Errorf("decision work[%d] has decision orders without joint scores", i)
+		if len(item.poolSpans) != 0 || len(item.poolSpanTypes) != 0 {
+			return fmt.Errorf("decision work[%d] has pool spans without joint scores", i)
 		}
 		if len(item.readouts) == 0 || len(item.readouts) > decisionMaxReadouts {
 			return fmt.Errorf("decision work[%d] needs 1 to %d readouts, got %d", i, decisionMaxReadouts, len(item.readouts))
@@ -239,14 +254,15 @@ func (e *decisionEngine) clear() error {
 }
 
 type decisionPart struct {
-	tokens         []llama.Token
-	prefixRows     []extendedBatchEntry
-	position       int
-	sequence       llama.SeqId
-	readouts       []decisionReadout
-	decisionOrder  []llama.DecisionOrder
-	decisionGroups []int32
-	jointScores    int
+	tokens          []llama.Token
+	prefixRows      []extendedBatchEntry
+	position        int
+	sequence        llama.SeqId
+	readouts        []decisionReadout
+	poolSpans       []int32
+	poolSpanTypes   []llama.PoolSpanType
+	attentionScopes []int32
+	jointScores     int
 }
 
 func (e *decisionEngine) decode(parts ...decisionPart) ([][][]float32, bool, error) {
@@ -276,17 +292,17 @@ func (e *decisionEngine) decode(parts ...decisionPart) ([][][]float32, bool, err
 	result := make([][][]float32, len(parts))
 	for partIndex, part := range parts {
 		if part.jointScores > 0 {
-			if len(indices[partIndex]) < part.jointScores {
-				return nil, true, fmt.Errorf("decision produced %d joint rows, want at least %d", len(indices[partIndex]), part.jointScores)
+			if len(indices[partIndex]) != part.jointScores {
+				return nil, true, fmt.Errorf("decision produced %d option spans, want %d", len(indices[partIndex]), part.jointScores)
 			}
 			scores := make([]float32, part.jointScores)
-			for scoreIndex, batchIndex := range indices[partIndex][:part.jointScores] {
-				embedding, err := llama.GetEmbeddingsIth(e.lctx, batchIndex, 1)
+			for scoreIndex, span := range indices[partIndex] {
+				embedding, err := llama.GetEmbeddingsPoolSpan(e.lctx, span, 1)
 				if err != nil {
-					return nil, true, fmt.Errorf("decision get joint score at batch index %d: %w", batchIndex, err)
+					return nil, true, fmt.Errorf("decision get joint score for span %d: %w", span, err)
 				}
 				if len(embedding) != 1 {
-					return nil, true, fmt.Errorf("decision joint score at batch index %d has width %d, want 1", batchIndex, len(embedding))
+					return nil, true, fmt.Errorf("decision joint score for span %d has width %d, want 1", span, len(embedding))
 				}
 				scores[scoreIndex] = embedding[0]
 			}
@@ -337,19 +353,23 @@ func stageDecisionParts(batch *extendedBatch, parts []decisionPart) ([][]int32, 
 
 	indices := make([][]int32, len(parts))
 	for partIndex, part := range parts {
+		// Joint heads return option scores by span ID, not token output index.
+		for i, typ := range part.poolSpanTypes {
+			if typ == llama.PoolSpanTypeDecisionOption {
+				indices[partIndex] = append(indices[partIndex], int32(i+1))
+			}
+		}
 		sequenceIDs := []llama.SeqId{part.sequence}
 		for _, row := range part.prefixRows {
-			row.decisionOrder = llama.DecisionOrderNone
+			row.poolSpan = 0
+			row.poolSpanType = llama.PoolSpanTypeDefault
 			row.output = extendedBatchOutputNone
 			if part.jointScores > 0 {
 				row.output = extendedBatchOutputEmbeddings
 			}
-			idx, err := batch.addEntry(row, sequenceIDs)
+			_, err := batch.addEntry(row, sequenceIDs)
 			if err != nil {
 				return nil, fmt.Errorf("add part[%d] prefix row: %w", partIndex, err)
-			}
-			if row.output != extendedBatchOutputNone {
-				indices[partIndex] = append(indices[partIndex], idx)
 			}
 		}
 		readoutAt := make(map[int]bool, len(part.readouts))
@@ -376,14 +396,18 @@ func stageDecisionParts(batch *extendedBatch, parts []decisionPart) ([][]int32, 
 			if err != nil {
 				return nil, fmt.Errorf("add part[%d] token at position %d: %w", partIndex, position, err)
 			}
-			if output != extendedBatchOutputNone {
+			if part.jointScores == 0 && output != extendedBatchOutputNone {
 				indices[partIndex] = append(indices[partIndex], idx)
 			}
-			if len(part.decisionOrder) > 0 {
-				batch.entries[idx].decisionOrder = part.decisionOrder[i]
+			if len(part.poolSpans) > 0 {
+				span := part.poolSpans[i]
+				batch.entries[idx].poolSpan = span
+				if span != 0 {
+					batch.entries[idx].poolSpanType = part.poolSpanTypes[span-1]
+				}
 			}
-			if len(part.decisionGroups) > 0 {
-				batch.entries[idx].decisionGroup = part.decisionGroups[i]
+			if len(part.attentionScopes) > 0 {
+				batch.entries[idx].attentionScope = part.attentionScopes[i]
 			}
 		}
 	}
@@ -397,14 +421,15 @@ func (e *decisionEngine) evaluate(entries []decisionScheduledEntry) ([][][]float
 	parts := make([]decisionPart, len(entries))
 	for i, entry := range entries {
 		parts[i] = decisionPart{
-			tokens:         entry.work.tokens,
-			prefixRows:     entry.work.prefixRows,
-			position:       entry.work.position,
-			sequence:       llama.SeqId(i),
-			readouts:       entry.work.readouts,
-			decisionOrder:  entry.work.decisionOrder,
-			decisionGroups: entry.work.decisionGroups,
-			jointScores:    entry.work.jointScores,
+			tokens:          entry.work.tokens,
+			prefixRows:      entry.work.prefixRows,
+			position:        entry.work.position,
+			sequence:        llama.SeqId(i),
+			readouts:        entry.work.readouts,
+			poolSpans:       entry.work.poolSpans,
+			poolSpanTypes:   entry.work.poolSpanTypes,
+			attentionScopes: entry.work.attentionScopes,
+			jointScores:     entry.work.jointScores,
 		}
 	}
 

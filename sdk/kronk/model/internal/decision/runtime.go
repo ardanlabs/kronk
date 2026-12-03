@@ -35,15 +35,15 @@ type AudioProtocol interface {
 // Runtime supplies borrowed model metadata and model-owned operations. Protocols
 // never create or free native contexts, schedule work, or retain MTMD resources.
 type Runtime struct {
-	Model          llama.Model
-	Vocab          llama.Vocab
-	ModelID        string
-	Protocol       string
-	AddBOSToken    bool
-	ContextWindow  int
-	DecisionGroups bool // Native full-attention question isolation is available.
-	Calibration    modelprofile.Decision
-	Run            func(context.Context, []Work) ([][][]float32, error)
+	Model           llama.Model
+	Vocab           llama.Vocab
+	ModelID         string
+	Protocol        string
+	AddBOSToken     bool
+	ContextWindow   int
+	AttentionScopes bool // Native full-attention question isolation is available.
+	Calibration     modelprofile.Decision
+	Run             func(context.Context, []Work) ([][][]float32, error)
 	// RenderChat renders a single-user decision prompt with thinking disabled.
 	RenderChat   func(context.Context, string) (string, error)
 	PrepareMedia func(context.Context, string, [][]byte) ([]PrefixRow, int, error)
@@ -51,12 +51,12 @@ type Runtime struct {
 
 // PrefixRow contains one owned media-prefix row, without native resource handles.
 type PrefixRow struct {
-	Token         llama.Token
-	HasToken      bool
-	Embedding     []float32
-	Positions     [4]llama.Pos
-	PositionCount int
-	DecisionGroup int32
+	Token          llama.Token
+	HasToken       bool
+	Embedding      []float32
+	Positions      [4]llama.Pos
+	PositionCount  int
+	AttentionScope int32
 }
 
 // Readout selects logits or embeddings at one token position.
@@ -69,14 +69,15 @@ type Readout struct {
 // Work describes an inference pass. All slices remain owned by the request
 // until Run returns; the execution engine owns native staging and isolation.
 type Work struct {
-	Tokens         []llama.Token
-	PrefixRows     []PrefixRow
-	Position       int
-	PrefixLen      int
-	Readouts       []Readout
-	DecisionOrder  []llama.DecisionOrder
-	DecisionGroups []int32
-	JointScores    int
+	Tokens          []llama.Token
+	PrefixRows      []PrefixRow
+	Position        int
+	PrefixLen       int
+	Readouts        []Readout
+	PoolSpans       []int32              // Per-token span IDs; zero means no span.
+	PoolSpanTypes   []llama.PoolSpanType // Type of span k at index k-1.
+	AttentionScopes []int32
+	JointScores     int
 }
 
 func (w Work) rowCount() int {
@@ -86,22 +87,23 @@ func (w Work) rowCount() int {
 type protocolFactory func(*Runtime) (Protocol, error)
 
 var protocolFactories = map[string]protocolFactory{
-	"openjev":        newDetectedOpenJEVProtocol,
-	"jev-style":      func(r *Runtime) (Protocol, error) { return newJevStyleProtocol(r) },
-	"laya":           func(r *Runtime) (Protocol, error) { return newLayaProtocol(r) },
-	"lev":            func(r *Runtime) (Protocol, error) { return newLevProtocol(r) },
-	"kev":            func(r *Runtime) (Protocol, error) { return newKevProtocol(r) },
-	"nimble":         func(r *Runtime) (Protocol, error) { return newNimbleProtocol(r) },
-	"clef":           func(r *Runtime) (Protocol, error) { return newClefProtocol(r) },
-	"pplx-decider":   newPplxDeciderProtocol,
-	"granite-switch": newGraniteSwitchProtocol,
-	"h2o-lightning":  newH2OLightningProtocol,
-	"lfm2-d1":        newLFM2D1Protocol,
-	"lfm2-d1-omni":   newLFM2D1OmniProtocol,
-	"lfm3-d1":        func(r *Runtime) (Protocol, error) { return newLFM3D1Protocol(r) },
-	"lfm3-d1-omni":   newLFM3D1OmniProtocol,
-	"vllm-d3":        newD3Protocol,
-	"vllm-decision2": newDecision2Protocol,
+	"openjev":              newDetectedOpenJEVProtocol,
+	"jev-style":            func(r *Runtime) (Protocol, error) { return newJevStyleProtocol(r) },
+	"laya":                 func(r *Runtime) (Protocol, error) { return newLayaProtocol(r) },
+	"lev":                  func(r *Runtime) (Protocol, error) { return newLevProtocol(r) },
+	"kev":                  func(r *Runtime) (Protocol, error) { return newKevProtocol(r) },
+	"nimble":               func(r *Runtime) (Protocol, error) { return newNimbleProtocol(r) },
+	"clef":                 func(r *Runtime) (Protocol, error) { return newClefProtocol(r) },
+	"cloudflare-clef-omni": func(r *Runtime) (Protocol, error) { return newClefProtocol(r) },
+	"pplx-decider":         newPplxDeciderProtocol,
+	"granite-switch":       newGraniteSwitchProtocol,
+	"h2o-lightning":        newH2OLightningProtocol,
+	"lfm2-d1":              newLFM2D1Protocol,
+	"lfm2-d1-omni":         newLFM2D1OmniProtocol,
+	"lfm3-d1":              func(r *Runtime) (Protocol, error) { return newLFM3D1Protocol(r) },
+	"lfm3-d1-omni":         newLFM3D1OmniProtocol,
+	"vllm-d3":              newD3Protocol,
+	"vllm-decision2":       newDecision2Protocol,
 }
 
 // Supports reports whether a protocol has a registered implementation.

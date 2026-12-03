@@ -338,7 +338,7 @@ func TestLFM2D1OmniDecision(t *testing.T) {
 	runtime.Run = func(_ context.Context, work []Work) ([][][]float32, error) {
 		out := make([][][]float32, len(work))
 		for i, item := range work {
-			if item.PrefixLen != 0 || len(item.PrefixRows) != 0 || item.Position != 0 || len(item.DecisionOrder) != 0 {
+			if item.PrefixLen != 0 || len(item.PrefixRows) != 0 || item.Position != 0 || len(item.PoolSpans) != 0 {
 				t.Fatalf("expected independent whole-prompt embedding plan: %+v", item)
 			}
 			for j, readout := range item.Readouts {
