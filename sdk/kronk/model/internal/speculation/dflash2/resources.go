@@ -37,6 +37,40 @@ func (r *Resources) NextPosition(seq llama.SeqId) llama.Pos {
 	return r.sequences[seq].next
 }
 
+// CheckpointReady certifies accepted host and independent native coverage at
+// position. DFlash2 needs no auxiliary vector alongside the serialized KV.
+func (r *Resources) CheckpointReady(seq llama.SeqId, position llama.Pos) bool {
+	if seq < 0 || int(seq) >= len(r.sequences) || position <= 0 {
+		return false
+	}
+	s := &r.sequences[seq]
+	if s.disabled || s.next != position {
+		return false
+	}
+	last, err := llama.MemorySeqPosMax(r.Memory, seq)
+	return err == nil && last == position-1
+}
+
+// RestoreCheckpoint adopts restored independent KV only at the exact accepted
+// boundary. No disabled flag or coverage from the prior occupant survives.
+func (r *Resources) RestoreCheckpoint(seq llama.SeqId, position llama.Pos) bool {
+	if seq < 0 || int(seq) >= len(r.sequences) || position <= 0 {
+		return false
+	}
+	last, err := llama.MemorySeqPosMax(r.Memory, seq)
+	if err != nil || last != position-1 {
+		return false
+	}
+	r.sequences[seq] = sequence{next: position}
+	return true
+}
+
+// ClearCheckpoint invalidates host coverage after independent native memory
+// has been removed. Other sequences and borrowed target resources are untouched.
+func (r *Resources) ClearCheckpoint(seq llama.SeqId) {
+	r.sequences[seq] = sequence{}
+}
+
 // Reset removes only this sequence's independent KV and accepted coverage.
 // A failed removal leaves the sequence disabled until a successful reset.
 func (r *Resources) Reset(seq llama.SeqId) error {
@@ -51,7 +85,7 @@ func (r *Resources) Reset(seq llama.SeqId) error {
 	if !removed {
 		return fmt.Errorf("DFlash2 reset sequence %d: native memory removal failed", seq)
 	}
-	r.sequences[seq] = sequence{}
+	r.ClearCheckpoint(seq)
 	return nil
 }
 

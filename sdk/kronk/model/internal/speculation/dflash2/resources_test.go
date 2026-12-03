@@ -1,6 +1,10 @@
 package dflash2
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/hybridgroup/yzma/pkg/llama"
+)
 
 func TestSynchronizeRejectsIncompleteCoverage(t *testing.T) {
 	for _, tt := range []struct {
@@ -60,5 +64,42 @@ func TestFreeWithoutNativeResources(t *testing.T) {
 		if err := r.Free(); err != nil {
 			t.Fatalf("partial/repeated cleanup: got %v, want nil", err)
 		}
+	}
+}
+
+func TestCheckpointRejectsInvalidCoverage(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		position llama.Pos
+		state    sequence
+	}{
+		{name: "empty boundary"},
+		{name: "negative boundary", position: -1},
+		{name: "missing prefix", position: 5},
+		{name: "incomplete prefix", position: 5, state: sequence{next: 4}},
+		{name: "newer prefix", position: 5, state: sequence{next: 6}},
+		{name: "disabled prefix", position: 5, state: sequence{next: 5, disabled: true}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Host rejection must not inspect native memory or change coverage.
+			r := Resources{sequences: []sequence{tt.state, {next: 9}}}
+			if r.CheckpointReady(0, tt.position) {
+				t.Fatal("invalid coverage was checkpointable")
+			}
+			if r.sequences[0] != tt.state || r.NextPosition(1) != 9 {
+				t.Error("rejected checkpoint changed sequence coverage")
+			}
+		})
+	}
+}
+
+func TestClearCheckpointIsolation(t *testing.T) {
+	r := Resources{sequences: []sequence{{next: 5, disabled: true}, {next: 9}}}
+	r.ClearCheckpoint(0)
+	if r.NextPosition(0) != 0 || r.sequences[0].disabled {
+		t.Error("cleared checkpoint retained previous occupant state")
+	}
+	if r.NextPosition(1) != 9 || r.sequences[1].disabled {
+		t.Error("clearing checkpoint changed the other sequence")
 	}
 }

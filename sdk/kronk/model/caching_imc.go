@@ -453,9 +453,7 @@ func (m *Model) imcPublishSession(session *imcSession) {
 	m.cacheMu.Lock()
 	session.updatePrefixHash()
 	session.kvState.observe(session.cache.cachedMsgCount)
-	if len(session.pendingH) > 0 {
-		session.draftKVState.observe(session.cache.cachedMsgCount)
-	}
+	session.draftKVState.observe(session.cache.cachedMsgCount)
 	session.allocatedContext = max(session.allocatedContext, session.cache.totalTokensCached)
 	session.snapshotBytes = imcSnapshotBytes(session.kvState, session.draftKVState, session.pendingH)
 	session.highWaterContext = max(session.highWaterContext, session.cache.totalTokensCached)

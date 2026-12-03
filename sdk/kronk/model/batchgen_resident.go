@@ -11,12 +11,12 @@ import (
 
 // residentSequence owns accepted text history and the continuation state paired
 // with the slot's live native sequence. It never owns a request, sampler, session
-// reservation, or checkpoint buffer. DSpark's Markov ring stays in its sequence
-// resources; MTP's pending hidden vector is transferred here without copying.
+// reservation, or checkpoint buffer. Resource-owned continuation stays in place;
+// request-owned state is transferred here without copying.
 type residentSequence struct {
 	tokens        []llama.Token
 	draftPosition llama.Pos
-	pendingHidden []float32
+	draftState    []float32
 }
 
 // prepareSlotSequence drains pending work before preparing native sequence
@@ -50,10 +50,11 @@ func (e *batchEngine) tracksResidentText(s *slot) bool {
 }
 
 func (e *batchEngine) residentTextEligible(j *chatJob) bool {
+	_, residentDraft := e.model.draft.(draftResidentSequence)
 	return j.imcTokenPlan && j.imcCacheHit && !j.params.IMCIgnore && !j.params.IMCReadOnly &&
 		j.object == ObjectChatText && len(j.media) == 0 && !j.imcSessionMedia &&
 		!e.model.modelInfo.profile.NoPersistentCache &&
-		(e.model.draft == nil || e.model.draft.mtp() || e.model.draft.kind() == draftDSpark)
+		(e.model.draft == nil || residentDraft)
 }
 
 // residentResumePosition ranks only usable token boundaries. Rewinding ordinary
@@ -100,24 +101,9 @@ func (e *batchEngine) resumeResidentSequence(s *slot, job *chatJob) (int, string
 		if r.draftPosition != end {
 			return 0, "sidecar-position", nil
 		}
-		switch d := e.model.draft.(type) {
-		case *dsparkDrafter:
-			last, err := llama.MemorySeqPosMax(d.c.mem, s.seqID)
-			if err != nil || last != end-1 || len(d.r.CheckpointState(s.seqID, end)) == 0 {
-				return 0, "dspark-coverage", nil
-			}
-		case mtpBackendDrafter:
-			if len(r.pendingHidden) != d.mtpResources().EmbeddingSize() {
-				return 0, "mtp-hidden-state", nil
-			}
-			if !d.mtpBackend().SharedKV() {
-				last, err := llama.MemorySeqPosMax(d.core().mem, s.seqID)
-				if err != nil || last != end-1 {
-					return 0, "mtp-coverage", nil
-				}
-			}
-		default:
-			return 0, "unsupported-sidecar", nil
+		d := e.model.draft.(draftResidentSequence)
+		if reason := d.resumeDraftSequence(s, end, r.draftState); reason != "" {
+			return 0, reason, nil
 		}
 	}
 	if llama.Pos(position) < end {
@@ -134,7 +120,6 @@ func (e *batchEngine) resumeResidentSequence(s *slot, job *chatJob) (int, string
 		}
 	}
 	s.draftNPast = r.draftPosition
-	s.mtp.PendingHidden = r.pendingHidden
 	if e.model.draft != nil {
 		s.draftResumeSource = "resident-sequence"
 	}
@@ -176,21 +161,13 @@ func (e *batchEngine) finishResidentSequence(s *slot, requestErr error, delivere
 		last, err := llama.MemorySeqPosMax(e.model.mem, s.seqID)
 		retain = err == nil && last == s.nPast-1
 	}
+	var draftState []float32
 	if retain && e.model.draft != nil {
-		switch d := e.model.draft.(type) {
-		case *dsparkDrafter:
-			last, err := llama.MemorySeqPosMax(d.c.mem, s.seqID)
-			retain = err == nil && last == s.nPast-1 && len(d.r.CheckpointState(s.seqID, s.nPast)) > 0
-		case mtpBackendDrafter:
-			retain = s.draftNPast == s.nPast && len(s.mtp.CheckpointState(d.mtpResources().EmbeddingSize())) > 0
-			if retain && !d.mtpBackend().SharedKV() {
-				last, err := llama.MemorySeqPosMax(d.core().mem, s.seqID)
-				retain = err == nil && last == s.nPast-1
-			}
-		default:
-			retain = false
+		d, ok := e.model.draft.(draftResidentSequence)
+		retain = ok && e.speculation.DisableReason(s.id) == ""
+		if retain {
+			draftState, retain = d.retainDraftSequence(s)
 		}
-		retain = retain && e.speculation.DisableReason(s.id) == ""
 	}
 
 	if retain {
@@ -199,13 +176,12 @@ func (e *batchEngine) finishResidentSequence(s *slot, requestErr error, delivere
 			draftPosition = s.nPast
 		}
 		s.resident = &residentSequence{
-			tokens: s.decodedTokens, draftPosition: draftPosition, pendingHidden: s.mtp.PendingHidden,
+			tokens: s.decodedTokens, draftPosition: draftPosition, draftState: draftState,
 		}
 		s.decodedTokens = nil
-		s.mtp.PendingHidden = nil
 		e.model.log(s.job.ctx, "finish-slot", "status", "seq-retained", "slot", s.id, "seq", s.seqID,
 			"resident_tokens", len(s.resident.tokens), "next_position", s.nPast,
-			"draft_position", s.resident.draftPosition, "hidden_values", len(s.resident.pendingHidden))
+			"draft_position", s.resident.draftPosition, "hidden_values", len(s.resident.draftState))
 		return nil
 	}
 	return e.clearResidentSequence(s)

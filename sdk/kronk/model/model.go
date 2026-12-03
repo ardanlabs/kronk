@@ -71,7 +71,7 @@ type imcSession struct {
 	seqID            llama.SeqId    // KV sequence id the session is currently bound to, or imcSeqIDUnbound when its state is externalized.
 	kvState          *imcCheckpoint // Internal RAM checkpoint of the target sequence.
 	draftKVState     *imcCheckpoint // Independent draft KV paired with kvState; nil without the checkpoint capability.
-	pendingH         []float32      // Algorithm-owned checkpoint vector (MTP hidden or DSpark Markov state). Legacy name retained in persisted metadata; interpreted only by the drafter.
+	pendingH         []float32      // Optional algorithm-owned checkpoint vector. Legacy name retained in persisted metadata; interpreted only by the drafter.
 	lastUsed         time.Time      // Last access time (for eviction)
 	reserved         bool           // True when a build/extend is in-flight on this session — protects kvState from concurrent writers.
 	replacing        bool           // Under cacheMu: a request goroutine may reset or replace the checkpoint outside the batch loop.
@@ -955,14 +955,9 @@ func initGenerationRuntime(ctx context.Context, m *Model, nSlots int, plan inter
 		return m.cleanupGenerationRuntime(ctx, err)
 	}
 
-	// Initialize per-session draft KV state stores once we know MTP is
-	// enabled. The stores externalize the MTP draft seq state alongside
-	// the target's kvState during IMC cache build, so cache hits on
-	// later requests restore both seqs in lock-step and MTP can keep
-	// running. Non-MTP / no-draft / non-IMC paths leave draftKVState
-	// nil, which the snapshot/restore code paths skip. Only strategies
-	// that own their draft KV (draftKVExternalizer) may externalize it;
-	// a shared-KV strategy must not, so it never gets a store.
+	// Only checkpoint-capable independent draft KV gets a session store.
+	// Target and draft snapshots are published at the same accepted boundary;
+	// shared-KV strategies restore through the target and never get a store.
 	_, externalizesDraftKV := m.draft.(draftKVExternalizer)
 	if m.cfg.IncrementalCache() && externalizesDraftKV {
 		for _, sess := range m.imcSessions {

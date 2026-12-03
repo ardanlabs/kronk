@@ -206,7 +206,9 @@ func (m *Model) imcSaveSnapshot(ctx context.Context, s *imcSession, request json
 		return err
 	}
 	var draft []byte
-	if s.draftKVState != nil && s.draftKVState.Len() > 0 && len(s.pendingH) > 0 {
+	// Committed draft bytes certify the paired checkpoint; auxiliary state
+	// can be empty for KV-only strategies and is validated by its owner.
+	if s.draftKVState != nil && s.draftKVState.Len() > 0 {
 		draft, err = s.draftKVState.Bytes(ctx)
 		if err != nil {
 			return err

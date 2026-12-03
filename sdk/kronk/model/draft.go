@@ -44,6 +44,21 @@ type draftSequenceLifecycle interface {
 	clearDraftSequence(seq llama.SeqId) error
 }
 
+// draftResidentSequence validates live continuation separately from checkpoint
+// externalization. Shared-KV strategies can retain state without serializing it.
+// The caller drains pending decode and holds decodeMu for both operations.
+type draftResidentSequence interface {
+	draftSequenceLifecycle
+
+	// retainDraftSequence transfers any request-owned continuation state only
+	// when the sidecar covers s.nPast. Resource-owned state stays in place.
+	retainDraftSequence(s *slot) (state []float32, ok bool)
+
+	// resumeDraftSequence validates live coverage before consuming transferred
+	// state. A nonempty reason rejects reuse without changing the live state.
+	resumeDraftSequence(s *slot, position llama.Pos, state []float32) string
+}
+
 // draftPromptCache owns independently reusable draft prompt state. It is
 // distinct from target-paired sequence state and checkpoint externalization.
 type draftPromptCache interface {
@@ -69,9 +84,10 @@ type draftKVExternalizer interface {
 	// safely serialized/restored. Only own-draft-KV strategies expose it.
 	draftKVCtx() llama.Context
 
-	// draftCheckpointState returns the borrowed algorithm state paired with
-	// the exact accepted prefix, or nil when it cannot be checkpointed.
-	draftCheckpointState(s *slot, position llama.Pos) []float32
+	// draftCheckpointState returns borrowed algorithm state and whether the
+	// exact accepted prefix can be checkpointed. KV-only state is nil/true;
+	// strategies requiring an auxiliary vector must reject its absence.
+	draftCheckpointState(s *slot, position llama.Pos) (state []float32, ok bool)
 
 	// restoreDraftCheckpoint validates and restores algorithm state after a
 	// complete native KV transfer. It must not retain the borrowed state slice.

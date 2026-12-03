@@ -19,11 +19,14 @@ func (e *batchEngine) snapshotDraftCheckpoint(ctx context.Context, ext draftKVEx
 	}()
 	e.model.decodeMu.Lock()
 	dctx := ext.draftKVCtx()
-	llama.Synchronize(dctx)
-	state = ext.draftCheckpointState(s, position)
+	if err := llama.Synchronize(dctx); err != nil {
+		e.model.decodeMu.Unlock()
+		return nil, fmt.Errorf("synchronize draft checkpoint: %w", err)
+	}
+	state, ready := ext.draftCheckpointState(s, position)
 	size := llama.StateSeqGetSize(dctx, s.seqID)
 	e.model.decodeMu.Unlock()
-	if len(state) == 0 || size == 0 {
+	if !ready || size == 0 {
 		return nil, fmt.Errorf("draft checkpoint unavailable at position %d", position)
 	}
 	buf, err := prepareSessionSnapshot(ctx, store, size)
@@ -51,7 +54,7 @@ func (e *batchEngine) restoreDraftCheckpoint(ctx context.Context, ext draftKVExt
 	if store != nil {
 		data, restoreErr = store.Bytes(ctx)
 	}
-	if restoreErr == nil && (len(data) == 0 || len(data) != length || len(state) == 0) {
+	if restoreErr == nil && (len(data) == 0 || len(data) != length) {
 		restoreErr = fmt.Errorf("incomplete draft checkpoint: bytes=%d expected=%d state=%d", len(data), length, len(state))
 	}
 	e.model.decodeMu.Lock()

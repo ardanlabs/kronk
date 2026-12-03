@@ -183,15 +183,26 @@ func saveStorageTestSession(t *testing.T, m *Model, job *chatJob, text string) {
 }
 
 func TestIMCStorageRoundTrip(t *testing.T) {
-	for _, media := range []bool{false, true} {
-		name := "text"
-		if media {
-			name = "media-and-draft"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		media  bool
+		kvOnly bool
+	}{
+		{name: "text"},
+		{name: "media-and-draft", media: true},
+		{name: "kv-only-draft", kvOnly: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			store := &imcTestStorage{}
 			m := storageTestModel(store)
-			job, d := publishStorageTestSession(t, m, media)
+			job, d := publishStorageTestSession(t, m, tt.media)
+			if tt.kvOnly {
+				s := job.imcSession
+				s.draftKVState = &imcCheckpoint{}
+				copy(prepareTestStore(t, s.draftKVState, 2), []byte{7, 3})
+				commitTestStore(t, s.draftKVState, 2)
+				m.imcPublishSession(s)
+			}
 			// Backend I/O must not hold cacheMu, and the RAM bytes must remain
 			// reserved until the synchronous consumer returns.
 			store.onSave = func() {
@@ -220,7 +231,7 @@ func TestIMCStorageRoundTrip(t *testing.T) {
 			resetTestSession(t, job.imcSession)
 			store.onFind = func() { m.IMCSessions() }
 			var result cacheResult
-			if media {
+			if tt.media {
 				stable := promptPlan{units: []promptUnit{{token: 10}, {isMedia: true, media: sha256.Sum256([]byte("image one"))}, {token: 20}, {token: 30}}, textTokens: 3, mediaCount: 1, mediaBytes: [][]byte{[]byte("image one")}}
 				actual := stable
 				actual.units = append(slices.Clone(stable.units), promptUnit{token: 40})
@@ -229,7 +240,7 @@ func TestIMCStorageRoundTrip(t *testing.T) {
 				result = m.processIMCTokenPlan(t.Context(), d, []llama.Token{10, 20, 30, 40}, []llama.Token{10, 20, 30}, nil, time.Now())
 			}
 			wantPosition := llama.Pos(2)
-			if media {
+			if tt.media {
 				wantPosition = 4
 			}
 			if result.err != nil || result.cacheIdx != wantPosition || !slices.Equal(result.imcNewCacheTokens, []llama.Token{30}) {
@@ -239,8 +250,11 @@ func TestIMCStorageRoundTrip(t *testing.T) {
 			if s.stored.Ref != saved.Record.Summary.Ref || s.samplingSeed != 17 || !s.hasSamplingSeed || !bytes.Equal(bytesTestStore(t, s.kvState), []byte{5, 9, 2}) {
 				t.Error("import did not preserve conversation identity, sampling seed, and checkpoint")
 			}
-			if media && (!bytes.Equal(bytesTestStore(t, s.draftKVState), []byte{7, 3}) || !slices.Equal(s.pendingH, []float32{0.25, -0.5}) || len(s.cache.mediaNativeChunks) != 3) {
+			if tt.media && (!bytes.Equal(bytesTestStore(t, s.draftKVState), []byte{7, 3}) || !slices.Equal(s.pendingH, []float32{0.25, -0.5}) || len(s.cache.mediaNativeChunks) != 3) {
 				t.Error("import did not preserve paired draft and native media metadata")
+			}
+			if tt.kvOnly && (!bytes.Equal(saved.Draft, []byte{7, 3}) || !bytes.Equal(bytesTestStore(t, s.draftKVState), []byte{7, 3}) || len(s.pendingH) != 0) {
+				t.Error("import did not preserve KV-only draft bytes without auxiliary state")
 			}
 			if store.openCount != 0 || !s.reserved || store.query.Limit != 100 || store.query.Model != "test-model" {
 				t.Errorf("open handles/reservation/query = %d/%t/%+v", store.openCount, s.reserved, store.query)
