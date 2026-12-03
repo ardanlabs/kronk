@@ -82,10 +82,16 @@ func (m *Model) Embeddings(ctx context.Context, d D) (response EmbedReponse, err
 	truncate, _ := d["truncate"].(bool)
 	direction, _ := d["truncate_direction"].(string)
 	nativeDim := llama.ModelNEmbdOut(m.model)
-	requestedDim, _ := d["dimensions"].(float64)
+	var requestedDim int
+	switch v := d["dimensions"].(type) {
+	case int:
+		requestedDim = v
+	case float64:
+		requestedDim = int(v)
+	}
 
-	if requestedDim > 0 && int(requestedDim) > int(nativeDim) {
-		return EmbedReponse{}, fmt.Errorf("embeddings: requested %d dimensions but model only has %d", int(requestedDim), nativeDim)
+	if requestedDim > int(nativeDim) {
+		return EmbedReponse{}, fmt.Errorf("embeddings: requested %d dimensions but model only has %d", requestedDim, nativeDim)
 	}
 
 	// -------------------------------------------------------------------------
@@ -93,7 +99,7 @@ func (m *Model) Embeddings(ctx context.Context, d D) (response EmbedReponse, err
 	var embedData []EmbedData
 
 	if m.batchSeq != nil {
-		embedData, totalPromptTokens, err = m.processEmbeddingsBatchSeq(ctx, inputs, truncate, direction, nativeDim, int(requestedDim))
+		embedData, totalPromptTokens, err = m.processEmbeddingsBatchSeq(ctx, inputs, truncate, direction, nativeDim, requestedDim)
 	} else {
 		// The fallback runtime processes concurrent requests on independent
 		// single-sequence contexts.
@@ -104,7 +110,7 @@ func (m *Model) Embeddings(ctx context.Context, d D) (response EmbedReponse, err
 		defer m.pool.release(pc)
 		defer m.pool.graphAllocations[pc.idx].record(ctx, m.log, m.modelInfo.ID, "target", pc.lctx)
 
-		embedData, totalPromptTokens, err = m.processEmbeddings(ctx, pc, inputs, truncate, direction, nativeDim, int(requestedDim))
+		embedData, totalPromptTokens, err = m.processEmbeddings(ctx, pc, inputs, truncate, direction, nativeDim, requestedDim)
 	}
 	if err != nil {
 		return EmbedReponse{}, err
