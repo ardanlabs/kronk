@@ -1,6 +1,9 @@
 package model
 
 import (
+	"context"
+
+	"github.com/ardanlabs/kronk/sdk/kronk/applog"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
@@ -30,6 +33,22 @@ type drafter interface {
 
 	// unload releases owned resources without freeing borrowed target state.
 	unload()
+}
+
+// draftSequenceLifecycle pairs companion sequence cleanup with the target.
+// Start may retain checkpoint-restored state; clear must respect KV ownership.
+// The caller drains pending decode and holds decodeMu for both operations.
+type draftSequenceLifecycle interface {
+	drafter
+	startDraftSequence(seq llama.SeqId) error
+	clearDraftSequence(seq llama.SeqId) error
+}
+
+// draftPromptCache owns independently reusable draft prompt state. It is
+// distinct from target-paired sequence state and checkpoint externalization.
+type draftPromptCache interface {
+	drafter
+	finishDraftPrompt(ctx context.Context, log applog.Logger, s *slot)
 }
 
 // draftKVExternalizer is implemented ONLY by strategies that OWN their
@@ -92,6 +111,27 @@ func (*classicDrafter) kind() draftKind    { return draftClassic }
 func (*classicDrafter) mtp() bool          { return false }
 func (d *classicDrafter) core() *draftCore { return d.c }
 
+func (d *classicDrafter) finishDraftPrompt(ctx context.Context, log applog.Logger, s *slot) {
+	trimPos := llama.Pos(len(s.draftCachedTokens))
+	switch {
+	case trimPos > 0:
+		removed, rmErr := llama.MemorySeqRm(d.c.mem, s.seqID, trimPos, -1)
+		switch {
+		case rmErr != nil || !removed:
+			llama.MemorySeqRm(d.c.mem, s.seqID, -1, -1)
+			s.draftCachedTokens = s.draftCachedTokens[:0]
+			log(ctx, "speculative", "status", "draft-kv-trim-fallback-clear",
+				"slot", s.id, "seq", s.seqID, "trim_pos", trimPos, "err", rmErr)
+		default:
+			log(ctx, "speculative", "status", "draft-kv-trimmed",
+				"slot", s.id, "seq", s.seqID, "trim_pos", trimPos)
+		}
+	default:
+		llama.MemorySeqRm(d.c.mem, s.seqID, -1, -1)
+		log(ctx, "speculative", "status", "draft-kv-cleared", "slot", s.id, "seq", s.seqID)
+	}
+}
+
 func (d *classicDrafter) unload() {
 	d.c.freeCommon()
 	llama.Free(d.c.lctx)
@@ -102,3 +142,4 @@ func (d *classicDrafter) unload() {
 // =============================================================================
 
 var _ drafter = (*classicDrafter)(nil)
+var _ draftPromptCache = (*classicDrafter)(nil)

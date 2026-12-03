@@ -41,9 +41,10 @@ func New(host Host) *Controller {
 	return &c
 }
 
-func (*Controller) Mode() speculation.Mode { return speculation.ModeClassic }
-func (*Controller) Enabled() bool          { return true }
-func (*Controller) BeginBatch()            {}
+func (*Controller) Mode() speculation.Mode                  { return speculation.ModeClassic }
+func (*Controller) Enabled() bool                           { return true }
+func (*Controller) DeferFinish(retainingSequence bool) bool { return retainingSequence }
+func (*Controller) BeginBatch()                             {}
 
 // StartRequest retains classic prompt-cache state between requests.
 func (*Controller) StartRequest(int) error { return nil }

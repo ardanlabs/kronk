@@ -147,6 +147,9 @@ type Host interface {
 type Controller interface {
 	Mode() Mode
 	Enabled() bool
+	// DeferFinish reports whether a successful stop during verification must
+	// wait for accepted-state finalization, including retained sequence state.
+	DeferFinish(retainingSequence bool) bool
 	StartRequest(slot int) error
 	AfterPrefill(slot int, prefill Prefill) error
 	DisableReason(slot int) string

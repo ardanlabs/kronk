@@ -11,7 +11,6 @@ import (
 )
 
 // resolveDFlash2SpeculationPlan adapts artifacts to algorithm-owned policy.
-// Automatic selection records compatible companions without enabling execution.
 func resolveDFlash2SpeculationPlan(ctx context.Context, log applog.Logger, cfg Config) (internalspec.Plan, error) {
 	if err := verifyConfiguredArtifact(ctx, cfg, log, cfg.DrafterFile); err != nil {
 		return internalspec.Plan{}, fmt.Errorf("drafter artifact %q: %w", cfg.DrafterFile, err)
@@ -28,11 +27,10 @@ func resolveDFlash2SpeculationPlan(ctx context.Context, log applog.Logger, cfg C
 		return internalspec.Plan{}, nil
 	}
 	plan, err := internalspec.Resolve(internalspec.Config{
-		Mode: cfg.SpeculationMode(), DFlash2Configured: true, DFlash2NDraft: nDraft,
+		Mode: cfg.SpeculationMode(), DFlash2Configured: true, DFlash2Available: true, DFlash2NDraft: nDraft,
 	})
 	if log != nil && err == nil {
-		log(ctx, "speculation", "source", plan.Source, "active", plan.Active(),
-			"reason", "DFlash2 execution is not yet available")
+		log(ctx, "speculation", "source", plan.Source, "active", plan.Active(), "execution", "greedy-text")
 	}
 	return plan, err
 }

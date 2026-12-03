@@ -52,6 +52,7 @@ type Controller struct {
 
 func (*Controller) Mode() speculation.Mode                        { return speculation.ModeDSpark }
 func (*Controller) Enabled() bool                                 { return true }
+func (*Controller) DeferFinish(retainingSequence bool) bool       { return retainingSequence }
 func (*Controller) BeginBatch()                                   {}
 func (*Controller) Prepare()                                      {}
 func (*Controller) TargetRowsStaged(int, speculation.TargetRange) {}

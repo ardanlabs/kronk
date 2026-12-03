@@ -47,8 +47,9 @@ func New(host Host) *Controller {
 	return &Controller{host: host}
 }
 
-func (*Controller) Mode() speculation.Mode { return speculation.ModeMTP }
-func (*Controller) Enabled() bool          { return true }
+func (*Controller) Mode() speculation.Mode                  { return speculation.ModeMTP }
+func (*Controller) Enabled() bool                           { return true }
+func (*Controller) DeferFinish(retainingSequence bool) bool { return retainingSequence }
 
 // StartRequest retains MTP's cached native prefix; the host resets slot state.
 func (*Controller) StartRequest(int) error { return nil }

@@ -19,6 +19,29 @@ type residentSequence struct {
 	pendingHidden []float32
 }
 
+// prepareSlotSequence drains pending work before preparing native sequence
+// state. Eligible residents stay intact until their provenance is checked.
+func (e *batchEngine) prepareSlotSequence(s *slot, job *chatJob) error {
+	if err := e.model.waitForPendingDecode(); err != nil {
+		return err
+	}
+	e.model.decodeMu.Lock()
+	defer e.model.decodeMu.Unlock()
+	var err error
+	switch {
+	case s.resident != nil && !e.residentTextEligible(job):
+		err = e.clearResidentSequence(s)
+	case s.resident == nil:
+		if lifecycle, ok := e.model.draft.(draftSequenceLifecycle); ok {
+			err = lifecycle.startDraftSequence(s.seqID)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("start-slot: clear previous sequence: %w", err)
+	}
+	return nil
+}
+
 // tracksResidentText deliberately excludes media and classic drafting. A text
 // token prefix cannot certify media identity, and classic draft alignment has a
 // different contract. Neither path loses its existing checkpoint behavior.
@@ -198,17 +221,8 @@ func (e *batchEngine) clearResidentSequence(s *slot) error {
 	if !removed && err == nil {
 		err = fmt.Errorf("clearing target sequence %d: native removal rejected", s.seqID)
 	}
-	switch d := e.model.draft.(type) {
-	case *dsparkDrafter:
-		err = errors.Join(err, d.r.Reset(s.seqID))
-	case mtpBackendDrafter:
-		if !d.mtpBackend().SharedKV() {
-			removed, draftErr := llama.MemorySeqRm(d.core().mem, s.seqID, -1, -1)
-			if !removed && draftErr == nil {
-				draftErr = fmt.Errorf("clearing MTP sequence %d: native removal rejected", s.seqID)
-			}
-			err = errors.Join(err, draftErr)
-		}
+	if lifecycle, ok := e.model.draft.(draftSequenceLifecycle); ok {
+		err = errors.Join(err, lifecycle.clearDraftSequence(s.seqID))
 	}
 	return err
 }

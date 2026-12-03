@@ -26,6 +26,19 @@ func (d *mtpAdapter) mtpBackend() mtpengine.Backend      { return d.b }
 func (d *mtpAdapter) mtpResources() *mtpengine.Resources { return d.r }
 func (d *mtpAdapter) unload()                            { d.r.Free() }
 
+func (*mtpAdapter) startDraftSequence(llama.SeqId) error { return nil }
+
+func (d *mtpAdapter) clearDraftSequence(seq llama.SeqId) error {
+	if d.b.SharedKV() {
+		return nil
+	}
+	removed, err := llama.MemorySeqRm(d.c.mem, seq, -1, -1)
+	if !removed && err == nil {
+		err = fmt.Errorf("clearing MTP sequence %d: native removal rejected", seq)
+	}
+	return err
+}
+
 func (d *mtpAdapter) draftCheckpointState(s *slot, position llama.Pos) []float32 {
 	if s.draftNPast != position {
 		return nil

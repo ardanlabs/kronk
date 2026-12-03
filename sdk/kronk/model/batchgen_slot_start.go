@@ -94,25 +94,8 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 	)
 	s.prefillStart = time.Now()
 
-	// Admission can restore or clear target sequences. Drain outstanding
-	// prefill before changing context state, even when admitting another slot.
-	if err := e.model.waitForPendingDecode(); err != nil {
+	if err := e.prepareSlotSequence(s, job); err != nil {
 		e.finishSlot(s, err)
-		return
-	}
-	// Eligible residents survive request reset until the reserved checkpoint
-	// version and native coverage have been checked in continueStartSlot.
-	e.model.decodeMu.Lock()
-	var sequenceErr error
-	switch {
-	case s.resident != nil && !e.residentTextEligible(job):
-		sequenceErr = e.clearResidentSequence(s)
-	case s.resident == nil && e.model.draft != nil && e.model.draft.kind() == draftDSpark:
-		sequenceErr = e.ResetDSparkSequence(s.id)
-	}
-	e.model.decodeMu.Unlock()
-	if sequenceErr != nil {
-		e.finishSlot(s, fmt.Errorf("start-slot: clear previous sequence: %w", sequenceErr))
 		return
 	}
 	if err := e.speculation.StartRequest(s.id); err != nil {

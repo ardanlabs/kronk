@@ -20,11 +20,13 @@ type dsparkDrafter struct {
 	log applog.Logger
 }
 
-func (*dsparkDrafter) sealedDrafter()              {}
-func (*dsparkDrafter) kind() draftKind             { return draftDSpark }
-func (*dsparkDrafter) mtp() bool                   { return false }
-func (d *dsparkDrafter) core() *draftCore          { return d.c }
-func (d *dsparkDrafter) draftKVCtx() llama.Context { return d.r.Context }
+func (*dsparkDrafter) sealedDrafter()                             {}
+func (*dsparkDrafter) kind() draftKind                            { return draftDSpark }
+func (*dsparkDrafter) mtp() bool                                  { return false }
+func (d *dsparkDrafter) core() *draftCore                         { return d.c }
+func (d *dsparkDrafter) draftKVCtx() llama.Context                { return d.r.Context }
+func (d *dsparkDrafter) startDraftSequence(seq llama.SeqId) error { return d.r.Reset(seq) }
+func (d *dsparkDrafter) clearDraftSequence(seq llama.SeqId) error { return d.r.Reset(seq) }
 func (d *dsparkDrafter) draftCheckpointState(s *slot, position llama.Pos) []float32 {
 	return d.r.CheckpointState(s.seqID, position)
 }
@@ -87,3 +89,4 @@ func loadDSpark(ctx context.Context, log applog.Logger, cfg Config, targetCtx ll
 }
 
 var _ draftKVExternalizer = (*dsparkDrafter)(nil)
+var _ draftSequenceLifecycle = (*dsparkDrafter)(nil)

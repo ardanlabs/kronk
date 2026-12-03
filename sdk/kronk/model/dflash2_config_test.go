@@ -96,33 +96,39 @@ func TestDFlash2SelectionCompatibility(t *testing.T) {
 			cfg.PtrDraftModel = &DraftModelConfig{NDraft: tt.requested}
 			plan, err := resolveSpeculationPlan(t.Context(), nil, cfg)
 			wantSource := internalspec.SourceDFlash2
+			wantRows := 1 + tt.want
 			if tt.wantErr != "" {
 				wantSource = internalspec.SourceNone
+				wantRows = 1
 			}
-			if err != nil || plan.Source != wantSource || plan.Active() || plan.RowsPerSequence() != 1 || plan.LoadMTP {
-				t.Fatalf("auto plan: got %+v, %v, want inactive %s", plan, err, wantSource)
+			if err != nil || plan.Source != wantSource || plan.Active() != (tt.wantErr == "") || plan.RowsPerSequence() != wantRows || plan.LoadMTP {
+				t.Fatalf("auto plan: got %+v, %v, want %s with %d rows", plan, err, wantSource, wantRows)
 			}
 			if tt.wantErr == "" {
 				if plan.NDraft != tt.want {
 					t.Errorf("proposal bound: got %d, want %d", plan.NDraft, tt.want)
 				}
-				d, err := selectAndLoadDraft(t.Context(), nil, cfg, 0, 0, llama.ContextParams{}, plan)
+				inactive := plan
+				inactive.Available = false
+				d, err := selectAndLoadDraft(t.Context(), nil, cfg, 0, 0, llama.ContextParams{}, inactive)
 				if err != nil || d != nil {
 					t.Fatalf("inactive load: got %v, %v, want nil drafter", d, err)
 				}
-				cfg.speculationPlan = plan
+				cfg.speculationPlan = inactive
 				memory, err := CompanionMemory(cfg, vram.Config{ContextWindow: 128, Slots: 2})
 				if err != nil || memory.UnifiedFootprint() != 0 || RecurrentStateCopies(cfg, false) != 1 || SpeculativeContextCount(cfg) != 1 {
 					t.Errorf("inactive resources: got memory %d, error %v, rollback %d, contexts %d", memory.UnifiedFootprint(), err, RecurrentStateCopies(cfg, false), SpeculativeContextCount(cfg))
 				}
 			}
 			cfg.Speculation = SpeculationDFlash2
-			wantErr := tt.wantErr
-			if wantErr == "" {
-				wantErr = "DFlash2 execution is not yet available"
-			}
-			if _, err := resolveSpeculationPlan(t.Context(), nil, cfg); err == nil || !strings.Contains(err.Error(), wantErr) {
-				t.Errorf("explicit DFlash2: got %v, want %q", err, wantErr)
+			explicit, err := resolveSpeculationPlan(t.Context(), nil, cfg)
+			switch {
+			case tt.wantErr != "":
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("explicit DFlash2: got %v, want %q", err, tt.wantErr)
+				}
+			case err != nil || !explicit.Active() || explicit.Source != internalspec.SourceDFlash2 || explicit.NDraft != tt.want:
+				t.Errorf("explicit DFlash2: got %+v/%v, want active count %d", explicit, err, tt.want)
 			}
 			cfg.Speculation = SpeculationDSpark
 			if _, err := resolveSpeculationPlan(t.Context(), nil, cfg); err == nil {

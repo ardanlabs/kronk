@@ -21,12 +21,6 @@ func (e *batchEngine) WithDSparkTarget(consume func(dsparkengine.SyncInput) []ds
 	d.withTargetRows(e, batch, consume)
 }
 
-// ResetDSparkSequence maps an execution slot to its owned sidecar sequence.
-func (e *batchEngine) ResetDSparkSequence(slotID int) error {
-	d := e.model.draft.(*dsparkDrafter)
-	return d.r.Reset(e.slots[slotID].seqID)
-}
-
 // DSparkGenerationInput adapts request parameters and target capacity without
 // interpreting DSpark's block or accepted-prefix policy.
 func (e *batchEngine) DSparkGenerationInput(slotID int) dsparkengine.GenerationInput {

@@ -11,10 +11,11 @@ func NewDisabled(host Host) Controller {
 	return &disabledController{host: host}
 }
 
-func (*disabledController) Mode() Mode    { return ModeDisabled }
-func (*disabledController) Enabled() bool { return false }
-func (*disabledController) BeginBatch()   {}
-func (*disabledController) Prepare()      {}
+func (*disabledController) Mode() Mode                              { return ModeDisabled }
+func (*disabledController) Enabled() bool                           { return false }
+func (*disabledController) DeferFinish(retainingSequence bool) bool { return retainingSequence }
+func (*disabledController) BeginBatch()                             {}
+func (*disabledController) Prepare()                                {}
 
 func (*disabledController) StartRequest(int) error          { return nil }
 func (*disabledController) AfterPrefill(int, Prefill) error { return nil }
