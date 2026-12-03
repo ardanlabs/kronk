@@ -12,6 +12,8 @@ var (
 	DraftMethodMTP = newDraftMethod("mtp")
 	// DraftMethodDSpark identifies a DSpark companion, not an MTP head.
 	DraftMethodDSpark = newDraftMethod("dspark")
+	// DraftMethodDFlash2 identifies a DFlash2 selector-lattice companion.
+	DraftMethodDFlash2 = newDraftMethod("dflash2")
 	// DraftMethodConventional identifies a conventional speculative drafter.
 	DraftMethodConventional = newDraftMethod("conventional")
 )

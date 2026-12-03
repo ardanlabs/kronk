@@ -10,8 +10,8 @@ type Mode struct {
 var modes = make(map[string]Mode)
 
 var (
-	// ModeAuto selects a configured classic drafter, a compatible DSpark
-	// companion, or a companion or embedded MTP implementation, in that order.
+	// ModeAuto selects a configured classic drafter, a compatible DSpark or
+	// DFlash2 companion, or a companion or embedded MTP implementation.
 	ModeAuto = newMode("auto")
 
 	// ModeDisabled runs target-only generation.
@@ -25,6 +25,9 @@ var (
 
 	// ModeDSpark requires a compatible DSpark companion implementation.
 	ModeDSpark = newMode("dspark")
+
+	// ModeDFlash2 requires a compatible DFlash2 companion implementation.
+	ModeDFlash2 = newMode("dflash2")
 )
 
 func newMode(value string) Mode {
@@ -91,6 +94,9 @@ var (
 
 	// SourceDSpark selects a DSpark block drafter.
 	SourceDSpark = newSource("dspark", 3)
+
+	// SourceDFlash2 selects a DFlash2 selector-lattice drafter.
+	SourceDFlash2 = newSource("dflash2", 4)
 )
 
 // MTPArchitecture identifies the model-family runtime contract. It is kept
@@ -172,6 +178,8 @@ func (s Source) String() string {
 		return "mtp"
 	case SourceDSpark:
 		return "dspark"
+	case SourceDFlash2:
+		return "dflash2"
 	default:
 		return "none"
 	}
@@ -308,6 +316,9 @@ type Config struct {
 	DSparkConfigured         bool
 	DSparkNDraft             int
 	DSparkAvailable          bool
+	DFlash2Configured        bool
+	DFlash2NDraft            int
+	DFlash2Available         bool
 	MTPNDraft                int
 	EmbeddedMTPArchitecture  MTPArchitecture
 	CompanionMTPArchitecture MTPArchitecture

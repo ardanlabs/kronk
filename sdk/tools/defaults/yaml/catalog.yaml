@@ -5,9 +5,9 @@ models:
     family: Qwen3-Embedding-0.6B-GGUF
     revision: main
     files:
-    - Qwen3-Embedding-0.6B-Q8_0.gguf
+      - Qwen3-Embedding-0.6B-Q8_0.gguf
     file_sizes:
-    - 639150592
+      - 639150592
     draft_checked: true
     model_type: Dense
     architecture: qwen3
@@ -21,9 +21,9 @@ models:
     family: Jev-Style-0.8B-Decision-v3-GGUF
     revision: main
     files:
-    - Jev-Style-0.8B-Decision-v3-Q8_0.gguf
+      - Jev-Style-0.8B-Decision-v3-Q8_0.gguf
     file_sizes:
-    - 811843040
+      - 811843040
     draft_checked: true
     model_type: Dense
     architecture: qwen35
@@ -37,9 +37,9 @@ models:
     family: Bespoke-Nimble-9B-v3-GGUF
     revision: main
     files:
-    - Bespoke-Nimble-9B-v3-Q4_K_M.gguf
+      - Bespoke-Nimble-9B-v3-Q4_K_M.gguf
     file_sizes:
-    - 6324185632
+      - 6324185632
     draft_checked: true
     model_type: Dense
     architecture: qwen35
@@ -53,9 +53,9 @@ models:
     family: Clef-Flash-GGUF
     revision: main
     files:
-    - Clef-Flash-Q4_K_M.gguf
+      - Clef-Flash-Q4_K_M.gguf
     file_sizes:
-    - 6486448192
+      - 6486448192
     draft_checked: true
     model_type: Dense
     architecture: clef
@@ -69,9 +69,9 @@ models:
     family: Clef-GGUF
     revision: main
     files:
-    - Clef-Q4_K_M.gguf
+      - Clef-Q4_K_M.gguf
     file_sizes:
-    - 19232219104
+      - 19232219104
     draft_checked: true
     model_type: Dense
     architecture: clef
@@ -85,9 +85,9 @@ models:
     family: Inkling-2-Mini-GGUF
     revision: main
     files:
-    - Inkling-2-Mini-Q8_0.gguf
+      - Inkling-2-Mini-Q8_0.gguf
     file_sizes:
-    - 27820099264
+      - 27820099264
     mmproj: mmproj-Inkling-2-Mini-Q8_0.gguf
     mmproj_orig: mmproj-Inkling-2-Mini-BF16.gguf
     mmproj_size: 641805984
@@ -109,14 +109,42 @@ models:
       reasoning: true
       tooling: true
     resolved_at: 2026-11-21T18:55:48.543911Z
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL:
+    provider: unsloth
+    family: Inkling-2-Mini-GGUF
+    revision: main
+    files:
+      - Inkling-2-Mini-UD-Q8_K_XL.gguf
+    file_sizes:
+      - 22867452896
+    mmproj: mmproj-Inkling-2-Mini-UD-Q8_K_XL.gguf
+    mmproj_orig: mmproj-F16.gguf
+    mmproj_size: 639348160
+    draft:
+      method: dspark
+      file: dspark-Inkling-2-Mini-UD-Q8_K_XL.gguf
+      original: dspark-Inkling-2-Mini-Q8_0.gguf
+      size: 503889952
+    draft_checked: true
+    model_type: MoE
+    architecture: inkling2_loop
+    sequence_processing: Hybrid
+    capabilities:
+      endpoint: chat_completion
+      images: true
+      streaming: true
+      reasoning: true
+      tooling: true
+      draft: dspark
+    resolved_at: 2026-12-02T20:35:42.432015Z
   ggml-org/Julia-1-Q8_0:
     provider: ggml-org
     family: Julia-1-GGUF
     revision: main
     files:
-    - Julia-1-Q8_0.gguf
+      - Julia-1-Q8_0.gguf
     file_sizes:
-    - 168166496
+      - 168166496
     draft_checked: true
     model_type: Dense
     architecture: modern-bert
@@ -130,9 +158,9 @@ models:
     family: Kev-4B-GGUF
     revision: main
     files:
-    - Kev-4B-Q4_K_M.gguf
+      - Kev-4B-Q4_K_M.gguf
     file_sizes:
-    - 3033489824
+      - 3033489824
     draft_checked: true
     model_type: Dense
     architecture: qwen35
@@ -146,9 +174,9 @@ models:
     family: Laya-GGUF
     revision: main
     files:
-    - Laya-Q8_0.gguf
+      - Laya-Q8_0.gguf
     file_sizes:
-    - 449397600
+      - 449397600
     draft_checked: true
     model_type: Dense
     architecture: modern-bert
@@ -162,9 +190,9 @@ models:
     family: OpenJev-GGUF
     revision: main
     files:
-    - OpenJev-Q4_K_M.gguf
+      - OpenJev-Q4_K_M.gguf
     file_sizes:
-    - 18973872288
+      - 18973872288
     mmproj: mmproj-OpenJev-Q4_K_M.gguf
     mmproj_orig: mmproj-OpenJev-BF16.gguf
     mmproj_size: 931146112
@@ -182,9 +210,9 @@ models:
     family: Qwen2.5-Omni-3B-GGUF
     revision: main
     files:
-    - Qwen2.5-Omni-3B-Q4_K_M.gguf
+      - Qwen2.5-Omni-3B-Q4_K_M.gguf
     file_sizes:
-    - 2104931648
+      - 2104931648
     mmproj: mmproj-Qwen2.5-Omni-3B-Q4_K_M.gguf
     mmproj_orig: mmproj-Qwen2.5-Omni-3B-f16.gguf
     mmproj_size: 2623983328
@@ -206,9 +234,9 @@ models:
     family: Qwen2.5-Omni-3B-GGUF
     revision: main
     files:
-    - Qwen2.5-Omni-3B-Q8_0.gguf
+      - Qwen2.5-Omni-3B-Q8_0.gguf
     file_sizes:
-    - 3616087360
+      - 3616087360
     mmproj: mmproj-Qwen2.5-Omni-3B-Q8_0.gguf
     mmproj_orig: mmproj-Qwen2.5-Omni-3B-f16.gguf
     mmproj_size: 2623983328
@@ -230,9 +258,9 @@ models:
     family: Qwen2.5-VL-3B-Instruct-GGUF
     revision: main
     files:
-    - Qwen2.5-VL-3B-Instruct-Q8_0.gguf
+      - Qwen2.5-VL-3B-Instruct-Q8_0.gguf
     file_sizes:
-    - 3285474304
+      - 3285474304
     mmproj: mmproj-Qwen2.5-VL-3B-Instruct-Q8_0.gguf
     mmproj_orig: mmproj-Qwen2.5-VL-3B-Instruct-f16.gguf
     mmproj_size: 1338428128
@@ -252,9 +280,9 @@ models:
     family: Qwen3-Omni-30B-A3B-Instruct-GGUF
     revision: main
     files:
-    - Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf
+      - Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf
     file_sizes:
-    - 32484494336
+      - 32484494336
     mmproj: mmproj-Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf
     mmproj_orig: mmproj-Qwen3-Omni-30B-A3B-Instruct-Q8_0.gguf
     mmproj_size: 1325020128
@@ -276,9 +304,9 @@ models:
     family: jina-embeddings-v2-base-en-Q8_0-GGUF
     revision: main
     files:
-    - jina-embeddings-v2-base-en-q8_0.gguf
+      - jina-embeddings-v2-base-en-q8_0.gguf
     file_sizes:
-    - 146218816
+      - 146218816
     draft_checked: true
     model_type: Dense
     architecture: jina-bert-v2
@@ -292,9 +320,9 @@ models:
     family: lev-GGUF
     revision: main
     files:
-    - lev-Q4_K_M.gguf
+      - lev-Q4_K_M.gguf
     file_sizes:
-    - 3011777440
+      - 3011777440
     draft_checked: true
     model_type: Dense
     architecture: qwen35
@@ -308,9 +336,9 @@ models:
     family: bge-reranker-v2-m3-GGUF
     revision: main
     files:
-    - bge-reranker-v2-m3-Q8_0.gguf
+      - bge-reranker-v2-m3-Q8_0.gguf
     file_sizes:
-    - 635676416
+      - 635676416
     draft_checked: true
     model_type: Dense
     architecture: bert
@@ -324,9 +352,9 @@ models:
     family: Qwen2-Audio-7B-GGUF
     revision: main
     files:
-    - Qwen2-Audio-7B.Q8_0.gguf
+      - Qwen2-Audio-7B.Q8_0.gguf
     file_sizes:
-    - 8247536704
+      - 8247536704
     mmproj: mmproj-Qwen2-Audio-7B.Q8_0.gguf
     mmproj_orig: Qwen2-Audio-7B.mmproj-f16.gguf
     mmproj_size: 1289301504
@@ -347,9 +375,9 @@ models:
     family: Qwopus3.5-4B-Coder-GGUF
     revision: main
     files:
-    - Qwopus3.5-4B-Coder.Q4_K_M.gguf
+      - Qwopus3.5-4B-Coder.Q4_K_M.gguf
     file_sizes:
-    - 2783448480
+      - 2783448480
     mmproj: mmproj-Qwopus3.5-4B-Coder.Q4_K_M.gguf
     mmproj_size: 672424544
     draft_checked: true
@@ -368,9 +396,9 @@ models:
     family: Qwopus3.5-4B-Coder-GGUF
     revision: main
     files:
-    - Qwopus3.5-4B-Coder.Q8_0.gguf
+      - Qwopus3.5-4B-Coder.Q8_0.gguf
     file_sizes:
-    - 4610581920
+      - 4610581920
     mmproj: mmproj-Qwopus3.5-4B-Coder.Q8_0.gguf
     mmproj_orig: Qwopus3.5-4B-Coder.mmproj-f16.gguf
     mmproj_size: 672424544
@@ -390,9 +418,9 @@ models:
     family: gemma-4-E4B-it-Coder-i1-GGUF
     revision: main
     files:
-    - gemma-4-E4B-it-Coder.i1-Q4_K_M.gguf
+      - gemma-4-E4B-it-Coder.i1-Q4_K_M.gguf
     file_sizes:
-    - 5335291296
+      - 5335291296
     draft_checked: true
     model_type: Dense
     architecture: gemma4
@@ -408,9 +436,9 @@ models:
     family: nomic-embed-text-v1.5-GGUF
     revision: main
     files:
-    - nomic-embed-text-v1.5.Q8_0.gguf
+      - nomic-embed-text-v1.5.Q8_0.gguf
     file_sizes:
-    - 146146432
+      - 146146432
     draft_checked: true
     model_type: Dense
     architecture: nomic-bert
@@ -424,9 +452,9 @@ models:
     family: openjev-GGUF
     revision: main
     files:
-    - OpenJev-Q4_K_M.gguf
+      - OpenJev-Q4_K_M.gguf
     file_sizes:
-    - 16547400000
+      - 16547400000
     draft_checked: true
     model_type: Dense
     architecture: qwen35
@@ -440,9 +468,9 @@ models:
     family: Ornith-1.5-9B-GGUF
     revision: main
     files:
-    - Ornith-1.5-9B-Q4_K_M.gguf
+      - Ornith-1.5-9B-Q4_K_M.gguf
     file_sizes:
-    - 5629108992
+      - 5629108992
     mmproj: mmproj-Ornith-1.5-9B-Q4_K_M.gguf
     mmproj_orig: mmproj-Ornith-1.5-9B-BF16.gguf
     mmproj_size: 921704416
@@ -462,9 +490,9 @@ models:
     family: Ornith-1.5-35B-A3B-GGUF
     revision: main
     files:
-    - Ornith-1.5-35B-Q8_0.gguf
+      - Ornith-1.5-35B-Q8_0.gguf
     file_sizes:
-    - 37802149120
+      - 37802149120
     mmproj: mmproj-Ornith-1.5-35B-Q8_0.gguf
     mmproj_orig: mmproj-Ornith-1.5-35B-BF16.gguf
     mmproj_size: 902822016
@@ -484,9 +512,9 @@ models:
     family: All-MiniLM-L6-v2-Embedding-GGUF
     revision: main
     files:
-    - all-MiniLM-L6-v2-Q8_0.gguf
+      - all-MiniLM-L6-v2-Q8_0.gguf
     file_sizes:
-    - 25008064
+      - 25008064
     draft_checked: true
     model_type: Dense
     architecture: bert
@@ -500,9 +528,9 @@ models:
     family: Swift-Qwen3.8-27B-GGUF
     revision: main
     files:
-    - Swift-Qwen3.8-27B-Q8_0.gguf
+      - Swift-Qwen3.8-27B-Q8_0.gguf
     file_sizes:
-    - 29116389280
+      - 29116389280
     mmproj: mmproj-Swift-Qwen3.8-27B-Q8_0.gguf
     mmproj_orig: mmproj-Swift-Qwen3.8-27B-F16.gguf
     mmproj_size: 927606976
@@ -522,9 +550,9 @@ models:
     family: Ministral-3-14B-Instruct-2512-GGUF
     revision: main
     files:
-    - Ministral-3-14B-Instruct-2512-Q4_0.gguf
+      - Ministral-3-14B-Instruct-2512-Q4_0.gguf
     file_sizes:
-    - 7805711040
+      - 7805711040
     mmproj: mmproj-Ministral-3-14B-Instruct-2512-Q4_0.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 878053536
@@ -544,9 +572,9 @@ models:
     family: Ornith-1.0-35B-GGUF
     revision: main
     files:
-    - Ornith-1.0-35B-UD-Q8_K_XL.gguf
+      - Ornith-1.0-35B-UD-Q8_K_XL.gguf
     file_sizes:
-    - 38201489824
+      - 38201489824
     mmproj: mmproj-Ornith-1.0-35B-UD-Q8_K_XL.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 899283680
@@ -566,9 +594,9 @@ models:
     family: Qwen3-0.6B-GGUF
     revision: main
     files:
-    - Qwen3-0.6B-Q8_0.gguf
+      - Qwen3-0.6B-Q8_0.gguf
     file_sizes:
-    - 639447744
+      - 639447744
     draft_checked: true
     model_type: Dense
     architecture: qwen3
@@ -584,9 +612,9 @@ models:
     family: Qwen3-1.7B-GGUF
     revision: main
     files:
-    - Qwen3-1.7B-Q4_K_M.gguf
+      - Qwen3-1.7B-Q4_K_M.gguf
     file_sizes:
-    - 1107409472
+      - 1107409472
     draft_checked: true
     model_type: Dense
     architecture: qwen3
@@ -602,9 +630,9 @@ models:
     family: Qwen3-1.7B-GGUF
     revision: main
     files:
-    - Qwen3-1.7B-UD-Q8_K_XL.gguf
+      - Qwen3-1.7B-UD-Q8_K_XL.gguf
     file_sizes:
-    - 2332582464
+      - 2332582464
     draft_checked: true
     model_type: Dense
     architecture: qwen3
@@ -620,9 +648,9 @@ models:
     family: Qwen3.5-0.8B-GGUF
     revision: main
     files:
-    - Qwen3.5-0.8B-Q8_0.gguf
+      - Qwen3.5-0.8B-Q8_0.gguf
     file_sizes:
-    - 811843840
+      - 811843840
     mmproj: mmproj-Qwen3.5-0.8B-Q8_0.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 204987232
@@ -642,9 +670,9 @@ models:
     family: Qwen3.6-35B-A3B-GGUF
     revision: main
     files:
-    - Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
+      - Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
     file_sizes:
-    - 22134528992
+      - 22134528992
     mmproj: mmproj-Qwen3.6-35B-A3B-UD-Q4_K_M.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 899283680
@@ -664,9 +692,9 @@ models:
     family: Qwen3.8-27B-GGUF
     revision: main
     files:
-    - Qwen3.8-27B-UD-Q4_K_XL.gguf
+      - Qwen3.8-27B-UD-Q4_K_XL.gguf
     file_sizes:
-    - 17559178144
+      - 17559178144
     mmproj: mmproj-Qwen3.8-27B-UD-Q4_K_XL.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 927607488
@@ -692,9 +720,9 @@ models:
     family: Qwen3.8-27B-GGUF
     revision: main
     files:
-    - Qwen3.8-27B-UD-Q8_K_XL.gguf
+      - Qwen3.8-27B-UD-Q8_K_XL.gguf
     file_sizes:
-    - 31457991680
+      - 31457991680
     mmproj: mmproj-Qwen3.8-27B-UD-Q8_K_XL.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 927607488
@@ -720,13 +748,13 @@ models:
     family: Qwen3.8-Flash-Next-GGUF
     revision: main
     files:
-    - UD-Q2_K_XL/Qwen3.8-Flash-Next-UD-Q2_K_XL-00001-of-00003.gguf
-    - UD-Q2_K_XL/Qwen3.8-Flash-Next-UD-Q2_K_XL-00002-of-00003.gguf
-    - UD-Q2_K_XL/Qwen3.8-Flash-Next-UD-Q2_K_XL-00003-of-00003.gguf
+      - UD-Q2_K_XL/Qwen3.8-Flash-Next-UD-Q2_K_XL-00001-of-00003.gguf
+      - UD-Q2_K_XL/Qwen3.8-Flash-Next-UD-Q2_K_XL-00002-of-00003.gguf
+      - UD-Q2_K_XL/Qwen3.8-Flash-Next-UD-Q2_K_XL-00003-of-00003.gguf
     file_sizes:
-    - 10946624
-    - 49979779296
-    - 28878402944
+      - 10946624
+      - 49979779296
+      - 28878402944
     mmproj: mmproj-Qwen3.8-Flash-Next-UD-Q2_K_XL.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 904004000
@@ -753,9 +781,9 @@ models:
     family: gemma-4-26B-A4B-it-GGUF
     revision: main
     files:
-    - gemma-4-26B-A4B-it-UD-Q4_K_M.gguf
+      - gemma-4-26B-A4B-it-UD-Q4_K_M.gguf
     file_sizes:
-    - 16947539744
+      - 16947539744
     mmproj: mmproj-gemma-4-26B-A4B-it-UD-Q4_K_M.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 1193058784
@@ -782,9 +810,9 @@ models:
     family: gemma-4-26B-A4B-it-GGUF
     revision: main
     files:
-    - gemma-4-26B-A4B-it-UD-Q8_K_XL.gguf
+      - gemma-4-26B-A4B-it-UD-Q8_K_XL.gguf
     file_sizes:
-    - 27636232928
+      - 27636232928
     mmproj: mmproj-gemma-4-26B-A4B-it-UD-Q8_K_XL.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 1193058784
@@ -811,9 +839,9 @@ models:
     family: gemma-4-E4B-it-GGUF
     revision: main
     files:
-    - gemma-4-E4B-it-Q4_K_M.gguf
+      - gemma-4-E4B-it-Q4_K_M.gguf
     file_sizes:
-    - 4977171584
+      - 4977171584
     mmproj: mmproj-gemma-4-E4B-it-Q4_K_M.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 990372672
@@ -842,9 +870,9 @@ models:
     family: gemma-4-E4B-it-qat-GGUF
     revision: main
     files:
-    - gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf
+      - gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf
     file_sizes:
-    - 4215693760
+      - 4215693760
     mmproj: mmproj-gemma-4-E4B-it-qat-UD-Q4_K_XL.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 990372672
@@ -864,9 +892,9 @@ models:
     family: gpt-oss-20b-GGUF
     revision: main
     files:
-    - gpt-oss-20b-Q8_0.gguf
+      - gpt-oss-20b-Q8_0.gguf
     file_sizes:
-    - 12109567168
+      - 12109567168
     draft_checked: true
     model_type: MoE
     architecture: gpt-oss
@@ -882,9 +910,9 @@ models:
     family: Qwen3.6-35B-A3B-MTP-GGUF
     revision: main
     files:
-    - Qwen3.6-35B-A3B-UD-Q2_K_XL.gguf
+      - Qwen3.6-35B-A3B-UD-Q2_K_XL.gguf
     file_sizes:
-    - 12574128416
+      - 12574128416
     mmproj: mmproj-mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 899283584
@@ -906,9 +934,9 @@ models:
     family: Qwen3.6-35B-A3B-MTP-GGUF
     revision: main
     files:
-    - Qwen3.6-35B-A3B-UD-Q8_K_XL.gguf
+      - Qwen3.6-35B-A3B-UD-Q8_K_XL.gguf
     file_sizes:
-    - 39099447584
+      - 39099447584
     mmproj: mmproj-mtp-Qwen3.6-35B-A3B-UD-Q8_K_XL.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 899283584
@@ -930,9 +958,9 @@ models:
     family: rnj-1-instruct-GGUF
     revision: main
     files:
-    - rnj-1-instruct-Q6_K.gguf
+      - rnj-1-instruct-Q6_K.gguf
     file_sizes:
-    - 6826763968
+      - 6826763968
     draft_checked: true
     model_type: Dense
     architecture: gemma3

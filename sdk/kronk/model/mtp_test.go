@@ -149,8 +149,18 @@ func TestSpeculationRejectsStrippedQwenMTP(t *testing.T) {
 func writeTestGGUF(t *testing.T, file string, metadata map[string]any, tensorNames ...string) {
 	t.Helper()
 
+	tensors := make([]gguf.TensorInfo, len(tensorNames))
+	for i, name := range tensorNames {
+		tensors[i] = gguf.TensorInfo{Name: name, Dims: []int64{1}}
+	}
+	writeTestGGUFWithTensors(t, file, metadata, tensors...)
+}
+
+func writeTestGGUFWithTensors(t *testing.T, file string, metadata map[string]any, tensors ...gguf.TensorInfo) {
+	t.Helper()
+
 	var data bytes.Buffer
-	values := []any{gguf.Magic, uint32(3), uint64(len(tensorNames)), uint64(len(metadata))}
+	values := []any{gguf.Magic, uint32(3), uint64(len(tensors)), uint64(len(metadata))}
 	for _, value := range values {
 		if err := binary.Write(&data, binary.LittleEndian, value); err != nil {
 			t.Fatalf("binary.Write() error = %v", err)
@@ -187,10 +197,20 @@ func writeTestGGUF(t *testing.T, file string, metadata map[string]any, tensorNam
 		}
 	}
 
-	for _, name := range tensorNames {
-		for _, value := range []any{uint64(len(name)), []byte(name), uint32(1), uint64(1), uint32(0), uint64(0)} {
+	for _, tensor := range tensors {
+		for _, value := range []any{uint64(len(tensor.Name)), []byte(tensor.Name), uint32(len(tensor.Dims))} {
 			if err := binary.Write(&data, binary.LittleEndian, value); err != nil {
 				t.Fatalf("write tensor descriptor: %v", err)
+			}
+		}
+		for _, dim := range tensor.Dims {
+			if err := binary.Write(&data, binary.LittleEndian, uint64(dim)); err != nil {
+				t.Fatalf("write tensor dimension: %v", err)
+			}
+		}
+		for _, value := range []any{tensor.GGMLType, tensor.Offset} {
+			if err := binary.Write(&data, binary.LittleEndian, value); err != nil {
+				t.Fatalf("write tensor storage: %v", err)
 			}
 		}
 	}

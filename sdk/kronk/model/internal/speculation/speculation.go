@@ -49,6 +49,18 @@ func Resolve(cfg Config) (Plan, error) {
 		}
 		return Plan{Mode: cfg.Mode, Source: SourceDSpark, NDraft: cfg.DSparkNDraft, Available: true}, nil
 
+	case ModeDFlash2:
+		if cfg.ClassicConfigured {
+			return Plan{}, fmt.Errorf("speculation mode %q cannot use a separate draft model", cfg.Mode)
+		}
+		if !cfg.DFlash2Configured {
+			return Plan{}, fmt.Errorf("speculation mode %q requires a compatible DFlash2 companion in DrafterFile", cfg.Mode)
+		}
+		if !cfg.DFlash2Available {
+			return Plan{}, fmt.Errorf("speculation mode %q requested but DFlash2 execution is not yet available in this Kronk release", cfg.Mode)
+		}
+		return Plan{Mode: cfg.Mode, Source: SourceDFlash2, NDraft: cfg.DFlash2NDraft, Available: true}, nil
+
 	case ModeMTP:
 		if cfg.ClassicConfigured {
 			return Plan{}, fmt.Errorf("speculation mode %q cannot use a separate draft model", cfg.Mode)
@@ -60,6 +72,9 @@ func Resolve(cfg Config) (Plan, error) {
 		}
 		if cfg.DSparkConfigured {
 			return Plan{Mode: cfg.Mode, Source: SourceDSpark, NDraft: cfg.DSparkNDraft, Available: cfg.DSparkAvailable}, nil
+		}
+		if cfg.DFlash2Configured {
+			return Plan{Mode: cfg.Mode, Source: SourceDFlash2, NDraft: cfg.DFlash2NDraft, Available: cfg.DFlash2Available}, nil
 		}
 
 	default:

@@ -1151,9 +1151,11 @@ func TestSpeculationMode(t *testing.T) {
 	if got := NewConfig(WithSpeculationMode(SpeculationDisabled)).SpeculationMode(); got != SpeculationDisabled {
 		t.Errorf("SpeculationMode() = %q, want %q", got, SpeculationDisabled)
 	}
-	cfg := NewConfig(WithSpeculationMode(SpeculationDSpark), WithDrafterFile("sidecar.gguf"))
-	if cfg.SpeculationMode() != SpeculationDSpark || cfg.DrafterFile != "sidecar.gguf" {
-		t.Errorf("DSpark options: got %+v", cfg)
+	for _, mode := range []SpeculationMode{SpeculationDSpark, SpeculationDFlash2} {
+		cfg := NewConfig(WithSpeculationMode(mode), WithDrafterFile("sidecar.gguf"))
+		if cfg.SpeculationMode() != mode || cfg.DrafterFile != "sidecar.gguf" {
+			t.Errorf("%s options: got %+v", mode, cfg)
+		}
 	}
 }
 

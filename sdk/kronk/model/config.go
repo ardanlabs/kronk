@@ -323,7 +323,8 @@ type AdapterConfig struct {
 // based models like vision and audio.
 //
 // DrafterFile is the path to the selected companion drafter GGUF. Its metadata
-// identifies the drafting algorithm; Speculation can require MTP or DSpark.
+// identifies the drafting algorithm; Speculation can require MTP, DSpark, or
+// DFlash2. DFlash2 is recognized but its execution is not yet available.
 // Only one companion is selected, and disabled ignores it. Conventional
 // separate-model drafting is configured through PtrDraftModel instead.
 // DSpark proposes tokens for greedy or sampled text requests. Unsupported
@@ -787,10 +788,10 @@ func validateConfig(ctx context.Context, cfg Config, log applog.Logger) error {
 	}
 
 	switch cfg.SpeculationMode() {
-	case SpeculationAuto, SpeculationDisabled, SpeculationClassic, SpeculationMTP, SpeculationDSpark:
+	case SpeculationAuto, SpeculationDisabled, SpeculationClassic, SpeculationMTP, SpeculationDSpark, SpeculationDFlash2:
 		// valid
 	default:
-		return fmt.Errorf("validate-config: unknown speculation mode %q (valid: auto, disabled, classic, mtp, dspark)", cfg.Speculation)
+		return fmt.Errorf("validate-config: unknown speculation mode %q (valid: auto, disabled, classic, mtp, dspark, dflash2)", cfg.Speculation)
 	}
 
 	if cfg.SpeculationMode() != SpeculationDisabled && cfg.PtrDraftModel != nil {
@@ -851,7 +852,7 @@ func validateConfig(ctx context.Context, cfg Config, log applog.Logger) error {
 		}
 	}
 
-	if cfg.SpeculationMode() != SpeculationDisabled && cfg.SpeculationMode() != SpeculationClassic && cfg.SpeculationMode() != SpeculationDSpark && cfg.DrafterFile != "" {
+	if cfg.SpeculationMode() != SpeculationDisabled && cfg.SpeculationMode() != SpeculationClassic && cfg.SpeculationMode() != SpeculationDSpark && cfg.SpeculationMode() != SpeculationDFlash2 && cfg.DrafterFile != "" {
 		log(ctx, "validate-config", "model-file", cfg.DrafterFile)
 
 		if err := verifyConfiguredArtifact(ctx, cfg, log, cfg.DrafterFile); err != nil {

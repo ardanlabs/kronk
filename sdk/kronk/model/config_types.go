@@ -1139,8 +1139,8 @@ func MustParseMoEMode(value string) MoEMode {
 type SpeculationMode = internalspec.Mode
 
 var (
-	// SpeculationAuto selects a configured classic drafter, compatible DSpark
-	// companion, or available MTP, in that order.
+	// SpeculationAuto selects a configured classic drafter, compatible DSpark or
+	// DFlash2 companion, or available MTP. Unavailable companions stay inactive.
 	SpeculationAuto = internalspec.ModeAuto
 	// SpeculationDisabled runs target-only generation.
 	SpeculationDisabled = internalspec.ModeDisabled
@@ -1150,6 +1150,9 @@ var (
 	SpeculationMTP = internalspec.ModeMTP
 	// SpeculationDSpark requires a compatible DSpark companion implementation.
 	SpeculationDSpark = internalspec.ModeDSpark
+	// SpeculationDFlash2 requires a compatible DFlash2 companion implementation.
+	// Execution is not yet available; explicit selection returns an error.
+	SpeculationDFlash2 = internalspec.ModeDFlash2
 )
 
 // ParseSpeculationMode parses a known speculation mode or an unset value.
