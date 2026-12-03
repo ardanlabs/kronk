@@ -1,0 +1,9 @@
+diff --git a/embed.go b/embed.go
+--- a/embed.go
++++ b/embed.go
+@@ -1,4 +1,4 @@
+-//go:build !ffi_no_embed && (darwin || (windows && amd64))
++//go:build !ffi_no_embed && (darwin || (windows && (amd64 || arm64)))
+ 
+ package ffi
+ 

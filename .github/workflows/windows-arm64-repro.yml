@@ -12,6 +12,7 @@ on:
       - ".go-version"
       - ".github/workflows/windows-arm64-repro.yml"
       - ".github/scripts/ffi-path/**"
+      - ".github/patches/ffi-windows-arm64.patch"
 
 permissions:
   contents: read
@@ -58,6 +59,22 @@ jobs:
           Get-Content "$module/embed.go" -TotalCount 1
           Write-Host "Fresh ffi user-cache root: $env:LOCALAPPDATA"
 
+      # Investigation only: patch the fresh job-local dependency, not upstream
+      # or the repository's go.mod/go.sum. Do not use this in release builds.
+      - name: Apply ffi Windows ARM64 extraction correction
+        run: |
+          $module = go list -m -f '{{.Dir}}' github.com/jupiterrider/ffi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $patch = "$env:GITHUB_WORKSPACE/.github/patches/ffi-windows-arm64.patch"
+          (Get-Item "$module/embed.go").IsReadOnly = $false
+          git -C $module apply --check $patch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git -C $module apply $patch
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content "$module/embed.go" -TotalCount 1
+          Get-FileHash "$module/assets/libffi/windows_arm64/libffi-8.dll" -Algorithm SHA256 | Format-List
+          go list -f '{{.GoFiles}}' github.com/jupiterrider/ffi
+
       - name: Build Kronk
         run: go build -trimpath -o "$env:RUNNER_TEMP/kronk.exe" ./cmd/kronk
 
@@ -93,3 +110,10 @@ jobs:
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           Write-Host "Test-only PATH: $env:PATH"
           & "$env:RUNNER_TEMP/kronk.exe" --help
+
+      - name: Report the DLL loaded without third-party DLL directories
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          & "$env:RUNNER_TEMP/ffi-path.exe"
