@@ -2,6 +2,7 @@
 package libs
 
 import (
+	"github.com/ardanlabs/kronk/cmd/kronk/client"
 	"github.com/spf13/cobra"
 )
 
@@ -107,7 +108,9 @@ func run(cmd *cobra.Command) error {
 	listInstalls, _ := cmd.Flags().GetBool("list-installs")
 	removeInstall, _ := cmd.Flags().GetBool("remove-install")
 
+	basePath := client.GetBasePath(cmd)
 	opts := installOpts{
+		basePath:  basePath,
 		arch:      arch,
 		os:        opSys,
 		processor: processor,
@@ -126,7 +129,7 @@ func run(cmd *cobra.Command) error {
 	}
 
 	if local {
-		return runDefaultLocal(cmd.Context(), upgrade, version)
+		return runDefaultLocal(cmd.Context(), basePath, upgrade, version)
 	}
 	return runDefaultWeb(cmd.Context(), upgrade, version)
 }
