@@ -391,18 +391,17 @@ func (ss *streamState) complete(lastResp model.ChatResponse) []ResponseStreamEve
 	}
 	ss.lastChatResp.Usage = ss.usage
 
-	if ss.reasoningID != "" {
-		events = append(events, ss.finalizeReasoningItem()...)
-	}
-	if ss.msgItemEmitted {
-		events = append(events, ss.finalizeMessageItem()...)
-	}
-
-	events = append(events, ss.finalizeToolCalls()...)
-
 	finalResp := toChatResponseToResponses(ss.lastChatResp, ss.d)
 	finalResp.ID = ss.responseID
 	finalResp.CreatedAt = ss.createdAt
+
+	if ss.reasoningID != "" {
+		events = append(events, ss.finalizeReasoningItem(finalResp.Status)...)
+	}
+	if ss.msgItemEmitted {
+		events = append(events, ss.finalizeMessageItem(finalResp.Status)...)
+	}
+	events = append(events, ss.finalizeToolCalls(finalResp.Status)...)
 
 	// Rebuild output items from streaming state so IDs and arguments
 	// match what was already streamed to the client.
@@ -501,7 +500,7 @@ func (ss *streamState) handleReasoningDelta(delta string) []ResponseStreamEvent 
 	return events
 }
 
-func (ss *streamState) finalizeReasoningItem() []ResponseStreamEvent {
+func (ss *streamState) finalizeReasoningItem(status string) []ResponseStreamEvent {
 	events := []ResponseStreamEvent{
 		{
 			Type: "response.reasoning_summary_text.done", SequenceNumber: ss.seq,
@@ -517,7 +516,7 @@ func (ss *streamState) finalizeReasoningItem() []ResponseStreamEvent {
 			Type: "response.output_item.done", SequenceNumber: ss.seq + 2,
 			OutputIndex: new(ss.reasoningIndex),
 			Item: &ResponseOutputItem{
-				Type: "reasoning", ID: ss.reasoningID, Status: "completed",
+				Type: "reasoning", ID: ss.reasoningID, Status: status,
 				Summary: []ResponseSummaryPart{{Type: "summary_text", Text: ss.fullReasoning}},
 			},
 		},
@@ -650,7 +649,7 @@ func (ss *streamState) handleToolCalls(toolCalls []model.ResponseToolCall) []Res
 	return events
 }
 
-func (ss *streamState) finalizeMessageItem() []ResponseStreamEvent {
+func (ss *streamState) finalizeMessageItem(status string) []ResponseStreamEvent {
 	outputIndex := ss.msgOutputIndex
 	contentIndex := 0
 	events := []ResponseStreamEvent{
@@ -679,7 +678,7 @@ func (ss *streamState) finalizeMessageItem() []ResponseStreamEvent {
 	outputItem := ResponseOutputItem{
 		Type:   "message",
 		ID:     ss.msgID,
-		Status: "completed",
+		Status: status,
 		Role:   model.RoleAssistant,
 		Content: []ResponseContentItem{
 			{Type: "output_text", Text: ss.fullText, Annotations: []string{}},
@@ -696,7 +695,7 @@ func (ss *streamState) finalizeMessageItem() []ResponseStreamEvent {
 	return events
 }
 
-func (ss *streamState) finalizeToolCalls() []ResponseStreamEvent {
+func (ss *streamState) finalizeToolCalls(status string) []ResponseStreamEvent {
 	var events []ResponseStreamEvent
 
 	for i, fcItem := range ss.fcItems {
@@ -712,7 +711,7 @@ func (ss *streamState) finalizeToolCalls() []ResponseStreamEvent {
 		})
 		ss.seq++
 
-		fcItem.Status = "completed"
+		fcItem.Status = status
 		a := ss.fcArgsAccum[i]
 		fcItem.Arguments = &a
 		events = append(events, ResponseStreamEvent{
