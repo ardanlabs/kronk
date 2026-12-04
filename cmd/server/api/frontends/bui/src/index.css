@@ -325,7 +325,7 @@ input, select, textarea {
     z-index: 100;
     visibility: hidden;
     opacity: 0;
-    transition: opacity 0.15s, visibility 0.15s;
+    transition: opacity 0.15s;
 }
 
 .sidebar-collapsed > nav > .menu-category:hover > .menu-items {

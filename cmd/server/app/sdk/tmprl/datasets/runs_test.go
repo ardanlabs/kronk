@@ -66,6 +66,20 @@ func TestCatalogHistoryWithoutWorker(t *testing.T) {
 	if _, _, err := service.ListRuns(t.Context(), filter); !errors.Is(err, tmprl.ErrInvalidArgument) {
 		t.Fatalf("cross-filter token accepted: %v", err)
 	}
+	filter = datasets.RunFilter{PageSize: 1, Mode: "preparation", StatusOrder: "asc"}
+	rows, next, err = service.ListRuns(t.Context(), filter)
+	if err != nil || len(rows) != 1 || rows[0].WorkflowID != "job-0" || len(next) == 0 {
+		t.Fatalf("status page one: %+v %q %v", rows, next, err)
+	}
+	filter.NextPageToken = next
+	rows, next, err = service.ListRuns(t.Context(), filter)
+	if err != nil || len(rows) != 1 || rows[0].WorkflowID != "job-2" || len(next) != 0 {
+		t.Fatalf("status page two: %+v %q %v", rows, next, err)
+	}
+	filter.StatusOrder = "desc"
+	if _, _, err := service.ListRuns(t.Context(), filter); !errors.Is(err, tmprl.ErrInvalidArgument) {
+		t.Fatalf("cross-order token accepted: %v", err)
+	}
 	filter = datasets.RunFilter{PageSize: 25, Statuses: []tmprl.Status{tmprl.StatusCompleted}, Mode: "preparation"}
 	rows, _, err = service.ListRuns(t.Context(), filter)
 	if err != nil || len(rows) != 1 || rows[0].WorkflowID != "job-0" {

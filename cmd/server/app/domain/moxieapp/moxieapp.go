@@ -400,8 +400,12 @@ func (a *app) query(ctx context.Context, r *http.Request) web.Encoder {
 	case "", "newest":
 	case "oldest":
 		options.Oldest = true
+	case "status":
+		options.StatusOrder = "asc"
+	case "status_desc":
+		options.StatusOrder = "desc"
 	default:
-		return errs.Errorf(errs.InvalidArgument, "order must be newest or oldest")
+		return errs.Errorf(errs.InvalidArgument, "order must be newest, oldest, status, or status_desc")
 	}
 	for _, value := range r.URL.Query()["status"] {
 		options.Statuses = append(options.Statuses, tmprl.Status(value))

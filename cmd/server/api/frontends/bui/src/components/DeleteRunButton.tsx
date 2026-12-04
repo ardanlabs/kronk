@@ -73,7 +73,7 @@ export default function DeleteRunButton({ run, onDeleted }: { run: TrainingRun; 
         <div id={descriptionID}>
           {!preview && !error && <p role="status">Checking what will be deleted…</p>}
           {preview && <>
-            <p>This permanently deletes this run and all its artifacts{preview.dataset_version ? `, including dataset version ${preview.dataset_version}` : ''}.</p>
+            <p>This permanently deletes this run and all its artifacts{training ? ', including its adapter file' : ''}{preview.dataset_version ? `, including dataset version ${preview.dataset_version}` : ''}.</p>
             {dependents > 0 && <p>Also deletes {dependents} training {dependents === 1 ? 'run' : 'runs'} attached to this version, including their adapters and artifacts.</p>}
             {preview.deletes_dataset && <p className="prep-warning"><strong>This will also delete the dataset.</strong> This is its last saved version.</p>}
             {!preview.deletes_dataset && <p>{training ? 'The dataset and other training runs will not be changed.' : 'Other dataset versions and their training artifacts will not be changed.'}</p>}
