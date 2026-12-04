@@ -13,12 +13,6 @@ import './DatasetDashboard.css';
 // own screen. A finished dataset leads on to training, which opens from that dataset.
 
 const PAGE_SIZE = 10;
-// The status filter runs on the server before paging.
-const filters: [string, string, string[]][] = [
-  ['all', 'All', []], ['queued', 'Queued', ['queued']], ['running', 'Running', ['running', 'recovering']],
-  ['paused', 'Stopped / stopping', ['pause_requested', 'paused']], ['review', 'Waiting for review', ['waiting']],
-  ['completed', 'Completed', ['completed', 'needs_improvement']], ['failed', 'Failed', ['failed']], ['stopped', 'Cancelled', ['stopped']],
-];
 
 // StepCell says where a run is. A saved version also links to its latest training.
 function StepCell({ run, training }: { run: TrainingRun; training?: TrainingRun }) {
@@ -75,8 +69,7 @@ function useLatestTrainings(visible: boolean, revision: unknown) {
 
 function RunList({ visible }: { visible: boolean }) {
   const { refreshRuns } = useFineTuningRunner();
-  const [filter, setFilter] = useState('all');
-  const [newestFirst, setNewestFirst] = useState(true);
+  const [order, setOrder] = useState<'newest' | 'oldest' | 'status' | 'status_desc'>('newest');
   // tokens[i] is the page token for page i; page 0 has none.
   const [tokens, setTokens] = useState(['']);
   const [page, setPage] = useState(0);
@@ -87,10 +80,9 @@ function RunList({ visible }: { visible: boolean }) {
   const [loading, setLoading] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const shown = useRef(false);
-  const statuses = filters.find(([key]) => key === filter)![2];
   const restart = () => { setTokens(['']); setPage(0); setList(null); };
 
-  // Load once on entry, page/filter changes, or an explicit refresh. Never long-poll.
+  // Load once on entry, page/order changes, or an explicit refresh. Never long-poll.
   useEffect(() => {
     if (!visible) return;
     const controller = new AbortController();
@@ -98,7 +90,7 @@ function RunList({ visible }: { visible: boolean }) {
       setError('');
       setLoading(true);
       try {
-        const result = await api.trainingRuns(tokens[page], controller.signal, '', { mode: 'preparation', statuses, pageSize: PAGE_SIZE, order: newestFirst ? 'newest' : 'oldest' });
+        const result = await api.trainingRuns(tokens[page], controller.signal, '', { mode: 'preparation', pageSize: PAGE_SIZE, order });
         if (controller.signal.aborted) return;
         setList({ runs: result.runs ?? [], next: result.next_page_token ?? '' });
       } catch (err) {
@@ -111,7 +103,7 @@ function RunList({ visible }: { visible: boolean }) {
       }
     })();
     return () => controller.abort();
-  }, [visible, filter, newestFirst, page, attempt]);
+  }, [visible, order, page, attempt]);
 
   // Move focus to the heading when the page changes, but not on first load.
   useEffect(() => {
@@ -129,30 +121,24 @@ function RunList({ visible }: { visible: boolean }) {
       <div><h2 ref={heading} tabIndex={-1}>Dashboard</h2><p className="page-description">Each row is one run that turns documents into verified records for a dataset. Open a run to follow it or see its result.</p></div>
       <div className="prep-actions"><Link className="btn btn-primary" to="/fine-tuning?view=prepare">+ New dataset</Link></div>
     </div>
-    <div className="dash-filter">
-      <label htmlFor="dash-filter">Sort by</label>
-      <select id="dash-filter" value={filter} onChange={(event) => { setFilter(event.target.value); restart(); }}>
-        {filters.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-      </select>
-    </div>
     {notice && <p className="prep-copy" role="status">{notice}</p>}
     {error && <div className="prep-load-error" role="alert"><span>Could not load preparation runs: {error}</span><button className="btn btn-secondary" type="button" disabled={loading} onClick={refresh}>Retry</button></div>}
     {!list && !error && <p className="prep-copy" role="status">Loading preparation runs…</p>}
     {list && <div className="catalog-table-wrap prep-table-wrap"><table className="catalog-table prep-table dash-table">
       <caption className="prep-sr-only">Dataset preparation, page {page + 1}</caption>
-      <thead><tr><th scope="col">Dataset</th><th scope="col">Status</th><th scope="col">Step</th><th scope="col" aria-sort={newestFirst ? 'descending' : 'ascending'}><button className="dash-sort-header" type="button" onClick={() => { setNewestFirst(!newestFirst); restart(); }}>Date created<span className="efficiency-sort-ind active" aria-hidden="true">{newestFirst ? '▼' : '▲'}</span><span className="prep-sr-only">, {newestFirst ? 'newest first' : 'oldest first'}. Select to reverse.</span></button></th><th scope="col"><span className="prep-sr-only">Open run</span></th></tr></thead>
+      <thead><tr><th scope="col">Dataset</th><th scope="col" aria-sort={order === 'status' ? 'ascending' : order === 'status_desc' ? 'descending' : 'none'}><button className="dash-sort-header" type="button" onClick={() => { setOrder(order === 'status' ? 'status_desc' : 'status'); restart(); }}>Status<span className={`efficiency-sort-ind${order.startsWith('status') ? ' active' : ''}`} aria-hidden="true">{order === 'status' ? '▲' : '▼'}</span><span className="prep-sr-only">, {order === 'status' ? 'A to Z. Select to reverse.' : order === 'status_desc' ? 'Z to A. Select to reverse.' : 'select to sort A to Z.'}</span></button></th><th scope="col">Step</th><th scope="col" aria-sort={order === 'newest' ? 'descending' : order === 'oldest' ? 'ascending' : 'none'}><button className="dash-sort-header" type="button" onClick={() => { setOrder(order === 'newest' ? 'oldest' : 'newest'); restart(); }}>Date created<span className={`efficiency-sort-ind${order === 'newest' || order === 'oldest' ? ' active' : ''}`} aria-hidden="true">{order === 'oldest' ? '▲' : '▼'}</span><span className="prep-sr-only">, {order === 'newest' ? 'newest first. Select to reverse.' : order === 'oldest' ? 'oldest first. Select to reverse.' : 'select to sort newest first.'}</span></button></th><th scope="col"><span className="prep-sr-only">Open run</span></th></tr></thead>
       <tbody>
         {rows.map((run) => {
           const path = `/fine-tuning?${new URLSearchParams({ preparation: run.workflow_id, run: run.run_id })}`;
           return <tr key={runKey(run)}>
-            <td><Link className="prep-run-link" to={path}>{datasetName(run)}</Link><span className="prep-sub">{version(run)}</span></td>
+            <td><Link className="prep-run-link" to={path}>{datasetName(run)}</Link>{run.source_document && <span className="prep-sub">{run.source_document}</span>}<span className="prep-sub">{version(run)}</span></td>
             <td data-label="Status"><Badge run={run} />{run.state_stale && active(run) && <span className="prep-sub prep-stale-tag">Last known status</span>}</td>
             <td data-label="Step"><StepCell run={run} training={trainings.get(`${run.prepared_dataset_id}@${run.prepared_dataset_version}`)} /></td>
             <td data-label="Date created">{date(run.started_at)}</td>
-            <td className="prep-row-action"><div className="run-row-actions"><Link className={`btn ${reviewable(run) ? 'btn-primary' : 'btn-secondary'}`} aria-label={`Open ${datasetName(run)}, created ${date(run.started_at)}`} to={path}>Open</Link><DeleteRunButton run={run} onDeleted={() => { setNotice('Run and its selected artifacts deleted.'); restart(); setAttempt((value) => value + 1); heading.current?.focus(); }} /></div></td>
+            <td className="prep-row-action"><div className="run-row-actions"><Link className={`btn ${reviewable(run) ? 'btn-primary' : 'btn-secondary'}`} aria-label={`Open ${datasetName(run)}${run.source_document ? `, ${run.source_document}` : ''}, created ${date(run.started_at)}`} to={path}>Open</Link><DeleteRunButton run={run} onDeleted={() => { setNotice('Run and its selected artifacts deleted.'); restart(); setAttempt((value) => value + 1); heading.current?.focus(); }} /></div></td>
           </tr>;
         })}
-        {!rows.length && <tr><td colSpan={5}><div className="empty-state">{filter === 'all' ? <><h3>No preparation runs yet</h3><p>Choose + New dataset to start one.</p></> : <><h3>No runs with this status</h3><p>Choose All to see every preparation run.</p></>}</div></td></tr>}
+        {!rows.length && <tr><td colSpan={5}><div className="empty-state"><h3>No preparation runs yet</h3><p>Choose + New dataset to start one.</p></div></td></tr>}
       </tbody>
     </table></div>}
     {list && (page > 0 || list.next) && <nav className="dash-pager" aria-label="Pages">

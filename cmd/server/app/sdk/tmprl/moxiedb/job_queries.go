@@ -69,7 +69,8 @@ type CatalogFilter struct {
 	Namespace, Mode, TargetDatasetID string
 	Statuses                         []string
 	Limit, Offset                    int
-	Oldest                           bool // Oldest lists jobs oldest first instead of newest first.
+	Oldest                           bool   // Oldest lists jobs oldest first instead of newest first.
+	StatusOrder                      string // Empty keeps date ordering; asc/desc sorts status labels first.
 }
 
 // page applies a default limit of 100, a maximum of 1000, and a zero-based offset.
@@ -142,6 +143,21 @@ func (db *DB) ListCatalog(ctx context.Context, f CatalogFilter) ([]CatalogEntry,
 	order := "j.created_at DESC,j.job_id DESC"
 	if f.Oldest {
 		order = "j.created_at,j.job_id"
+	}
+	if f.StatusOrder != "" {
+		direction := "ASC"
+		switch f.StatusOrder {
+		case "asc":
+		case "desc":
+			direction = "DESC"
+		default:
+			return nil, ErrConflict
+		}
+		// Match the displayed labels rather than ordering Cancelled under stopped.
+		order = `CASE COALESCE(a.execution_status,'queued')
+			WHEN 'stopped' THEN 'cancelled' WHEN 'needs_improvement' THEN 'not accepted'
+			WHEN 'paused' THEN 'stopped' WHEN 'pause_requested' THEN 'stopping'
+			WHEN 'waiting' THEN 'waiting for review' ELSE COALESCE(a.execution_status,'queued') END ` + direction + ",j.created_at DESC,j.job_id DESC"
 	}
 	rows, err := db.sql.QueryContext(ctx, `SELECT `+catalogColumns+` FROM jobs j
 		JOIN LATERAL (SELECT * FROM job_attempts WHERE job_id=j.job_id ORDER BY attempt_number DESC LIMIT 1) a ON true

@@ -61,7 +61,8 @@ type RunFilter struct {
 	Mode            string
 	TargetDatasetID string
 	Statuses        []tmprl.Status
-	Oldest          bool // Oldest lists runs oldest first; it requires the catalog database.
+	Oldest          bool   // Oldest lists runs oldest first; it requires the catalog database.
+	StatusOrder     string // Empty keeps date ordering; asc/desc sorts status labels first.
 }
 
 type catalogToken struct {
@@ -135,8 +136,8 @@ func (s *Service) ListRuns(ctx context.Context, options RunFilter) ([]State, []b
 		if !s.RunsAvailable() {
 			return nil, nil, training.ErrUnavailable
 		}
-		if options.Oldest {
-			return nil, nil, fmt.Errorf("%w: oldest-first order requires the catalog database", tmprl.ErrInvalidArgument)
+		if options.Oldest || options.StatusOrder != "" {
+			return nil, nil, fmt.Errorf("%w: requested order requires the catalog database", tmprl.ErrInvalidArgument)
 		}
 		runs, next, err := s.job.List(ctx, tmprl.ListOptions{PageSize: options.PageSize, NextPageToken: options.NextPageToken, Statuses: options.Statuses})
 		if err != nil {
@@ -156,7 +157,7 @@ func (s *Service) ListRuns(ctx context.Context, options RunFilter) ([]State, []b
 		statuses[i] = string(status)
 	}
 	slices.Sort(statuses)
-	filter := moxiedb.CatalogFilter{Namespace: s.namespace, Mode: options.Mode, TargetDatasetID: options.TargetDatasetID, Statuses: statuses, Limit: options.PageSize, Oldest: options.Oldest}
+	filter := moxiedb.CatalogFilter{Namespace: s.namespace, Mode: options.Mode, TargetDatasetID: options.TargetDatasetID, Statuses: statuses, Limit: options.PageSize, Oldest: options.Oldest, StatusOrder: options.StatusOrder}
 	encoded, _ := json.Marshal(filter)
 	digest := fmt.Sprintf("%x", sha256.Sum256(encoded))
 	if len(options.NextPageToken) != 0 {
@@ -202,6 +203,11 @@ func mode(r training.Request) string {
 func (f RunFilter) validate() error {
 	if f.PageSize < 1 || f.PageSize > 100 {
 		return fmt.Errorf("%w: page_size must be between 1 and 100", tmprl.ErrInvalidArgument)
+	}
+	switch f.StatusOrder {
+	case "", "asc", "desc":
+	default:
+		return fmt.Errorf("%w: unsupported status order", tmprl.ErrInvalidArgument)
 	}
 	switch f.Mode {
 	case "", "preparation", "training", "preparation_and_training":
