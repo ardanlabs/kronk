@@ -85,6 +85,8 @@ Defaults:
 - Snapshots: `~/.kronk/examples/chat/`
 - Storage and model diagnostic log: `~/.kronk/examples/chat.log`
 
+With a custom `-directory`, the diagnostic log defaults to `diagnostics.log` inside that snapshot directory. Use a distinct `-log` path for each concurrent chat if you override this default.
+
 Use `/log` to see and copy the full path, including when `-log` overrides the default. Clipboard copying uses the host operating system's clipboard service; if it is unavailable, the path remains visible and F2 enables manual selection. Share that file or its path when reporting a problem. The app clears the log on startup, after acquiring the snapshot directory lock, so it contains one run. Copy it before restarting if you need to retain it. `/new` starts a conversation without clearing this run's log or deleting saved sessions. The same logging function captures backend operations and existing model lifecycle diagnostics with microsecond timestamps. Insecure request/response logging remains disabled.
 
 The disk backend retains **only the latest snapshot per IMC session**, with gzip-compressed full checkpoints. History comes from `imc.Store.List`; opening an entry uses `Open` to read its request and appends its separately saved final assistant text. Checkpoint buffers are not read just to show history. Saved final requests also contain any earlier tool-call/result messages in that conversation.

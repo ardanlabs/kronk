@@ -39,12 +39,23 @@ func run() (retErr error) {
 	modelPath := flag.String("model", "", "path to an installed GGUF model")
 	source := flag.String("model-source", modelSource, "model to locate or download when -model is omitted")
 	projector := flag.String("projector", "", "matching vision projector GGUF; enables image attachments")
-	directory := flag.String("directory", filepath.Join(home, ".kronk", "examples", "chat"), "private snapshot directory")
-	logPath := flag.String("log", filepath.Join(home, ".kronk", "examples", "chat.log"), "storage and model diagnostic log file")
+	defaultDirectory := filepath.Join(home, ".kronk", "examples", "chat")
+	directory := flag.String("directory", defaultDirectory, "private snapshot directory")
+	logPath := flag.String("log", "", "storage and model diagnostic log file (defaults to diagnostics.log under a custom snapshot directory)")
 	workspace := flag.String("workspace", ".", "directory accessible to file tools; writes require confirmation")
 	libPath := flag.String("lib-path", "", "optional llama.cpp library directory")
 	window := flag.Int("context", 65536, "model context window; keep unchanged when testing checkpoint reuse")
 	flag.Parse()
+	if *logPath == "" {
+		*logPath = filepath.Join(home, ".kronk", "examples", "chat.log")
+		snapshotPath, err := filepath.Abs(*directory)
+		if err != nil {
+			return err
+		}
+		if *directory != "" && snapshotPath != defaultDirectory {
+			*logPath = filepath.Join(snapshotPath, "diagnostics.log")
+		}
+	}
 	*logPath, err = filepath.Abs(*logPath)
 	if err != nil {
 		return err
