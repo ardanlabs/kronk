@@ -12,6 +12,7 @@ kronk mradermacher/Qwopus3.5-4B-Coder.Q4_K_M
 kronk unsloth/LFM2-700M-Q8_0
 kronk unsloth/gemma-4-26B-A4B-it-UD-Q4_K_M
 kronk unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL
+kronk unsloth/Qwen4-35B-A3B-UD-Q2_K_XL
 kronk ggml-org/Inkling-2-Mini-Q8_0 dflash2 https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf
 # Install both companions beside one target; the final pull retains DFlash2 as the catalog default.
 kronk unsloth/Inkling-2-Mini-UD-Q8_K_XL dspark https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/dspark-Inkling-2-Mini-Q8_0.gguf
