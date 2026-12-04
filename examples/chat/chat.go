@@ -337,7 +337,7 @@ func (m *chat) submit() (tea.Model, tea.Cmd) {
 		return m, nil
 	case strings.HasPrefix(text, "/image "):
 		if !m.vision {
-			m.status = "Images require a vision model and -projector."
+			m.status = "Images require a vision model and matching projector configured in main.go."
 			return m, nil
 		}
 		image, err := readAttachment(strings.TrimSpace(strings.TrimPrefix(text, "/image ")))

@@ -12,24 +12,15 @@ make example-chat
 
 The default model is **`ornith-ai/Ornith-1.5-9B-Q4_K_M`**, the same as `examples/agent`. Startup locates or downloads that model and its vision projector in Kronk's normal model store, and installs matching llama.cpp libraries when needed. The default context window is 65,536 tokens; hardware auto-tuning is enabled, with a single generation slot and IMC enabled.
 
-File tools operate relative to `examples/` when launched with the Make target. To choose a workspace, snapshot directory or context size:
+Alternatively, from `examples/`, use `go run ./chat`. Run the **whole package**, not just `main.go`. This example has no command-line flags.
 
-```shell
-make example-chat ARGS='-workspace /path/to/project -directory /path/to/private/chat-sessions -context 16384'
-```
+File tools operate relative to `examples/` when launched with the Make target. To customize the example, edit `modelSource` and the settings block at the start of `run` in `main.go`:
 
-Alternatively, from `examples/`, use `go run ./chat`. Run the **whole package**, not just `main.go`. Use `go run ./chat -help` to list flags.
-
-For an already-installed model, bypass model discovery with explicit paths:
-
-```shell
-go run ./chat \
-  -model "$HOME/.kronk/models/ornith-ai/Ornith-1.5-9B-GGUF/Ornith-1.5-9B-Q4_K_M.gguf" \
-  -projector "$HOME/.kronk/models/ornith-ai/Ornith-1.5-9B-GGUF/mmproj-Ornith-1.5-9B-Q4_K_M.gguf" \
-  -workspace /path/to/project
-```
-
-Omit `-projector` for a text-only model. `-model-source` chooses a different model to locate/download when `-model` is omitted. `-lib-path` uses an existing native-library directory instead of running library installation.
+- `workspace`: directory accessible to file tools; writes require confirmation.
+- `directory` and `logPath`: snapshot directory and diagnostic log file. Keep the defaults for a single chat instance. If you change the snapshot directory to run a separate instance, give it a distinct log path too.
+- `window`: context window in tokens; keep it unchanged when testing checkpoint reuse.
+- `modelPath` and `projector`: explicit paths to an installed model GGUF and its matching vision projector. With an explicit model path, leave `projector` empty for text-only models. With an empty model path, startup locates/downloads `modelSource` and uses its projector when available.
+- `libPath`: an existing native-library directory, or empty to install matching libraries automatically.
 
 ## Controls
 
@@ -68,7 +59,7 @@ The app provides the agent example's four capabilities and tool names:
 
 Create/edit calls show the exact tool arguments and require **y** to allow or **n** to deny. Read/search calls execute automatically. Denials and errors are returned to the model as structured tool results. Completed tool calls/results are visible in the transcript and retained in saved input messages. Opening history does **not** rerun them. Cancelling a workflow does not roll back already-completed writes.
 
-Paths must be relative to `-workspace`; `os.Root` rejects traversal and symlinks escaping that directory. This example is not a sandbox: use a disposable workspace when experimenting. Reads/edits are limited to 64 KiB. Search returns at most 100 paths and visits at most 10,000 entries; its result reports truncation and skipped content reads. Search skips hidden directories, `vendor`, `node_modules`, and symlinks. There is no shell-execution tool.
+Paths must be relative to the configured workspace; `os.Root` rejects traversal and symlinks escaping that directory. This example is not a sandbox: use a disposable workspace when experimenting. Reads/edits are limited to 64 KiB. Search returns at most 100 paths and visits at most 10,000 entries; its result reports truncation and skipped content reads. Search skips hidden directories, `vendor`, `node_modules`, and symlinks. There is no shell-execution tool.
 
 For example, ask: “Read notes.txt and tell me the project code.” To test approval, ask: “Create an empty scratch.go file.”
 
@@ -85,7 +76,7 @@ Defaults:
 - Snapshots: `~/.kronk/examples/chat/`
 - Storage and model diagnostic log: `~/.kronk/examples/chat.log`
 
-Use `/log` to see and copy the full path, including when `-log` overrides the default. Clipboard copying uses the host operating system's clipboard service; if it is unavailable, the path remains visible and F2 enables manual selection. Share that file or its path when reporting a problem. The app clears the log on startup, after acquiring the snapshot directory lock, so it contains one run. Copy it before restarting if you need to retain it. `/new` starts a conversation without clearing this run's log or deleting saved sessions. The same logging function captures backend operations and existing model lifecycle diagnostics with microsecond timestamps. Insecure request/response logging remains disabled.
+Use `/log` to see and copy the full configured log path. Clipboard copying uses the host operating system's clipboard service; if it is unavailable, the path remains visible and F2 enables manual selection. Share that file or its path when reporting a problem. The app clears the log on startup, after acquiring the snapshot directory lock, so it contains one run. A second instance using the same snapshot directory fails to start without clearing the active instance's log. Copy it before restarting if you need to retain it. `/new` starts a conversation without clearing this run's log or deleting saved sessions. The same logging function captures backend operations and existing model lifecycle diagnostics with microsecond timestamps. Insecure request/response logging remains disabled.
 
 The disk backend retains **only the latest snapshot per IMC session**, with gzip-compressed full checkpoints. History comes from `imc.Store.List`; opening an entry uses `Open` to read its request and appends its separately saved final assistant text. Checkpoint buffers are not read just to show history. Saved final requests also contain any earlier tool-call/result messages in that conversation.
 
