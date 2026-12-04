@@ -564,6 +564,10 @@ func TestCatalog(t *testing.T) {
 		{"page two", moxiedb.CatalogFilter{Namespace: "ns", Limit: 2, Offset: 2}, "b,a-new"},
 		{"oldest first", moxiedb.CatalogFilter{Namespace: "ns", Oldest: true}, "a-new,b,c,d"},
 		{"oldest page two after filter", moxiedb.CatalogFilter{Namespace: "ns", Mode: "preparation", Oldest: true, Limit: 1, Offset: 1}, "d"},
+		{"status ascending", moxiedb.CatalogFilter{Namespace: "ns", StatusOrder: "asc"}, "b,d,a-new,c"},
+		{"status descending", moxiedb.CatalogFilter{Namespace: "ns", StatusOrder: "desc"}, "c,a-new,d,b"},
+		{"status before pagination", moxiedb.CatalogFilter{Namespace: "ns", StatusOrder: "asc", Limit: 2, Offset: 1}, "d,a-new"},
+		{"status and mode", moxiedb.CatalogFilter{Namespace: "ns", Mode: "preparation", StatusOrder: "asc"}, "d,a-new"},
 		{"offset after filter", moxiedb.CatalogFilter{Namespace: "ns", Statuses: []string{"running", "paused"}, Limit: 1, Offset: 1}, "a-new"},
 		{"past end", moxiedb.CatalogFilter{Namespace: "ns", Offset: 4}, ""},
 		{"namespace isolation", moxiedb.CatalogFilter{Namespace: "elsewhere"}, "e"},
@@ -594,7 +598,7 @@ func TestCatalog(t *testing.T) {
 			}
 		})
 	}
-	for _, f := range []moxiedb.CatalogFilter{{}, {Namespace: "ns", Limit: -1}, {Namespace: "ns", Limit: 1001}, {Namespace: "ns", Offset: -1}} {
+	for _, f := range []moxiedb.CatalogFilter{{}, {Namespace: "ns", Limit: -1}, {Namespace: "ns", Limit: 1001}, {Namespace: "ns", Offset: -1}, {Namespace: "ns", StatusOrder: "invalid"}} {
 		if _, err := db.ListCatalog(ctx, f); !errors.Is(err, moxiedb.ErrConflict) {
 			t.Fatalf("invalid filter %+v: %v", f, err)
 		}
@@ -638,6 +642,13 @@ func TestCatalog(t *testing.T) {
 	entries, err := db.ListCatalog(ctx, moxiedb.CatalogFilter{Namespace: "ns", Limit: 1})
 	if err != nil || len(entries) != 1 || entries[0].Attempt.AttemptID != "a-new" {
 		t.Fatalf("created_at takes precedence over job_id: %+v %v", entries, err)
+	}
+	if err := db.UpdateAttemptObservation(ctx, "c", 1, moxiedb.AttemptObservation{ExecutionStatus: text("stopped")}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = db.ListCatalog(ctx, moxiedb.CatalogFilter{Namespace: "ns", StatusOrder: "asc", Limit: 1})
+	if err != nil || len(entries) != 1 || entries[0].Attempt.AttemptID != "c" {
+		t.Fatalf("Cancelled sorts before Completed: %+v %v", entries, err)
 	}
 	// Latest means highest number globally, not the latest matching namespace.
 	if err := db.CreateAttempt(ctx, moxiedb.Attempt{AttemptID: "a-third", JobID: jobs[0].JobID, AttemptNumber: 3, PreviousAttemptID: text("a-new"), TemporalNamespace: "elsewhere", WorkflowID: "shared"}); err != nil {
