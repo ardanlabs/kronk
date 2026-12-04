@@ -48,7 +48,7 @@ func TestStreamStateOutputIndexesRemainStable(t *testing.T) {
 		ID:       "tool-2",
 		Function: model.ResponseToolCallFunction{Name: "second"},
 	}})
-	doneEvents := ss.finalizeToolCalls()
+	doneEvents := ss.finalizeToolCalls("completed")
 
 	assertEventIndexes(t, messageEvents, 0)
 	assertEventIndexes(t, firstToolEvents, 1)
@@ -619,6 +619,29 @@ func TestResponsesReasoningWireLifecycle(t *testing.T) {
 		}
 		if len(final.Output) != 3 || final.Output[0].Type != "function_call" || final.Output[1].ID != reasoningID || final.Output[2].Type != "message" {
 			t.Fatalf("final output no longer follows streamed indexes: %+v", final.Output)
+		}
+		doneItems := make(map[int]ResponseOutputItem)
+		for _, event := range events {
+			if event.Type != "response.output_item.done" {
+				continue
+			}
+			if event.Item == nil || event.OutputIndex == nil {
+				t.Fatalf("%s: output_item.done is missing its item or index", finish)
+			}
+			index := *event.OutputIndex
+			if _, exists := doneItems[index]; exists {
+				t.Fatalf("%s: duplicate output_item.done for index %d", finish, index)
+			}
+			doneItems[index] = *event.Item
+		}
+		if len(doneItems) != len(final.Output) {
+			t.Fatalf("%s: got %d output_item.done events, want %d", finish, len(doneItems), len(final.Output))
+		}
+		for index, item := range final.Output {
+			doneItem := doneItems[index]
+			if doneItem.ID != item.ID || doneItem.Status != item.Status {
+				t.Errorf("%s: output_item.done at index %d has ID %q and status %q, want ID %q and status %q", finish, index, doneItem.ID, doneItem.Status, item.ID, item.Status)
+			}
 		}
 		want := []ResponseSummaryPart{{Type: "summary_text", Text: "first second"}}
 		if diff := cmp.Diff(want, final.Output[1].Summary); diff != "" {
