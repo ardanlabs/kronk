@@ -333,8 +333,8 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
   const ring = state === 'review' ? 'Your turn' : state === 'queued' ? 'Queued' : state === 'paused' ? 'Stopped' : state === 'pausing' ? 'Stopping…' : state === 'recovering' ? 'Recovering' : state === 'failed' ? '×' : state === 'stopped' ? '■' : 'Working';
   const nextVersion = run.base_version ? `Will add version ${run.base_version + 1}` : 'Will create version 1';
   const facts = active(run)
-    ? [state === 'queued' ? `Queued ${sincePhrase(run.started_at)} ago` : paused ? `Started ${sincePhrase(run.started_at)} ago` : `Running for ${sincePhrase(run.started_at)}`, nextVersion, 'Records are saved after the last step']
-    : [`Ran for ${span(run.started_at, run.closed_at) || '—'}`, run.base_version ? `Version ${run.base_version} unchanged` : 'No version created', 'No records saved'];
+    ? [state === 'queued' ? `Queued ${sincePhrase(run.started_at)} ago` : `Started ${sincePhrase(run.started_at)} ago`, nextVersion, 'Records are saved after the last step']
+    : [`Elapsed ${span(run.started_at, run.closed_at) || '—'} (including waiting and pauses)`, run.base_version ? `Version ${run.base_version} unchanged` : 'No version created', 'No records saved'];
 
   // The dataset's documents, with this run's document marked as added or being added.
   const runPages = (doc: { name: string; page_start: number; page_end: number }) => doc.name === run.source_document && (!settings || ((doc.page_start || 0) === (settings.page_start || 0) && (doc.page_end || 0) === (settings.page_end || 0)));
@@ -370,7 +370,7 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
           <div className="done-top"><span className="dash-done-mark" aria-hidden="true">✓</span><div>
             <h3 id="run-card-title" tabIndex={-1}>Dataset</h3>
             <p className="prep-dataset-version">{ready ? `${datasetName(run)} version ${run.prepared_dataset_version}` : 'Finished without a saved version'}</p>
-            <p className="prep-copy">Finished {date(run.closed_at)}{run.closed_at ? ` · took ${span(run.started_at, run.closed_at)}` : ''} · earlier versions are unchanged.</p>
+            <p className="prep-copy">Finished {date(run.closed_at)}{run.closed_at ? ` · elapsed ${span(run.started_at, run.closed_at)} (including waiting and pauses)` : ''} · earlier versions are unchanged.</p>
             {issues.length > 0 && <button className="prep-inline-link run-issues-link" type="button" onClick={openIssues}>View issues</button>}
           </div></div>
           <span className="fine-eyebrow">Completed</span>

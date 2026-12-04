@@ -1,8 +1,5 @@
 /* Links styled as buttons, such as + New dataset and Continue to training. */
 .prep-workspace a.btn { display: inline-flex; align-items: center; text-decoration: none; }
-.dash-filter { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 4px 0 10px; font-size: 14px; }
-.dash-filter label { margin: 0; font-weight: 500; color: var(--color-gray-800); }
-.dash-filter select { width: auto; min-height: 36px; padding: 4px 8px; font-size: 14px; border: 1px solid var(--color-gray-300); border-radius: 6px; }
 .dash-sort-header { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; }
 /* Keep a row's lines together: the name sits on the first line like the other cells. */
 .dash-table .prep-run-link { display: inline; min-height: 0; }
@@ -15,3 +12,10 @@
 .dash-training-source { margin-bottom: 16px; }
 .dash-training-source h3 { margin: 4px 0 6px; }
 .dash-train-link { display: block; margin-top: 4px; font-size: 13px; font-weight: 600; }
+@media (max-width: 1000px) {
+  .dash-table thead { position: static; width: auto; height: auto; overflow: visible; clip-path: none; display: block; }
+  .dash-table thead tr { display: flex; flex-wrap: wrap; gap: 16px; }
+  .dash-table thead th { display: none; }
+  .dash-table thead th:has(.dash-sort-header) { display: block; padding: 0; }
+  .dash-sort-header { min-height: 44px; }
+}

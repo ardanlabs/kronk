@@ -1343,7 +1343,7 @@ class ApiService {
     });
   }
 
-  async trainingRuns(nextPageToken = '', signal?: AbortSignal, since = '', filter: { mode?: string; targetDatasetID?: string; statuses?: string[]; pageSize?: number; order?: 'newest' | 'oldest' } = {}): Promise<TrainingRunsResponse> {
+  async trainingRuns(nextPageToken = '', signal?: AbortSignal, since = '', filter: { mode?: string; targetDatasetID?: string; statuses?: string[]; pageSize?: number; order?: 'newest' | 'oldest' | 'status' | 'status_desc' } = {}): Promise<TrainingRunsResponse> {
     const query = new URLSearchParams();
     if (nextPageToken) query.set('next_page_token', nextPageToken);
     if (since) query.set('since', since);
