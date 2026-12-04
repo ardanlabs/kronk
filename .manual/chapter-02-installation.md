@@ -491,6 +491,16 @@ installation, and removal. The compatibility matrix is kept in the repository
 environment settings and their restart requirements are covered in
 [Chapter 3](https://www.kronkai.com/manual#native-backend-environment-settings).
 
+The 1.33.4 release candidate pins llama.cpp b12972. Install the pinned bundle
+with `kronk libs --local`, then restart Kronk. User-managed library directories
+must be rebuilt or replaced manually with the matching native version.
+
+If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers
+alongside Kronk's native runtime. b12972 uses RPC protocol 11; it cannot connect
+to servers using protocol 10. Using the same llama.cpp build on both ends is
+the simplest way to keep them compatible. This does not change Kronk's HTTP API
+or affect inference using only local CPUs/GPUs.
+
 #### OpenVINO preview bundles
 
 Kronk can download llama.cpp OpenVINO bundles for Linux amd64 and Windows
@@ -498,6 +508,13 @@ amd64. Kronk supports these bundles only on Intel systems. They can be tried to
 improve inference performance by targeting an Intel CPU, integrated or discrete
 Intel GPU, or Intel NPU. They do not provide acceleration for AMD or NVIDIA
 GPUs; use ROCm or Vulkan for AMD GPUs and CUDA for NVIDIA GPUs.
+
+**Release-candidate limitation:** the b12972 OpenVINO bundles use OpenVINO
+2026.5, but the currently pinned Yzma resolver still requests 2026.4.1 archive
+names. OpenVINO installation is blocked pending
+[yzma #533](https://github.com/hybridgroup/yzma/issues/533). The binding update
+is required before the final 1.33.4 release; the commands below describe the
+supported workflow once resolution is fixed, not a workaround for this issue.
 
 OpenVINO remains an explicit, preview backend. It is not selected automatically,
 and performance and compatibility depend on the model, quantization, workload,
@@ -600,6 +617,40 @@ starts, and representative serving requests after upgrading. Include long and
 chunked prompts, shared-KV models, recurrent models, and speculative or other
 multiple-output workloads where used. The opt-in probe above does not establish
 those workload-specific guarantees.
+
+##### Migrating OpenVINO to b12972
+
+The b12972 bundles move to OpenVINO 2026.5. GPU in-place 4-D KV binding is now
+enabled automatically on this runtime. Leave `GGML_OPENVINO_ENABLE_KV_4D` unset
+unless diagnosing a problem; forcing it off can cause resource failures when
+running multiple models concurrently on an OpenVINO GPU.
+
+On Linux GPUs, eligible mmap-backed host weight buffers are now released by
+default after the compiled model has its own copy. Later graph compilation or
+host reads can reopen the GGUF to restore those weights. Keep loaded model files
+available and unchanged until their models are unloaded. To retain the host
+weights instead, set this before startup:
+
+```shell
+GGML_OPENVINO_RELEASE_WEIGHTS=0 kronk server start
+```
+
+The default release behavior applies when neither `GGML_OPENVINO_RELEASE_WEIGHTS`
+nor `GGML_OPENVINO_MEMORY_OPTIMIZE` overrides it. This page-release behavior does
+not apply on Windows or to weights loaded without mmap.
+
+Compiled-model cache identities change again. Use a new cache directory, such
+as `$HOME/.cache/kronk/openvino-b12972`, and rebuild the required variants with
+`GGML_OPENVINO_SELF_CONTAINED_MMAP=0` before enabling import-only starts. Preserve
+the previous cache directory if you need to roll back. This does not require
+clearing Kronk's IMC.
+
+`GGML_OPENVINO_DISABLE_FUSED_RECURRENCE=1` now disables OpenVINO recurrent replay
+translation; replay operations then need another eligible backend. Leave it
+unset for normal use. Restart after changing native settings, and revalidate
+multi-slot recurrent/IMC serving, model reloads, vision and speculative workloads
+on the intended Intel device. A successful installation alone does not validate
+those behaviors.
 
 #### Bucky and Malina libraries
 

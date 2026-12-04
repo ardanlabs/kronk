@@ -12,7 +12,14 @@ Keep the implementation focused. The game needs only:
 - A score
 - Game-over and restart behavior
 
-Do not add levels, power-ups, enemy ships, bosses, sound, music, particle systems, mobile controls, networking, accounts, persistence, configuration, or other unrequested features.
+Level progression:
+
+- Players pass levels by destroying every asteroid.
+- After each cleared level, asteroid speed increases by roughly 8%.
+- After every 3 cleared levels, the next level has one extra rock (large or small, chosen at random).
+- Asteroids that are large enough split into 2 or 3 smaller rocks when destroyed.
+
+Do not add power-ups, enemy ships, bosses, sound, music, mobile controls, networking, accounts, persistence, configuration, or other unrequested features.
 
 Start coding immediately without questions or a plan.
 
@@ -126,10 +133,12 @@ At minimum, represent:
   - Collision radius
 - Current score
 - Remaining lives
+- Current level (starts at 1)
 - Current input state
 - Whether the game is running or over
 - Previous animation-frame timestamp
 - Bullet firing cooldown
+- Explosion state (position, elapsed time, radiating-line particles) while the ship is being destroyed and before it is respawned
 
 Use clear constants near the top of `game.js` for gameplay values. Do not scatter unexplained numeric values throughout the game loop.
 
@@ -141,6 +150,7 @@ When the page first loads:
 - Set the game-over state to `false` before starting the animation loop.
 - Set the score to `0`.
 - Give the player exactly `3` lives.
+- Set the level to `1`.
 - Place the ship in the center of the canvas.
 - Point the ship upward.
 - Give the ship zero initial velocity.
@@ -197,7 +207,7 @@ The game world wraps at all four canvas edges:
 
 - The ship wraps from one side to the opposite side.
 - Asteroids wrap from one side to the opposite side.
-- Bullets wrap from one side to the opposite side while they remain alive.
+- Bullets do not wrap; they are removed once they reach the edge of the board.
 - Account for each object's radius when wrapping so objects do not visibly disappear too early.
 - Preserve velocity and angle when wrapping.
 
@@ -216,6 +226,7 @@ When firing:
 - Use a bullet speed of approximately `500 pixels per second` relative to the ship.
 - Give each bullet a lifetime of approximately `1.2 seconds`.
 - Remove a bullet after its lifetime expires.
+- Remove a bullet once it reaches the edge of the board. Use the bullet's radius so a bullet touching the border is removed.
 - Allow Space to be held to fire repeatedly.
 - Enforce a firing cooldown of approximately `0.2 seconds`.
 - Do not fire while the game is over.
@@ -224,7 +235,7 @@ The bullet must visibly emerge from the point of the triangular ship.
 
 ## Asteroids
 
-Create exactly six asteroids whenever a set begins.
+Create the asteroid set whenever one is cleared. Level 1 creates exactly six asteroids; every 3 cleared levels adds one extra rock to the next set. Keep the same spawn safety distance and the bounded retry loop with a safe fallback.
 
 Each asteroid must:
 
@@ -232,14 +243,14 @@ Each asteroid must:
 - Keep the same polygon shape across frames rather than regenerating random vertices during rendering.
 - Have between `8` and `12` vertices.
 - Have a collision radius between approximately `28` and `48` pixels.
-- Move at a random speed between approximately `35` and `90` pixels per second.
+- Move at a random speed between approximately `35` and `90` pixels per second, scaled by approximately `1.08` per level.
 - Move in a random direction.
 - Rotate slowly at a random clockwise or counterclockwise rate.
 - Wrap around the canvas edges.
 
-Asteroids do not split. Destroying an asteroid removes it completely and adds `100` points to the score.
+Large asteroids split when destroyed. Destroying an asteroid with a radius of at least `32` pixels creates either `2` or `3` smaller asteroids (radius roughly `45–60%` of the parent) at the parent's position, inheriting the parent's velocity plus a random direction and roughly 1.4x speed plus a small extra boost. Small asteroids (radius below `32` pixels) are destroyed outright. Destroying an asteroid adds exactly `100` points to the score.
 
-When all six asteroids have been destroyed, create another set of exactly six asteroids after a short delay or on the following frame. Keep the same asteroid count and difficulty. Do not display a level or wave number.
+When all asteroids have been destroyed, increment the level and create another set of asteroids on the following frame. Level 1 creates six asteroids; after every 3 cleared levels, the next set has one extra rock, chosen at random as either large (`28–48` pixels) or small (`16–24` pixels). Bullet-vs-asteroid handling must remove objects safely so array mutation does not skip later objects. Do not display a level or wave number.
 
 New asteroids must not spawn within `180` pixels of the ship. Use a bounded retry loop with a safe fallback so asteroid generation cannot hang forever.
 
@@ -257,11 +268,11 @@ When a bullet hits an asteroid:
 
 - Remove that bullet.
 - Remove that asteroid.
+- Split it into 2 or 3 smaller asteroids if its radius is at least `32` pixels, otherwise discard it outright.
 - Add exactly `100` points to the score.
 - Update the visible score immediately.
 - A single bullet can destroy at most one asteroid.
-- Do not split the asteroid.
-- Do not create particle effects.
+- Do not create particle effects beyond the ship explosion animation.
 
 Iterate or remove objects safely so array mutation does not skip later objects or access removed entries.
 
@@ -273,7 +284,8 @@ When a non-invulnerable ship touches an asteroid:
 - Update the visible lives immediately.
 - Do not remove the asteroid.
 - Clear all active bullets.
-- If lives remain:
+- Start an explosion animation at the ship's position: a short burst of radiating lines (roughly `0.9` seconds) with the ship hidden. Asteroids keep moving and wrapping during the explosion.
+- After the explosion finishes, if lives remain:
   - Reset the ship to the center.
   - Reset its velocity to zero.
   - Point it upward.
@@ -321,17 +333,18 @@ For each frame:
 1. Compute elapsed time in seconds from the animation-frame timestamp.
 2. Cap elapsed time at approximately `0.05` seconds so returning to a backgrounded tab does not cause a huge physics jump.
 3. Read held-key state.
-4. Rotate and accelerate the ship.
-5. Apply frame-rate-independent drag and the speed limit.
-6. Apply bullet cooldown and create bullets when appropriate.
-7. Move the ship, bullets, and asteroids.
-8. Apply world wrapping.
-9. Reduce bullet lifetimes and remove expired bullets.
-10. Check bullet-versus-asteroid collisions.
-11. Check ship-versus-asteroid collisions when allowed.
-12. Replenish asteroids when all have been destroyed.
-13. Render the complete frame.
-14. Request the next animation frame.
+4. If a ship explosion is in progress: advance the explosion timer, move and wrap asteroids, and either resume the game (resetting the ship with spawn invulnerability) or enter the game-over state when the explosion timer ends. Return before processing movement, firing, collisions, or spawning.
+5. Rotate and accelerate the ship.
+6. Apply frame-rate-independent drag and the speed limit.
+7. Apply bullet cooldown and create bullets when appropriate.
+8. Move the ship, bullets, and asteroids.
+9. Wrap the ship and asteroids; remove bullets that reach the edge of the board.
+10. Reduce bullet lifetimes and remove expired bullets.
+11. Check bullet-versus-asteroid collisions.
+12. Check ship-versus-asteroid collisions when allowed.
+13. Replenish asteroids when all have been destroyed, incrementing the level and using the new speed scale and asteroid count.
+14. Render the complete frame.
+15. Request the next animation frame.
 
 When the game is over:
 
@@ -350,7 +363,8 @@ Render in this order:
 2. Stable star field
 3. Asteroids
 4. Bullets
-5. Ship
+5. Ship (hidden during a ship explosion)
+6. Explosion overlay (radiating lines fading out)
 
 The HTML overlay owns the game-over message. Do not render game-over text on the canvas.
 
@@ -365,6 +379,12 @@ Ship rendering:
 - Use canvas transforms with `save`, `translate`, `rotate`, and `restore`, or equivalent correct geometry.
 - Ensure the visual nose position uses the same ship length used to place bullets. The wings, cockpit, accents, and flame must not change the ship's collision radius.
 - Reset canvas shadow settings before restoring or drawing other objects so the glow does not leak.
+
+Explosion rendering:
+
+- When the ship is destroyed, draw the explosion at the ship's position for the duration of the explosion timer.
+- Use short radiating strokes fading out as the timer progresses; no particle system, no sound.
+- Keep the ship's own rendering hidden during the explosion.
 
 Asteroid rendering:
 
@@ -391,7 +411,9 @@ When Enter is pressed during game over:
 
 - Reset the score to `0`.
 - Reset lives to `3`.
+- Reset the level to `1`.
 - Clear bullets.
+- Clear any in-progress explosion.
 - Replace all asteroids with six newly generated asteroids.
 - Reset the ship to the center, facing upward, with zero velocity.
 - Restore two seconds of spawn invulnerability.
@@ -435,17 +457,19 @@ Before considering the task complete, confirm all of the following from the impl
 - The initial HUD reads `Score: 0` and `Lives: 3`.
 - The game-over state is `false` before the first animation frame, and the HTML game-over overlay is hidden both by its initial markup and by the reset function.
 - CSS does not override the overlay's `hidden` attribute with an unconditional display rule.
-- Exactly six asteroids appear initially.
+- Exactly six asteroids appear initially (level 1).
 - The ship begins centered, facing upward.
 - The ship rotates smoothly.
 - Thrust accelerates the ship in the direction of its nose.
 - The ship coasts after thrust is released and slows gradually.
 - The ship and asteroids wrap correctly at every edge.
+- Bullets are removed once they reach the edge of the board and do not wrap.
 - Space fires bullets from the ship's nose.
 - Bullets travel in the ship's facing direction and inherit ship velocity.
 - Bullets destroy asteroids and add `100` points.
-- Asteroids do not split.
-- Clearing all asteroids creates another set of six.
+- Large asteroids split into 2 or 3 smaller asteroids when destroyed; small asteroids are removed outright.
+- Clearing all asteroids creates another set with increased asteroid speed and one extra rock every 3 cleared levels.
+- A ship collision shows an explosion at the ship's position before the ship is respawned (or the game ends).
 - A ship collision removes one life.
 - The ship is briefly invulnerable after spawning or losing a life.
 - The game ends when all three lives are lost.
