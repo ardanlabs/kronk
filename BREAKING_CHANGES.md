@@ -4,6 +4,7 @@
 
 - [v1.33.4](#v1334)
   - [OpenVINO Configuration and Compiled Cache](#v1334-openvino-configuration-and-compiled-cache)
+  - [Remote GPU RPC Protocol](#v1334-remote-gpu-rpc-protocol)
   - [Companion Drafter Configuration](#v1334-companion-drafter-configuration)
   - [Generic Draft Pull Options](#v1334-generic-draft-pull-options)
   - [Catalog Draft Schema](#v1334-catalog-draft-schema)
@@ -96,6 +97,24 @@ OpenVINO static path. Set `GGML_OPENVINO_KV_ONLY_PREFILL=0` before startup to
 disable it. Restart Kronk after environment changes and revalidate the serving
 workloads on the target Intel system. See the [OpenVINO migration instructions](.manual/chapter-02-installation.md#migrating-openvino-from-b12728-to-b12898)
 for a cache-rebuild example and validation scope.
+
+With b12972 and OpenVINO 2026.5, GPU 4-D KV binding is enabled automatically.
+On Linux GPUs, eligible mmap-backed host weights are released by default and
+may be restored from the original GGUF during later compilation or host reads.
+Keep loaded GGUF files available and unchanged until unload, or set
+`GGML_OPENVINO_RELEASE_WEIGHTS=0` before startup to retain host weights.
+Compiled-cache identities change again; rebuild the required variants before
+import-only starts. `GGML_OPENVINO_DISABLE_FUSED_RECURRENCE=1` now disables
+OpenVINO replay translation and requires another eligible backend for replay
+operations. See the [b12972 migration instructions](.manual/chapter-02-installation.md#migrating-openvino-to-b12972).
+
+### v1.33.4: Remote GPU RPC Protocol
+
+The b12972 llama.cpp runtime uses RPC protocol 11.0.0 instead of 10.0.2.
+If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers
+alongside Kronk's local native runtime; protocol-10 servers fail the connection
+handshake. Use the same llama.cpp build on both ends to keep them compatible.
+This does not change Kronk's HTTP API or inference on local CPUs/GPUs.
 
 ### v1.33.4: Companion Drafter Configuration
 

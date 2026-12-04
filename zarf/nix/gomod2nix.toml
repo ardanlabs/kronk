@@ -127,9 +127,9 @@ schema = 3
   [mod."github.com/catppuccin/go"]
     version = "v0.3.0"
     hash = "sha256-otcMhI62ezoKGqzG7Owi/NROep7O0voJxp6bwXYg9+Q="
-  [mod."github.com/cenkalti/backoff/v5"]
-    version = "v5.0.3"
-    hash = "sha256-bKq43PPD8RM6e7HePxHaO27traqm76bkvHcTVTQ+jeY="
+  [mod."github.com/cenkalti/backoff/v7"]
+    version = "v7.0.3"
+    hash = "sha256-sM0llrONocNF4l69xZimw1E4k/Man6yDQBvlEsHVTDc="
   [mod."github.com/cespare/xxhash/v2"]
     version = "v2.3.0"
     hash = "sha256-7hRlwSR+fos1kx4VZmJ/7snR7zHh8ZFKX+qqqqGcQpY="
@@ -137,8 +137,8 @@ schema = 3
     version = "v0.4.3"
     hash = "sha256-y+QDUxGOKhugEMQLRUTZYT2C+wKqYHnMLJ44jbh7+JA="
   [mod."github.com/charmbracelet/ultraviolet"]
-    version = "v0.0.0-20261125122737-8ed499892fb4"
-    hash = "sha256-nB8ZuRciCsWwL5lvHHx/VRIdBkZg9M2yzwbtiwpJa+s="
+    version = "v0.0.0-20261203123114-9eea7fdaf975"
+    hash = "sha256-rLljW4BHJu62PX3gLTUe9vSK0tskJH5XZuASYx07HIU="
   [mod."github.com/charmbracelet/x/ansi"]
     version = "v0.12.0"
     hash = "sha256-T6zJOO2fW3ZPJCBpiUWQ8ac+7U/zY9Rz7P+AP+tewmA="
@@ -284,8 +284,8 @@ schema = 3
     version = "v3.0.6"
     hash = "sha256-gmHPNPCPq/Vn4s1PBYoSqlNaPNmXsnNTef9nL+6K+3M="
   [mod."github.com/lestrrat-go/jwx/v3"]
-    version = "v3.5.0"
-    hash = "sha256-gEvLkfGwxE8d2Aycg36iuAbjrteMg53H7lrqr1/Rs0s="
+    version = "v3.5.1"
+    hash = "sha256-yXziQ9ksgQwOE5vKkZjdkWc05qR5OnxxNT4YQqbg5nI="
   [mod."github.com/lestrrat-go/option/v2"]
     version = "v2.0.0"
     hash = "sha256-ZmegDY7E3+tLd+kkNal1aeq3nfNH/dlWPpXOJfI3L5Q="
@@ -401,29 +401,29 @@ schema = 3
     version = "v0.72.0"
     hash = "sha256-sNnIeJ9LYJV9Btp+Rg5xHw6aZ8DZW8ukJ8XoKPhqKqw="
   [mod."go.opentelemetry.io/otel"]
-    version = "v1.47.0"
-    hash = "sha256-D4dSqVH4J9tKmnQWZFANTZ3+frHUjFIgcsvJWPSwuU4="
+    version = "v1.48.0"
+    hash = "sha256-XubZAHzCVRp9eaS0iPqhKfKvspscOOL83HW4OrjU3sQ="
   [mod."go.opentelemetry.io/otel/exporters/otlp/otlptrace"]
-    version = "v1.47.0"
-    hash = "sha256-upPAkVlbXKHWBritk71OSRcSCbEI7ffueMkGewtcRq4="
+    version = "v1.48.0"
+    hash = "sha256-ldLUlTJWJ9psf3lXc8WD/6LyvFsMLi+f1mAPP5L2A40="
   [mod."go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"]
-    version = "v1.47.0"
-    hash = "sha256-z/LRxCuScyH5m2mthWcCVMuaanayEPJNIfz4qQBHreg="
+    version = "v1.48.0"
+    hash = "sha256-bbpv/PdgcYtLdEZXtY4/MFb6UK2XOmeM1P3Gs/yCqAY="
   [mod."go.opentelemetry.io/otel/log"]
-    version = "v1.47.0"
-    hash = "sha256-hYCHFuMmSSrMlyChIOEZMLuGYubF8IKkFLPC9yuVXdw="
+    version = "v1.48.0"
+    hash = "sha256-uflKixpOHEkhTjIylKUVuySP0OidOineACyp0q3YqNg="
   [mod."go.opentelemetry.io/otel/metric"]
-    version = "v1.47.0"
-    hash = "sha256-ZKgYAoUSGUrI/u2qctou/GVlgJ0Kd9aMEVxudopPfFQ="
+    version = "v1.48.0"
+    hash = "sha256-Tt8TM+DBZKyqb4ceDC+wVpxbFd7Yb+UlhyFsdQOuPvk="
   [mod."go.opentelemetry.io/otel/sdk"]
-    version = "v1.47.0"
-    hash = "sha256-f9JqSocWeQUExdeAcTvoGuJ9GeQ9KGyeDsLcsYRRu54="
+    version = "v1.48.0"
+    hash = "sha256-5IT9ZABG6hmZtU999LIR8/kIx2wjCwrb+nXZLPTSFeU="
   [mod."go.opentelemetry.io/otel/sdk/metric"]
-    version = "v1.47.0"
-    hash = "sha256-DOrHpQS/i8JmbK6NbfK9bjyYsq5AQ9cGfiQmSpBqV4A="
+    version = "v1.48.0"
+    hash = "sha256-9XHbd9VbRi3SLXyOkzJBlOkvm0rTJ8RAZR+uDr9YpbE="
   [mod."go.opentelemetry.io/otel/trace"]
-    version = "v1.47.0"
-    hash = "sha256-W0eb1RPyxX7WUXrQIg9+da00P46fRUlL2S1kgFOvAM0="
+    version = "v1.48.0"
+    hash = "sha256-07yT8Oig1dnepuTetKWvd+TSiNEkx0J3auJNaNkpbvs="
   [mod."go.opentelemetry.io/proto/otlp"]
     version = "v1.11.1"
     hash = "sha256-M8SCpLO073LypQdj2INMAixdbTRvw0b5Hzw0lIJMc0M="
