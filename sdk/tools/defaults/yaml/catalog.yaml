@@ -972,3 +972,34 @@ models:
       reasoning: true
       tooling: true
     resolved_at: 2026-04-28T00:03:50Z
+  unsloth/Qwen4-35B-A3B-UD-Q8_K_XL:
+    provider: unsloth
+    family: Qwen4-35B-A3B-GGUF
+    revision: main
+    files:
+      - UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf
+      - UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf
+    file_sizes:
+      - 40530169952
+      - 21760487616
+    mmproj: mmproj-Qwen4-35B-A3B-UD-Q8_K_XL.gguf
+    mmproj_orig: mmproj-F16.gguf
+    mmproj_size: 899283200
+    draft:
+      method: mtp
+      file: mtp-Qwen4-35B-A3B-UD-Q8_K_XL.gguf
+      original: MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf
+      size: 2006805984
+    draft_checked: true
+    mtp_source: companion
+    model_type: MoE
+    architecture: qwen4exp
+    sequence_processing: Hybrid
+    capabilities:
+      endpoint: chat_completion
+      images: true
+      streaming: true
+      reasoning: true
+      tooling: true
+      draft: mtp
+    resolved_at: 2026-12-04T13:02:32.172701Z

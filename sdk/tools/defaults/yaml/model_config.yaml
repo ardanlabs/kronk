@@ -205,6 +205,16 @@ version: 2
 kms: {}
 
 models:
+  # nseq-max: 1  ~52GB VRAM
+  unsloth/Qwen4-35B-A3B-UD-Q8_K_XL/AGENT:
+    nseq-max: 1
+    context-window: 131072
+    chat-template-kwargs:
+      preserve_thinking: true
+    sampling-parameters:
+      max_tokens: 16384
+      reasoning_effort: low
+
   # nseq-max: 1  ~41GB VRAM
   # nseq-max: 2  ~46GB VRAM
   unsloth/Inkling-2-Mini-UD-Q8_K_XL/AGENT:
