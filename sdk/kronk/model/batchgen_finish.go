@@ -317,6 +317,8 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 				return
 			}
 		}
+		// Flushing can reclassify buffered tokens without changing the total.
+		usage.CompletionTokensDetails.ReasoningTokens = s.reasonTokens
 	}
 
 	if flusher, ok := s.stateMachine.(StateMachineFlusher); ok {

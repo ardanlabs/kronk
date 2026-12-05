@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/applog"
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	"github.com/hybridgroup/yzma/pkg/llama"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 func TestChatResponseErrPreservesErrorIdentity(t *testing.T) {
@@ -2011,6 +2013,53 @@ func TestProcessDecodedPieceRetainsResultOnParserEOG(t *testing.T) {
 	}
 	if got := s.completionTokens; got != 1 {
 		t.Fatalf("completionTokens: got %d, want parser-EOG piece counted", got)
+	}
+}
+
+func TestFinishSlotReportsReconciledStopGateUsage(t *testing.T) {
+	ctx := t.Context()
+	_, span := noop.NewTracerProvider().Tracer("test").Start(ctx, "finish-slot")
+	responses := make(chan ChatResponse, 3)
+	s := slot{
+		active:       true,
+		job:          &chatJob{ctx: ctx, ch: responses, id: "id", object: ObjectChatText},
+		span:         span,
+		reasonFlag:   1,
+		stopGate:     newStopGate([]string{"Answer END"}),
+		stateMachine: &flushStateMachine{classifyResult: Result{Channel: ChannelAnswer, Content: "Answer"}},
+		finishReason: FinishReasonLength,
+	}
+	s.job.params.Stream = true
+	s.job.params.IncludeUsage = true
+	piece := stopPiece{content: "Answer", provisionalReason: true}
+	accountStopPiece(&s, piece)
+	if emitted, matched := s.stopGate.feed(piece); matched || len(emitted) != 0 {
+		t.Fatalf("stop gate feed: got emitted=%v matched=%t, want pending", emitted, matched)
+	}
+
+	e := batchEngine{model: &Model{log: noopLog}}
+	e.model.activeStreams.Add(1)
+	e.speculation = speculation.NewDisabled(&e)
+	e.finishSlot(&s, nil)
+
+	var answer string
+	var usage *Usage
+	for resp := range responses {
+		if len(resp.Choices) == 1 && resp.Choices[0].Delta != nil {
+			answer += resp.Choices[0].Delta.Content
+		}
+		if resp.Usage != nil {
+			usage = resp.Usage
+		}
+	}
+	if answer != "Answer" {
+		t.Errorf("streamed answer: got %q, want %q", answer, "Answer")
+	}
+	if usage == nil {
+		t.Fatal("stream did not include final usage")
+	}
+	if reasoning := usage.CompletionTokensDetails.ReasoningTokens; reasoning != 0 || usage.CompletionTokens != 1 || usage.TotalTokens != 1 {
+		t.Errorf("final usage: got reasoning=%d completion=%d total=%d, want 0/1/1", reasoning, usage.CompletionTokens, usage.TotalTokens)
 	}
 }
 
