@@ -106,7 +106,9 @@ kronk bucky libs --remove-install --arch=amd64 --os=linux --processor=cuda
 ```
 
 The commands use the running model server by default. Add `--local` to manage
-the files directly without a server.
+the files directly without a server. Pass `--base-path` to manage bundles under
+`<base-path>/bucky-libraries`. An explicit path takes precedence over
+`KRONK_BASE_PATH`.
 
 The BUI's **Whisper Libraries** screen provides the same installation and
 removal operations when the server is running. Default library installation or
