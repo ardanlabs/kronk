@@ -58,7 +58,7 @@ func TestSpeculation(t *testing.T, cfg model.Config, backend, loadEvent, strateg
 				if msg == loadEvent && fields["status"] == "loaded" {
 					loaded = backend == "classic-own-kv" || fields["backend"] == backend &&
 						((backend == "qwen35-own-kv" && fields["source"] == "auto-detected") ||
-							(backend == "gemma-shared-kv" && fields["source"] == "mtp-drafter-file" && fields["file"] == cfg.DrafterFile))
+							((backend == "gemma-shared-kv" || backend == "qwen4exp-own-kv") && fields["source"] == "mtp-drafter-file" && fields["file"] == cfg.DrafterFile))
 					if independentCompanion {
 						loaded = fields["file"] == cfg.DrafterFile && fields["nDraft"] == "3" &&
 							(backend != "dspark" || fields["execution"] == "text")

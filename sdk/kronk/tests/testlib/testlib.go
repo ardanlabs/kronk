@@ -43,6 +43,7 @@ var (
 	MPRerankBatchSeq models.Path
 	MPDecision       models.Path
 	MPMTP            models.Path
+	MPQwen4          models.Path
 	MPDraft          models.Path
 	MPDSpark         models.Path
 	MPDFlash2        models.Path
@@ -78,6 +79,7 @@ func Setup() {
 	resolveModel(mdls, "mradermacher/Qwopus3.5-4B-Coder.Q4_K_M", &MPHybridVision)
 	resolveModel(mdls, "unsloth/LFM2-700M-Q8_0", &MPLFMChat)
 	resolveModel(mdls, "unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL", &MPMTP)
+	resolveModel(mdls, "unsloth/Qwen4-35B-A3B-UD-Q2_K_XL", &MPQwen4)
 	resolveModel(mdls, "unsloth/Qwen3-0.6B-Q8_0", &MPDraft)
 	resolveModel(mdls, "unsloth/Inkling-2-Mini-UD-Q8_K_XL", &MPDSpark, model.SpeculationDSpark)
 	resolveModel(mdls, "unsloth/Inkling-2-Mini-UD-Q8_K_XL", &MPDFlash2, model.SpeculationDFlash2)
@@ -554,6 +556,25 @@ func CfgGemma4MTPChatMultiSlot() model.Config {
 		CacheTypeK:          model.GGMLTypeF16,
 		CacheTypeV:          model.GGMLTypeF16,
 		PtrNSeqMax:          new(2),
+	}
+}
+
+// CfgQwen4Chat returns a Qwen4 configuration with an 8192-token per-slot
+// window and its separate MTP companion. Image workloads supply the projector.
+func CfgQwen4Chat(slots int) model.Config {
+	return model.Config{
+		ModelFiles:          MPQwen4.ModelFiles,
+		DrafterFile:         MPQwen4.MTPFile,
+		Speculation:         model.SpeculationMTP,
+		PtrContextWindow:    new(8192),
+		PtrPrefillBatchSize: new(512),
+		CacheTypeK:          model.GGMLTypeF16,
+		CacheTypeV:          model.GGMLTypeF16,
+		PtrNSeqMax:          new(slots),
+		DefaultParams: model.Params{
+			Thinking:        model.ThinkingDisabled,
+			ReasoningEffort: model.ReasoningEffortNone,
+		},
 	}
 }
 

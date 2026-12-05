@@ -22,7 +22,7 @@ import (
 // configuration permutations are checked without replaying this fixture.
 func TestQuickCheckCommand(t *testing.T) {
 	releaseTestRepo(t)
-	for _, defect := range []string{"", "benchmark-identity", "arbitrary-output", "foreign-session", "empty-output", "incomplete-response", "inactive-mtp", "server-error", "missing-draft-cleanup", "interrupt", "images", "images-no-publication", "images-rebuild", "dspark", "dflash2", "dflash2-wrong-backend", "dflash2-dspark-backend", "dflash2-missing-selection", "dflash2-wrong-file", "dflash2-wrong-depth", "dflash2-missing-restore", "dflash2-inactive", "resident", "dflash2-resident", "resident-missing-owner", "resident-bad-position", "resident-missing-hidden", "resident-cancel-retained", "resident-bad-reuse", "resident-restored"} {
+	for _, defect := range []string{"", "benchmark-identity", "arbitrary-output", "foreign-session", "empty-output", "incomplete-response", "inactive-mtp", "server-error", "missing-draft-cleanup", "interrupt", "images", "images-no-publication", "images-rebuild", "dspark", "dflash2", "dflash2-wrong-backend", "dflash2-dspark-backend", "dflash2-missing-selection", "dflash2-wrong-file", "dflash2-wrong-depth", "dflash2-missing-restore", "dflash2-inactive", "resident", "dflash2-resident", "resident-missing-owner", "resident-bad-position", "resident-missing-hidden", "resident-cancel-retained", "resident-bad-reuse", "resident-restored", "qwen4", "qwen4-wrong-architecture", "qwen4-wrong-backend"} {
 		t.Run(defect, func(t *testing.T) {
 			identity := ""
 			if defect == "benchmark-identity" {
@@ -31,8 +31,10 @@ func TestQuickCheckCommand(t *testing.T) {
 			t.Setenv("QUICK_CHECK_BENCHMARK_ID", identity)
 			images := strings.HasPrefix(defect, "images")
 			inkling := strings.HasPrefix(defect, "dflash2") || defect == "dspark"
+			qwen4 := strings.HasPrefix(defect, "qwen4")
 			resident := strings.Contains(defect, "resident")
 			wantPass := defect == "" || defect == "images" || defect == "benchmark-identity" || defect == "arbitrary-output" || defect == "foreign-session" || defect == "dflash2" || defect == "dspark" || defect == "resident" || defect == "dflash2-resident"
+			wantPass = wantPass || defect == "qwen4"
 			responseFailure := defect == "empty-output" || defect == "incomplete-response" || defect == "inactive-mtp" || defect == "dflash2-inactive"
 			repetitions := 1
 			if defect == "arbitrary-output" {
@@ -75,7 +77,7 @@ func TestQuickCheckCommand(t *testing.T) {
 							return
 						}
 						last, absent := "Procedure 072", "Procedure 073"
-						if inkling {
+						if inkling || qwen4 {
 							last, absent = "Procedure 012", "Procedure 013"
 						}
 						if !strings.Contains(body.Input, last) || strings.Contains(body.Input, absent) {
@@ -95,6 +97,9 @@ func TestQuickCheckCommand(t *testing.T) {
 						json.NewEncoder(w).Encode(map[string]string{"id": model, "status": "unloaded"})
 					default:
 						architecture := "qwen35moe"
+						if qwen4 && defect != "qwen4-wrong-architecture" {
+							architecture = "qwen4exp"
+						}
 						if inkling {
 							architecture = "inkling2_loop"
 						}
@@ -204,6 +209,8 @@ func TestQuickCheckCommand(t *testing.T) {
 				emit("request-lifecycle", "started", map[string]any{"stage": 4, "slot": 0})
 				if phase == "warmup" {
 					switch {
+					case qwen4 && defect != "qwen4-wrong-backend":
+						emit("draft-model-mtp", "loaded", map[string]any{"backend": "qwen4exp-own-kv"})
 					case defect == "dflash2-dspark-backend":
 						emit("draft-model-dspark", "loaded", map[string]any{"file": "dspark-Inkling-2-Mini-UD-Q8_K_XL.gguf", "execution": "text", "nDraft": 3, "nCtx": 8192})
 					case defect == "dspark":
@@ -348,6 +355,10 @@ func TestQuickCheckCommand(t *testing.T) {
 			defer server.Close()
 			selection := []string{matrixCells[0].id}
 			cellIndex := 0
+			if qwen4 {
+				cellIndex = 44
+				selection = []string{matrixCells[cellIndex].id}
+			}
 			if images {
 				cellIndex = 1
 				selection = []string{matrixCells[cellIndex].id}
@@ -380,6 +391,14 @@ func TestQuickCheckCommand(t *testing.T) {
 				t.Fatal(err)
 			}
 			cell := summary.Cells[cellIndex]
+			if qwen4 && wantPass {
+				if cell.Model != qwen4ModelID+"/QUICK-CHECK" || cell.MTPBackend != "qwen4exp-own-kv" || cell.ReferenceTokens != (normalizationReference{}) || cell.Workload != "operations-qwen4-v1" {
+					t.Fatalf("incorrect Qwen4 fixture identity: %+v", cell)
+				}
+				if _, ok := cell.Measurements["workload"]["reference_seconds"]; ok {
+					t.Fatal("uncalibrated Qwen4 cell borrowed normalized timings")
+				}
+			}
 			if inkling && wantPass {
 				model, backend := inklingModelID+"/QUICK-CHECK", "dflash2"
 				if defect == "dspark" {
@@ -404,7 +423,11 @@ func TestQuickCheckCommand(t *testing.T) {
 					t.Fatalf("unexpected verdict: %s", data)
 				}
 				results := cell.Repetitions[0].Results
-				if responseFailure {
+				if defect == "qwen4-wrong-architecture" {
+					if len(results) != 0 {
+						t.Fatalf("wrong architecture reached inference workload: %s", data)
+					}
+				} else if responseFailure {
 					if len(results) != 3 || cell.Measurements != nil || len(cell.Repetitions[0].FindingsByCategory["INFRASTRUCTURE"]) == 0 {
 						t.Fatalf("invalid response accepted as a completed workload: %s", data)
 					}
@@ -418,7 +441,9 @@ func TestQuickCheckCommand(t *testing.T) {
 					t.Fatalf("invalid engine execution accepted: %s", data)
 				}
 				wantFinding := map[string]string{
-					"server-error": "unexpected server ERROR", "missing-draft-cleanup": "draft cleanup not attested",
+					"qwen4-wrong-architecture": "fixture metadata must attest the selected Qwen4 MoE architecture",
+					"qwen4-wrong-backend":      "MTP backend activation not attested",
+					"server-error":             "unexpected server ERROR", "missing-draft-cleanup": "draft cleanup not attested",
 					"dflash2-wrong-backend": "DFlash2 backend activation not attested", "dflash2-missing-restore": "target restore and any required DFlash2 continuation not attested",
 					"dflash2-dspark-backend": "DFlash2 backend activation not attested", "dflash2-missing-selection": "DFlash2 backend activation not attested",
 					"dflash2-wrong-file": "DFlash2 backend activation not attested", "dflash2-wrong-depth": "DFlash2 backend activation not attested",
@@ -501,8 +526,8 @@ func TestQuickCheckModelConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	selected, err := selectedCells(nil)
-	if err != nil || len(selected) != 44 {
-		t.Fatal("default selection must include all 44 cells", selected, err)
+	if err != nil || len(selected) != 60 {
+		t.Fatal("default selection must include all 60 cells", selected, err)
 	}
 	for _, cell := range matrixCells {
 		model := "unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL"
@@ -510,6 +535,9 @@ func TestQuickCheckModelConfig(t *testing.T) {
 			model = "ornith-ai/Ornith-1.5-9B-Q8_0"
 		}
 		contextWindow, speculation, disabledSuffix := 32768, "mtp", "-NO-MTP"
+		if (report{ID: cell.id}).isQwen4() {
+			model, contextWindow = "unsloth/Qwen4-35B-A3B-UD-Q2_K_XL", 8192
+		}
 		inkling := (report{ID: cell.id}).isInkling()
 		if inkling {
 			model = "unsloth/Inkling-2-Mini-UD-Q8_K_XL"

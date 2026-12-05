@@ -85,6 +85,49 @@ models:
     incremental-cache: false
     speculation: disabled
 
+  # Qwen4 uses a smaller per-slot context and a separate MTP companion.
+  # The 48 GiB budget still requires qualification on the executing backend.
+  unsloth/Qwen4-35B-A3B-UD-Q2_K_XL/QUICK-CHECK: &quickQwen4
+    <<: *quick
+    context-window: 8192
+    prefill-batch-size: 512
+    sampling-parameters:
+      enable_thinking: false
+      reasoning_effort: none
+
+  unsloth/Qwen4-35B-A3B-UD-Q2_K_XL/QUICK-CHECK-NO-MTP:
+    <<: *quickQwen4
+    speculation: disabled
+
+  unsloth/Qwen4-35B-A3B-UD-Q2_K_XL/QUICK-CHECK-NO-IMC:
+    <<: *quickQwen4
+    incremental-cache: false
+
+  unsloth/Qwen4-35B-A3B-UD-Q2_K_XL/QUICK-CHECK-NO-IMC-NO-MTP:
+    <<: *quickQwen4
+    incremental-cache: false
+    speculation: disabled
+
+  unsloth/Qwen4-35B-A3B-UD-Q2_K_XL/QUICK-CHECK-2S:
+    <<: *quickQwen4
+    nseq-max: 2
+
+  unsloth/Qwen4-35B-A3B-UD-Q2_K_XL/QUICK-CHECK-NO-MTP-2S:
+    <<: *quickQwen4
+    nseq-max: 2
+    speculation: disabled
+
+  unsloth/Qwen4-35B-A3B-UD-Q2_K_XL/QUICK-CHECK-NO-IMC-2S:
+    <<: *quickQwen4
+    nseq-max: 2
+    incremental-cache: false
+
+  unsloth/Qwen4-35B-A3B-UD-Q2_K_XL/QUICK-CHECK-NO-IMC-NO-MTP-2S:
+    <<: *quickQwen4
+    nseq-max: 2
+    incremental-cache: false
+    speculation: disabled
+
   # Both Inkling drafters share the same Unsloth target and text-only workload.
   # DFlash2 remains the default; explicit modes select the installed sidecar.
   # Keep its context and fixed handbook smaller

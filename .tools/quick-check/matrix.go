@@ -58,6 +58,26 @@ var matrixCells = []struct {
 	{"Inkling-UD/2s/IMC-/DFlash2+/img-", false, false, true, true},
 	{"Inkling-UD/2s/IMC-/DSpark+/img-", false, false, true, true},
 	{"Inkling-UD/2s/IMC-/Draft-/img-", false, true, true, true},
+	{"Qwen4/1s/IMC+/MTP+/img-", false, false, false, false},
+	{"Qwen4/1s/IMC+/MTP+/img+", true, false, false, false},
+	{"Qwen4/1s/IMC+/MTP-/img-", false, true, false, false},
+	{"Qwen4/1s/IMC+/MTP-/img+", true, true, false, false},
+	{"Qwen4/1s/IMC-/MTP+/img-", false, false, true, false},
+	{"Qwen4/1s/IMC-/MTP+/img+", true, false, true, false},
+	{"Qwen4/1s/IMC-/MTP-/img-", false, true, true, false},
+	{"Qwen4/1s/IMC-/MTP-/img+", true, true, true, false},
+	{"Qwen4/2s/IMC+/MTP+/img-", false, false, false, true},
+	{"Qwen4/2s/IMC+/MTP+/img+", true, false, false, true},
+	{"Qwen4/2s/IMC+/MTP-/img-", false, true, false, true},
+	{"Qwen4/2s/IMC+/MTP-/img+", true, true, false, true},
+	{"Qwen4/2s/IMC-/MTP+/img-", false, false, true, true},
+	{"Qwen4/2s/IMC-/MTP+/img+", true, false, true, true},
+	{"Qwen4/2s/IMC-/MTP-/img-", false, true, true, true},
+	{"Qwen4/2s/IMC-/MTP-/img+", true, true, true, true},
+}
+
+func (r report) isQwen4() bool {
+	return strings.HasPrefix(r.ID, "Qwen4/")
 }
 
 func (r report) isDense() bool {
