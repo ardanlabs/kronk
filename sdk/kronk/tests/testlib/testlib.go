@@ -573,7 +573,7 @@ func CfgQwen4Chat(slots int) model.Config {
 		PtrNSeqMax:          new(slots),
 		DefaultParams: model.Params{
 			Thinking:        model.ThinkingDisabled,
-			ReasoningEffort: model.ReasoningEffortNone,
+			ReasoningEffort: "off",
 		},
 	}
 }

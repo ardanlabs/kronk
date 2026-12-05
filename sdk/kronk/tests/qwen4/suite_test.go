@@ -10,12 +10,12 @@ import (
 )
 
 func TestSuite(t *testing.T) {
-	testlib.TestSpeculation(t, testlib.CfgQwen4Chat(1), "qwen4exp-own-kv", "draft-model-mtp", "recurrent-native")
+	testlib.TestSpeculation(t, testlib.CfgQwen4Chat(1), "qwen4exp-own-kv", "draft-model-mtp-separate", "recurrent-native")
 }
 
 func TestSuiteMultiSlot(t *testing.T) {
 	testlib.SkipOnBackends(t, "two sequences sharing one decode batch come back with corrupted logits", "rocm")
-	testlib.TestSpeculation(t, testlib.CfgQwen4Chat(2), "qwen4exp-own-kv", "draft-model-mtp", "recurrent-native")
+	testlib.TestSpeculation(t, testlib.CfgQwen4Chat(2), "qwen4exp-own-kv", "draft-model-mtp-separate", "recurrent-native")
 }
 
 func TestVision(t *testing.T) {

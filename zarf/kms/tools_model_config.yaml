@@ -93,7 +93,7 @@ models:
     prefill-batch-size: 512
     sampling-parameters:
       enable_thinking: false
-      reasoning_effort: none
+      reasoning_effort: "off"
 
   unsloth/Qwen4-35B-A3B-UD-Q2_K_XL/QUICK-CHECK-NO-MTP:
     <<: *quickQwen4

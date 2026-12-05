@@ -9,7 +9,8 @@ no separate Dense MTP file is needed.
 
 **Qwen4** uses `unsloth/Qwen4-35B-A3B-UD-Q2_K_XL`, its image projector,
 and separate Q8_0 MTP companion. Its aliases use **8,192 tokens per slot**
-and prefill batch 512. The fixed handbook has 12 procedures to leave room for
+and prefill batch 512, with `reasoning_effort: "off"` (Qwen4 does not accept
+`none`). The fixed handbook has 12 procedures to leave room for
 conversation and images. Cells have a distinct `Qwen4/` namespace and
 `operations-qwen4-v1` (serial) or `operations-qwen4-concurrent-v1` workload.
 They retain wall-clock timings without borrowing another fixture's normalized

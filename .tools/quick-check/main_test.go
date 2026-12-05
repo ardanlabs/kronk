@@ -210,7 +210,7 @@ func TestQuickCheckCommand(t *testing.T) {
 				if phase == "warmup" {
 					switch {
 					case qwen4 && defect != "qwen4-wrong-backend":
-						emit("draft-model-mtp", "loaded", map[string]any{"backend": "qwen4exp-own-kv"})
+						emit("draft-model-mtp-separate", "loaded", map[string]any{"backend": "qwen4exp-own-kv"})
 					case defect == "dflash2-dspark-backend":
 						emit("draft-model-dspark", "loaded", map[string]any{"file": "dspark-Inkling-2-Mini-UD-Q8_K_XL.gguf", "execution": "text", "nDraft": 3, "nCtx": 8192})
 					case defect == "dspark":
@@ -571,6 +571,9 @@ func TestQuickCheckModelConfig(t *testing.T) {
 		}
 		if inkling && (cfg.Sampling.ReasoningEffort != "none" || cfg.Sampling.Thinking == nil || *cfg.Sampling.Thinking) {
 			t.Fatalf("%s: bounded Inkling workload must disable reasoning: %+v", cell.id, cfg.Sampling)
+		}
+		if (report{ID: cell.id}).isQwen4() && (cfg.Sampling.ReasoningEffort != "off" || cfg.Sampling.Thinking == nil || *cfg.Sampling.Thinking) {
+			t.Fatalf("%s: Qwen4 requires reasoning_effort off: %+v", cell.id, cfg.Sampling)
 		}
 	}
 	selected, err = selectedCells([]string{matrixCells[16].id})
