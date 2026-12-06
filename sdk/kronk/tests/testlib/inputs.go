@@ -60,11 +60,15 @@ func initInputs() error {
 				"function": model.D{
 					"name":        "get_weather",
 					"description": "Get the current weather for a location",
-					"arguments": model.D{
-						"location": model.D{
-							"type":        "string",
-							"description": "The location to get the weather for, e.g. San Francisco, CA",
+					"parameters": model.D{
+						"type": "object",
+						"properties": model.D{
+							"location": model.D{
+								"type":        "string",
+								"description": "The location to get the weather for, e.g. San Francisco, CA",
+							},
 						},
+						"required": []any{"location"},
 					},
 				},
 			},
@@ -124,11 +128,15 @@ func initInputs() error {
 				"function": model.D{
 					"name":        "get_weather",
 					"description": "Get the current weather for a location",
-					"arguments": model.D{
-						"location": model.D{
-							"type":        "string",
-							"description": "The location to get the weather for, e.g. San Francisco, CA",
+					"parameters": model.D{
+						"type": "object",
+						"properties": model.D{
+							"location": model.D{
+								"type":        "string",
+								"description": "The location to get the weather for, e.g. San Francisco, CA",
+							},
 						},
+						"required": []any{"location"},
 					},
 				},
 			},

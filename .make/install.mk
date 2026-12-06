@@ -59,6 +59,8 @@ install-test-models: install-kronk ## Download test models
 	@echo
 	kronk model pull --local "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q2_K_XL"
 	@echo
+	kronk model pull --local "unsloth/Qwen4-35B-A3B-UD-Q2_K_XL"
+	@echo
 	kronk model pull --local "ggml-org/Inkling-2-Mini-Q8_0" \
 		--draft-method dflash2 \
 		--draft "https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf"

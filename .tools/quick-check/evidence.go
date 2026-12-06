@@ -287,7 +287,7 @@ func recordExecution(r *result, event map[string]any) {
 
 func validateExecution(r *report) {
 	fail := func(phase, text string) { r.Findings = append(r.Findings, phase+": "+text) }
-	if !r.TargetOnly && (r.MTPBackend == "" || r.isInkling() && r.MTPBackend != strings.ToLower(r.draftMethod())) {
+	if !r.TargetOnly && (r.MTPBackend == "" || r.isInkling() && r.MTPBackend != strings.ToLower(r.draftMethod()) || r.isQwen4() && r.MTPBackend != "qwen4exp-own-kv") {
 		fail("warmup", r.draftMethod()+" backend activation not attested")
 	}
 	if r.TargetOnly && r.MTPBackend != "" {

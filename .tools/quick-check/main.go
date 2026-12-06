@@ -28,6 +28,7 @@ const noCacheModelID = "unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL/QUICK-CHECK-NO-IM
 const noCacheTargetOnlyModelID = "unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL/QUICK-CHECK-NO-IMC-NO-MTP"
 const denseModelID = "ornith-ai/Ornith-1.5-9B-Q8_0"
 const inklingModelID = "unsloth/Inkling-2-Mini-UD-Q8_K_XL"
+const qwen4ModelID = "unsloth/Qwen4-35B-A3B-UD-Q2_K_XL"
 
 type options struct {
 	host        string
@@ -187,6 +188,9 @@ func (r report) cell() string {
 	}
 	if r.isInkling() {
 		routing = "Inkling"
+	}
+	if r.isQwen4() {
+		routing = "Qwen4"
 	}
 	return routing + " / " + slots + " / IMC " + imc + " / " + r.draftMethod() + " " + mtp + " / images " + images
 }
@@ -609,6 +613,9 @@ func run(o options) (runErr error) {
 		if (report{ID: cell.id}).isDense() {
 			c.model = denseModelID + strings.TrimPrefix(c.model, strings.TrimSuffix(modelID, "/QUICK-CHECK"))
 		}
+		if (report{ID: cell.id}).isQwen4() {
+			c.model = qwen4ModelID + strings.TrimPrefix(c.model, strings.TrimSuffix(modelID, "/QUICK-CHECK"))
+		}
 		if (report{ID: cell.id}).isInkling() {
 			c.model = inklingModelID + strings.ReplaceAll(strings.TrimPrefix(c.model, strings.TrimSuffix(modelID, "/QUICK-CHECK")), "NO-MTP", "NO-DRAFT")
 			if (report{ID: cell.id}).draftMethod() == "DSpark" {
@@ -629,6 +636,14 @@ func run(o options) (runErr error) {
 		}
 		if cr.TwoSlots {
 			cr.Workload = "operations-concurrent-v7"
+		}
+		if cr.isQwen4() {
+			cr.Workload = "operations-qwen4-v1"
+			if cr.TwoSlots {
+				cr.Workload = "operations-qwen4-concurrent-v1"
+			}
+			// This fixture has no calibrated token-volume baseline yet.
+			cr.ReferenceTokens = normalizationReference{}
 		}
 		if cr.isInkling() {
 			cr.Workload = "operations-inkling-ud-v1"
@@ -792,6 +807,10 @@ func execute(o options, c *client, r *report, log func(string, ...any)) (runErr 
 	} else if r.isInkling() {
 		if architecture != "inkling2_loop" || experts <= 1 {
 			return fmt.Errorf("fixture metadata must attest the selected Inkling2 MoE architecture")
+		}
+	} else if r.isQwen4() {
+		if architecture != "qwen4exp" || experts <= 1 {
+			return fmt.Errorf("fixture metadata must attest the selected Qwen4 MoE architecture")
 		}
 	} else if architecture != "qwen35moe" || experts <= 1 {
 		return fmt.Errorf("fixture metadata must attest the selected Qwen3.6 MoE architecture")
@@ -971,7 +990,7 @@ func (c *client) systemPrompt() (string, int, error) {
 	// snapshots from serving this cell/repetition's initial cold prompt.
 	// It is stable across invocations, never random or resized to fit a tokenizer.
 	procedures := 72
-	if (report{ID: c.cell}).isInkling() {
+	if r := (report{ID: c.cell}); r.isInkling() || r.isQwen4() {
 		procedures = 12
 	}
 	text := fmt.Sprintf("Quick-check cell %s; repetition %d.\n\n", c.cell, c.repetition) + (report{ID: c.cell}).reviewPrompt(handbook(procedures))

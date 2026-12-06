@@ -90,9 +90,10 @@ func validateRespStream(events []apitest.SSEEvent) string {
 				if s == nil || !s.done {
 					return "final response before item done"
 				}
-				want := s.item
-				want.Status = r.Status // item.done is completed even for length/error finishes.
-				if diff := cmp.Diff(want, out); diff != "" {
+				if out.Status != r.Status {
+					return "final output status differs from response status"
+				}
+				if diff := cmp.Diff(s.item, out); diff != "" {
 					return "final output differs from item.done: " + diff
 				}
 			}
@@ -132,11 +133,11 @@ func validateRespStream(events []apitest.SSEEvent) string {
 			return "event before item added or after item done"
 		}
 		if e.Type == "response.output_item.done" {
-			if e.Item == nil || e.Item.ID != s.item.ID || e.Item.Status != "completed" {
+			if e.Item == nil || e.Item.ID != s.item.ID || (e.Item.Status != "completed" && e.Item.Status != "incomplete" && e.Item.Status != "failed") {
 				return "invalid item done"
 			}
 			want := s.item
-			want.Status = "completed"
+			want.Status = e.Item.Status
 			switch want.Type {
 			case "message":
 				if !s.partDone {
@@ -356,6 +357,7 @@ func TestResponsesStreamValidation(t *testing.T) {
 	}{
 		{"final-id", func(e *kronk.ResponseStreamEvent) { e.Response.ID = "resp_changed" }},
 		{"final-text", func(e *kronk.ResponseStreamEvent) { e.Response.Output[0].Content[0].Text = "changed" }},
+		{"final-item-status", func(e *kronk.ResponseStreamEvent) { e.Response.Output[0].Status = "incomplete" }},
 		{"final-status", func(e *kronk.ResponseStreamEvent) { e.Response.Status = "incomplete" }},
 		{"missing-completed-at", func(e *kronk.ResponseStreamEvent) { e.Response.CompletedAt = nil }},
 		{"usage-total", func(e *kronk.ResponseStreamEvent) { e.Response.Usage.TotalTokens++ }},
@@ -377,6 +379,25 @@ func TestResponsesStreamValidation(t *testing.T) {
 			events[last].Data = data
 			if validateRespStream(events) == "" {
 				t.Fatal("invalid final response accepted")
+			}
+		})
+	}
+	for _, kind := range []string{"length", "failed"} {
+		t.Run(kind+"-item-status-mismatch", func(t *testing.T) {
+			events := respStreamFixture(t, kind)
+			index := len(events) - 2
+			var event kronk.ResponseStreamEvent
+			if err := json.Unmarshal(events[index].Data, &event); err != nil {
+				t.Fatal(err)
+			}
+			event.Item.Status = "completed"
+			data, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			events[index].Data = data
+			if validateRespStream(events) == "" {
+				t.Fatal("item status mismatch accepted")
 			}
 		})
 	}
@@ -461,8 +482,6 @@ func respStreamFixture(t *testing.T, kind string) []apitest.SSEEvent {
 				kronk.ResponseStreamEvent{Type: "response.content_part.done", OutputIndex: new(0), ContentIndex: new(0), ItemID: added.ID, Part: &part},
 			)
 		}
-		events = append(events, kronk.ResponseStreamEvent{Type: "response.output_item.done", OutputIndex: new(0), Item: &done})
-		out := done
 		switch kind {
 		case "length":
 			final.Status = "incomplete"
@@ -473,8 +492,9 @@ func respStreamFixture(t *testing.T, kind string) []apitest.SSEEvent {
 			final.CompletedAt = nil
 			final.Error = &kronk.ResponseError{Code: "error", Message: "inference failed"}
 		}
-		out.Status = final.Status
-		final.Output = []kronk.ResponseOutputItem{out}
+		done.Status = final.Status
+		events = append(events, kronk.ResponseStreamEvent{Type: "response.output_item.done", OutputIndex: new(0), Item: &done})
+		final.Output = []kronk.ResponseOutputItem{done}
 		events = append(events, kronk.ResponseStreamEvent{Type: "response." + final.Status, Response: &final})
 	}
 	wire := make([]apitest.SSEEvent, len(events))

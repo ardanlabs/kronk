@@ -1,11 +1,29 @@
 # Kronk quick-check
 
-Matrix cells (44): **32 MTP cells** (MoE or Dense / one or two slots / IMC off or on / MTP off or on / images off or on), plus **12 Inkling cells** (DSpark, DFlash2, or one shared target-only control / one or two slots / IMC off or on / text only).
+Matrix cells (60): **48 MTP cells** (MoE, Dense, or Qwen4 / one or two slots / IMC off or on / MTP off or on / images off or on), plus **12 Inkling cells** (DSpark, DFlash2, or one shared target-only control / one or two slots / IMC off or on / text only).
 Models: **MoE** `unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL` and
 **Dense** `ornith-ai/Ornith-1.5-9B-Q8_0`, using the `QUICK-CHECK` aliases
 from `zarf/kms/tools_model_config.yaml`, with **32,768 tokens per slot**.
 Both require their image projection files and contain embedded MTP;
 no separate Dense MTP file is needed.
+
+**Qwen4** uses `unsloth/Qwen4-35B-A3B-UD-Q2_K_XL`, its image projector,
+and separate Q8_0 MTP companion. Its aliases use **8,192 tokens per slot**
+and prefill batch 512, with `reasoning_effort: "off"` (Qwen4 does not accept
+`none`). The fixed handbook has 12 procedures to leave room for
+conversation and images. Cells have a distinct `Qwen4/` namespace and
+`operations-qwen4-v1` (serial) or `operations-qwen4-concurrent-v1` workload.
+They retain wall-clock timings without borrowing another fixture's normalized
+token references or rewriting old baselines. The target shards total 27.68 GB
+(25.78 GiB), plus about 1.87 GiB for the companion and 0.84 GiB for the
+projector. These are file sizes, not measured peak memory: fitting all modes
+under 48 GiB still requires backend-specific qualification.
+
+Install the complete fixture with `kronk model pull --local unsloth/Qwen4-35B-A3B-UD-Q2_K_XL`.
+The SDK suite is `sdk/kronk/tests/qwen4`: single/two-slot MTP with disabled
+controls, state isolation, cache reuse, cancellation/recovery, and serial
+image replay/history/replacement. Integration coverage is configured, not
+qualified merely by adding the fixture.
 
 **Inkling** uses the same `unsloth/Inkling-2-Mini-UD-Q8_K_XL` target for
 both DSpark and DFlash2, with **8,192 tokens per slot**, prefill batch 512 and
@@ -81,7 +99,7 @@ start a dedicated test server and run:
 
 ```sh
 make server-for-tools
-make quick-check-this-code # All 44 cells, one combined report.
+make quick-check-this-code # All 60 cells, one combined report.
 ```
 
 To run a subset, repeat `-cell` with each exact cell ID:
@@ -90,6 +108,7 @@ To run a subset, repeat `-cell` with each exact cell ID:
 make quick-check-this-code QUICK_CHECK_ARGS='-cell MoE/1s/IMC+/MTP+/img-'
 make quick-check-this-code QUICK_CHECK_ARGS='-cell MoE/1s/IMC+/MTP+/img- -cell MoE/2s/IMC-/MTP-/img+'
 make quick-check-this-code QUICK_CHECK_ARGS='-cell Dense/1s/IMC+/MTP+/img-'
+make quick-check-this-code QUICK_CHECK_ARGS='-cell Qwen4/1s/IMC+/MTP+/img- -cell Qwen4/2s/IMC+/MTP+/img+'
 make quick-check-this-code QUICK_CHECK_ARGS='-cell Inkling-UD/1s/IMC+/DSpark+/img- -cell Inkling-UD/1s/IMC+/DFlash2+/img- -cell Inkling-UD/1s/IMC+/Draft-/img-'
 make quick-check-this-code QUICK_CHECK_ARGS='-cell Inkling-UD/2s/IMC+/DSpark+/img- -cell Inkling-UD/2s/IMC+/DFlash2+/img- -cell Inkling-UD/2s/IMC+/Draft-/img-'
 ```
