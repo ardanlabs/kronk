@@ -19,11 +19,12 @@ import (
 // or the latest published release when upgrade is set) and then
 // initializes the bucky runtime against the install path so the
 // libraries can be loaded.
-func runDefaultLocal(ctx context.Context, upgrade bool, version string) error {
+func runDefaultLocal(ctx context.Context, basePath string, upgrade bool, version string) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 
 	lib, err := libs.New(
+		libs.WithBasePath(basePath),
 		libs.WithLibPath(""),
 		libs.WithVersion(version),
 		libs.WithAllowUpgrade(upgrade),

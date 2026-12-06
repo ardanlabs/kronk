@@ -5708,7 +5708,7 @@ kronk bucky libs --install --arch=amd64 --os=linux --processor=cuda13
 # List or remove installed bundles.
 kronk bucky libs --list-installs
 kronk bucky libs --remove-install --arch=amd64 --os=linux --processor=cuda`}</code></pre>
-          <p>The commands use the running model server by default. Add <code>--local</code> to manage the files directly without a server.</p>
+          <p>The commands use the running model server by default. Add <code>--local</code> to manage the files directly without a server. Pass <code>--base-path</code> to manage bundles under <code>&lt;base-path&gt;/bucky-libraries</code>. An explicit path takes precedence over <code>KRONK_BASE_PATH</code>.</p>
           <p>The BUI's <strong>Whisper Libraries</strong> screen provides the same installation and removal operations when the server is running. Default library installation or verification failures stop startup; install a compatible managed bundle with <code>kronk bucky libs --local</code>, then <strong>restart the server</strong>. If startup reached native initialization but Bucky failed, the server can remain running in degraded mode and the BUI can manage libraries. It does not automatically retry initialization.</p>
           <p>Libraries are installed below <code>~/.kronk/bucky-libraries/</code> by default. Kronk normally treats the detected processor as a preference and verifies that the corresponding whisper.cpp bundle can run on the host. CPU and Metal are retained when published for the platform. CUDA is retained only when <code>nvidia-smi</code> reports a compatible driver and every GPU visible through <code>CUDA_VISIBLE_DEVICES</code> meets the bundle's compute-capability requirement:</p>
           <table className="flags-table">
