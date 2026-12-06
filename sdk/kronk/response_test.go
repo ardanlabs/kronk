@@ -505,6 +505,46 @@ func TestResponsesNonStreamingReasoningOutput(t *testing.T) {
 	}
 }
 
+func TestResponsesNonStreamingTextWithToolCalls(t *testing.T) {
+	finish := model.FinishReasonTool
+	resp := toChatResponseToResponses(model.ChatResponse{Choices: []model.Choice{{
+		Message: &model.ResponseMessage{
+			Content: "Let me check the weather.",
+			ToolCalls: []model.ResponseToolCall{{
+				ID:       "call-1",
+				Function: model.ResponseToolCallFunction{Name: "get_weather", Arguments: model.ToolCallArguments{"city": "Paris"}},
+			}},
+		},
+		FinishReasonPtr: &finish,
+	}}}, model.D{})
+
+	if len(resp.Output) != 2 {
+		t.Fatalf("output items: got %d, want 2: %+v", len(resp.Output), resp.Output)
+	}
+	msg := resp.Output[0]
+	if msg.Type != "message" || len(msg.Content) != 1 || msg.Content[0].Text != "Let me check the weather." {
+		t.Errorf("message item: got %+v", msg)
+	}
+	fc := resp.Output[1]
+	if fc.Type != "function_call" || fc.CallID != "call-1" || fc.Name != "get_weather" || fc.Arguments == nil || *fc.Arguments != `{"city":"Paris"}` {
+		t.Errorf("function_call item: got %+v", fc)
+	}
+}
+
+func TestResponsesNonStreamingToolCallsOnly(t *testing.T) {
+	finish := model.FinishReasonTool
+	resp := toChatResponseToResponses(model.ChatResponse{Choices: []model.Choice{{
+		Message: &model.ResponseMessage{
+			ToolCalls: []model.ResponseToolCall{{ID: "call-1", Function: model.ResponseToolCallFunction{Name: "get_weather"}}},
+		},
+		FinishReasonPtr: &finish,
+	}}}, model.D{})
+
+	if len(resp.Output) != 1 || resp.Output[0].Type != "function_call" {
+		t.Errorf("output items: got %+v", resp.Output)
+	}
+}
+
 func TestResponsesRejectMalformedNativeControls(t *testing.T) {
 	for _, fields := range []model.D{
 		{"text": "invalid"},

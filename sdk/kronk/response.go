@@ -831,28 +831,9 @@ func toChatResponseToResponses(chatResp model.ChatResponse, d model.D) ResponseR
 func buildOutputItems(outputText string, toolCalls []model.ResponseToolCall, status string) []ResponseOutputItem {
 	var outputItems []ResponseOutputItem
 
-	if len(toolCalls) > 0 {
-		for _, tc := range toolCalls {
-			// Marshal the underlying map directly to avoid the custom
-			// MarshalJSON on ToolCallArguments which double-encodes
-			// (wraps in an extra JSON string layer for Chat Completions).
-			args, _ := json.Marshal(map[string]any(tc.Function.Arguments))
-
-			argsStr := string(args)
-			outputItems = append(outputItems, ResponseOutputItem{
-				Type:      "function_call",
-				ID:        fmt.Sprintf("call_%s", uuid.New().String()),
-				CallID:    tc.ID,
-				Name:      tc.Function.Name,
-				Arguments: &argsStr,
-				Status:    status,
-			})
-		}
-
-		return outputItems
-	}
-
-	if outputText != "" || status == "completed" {
+	// Keep any assistant text alongside tool calls, matching the
+	// streaming path which emits both the message and function_call items.
+	if outputText != "" || (status == "completed" && len(toolCalls) == 0) {
 		outputItems = append(outputItems, ResponseOutputItem{
 			Type:   "message",
 			ID:     "msg_" + uuid.New().String(),
@@ -865,6 +846,23 @@ func buildOutputItems(outputText string, toolCalls []model.ResponseToolCall, sta
 					Annotations: []string{},
 				},
 			},
+		})
+	}
+
+	for _, tc := range toolCalls {
+		// Marshal the underlying map directly to avoid the custom
+		// MarshalJSON on ToolCallArguments which double-encodes
+		// (wraps in an extra JSON string layer for Chat Completions).
+		args, _ := json.Marshal(map[string]any(tc.Function.Arguments))
+
+		argsStr := string(args)
+		outputItems = append(outputItems, ResponseOutputItem{
+			Type:      "function_call",
+			ID:        fmt.Sprintf("call_%s", uuid.New().String()),
+			CallID:    tc.ID,
+			Name:      tc.Function.Name,
+			Arguments: &argsStr,
+			Status:    status,
 		})
 	}
 
