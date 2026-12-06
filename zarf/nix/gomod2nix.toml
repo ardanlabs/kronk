@@ -137,8 +137,8 @@ schema = 3
     version = "v0.4.3"
     hash = "sha256-y+QDUxGOKhugEMQLRUTZYT2C+wKqYHnMLJ44jbh7+JA="
   [mod."github.com/charmbracelet/ultraviolet"]
-    version = "v0.0.0-20261203123114-9eea7fdaf975"
-    hash = "sha256-rLljW4BHJu62PX3gLTUe9vSK0tskJH5XZuASYx07HIU="
+    version = "v0.0.0-20261204153200-39a299002c94"
+    hash = "sha256-bYWWJ/4+Gg4+w3oVGWJiV25ZBFtFtWpvNvWLipheInU="
   [mod."github.com/charmbracelet/x/ansi"]
     version = "v0.12.0"
     hash = "sha256-T6zJOO2fW3ZPJCBpiUWQ8ac+7U/zY9Rz7P+AP+tewmA="
@@ -251,8 +251,8 @@ schema = 3
     version = "v1.9.0"
     hash = "sha256-sRr/50k8Wra0PJLCJgSkIxvR+ce3PItx4HpFvVijGYk="
   [mod."github.com/hybridgroup/yzma"]
-    version = "v1.34.1-0.20261202114151-a98c023f17a7"
-    hash = "sha256-FNC5JJEsRW/5go6R+VFo64yetjWsfG9UPbdrep672yI="
+    version = "v1.35.1-0.20261204140727-0058d4a6f5a9"
+    hash = "sha256-J2zpMFmKjlRN1GBiy2ZN+isBkui1JHA7QkllTCADShI="
   [mod."github.com/icza/bitio"]
     version = "v1.1.0"
     hash = "sha256-CtV/dr1L46cZ65EnK9DrBduZCaMnTGf4N2MnElCymtM="
@@ -272,8 +272,8 @@ schema = 3
     version = "v1.0.4"
     hash = "sha256-HmWOpwoPDNMwLdOi7onNn3Sb+ZsAa3Ai3gVBbXmQ0e8="
   [mod."github.com/lestrrat-go/dsig"]
-    version = "v1.4.0"
-    hash = "sha256-ViVzW17736GKucPd3SA7oUvE2Oprx4ma+27EnpXpOys="
+    version = "v1.5.0"
+    hash = "sha256-vqb34gYGD5dxMxdHjMjNpoABev945p05ZvNgEyhWgw8="
   [mod."github.com/lestrrat-go/dsig-secp256k1"]
     version = "v1.0.0"
     hash = "sha256-kKdirGAHjx0lZPGPJCsvRVqPGTlFUGcF1SIvtXkUJRo="
@@ -392,14 +392,14 @@ schema = 3
     version = "v1.2.2"
     hash = "sha256-x5epx/sIXtSnyiazTd5LPNGzC+VznnxBmzuI0gR26Ig="
   [mod."go.opentelemetry.io/contrib/detectors/gcp"]
-    version = "v1.47.0"
-    hash = "sha256-LBlCpyx2jO6mnbe5xSmfNtIzzzvnguNKzmSm1tJbrss="
+    version = "v1.48.0"
+    hash = "sha256-2+XzWunYbODDVXZqFGty8odk2jb0i49hiM/wOHlBcaM="
   [mod."go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"]
-    version = "v0.72.0"
-    hash = "sha256-VrHgwDwPBZJi9QFcnAJAA90HpCvmN92YcIl3rkMm3jg="
+    version = "v0.73.0"
+    hash = "sha256-Ck8Wb9MuHtALxukjEKgKDJlJ5Hsu/XkjqBOJYsXUFRM="
   [mod."go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"]
-    version = "v0.72.0"
-    hash = "sha256-sNnIeJ9LYJV9Btp+Rg5xHw6aZ8DZW8ukJ8XoKPhqKqw="
+    version = "v0.73.0"
+    hash = "sha256-w0duGNNwMJFbvm4Z+csRifYz68E2InRMr/SwhAkFN6M="
   [mod."go.opentelemetry.io/otel"]
     version = "v1.48.0"
     hash = "sha256-XubZAHzCVRp9eaS0iPqhKfKvspscOOL83HW4OrjU3sQ="
@@ -434,8 +434,8 @@ schema = 3
     version = "v3.0.6"
     hash = "sha256-4XBaZyVp0pU1FzRY+M/juXISzENKJ+v189aVvU0mvqM="
   [mod."golang.org/x/crypto"]
-    version = "v0.59.0"
-    hash = "sha256-fV67qsYNvsuqUtB92wKlWxrmcKOcZBehfEtAX0k3JTQ="
+    version = "v0.60.0"
+    hash = "sha256-dJDDT6qU8L/Xgj8A+wojca9zOYuUue9tZUa8vIkvA4s="
   [mod."golang.org/x/image"]
     version = "v0.48.0"
     hash = "sha256-yiHl7lHqOh/6BcHTqnkSJgfvS1NKkmB1l7/XhDreGtw="
