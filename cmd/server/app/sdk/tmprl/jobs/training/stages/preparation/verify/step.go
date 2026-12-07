@@ -11,6 +11,7 @@ import (
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/preparation"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/preparation/extract"
+	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/preparation/generate"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/preparation/internal/checkpoint"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/training"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl"
@@ -31,6 +32,15 @@ func (Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl.S
 	if err != nil {
 		return tmprl.StepResult[preparation.Artifacts]{}, err
 	}
+	if state.Replenishment != nil && !state.Generated {
+		if _, err := (generate.Step{Verify: Batch}).Execute(ctx, input); err != nil {
+			return tmprl.StepResult[preparation.Artifacts]{}, err
+		}
+		state, _, err = checkpoint.Load(ctx, input, false)
+		if err != nil {
+			return tmprl.StepResult[preparation.Artifacts]{}, err
+		}
+	}
 	p := input.Preparation
 	if p.Completer == nil {
 		return tmprl.StepResult[preparation.Artifacts]{}, fmt.Errorf("%w: preparation completer is required", preparation.ErrInvalidArgument)
@@ -39,18 +49,20 @@ func (Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl.S
 		return tmprl.StepResult[preparation.Artifacts]{}, fmt.Errorf("generate must complete before verify")
 	}
 	artifacts := input.Artifacts
-	if data, err := input.Workspace.ReadFile("result.json"); err == nil {
-		var result preparation.PreparationResult
-		if err := json.Unmarshal(data, &result); err != nil {
+	if state.Replenishment == nil {
+		if data, err := input.Workspace.ReadFile("result.json"); err == nil {
+			var result preparation.PreparationResult
+			if err := json.Unmarshal(data, &result); err != nil {
+				return tmprl.StepResult[preparation.Artifacts]{}, err
+			}
+			if result.DatasetID != p.Source.ID {
+				return tmprl.StepResult[preparation.Artifacts]{}, fmt.Errorf("preparation result identity mismatch")
+			}
+			artifacts.Preparation = &result
+			return tmprl.StepResult[preparation.Artifacts]{Artifacts: artifacts}, nil
+		} else if !errors.Is(err, os.ErrNotExist) {
 			return tmprl.StepResult[preparation.Artifacts]{}, err
 		}
-		if result.DatasetID != p.Source.ID {
-			return tmprl.StepResult[preparation.Artifacts]{}, fmt.Errorf("preparation result identity mismatch")
-		}
-		artifacts.Preparation = &result
-		return tmprl.StepResult[preparation.Artifacts]{Artifacts: artifacts}, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return tmprl.StepResult[preparation.Artifacts]{}, err
 	}
 	if state.Verified < len(state.Records) {
 		_, err := extract.Read(ctx, p.Extractor, p.Source, input.Workspace, providers.DocumentOptions{PageStart: p.Input.Request.PageStart, PageEnd: p.Input.Request.PageEnd})

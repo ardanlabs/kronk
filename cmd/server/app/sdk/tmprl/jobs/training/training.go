@@ -881,7 +881,7 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 				return tmprl.StepResult[Artifacts]{}, stepError(err)
 			}
 		}
-		output, err := step.Execute(ctx, preparation.StepContext{
+		prepared := preparation.StepContext{
 			Preparation: &preparation.PreparationContext{
 				Input:  preparation.PreparationInput{Request: request, Kind: preparation.PreparationFull},
 				Source: source, Extractor: j.cfg.Extractor, Completer: j.cfg.Completer, DatasetRecords: datasetRecords,
@@ -891,11 +891,17 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 			},
 			Workspace: input.Workspace, Artifacts: preparation.Artifacts{Preview: r.Artifacts.Preview, Preparation: r.Artifacts.Preparation},
 			Review: review, ReviewID: reviewID, Publish: input.Publish, SafePoint: input.SafePoint,
-		})
-		artifacts := r.Artifacts
-		artifacts.Preview = output.Artifacts.Preview
-		artifacts.Preparation = output.Artifacts.Preparation
-		if err == nil && step.Name() == "verify" && request.TargetDatasetID != "" && artifacts.Preparation != nil {
+		}
+		needsReplenishment := errors.New("publication overlap requires replenishment")
+		replenished := false
+		for {
+			output, err := step.Execute(ctx, prepared)
+			artifacts := r.Artifacts
+			artifacts.Preview = output.Artifacts.Preview
+			artifacts.Preparation = output.Artifacts.Preparation
+			if err != nil || step.Name() != "verify" || request.TargetDatasetID == "" || artifacts.Preparation == nil {
+				return tmprl.StepResult[Artifacts]{Artifacts: artifacts, Status: output.Status}, stepError(err)
+			}
 			if input.SafePoint != nil {
 				if err := input.SafePoint(ctx, "result.json"); err != nil {
 					return tmprl.StepResult[Artifacts]{}, err
@@ -910,20 +916,54 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 			if readErr != nil {
 				return tmprl.StepResult[Artifacts]{}, stepError(readErr)
 			}
+			var latestRecords []optimization.Record
+			beforePublish := func(ctx context.Context) error {
+				if request.MaxQuestions == 0 {
+					return nil
+				}
+				latest, err := j.dataset(ctx, request.TargetDatasetID, 0)
+				if errors.Is(err, datasetstore.ErrDatasetNotFound) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				latestRecords, err = j.cfg.Datasets.Records(ctx, latest.ID, latest.Version)
+				if err != nil {
+					return err
+				}
+				contribution := optimization.ContributionRecords(latestRecords, records)
+				if len(contribution) > request.MaxQuestions {
+					return temporal.NewNonRetryableApplicationError(
+						fmt.Sprintf("publication would add %d records, exceeding the requested limit of %d; verified progress was preserved", len(contribution), request.MaxQuestions),
+						"preparation-publication-limit", nil,
+					)
+				}
+				if !replenished && len(contribution) < len(records) {
+					return needsReplenishment
+				}
+				return nil
+			}
 			saved, saveErr := j.saveDataset(ctx, request.TargetDatasetID, request.BaseVersion, datasetstore.Addition{
 				PublicationID: r.RunID, Source: source, PageStart: request.PageStart, PageEnd: request.PageEnd, Records: records,
-			})
+			}, beforePublish)
+			if errors.Is(saveErr, needsReplenishment) {
+				if err := (generate.Step{Verify: verify.Batch}).Replenish(ctx, prepared, latestRecords); err != nil {
+					return tmprl.StepResult[Artifacts]{}, stepError(err)
+				}
+				replenished = true
+				continue
+			}
 			if saveErr != nil {
 				return tmprl.StepResult[Artifacts]{}, stepError(saveErr)
 			}
 			artifacts.Preparation.SavedDatasetID, artifacts.Preparation.SavedVersion = saved.ID, saved.Version
 			artifacts.Preparation.SavedRecordCount, artifacts.Preparation.SavedTrainingReady = saved.RecordCount, saved.TrainingReady
-			// The store skips questions the dataset already has.
 			if i := slices.IndexFunc(saved.Documents, func(d datasetstore.Document) bool { return d.ID == r.RunID }); i >= 0 {
 				artifacts.Preparation.SavedSkippedRecords = len(records) - saved.Documents[i].RecordCount
 			}
+			return tmprl.StepResult[Artifacts]{Artifacts: artifacts, Status: output.Status}, nil
 		}
-		return tmprl.StepResult[Artifacts]{Artifacts: artifacts, Status: output.Status}, stepError(err)
 	})
 }
 
@@ -970,9 +1010,42 @@ func (j *Job) dataset(ctx context.Context, id string, version int) (datasetstore
 
 // saveDataset preserves verified Add idempotency while persisting publication
 // intent before touching files. Jobs call SQL directly, not datasets.Service.
-func (j *Job) saveDataset(ctx context.Context, id string, base int, addition datasetstore.Addition) (datasetstore.Dataset, error) {
+func (j *Job) saveDataset(ctx context.Context, id string, base int, addition datasetstore.Addition, beforePublish func(context.Context) error) (datasetstore.Dataset, error) {
 	if j.cfg.MoxieDB == nil {
-		return j.cfg.Datasets.Add(ctx, id, base, addition)
+		var saved datasetstore.Dataset
+		err := j.cfg.Datasets.WithLock(ctx, func(ctx context.Context) error {
+			// An already published operation must keep its original input. Let
+			// Add validate its digest instead of generating different records.
+			published := false
+			latest, err := j.cfg.Datasets.Get(ctx, id, 0)
+			if err != nil && !errors.Is(err, datasetstore.ErrDatasetNotFound) {
+				return err
+			}
+			if err == nil {
+				for _, version := range latest.Versions {
+					info, err := j.cfg.Datasets.Inspect(ctx, id, version)
+					if err != nil {
+						return err
+					}
+					if info.Operation == "add/"+addition.PublicationID {
+						published = true
+						break
+					}
+				}
+			}
+			if !published && beforePublish != nil {
+				if err := beforePublish(ctx); err != nil {
+					return err
+				}
+			}
+			saved, err = j.cfg.Datasets.Add(ctx, id, base, addition)
+			if err != nil {
+				return err
+			}
+			// Nested writers defer index maintenance to the lock owner.
+			return j.cfg.Datasets.BuildIndex(ctx)
+		})
+		return saved, err
 	}
 	data, err := json.Marshal(addition)
 	if err != nil {
@@ -995,6 +1068,7 @@ func (j *Job) saveDataset(ctx context.Context, id string, base int, addition dat
 		case err != nil && !errors.Is(err, moxiedb.ErrNotFound):
 			return err
 		}
+		newPublication := errors.Is(err, moxiedb.ErrNotFound)
 		latest, err := j.cfg.Datasets.Inspect(ctx, id, 0)
 		if err != nil && !errors.Is(err, datasetstore.ErrDatasetNotFound) {
 			return err
@@ -1015,6 +1089,11 @@ func (j *Job) saveDataset(ctx context.Context, id string, base int, addition dat
 		for _, publication := range pending {
 			if publication.DatasetID == id && publication.ID != operation {
 				return fmt.Errorf("%w: another dataset publication requires reconciliation", datasetstore.ErrDatasetConflict)
+			}
+		}
+		if newPublication && beforePublish != nil {
+			if err := beforePublish(ctx); err != nil {
+				return err
 			}
 		}
 		if err := j.cfg.MoxieDB.BeginPublication(ctx, moxiedb.Publication{ID: operation, DatasetID: id, Kind: "add", BaseVersion: base, InputDigest: hex.EncodeToString(digest[:])}); err != nil {
