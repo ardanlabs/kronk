@@ -165,6 +165,7 @@ type options struct {
 	install      bool
 	engineProbe  EngineProbe
 	processor    string
+	basePath     string
 }
 
 func defaultOptions() options {
@@ -233,6 +234,15 @@ func WithProcessor(processor string) Option {
 	}
 }
 
+// WithBasePath sets the base path for Kronk data (libraries and models). An
+// empty value keeps the default location. It must match the base path the
+// server runs with, otherwise the report inspects a different install.
+func WithBasePath(basePath string) Option {
+	return func(o *options) {
+		o.basePath = basePath
+	}
+}
+
 // =============================================================================
 // Collect
 
@@ -262,7 +272,7 @@ func Collect(ctx context.Context, log applog.Logger, opts ...Option) (Report, er
 		System:   collectSystem(ctx),
 	}
 
-	backends, root, err := resolveBackends(ctx, log, o.install)
+	backends, root, err := resolveBackends(ctx, log, o.basePath, o.install)
 	if err != nil {
 		return Report{}, fmt.Errorf("resolve libraries: %w", err)
 	}
@@ -283,7 +293,7 @@ func Collect(ctx context.Context, log applog.Logger, opts ...Option) (Report, er
 	// subprocess probes above only prove the standalone binaries run; this is
 	// what catches the failures that put the server in degraded mode.
 	if o.engineProbe != nil && len(backends) > 0 {
-		r.Engine = collectEngine(o.engineProbe)
+		r.Engine = collectEngine(o.engineProbe, o.basePath)
 		if !r.Engine.Loaded {
 			r.Hints = append(r.Hints, engineLoadHint(r.Engine.Error)...)
 		}
@@ -298,7 +308,7 @@ func Collect(ctx context.Context, log applog.Logger, opts ...Option) (Report, er
 	}
 
 	if len(backends) > 0 && !o.skipBench {
-		modelPath, ok, err := resolveModel(ctx, log, o.modelSource, o.install)
+		modelPath, ok, err := resolveModel(ctx, log, o.basePath, o.modelSource, o.install)
 		if err != nil {
 			return Report{}, fmt.Errorf("resolve model: %w", err)
 		}
@@ -403,10 +413,15 @@ func collectBench(ctx context.Context, processor, binDir, modelPath string, forc
 // outcome. Processor and LibPath describe the bundle the real server selects
 // (any benchmark override is ignored), so a failure here mirrors startup.
 // Backend is read only after a probe, which is what enumerates the devices.
-func collectEngine(probe EngineProbe) Engine {
+func collectEngine(probe EngineProbe, basePath string) Engine {
 	e := Engine{
-		Probed:  true,
-		LibPath: libs.Path(""),
+		Probed: true,
+	}
+
+	if lib, err := libs.New(libs.WithBasePath(basePath), libs.WithLibPath(os.Getenv("KRONK_LIB_PATH"))); err == nil {
+		e.LibPath = lib.LibsPath()
+	} else {
+		e.LibPath = libs.Path("")
 	}
 
 	if p, err := defaults.Processor(""); err == nil {
@@ -513,8 +528,9 @@ func benchBackend(backends []Backend, processor string) Backend {
 // the auto-detected backend if it is missing. It returns the probed backends
 // and the libraries root. In inspect-only mode (install false) a missing
 // install is not an error: the backend list is simply empty.
-func resolveBackends(ctx context.Context, log applog.Logger, install bool) ([]Backend, string, error) {
+func resolveBackends(ctx context.Context, log applog.Logger, basePath string, install bool) ([]Backend, string, error) {
 	lib, err := libs.New(
+		libs.WithBasePath(basePath),
 		libs.WithDetect(ctx, log),
 		libs.WithVersion(defaults.LibVersion("")),
 	)
@@ -567,7 +583,7 @@ func resolveBackends(ctx context.Context, log applog.Logger, install bool) ([]Ba
 // missing. In inspect-only mode the model is used only if it is already present
 // on disk; nothing is downloaded. The bool reports whether a usable model was
 // found.
-func resolveModel(ctx context.Context, log applog.Logger, source string, install bool) (string, bool, error) {
+func resolveModel(ctx context.Context, log applog.Logger, basePath string, source string, install bool) (string, bool, error) {
 	// A local file path: use it as-is, no download.
 	if filepath.Ext(source) == ".gguf" {
 		if _, err := os.Stat(source); err == nil {
@@ -575,7 +591,7 @@ func resolveModel(ctx context.Context, log applog.Logger, source string, install
 		}
 	}
 
-	mdls, err := models.New()
+	mdls, err := models.NewWithPaths(basePath)
 	if err != nil {
 		return "", false, err
 	}
