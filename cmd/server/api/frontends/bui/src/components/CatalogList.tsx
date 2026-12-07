@@ -500,14 +500,6 @@ export default function CatalogList() {
     setConfirmingRemove(false);
   };
 
-  // A model is "Already Downloaded" only when it is both present on disk
-  // AND has passed size validation. A cancelled or truncated pull leaves
-  // a partial GGUF on disk so `downloaded` is true while `validated` is
-  // false — in that case the Pull button must stay enabled so the user
-  // can resume the download (go-getter restarts from the existing bytes).
-  const selectedSummary = data?.find((m) => m.id === selectedId);
-  const isDownloaded = (selectedSummary?.downloaded ?? false) && (selectedSummary?.validated ?? false);
-
   // ── Render ────────────────────────────────────────────────────────────────
 
   return (
@@ -1052,9 +1044,10 @@ export default function CatalogList() {
                       <button
                         className="btn btn-primary"
                         onClick={handlePull}
-                        disabled={pulling || isDownloaded}
+                        disabled={pulling}
+                        title="Check upstream and download new or changed files"
                       >
-                        {pulling ? 'Pulling...' : isDownloaded ? 'Already Downloaded' : 'Pull Model'}
+                        {pulling ? 'Pulling...' : 'Pull Model'}
                       </button>
                       {pulling && (
                         <button className="btn btn-danger" onClick={handleCancelPull}>

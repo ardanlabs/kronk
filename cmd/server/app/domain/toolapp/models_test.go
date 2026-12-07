@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -106,13 +107,20 @@ func TestPullDraftCompanion(t *testing.T) {
 			bodies := map[string]string{
 				modelFile: "tiny target fixture", "mmproj.gguf": "tiny projection fixture", original: "different draft fixture",
 			}
+			var mu sync.Mutex
+			var bodyGets int
 			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				parts := strings.SplitN(r.URL.Path, "/main/", 2)
 				if len(parts) != 2 {
 					http.NotFound(w, r)
 					return
 				}
+				mu.Lock()
 				body, ok := bodies[parts[1]]
+				if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/resolve/") {
+					bodyGets++
+				}
+				mu.Unlock()
 				if !ok {
 					t.Errorf("unexpected fixture request: %s", r.URL.Path)
 					http.NotFound(w, r)
@@ -142,6 +150,7 @@ func TestPullDraftCompanion(t *testing.T) {
 			if override {
 				entry.Draft = models.CatalogDraft{Method: models.DraftMethodMTP, File: "mtp-old.gguf", Original: "old.gguf"}
 				req.Draft = models.CatalogDraft{Method: draft.Method, URL: draft.URL}
+				req.ProjURL = "https://huggingface.co/other/projectors/resolve/main/mmproj.gguf"
 			}
 			r := models.NewResolver(mdls, filepath.Join(base, "catalog", "catalog.yaml"))
 			if err := r.Save(models.Catalog{Version: "3.2", Models: map[string]models.CatalogEntry{id: entry}}); err != nil {
@@ -189,6 +198,41 @@ func TestPullDraftCompanion(t *testing.T) {
 			catalog, err := mdls.Catalog()
 			if err != nil || catalog.Models[id].Draft.URL != draft.URL {
 				t.Fatalf("catalog draft source: got %+v, %v, want upstream %s", catalog.Models[id].Draft, err, draft.URL)
+			}
+
+			for _, update := range []bool{false, true} {
+				mu.Lock()
+				before := bodyGets
+				if update {
+					for name, body := range bodies {
+						bodies[name] = "!" + body[1:]
+					}
+				}
+				mu.Unlock()
+				request := httptest.NewRequest(http.MethodPost, "/v1/kronk/models/pull", strings.NewReader(string(data)))
+				rec := httptest.NewRecorder()
+				api.ServeHTTP(rec, request)
+				if !strings.Contains(rec.Body.String(), `"status":"downloaded"`) {
+					t.Fatalf("repeat pull (updated=%t): %s", update, rec.Body.String())
+				}
+				mu.Lock()
+				gotTransfers := bodyGets - before
+				mu.Unlock()
+				wantTransfers := 0
+				if update {
+					wantTransfers = 3
+				}
+				if gotTransfers != wantTransfers {
+					t.Errorf("body transfers (updated=%t): got %d, want %d", update, gotTransfers, wantTransfers)
+				}
+				for file, name := range map[string]string{
+					complete.ModelFiles[0]: modelFile, complete.ProjFile: "mmproj.gguf", complete.DraftFile: original,
+				} {
+					body, err := os.ReadFile(file)
+					if err != nil || string(body) != bodies[name] {
+						t.Errorf("repeat pull %s: got %q, %v, want %q", name, body, err, bodies[name])
+					}
+				}
 			}
 		})
 	}

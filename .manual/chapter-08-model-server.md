@@ -590,6 +590,24 @@ Catalog entries identify the provider, source family, revision, files, sizes,
 and detected capabilities. Chat templates come from downloaded GGUF metadata
 and are not stored as catalog configuration.
 
+Every online pull checks the selected upstream files for changes, including
+installed models. This applies to `kronk model pull` in local and server modes,
+the BUI **Kronk → Models → Pull** page, an installed model's **Update** tab,
+and the catalog's **Pull** tab. No update
+flag or prior deletion is needed. Unchanged files report **already up to date**
+without downloading their bodies. Changed model shards, projectors, and draft
+companions are downloaded and verified before replacing each installed file.
+An update transfer or checksum failure is reported as an error and leaves that
+file's previous installed copy intact; a later pull retries the update.
+
+A branch revision such as `main` follows updates to that branch. To lock a file,
+use its full HuggingFace URL with a commit ID in place of `main`, for example
+`https://huggingface.co/OWNER/REPO/resolve/COMMIT_ID/model.gguf`. Pin companion
+URLs separately when they must also remain fixed. Offline pulls can reuse a
+complete installed copy, but cannot check whether upstream changed. Ordinary
+model loading does not check for updates or replace files; unload and reload an
+already loaded model to use updated files.
+
 Catalog schema version 3.2 describes a draft companion independently of its
 decoding method. A model can declare one optional `draft` with a `method` of
 `mtp`, `dspark`, `dflash2`, or `conventional`:

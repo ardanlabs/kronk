@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -59,6 +60,8 @@ var hasNetworkFn = hasNetwork
 //
 // Successful downloads — whether triggered by URL or by id — are persisted
 // to the resolver file so subsequent lookups become cache hits.
+// Online pulls check upstream SHA-256 pointers even for installed files;
+// unchanged files are reused and changed files are verified before replacement.
 //
 // To take full control of which files are downloaded — including pinning
 // a specific projection file or downloading no projection at all — use
@@ -177,7 +180,8 @@ func (m *Models) downloadByID(ctx context.Context, log applog.Logger, modelSourc
 		return Path{}, fmt.Errorf("download: resolve %q: %w", modelSource, err)
 	}
 
-	// Already on disk — no download needed. attachLocal/lookupLocal only
+	// Offline reuse only. Online pulls must check upstream pointers even
+	// when the resolver finds complete local files. attachLocal/lookupLocal only
 	// populate LocalPaths when every expected file is present, so the
 	// resolver already knows the on-disk layout via Family and we can
 	// build the Path directly without consulting the model index.
@@ -187,7 +191,7 @@ func (m *Models) downloadByID(ctx context.Context, log applog.Logger, modelSourc
 	// verifyAllSizes against the sha pointer files before short-circuiting;
 	// on a size mismatch fall through to the regular download path so the
 	// truncated shard (or projection) gets re-fetched.
-	if len(res.LocalPaths) > 0 {
+	if len(res.LocalPaths) > 0 && !hasNetworkFn() {
 		mp := Path{
 			ModelFiles: append([]string(nil), res.LocalPaths...),
 			ProjFile:   res.LocalProj,
@@ -216,9 +220,7 @@ func (m *Models) downloadByID(ctx context.Context, log applog.Logger, modelSourc
 			log(ctx, "download-model: on-disk copy is incomplete, re-downloading", "provider", res.Provider, "family", res.Family, "ERROR", sizeErr)
 
 		default:
-			logArtifactStatus(ctx, log, artifactModel, mp.ModelFiles[0], false)
-			logArtifactStatus(ctx, log, artifactProj, res.LocalProj, false)
-			logArtifactStatus(ctx, log, "draft", res.LocalDraft, false)
+			log(ctx, "download-model: offline, using installed files; upstream not checked", "model", modelSource)
 
 			return mp, nil
 		}
@@ -437,35 +439,7 @@ func (m *Models) downloadSplits(ctx context.Context, log applog.Logger, modelURL
 		mp, errOrg := m.downloadModel(ctx, log, mLoc, pLoc, dLoc, progress)
 		if errOrg != nil {
 			log(ctx, "download-model:", "ERROR", errOrg, "model-file-url", mLoc.RawURL)
-
-			// Only fall back to the previously installed copy when every shard
-			// (and any projection) on disk still matches its sha pointer. A
-			// partial split would otherwise be reported as "downloaded" and
-			// the next pull would short-circuit on the index instead of
-			// retrying the truncated shard.
-			if mp, err := m.FullPath(modelID); err == nil && len(mp.ModelFiles) > 0 {
-				if vErr := verifyAllSizes(mp); vErr == nil {
-					log(ctx, "download-model: using installed version of model files")
-					return mp, nil
-				}
-				log(ctx, "download-model: previously installed copy is incomplete", "ERROR", verifyAllSizes(mp))
-
-				// Don't blow away partial files here. A subsequent pull can
-				// re-attempt the affected shard via the getter.
-			}
-
 			return Path{}, fmt.Errorf("download-model: unable to download model file: %w", errOrg)
-		}
-
-		if len(mp.ModelFiles) >= len(modelURLs) {
-			for j := i + 1; j < len(modelURLs); j++ {
-				log(ctx, fmt.Sprintf("download-model: model-url[%s] proj-url[] draft-url[] draft-method[] model-id[%s] file[%d/%d]", hf.NormalizeDownloadURL(modelURLs[j]), modelID, j+1, len(modelURLs)))
-				logArtifactStatus(ctx, log, artifactModel, mp.ModelFiles[j], false)
-			}
-			result.ModelFiles = mp.ModelFiles[:len(modelURLs)]
-			result.ProjFile = mp.ProjFile
-			result.MTPFile = mp.MTPFile
-			break
 		}
 
 		result.ModelFiles[i] = mp.ModelFiles[0]
@@ -540,7 +514,7 @@ func (m *Models) markValidatedAfterSplits(ctx context.Context, log applog.Logger
 // (a projection and/or an MTP drafter) using the supplied Locators. The
 // high-level flow:
 //
-//  1. checkValidatedIndex  → fast path on validated, complete index entry
+//  1. refreshInstalledFile → check upstream even for validated index entries
 //  2. pull(body) + verify  → download the model file, sha-check it
 //  3. downloadCompanion(proj) → projection, when projLoc is set
 //  4. downloadCompanion(mtp)  → MTP drafter, when mtpLoc is set
@@ -557,17 +531,6 @@ func (m *Models) downloadModel(ctx context.Context, log applog.Logger, mLoc Loca
 	}
 	if mtpLoc != nil && !strings.Contains(mtpLoc.RawURL, "/resolve/") {
 		return Path{}, fmt.Errorf("download-model: invalid mtp download url, missing /resolve/: %s", mtpLoc.RawURL)
-	}
-
-	if mp, hit := m.checkValidatedIndex(ctx, log, mLoc, projLoc, mtpLoc); hit {
-		// Everything the model needs is already present and validated on
-		// disk — report each artifact so the output plainly says nothing
-		// had to be downloaded. Only this shard's model file is logged
-		// here; the caller's loop reports any remaining shards.
-		logArtifactStatus(ctx, log, artifactModel, mLoc.DiskFile, false)
-		logArtifactStatus(ctx, log, artifactProj, mp.ProjFile, false)
-		logArtifactStatus(ctx, log, artifactMTP, mp.MTPFile, false)
-		return mp, nil
 	}
 
 	modelFileName, downloadedMF, err := m.downloadModelFile(ctx, log, mLoc, progress)
@@ -621,7 +584,7 @@ func logArtifactStatus(ctx context.Context, log applog.Logger, label, file strin
 		return
 	}
 
-	state := "already downloaded"
+	state := "already up to date"
 	if downloaded {
 		state = "downloaded"
 	}
@@ -656,10 +619,22 @@ var (
 func (m *Models) downloadCompanion(ctx context.Context, log applog.Logger, loc Locator, modelFileName string, kind companionKind, progress downloader.ProgressFunc) (string, bool, error) {
 	dstFileName := createCompanionFileName(modelFileName, kind.namePrefix)
 
-	if path, hit, err := m.tryReuseCompanionFromURLName(ctx, log, kind, loc, dstFileName); err != nil {
-		return "", false, err
-	} else if hit {
-		return path, false, nil
+	if checked, fetched, err := m.refreshInstalledFile(ctx, log, loc, dstFileName, progress); checked || err != nil {
+		return dstFileName, fetched, err
+	}
+
+	// An independently installed URL-named copy also needs an upstream
+	// check before the canonical companion can reuse it.
+	if loc.ModelPath(m) != dstFileName {
+		checked, fetched, err := m.refreshInstalledFile(ctx, log, loc, loc.ModelPath(m), progress)
+		if err != nil {
+			return "", false, err
+		}
+		if checked {
+			if file, hit, err := m.tryReuseCompanionFromURLName(ctx, log, kind, loc, dstFileName); err != nil || hit {
+				return file, fetched, err
+			}
+		}
 	}
 
 	// Pull the companion's sha pointer first so we can compare against any
@@ -669,6 +644,18 @@ func (m *Models) downloadCompanion(ctx context.Context, log applog.Logger, loc L
 	orgShaFileName, _, err := m.pull(ctx, loc, pullSha, progress)
 	if err != nil {
 		return "", false, fmt.Errorf("download-model: unable to download sha file: %w", err)
+	}
+
+	// The URL-named copy must match the fresh upstream pointer, not just
+	// its previously saved pointer, before it can be adopted.
+	remote, err := readArtifactDigestFile(orgShaFileName)
+	if err != nil {
+		return "", false, err
+	}
+	if local, err := readArtifactDigest(loc.ModelPath(m)); err == nil && local == remote {
+		if file, hit, err := m.tryReuseCompanionFromURLName(ctx, log, kind, loc, dstFileName); err != nil || hit {
+			return file, false, err
+		}
 	}
 
 	if path, hit, err := m.tryReuseCompanionFromSHA(ctx, log, kind, orgShaFileName, dstFileName, shaFileName); err != nil {
@@ -706,79 +693,16 @@ func (m *Models) downloadCompanion(ctx context.Context, log applog.Logger, loc L
 	return dstFileName, true, nil
 }
 
-// checkValidatedIndex returns an existing Path when the index already has a
-// validated entry for this model AND every recorded file still passes the
-// size check (size mismatch = caller may have deleted the file or a prior
-// split download truncated a shard). On a miss the second return is false
-// and the caller falls through to the regular pull path.
-func (m *Models) checkValidatedIndex(ctx context.Context, log applog.Logger, mLoc Locator, projLoc *Locator, mtpLoc *Locator) (Path, bool) {
-	_, mp, found := lookupIndex(m.loadIndex(), canonicalID(mLoc.Owner, mLoc.ModelID))
-	if !found || !mp.Validated {
-		return Path{}, false
-	}
-
-	hasFile := false
-	for _, mf := range mp.ModelFiles {
-		if filepath.Base(mf) == mLoc.DiskFile {
-			hasFile = true
-			break
-		}
-	}
-	if !hasFile {
-		return Path{}, false
-	}
-
-	// Re-verify every recorded file (model splits and any projection) is
-	// still present on disk AND matches the size from its sha pointer.
-	for _, mf := range mp.ModelFiles {
-		if _, err := os.Stat(mf); err != nil {
-			log(ctx, "download-model: index entry stale, re-downloading", "model-file", mf, "ERROR", err)
-			return Path{}, false
-		}
-		if err := checkModel(mf, false); err != nil {
-			log(ctx, "download-model: index entry stale, re-downloading", "model-file", mf, "ERROR", err)
-			return Path{}, false
-		}
-	}
-
-	if projLoc != nil {
-		if mp.ProjFile == "" {
-			return Path{}, false
-		}
-		if _, err := os.Stat(mp.ProjFile); err != nil {
-			log(ctx, "download-model: index entry stale, re-downloading projection", "proj-file", mp.ProjFile, "ERROR", err)
-			return Path{}, false
-		}
-		if err := checkModel(mp.ProjFile, false); err != nil {
-			log(ctx, "download-model: index entry stale, re-downloading projection", "proj-file", mp.ProjFile, "ERROR", err)
-			return Path{}, false
-		}
-	}
-
-	if mtpLoc != nil {
-		if mp.MTPFile == "" {
-			return Path{}, false
-		}
-		if _, err := os.Stat(mp.MTPFile); err != nil {
-			log(ctx, "download-model: index entry stale, re-downloading mtp", "mtp-file", mp.MTPFile, "ERROR", err)
-			return Path{}, false
-		}
-		if err := checkModel(mp.MTPFile, false); err != nil {
-			log(ctx, "download-model: index entry stale, re-downloading mtp", "mtp-file", mp.MTPFile, "ERROR", err)
-			return Path{}, false
-		}
-	}
-
-	mp.Downloaded = false
-	return mp, true
-}
-
 // downloadModelFile fetches the model body and its sha pointer, verifies
 // the body against the pointer, and returns the on-disk path of the body.
 // The boolean indicates whether the body was freshly downloaded (false
 // when the getter no-op'd because the file already existed at the expected
 // size).
 func (m *Models) downloadModelFile(ctx context.Context, log applog.Logger, mLoc Locator, progress downloader.ProgressFunc) (string, bool, error) {
+	if checked, fetched, err := m.refreshInstalledFile(ctx, log, mLoc, mLoc.ModelPath(m), progress); checked || err != nil {
+		return mLoc.ModelPath(m), fetched, err
+	}
+
 	if _, _, err := m.pull(ctx, mLoc, pullSha, progress); err != nil {
 		return "", false, fmt.Errorf("download-model: unable to download sha file: %w", err)
 	}
@@ -795,6 +719,64 @@ func (m *Models) downloadModelFile(ctx context.Context, log applog.Logger, mLoc 
 	}
 
 	return modelFileName, downloaded, nil
+}
+
+// refreshInstalledFile checks a complete installed artifact against a fresh
+// pointer. Changed bodies are staged beside the model store and verified before
+// replacement. The first bool is false when the regular install/resume path is
+// needed instead. No installed pointer is overwritten on a failed refresh.
+func (m *Models) refreshInstalledFile(ctx context.Context, log applog.Logger, loc Locator, file string, progress downloader.ProgressFunc) (bool, bool, error) {
+	if err := checkModelStrict(ctx, log, file); err != nil {
+		return false, false, nil
+	}
+	if !hasNetworkFn() {
+		return true, false, nil
+	}
+
+	stage, err := os.MkdirTemp(filepath.Dir(file), ".pull-")
+	if err != nil {
+		return true, false, fmt.Errorf("refresh: creating staging directory: %w", err)
+	}
+	defer func() {
+		if err := os.RemoveAll(stage); err != nil {
+			log(ctx, "refresh: removing staging directory", "ERROR", err)
+		}
+	}()
+	staged := Models{modelsPath: stage}
+	sha, _, err := staged.pull(ctx, loc, pullSha, nil)
+	if err != nil {
+		return true, false, err
+	}
+	remote, err := readArtifactDigestFile(sha)
+	if err != nil {
+		return true, false, err
+	}
+	local, err := readArtifactDigest(file)
+	if err != nil {
+		return true, false, err
+	}
+	if local == remote {
+		return true, false, nil
+	}
+
+	log(ctx, "download-model: upstream file changed, downloading replacement", "file", filepath.Base(file))
+	body, _, err := staged.pull(ctx, loc, pullBody, progress)
+	if err != nil {
+		return true, false, err
+	}
+	if err := checkModelStrict(ctx, log, body); err != nil {
+		return true, false, err
+	}
+	if err := os.Rename(body, file); err != nil {
+		return true, false, fmt.Errorf("refresh: replacing model file: %w", err)
+	}
+	if err := os.Rename(sha, artifactDigestPath(file)); err != nil {
+		return true, false, fmt.Errorf("refresh: replacing sha pointer: %w", err)
+	}
+	if err := os.Rename(artifactVerificationPath(body), artifactVerificationPath(file)); err != nil {
+		log(ctx, "refresh: unable to move verification cache", "ERROR", err)
+	}
+	return true, true, nil
 }
 
 // tryReuseCompanionFromURLName is optimization 1: copy a companion left under
@@ -909,7 +891,7 @@ func (m *Models) tryReuseCompanionFromSHA(ctx context.Context, log applog.Logger
 // interval. The sha variant additionally short-circuits to the expected
 // on-disk path when there is no network, so partial-offline flows can
 // proceed against locally-present pointer files.
-func (m *Models) pull(ctx context.Context, loc Locator, kind pullKind, progress downloader.ProgressFunc) (string, bool, error) {
+func (m *Models) pull(ctx context.Context, loc Locator, kind pullKind, progress downloader.ProgressFunc) (file string, downloaded bool, retErr error) {
 	modelDir := loc.ModelDir(m)
 	modelPath := loc.ModelPath(m)
 
@@ -961,7 +943,34 @@ func (m *Models) pull(ctx context.Context, loc Locator, kind pullKind, progress 
 		return "", false, fmt.Errorf("pull: %w", err)
 	}
 
-	downloaded, err := downloadFn(ctx, src, destDir, progress, interval)
+	// Pointer files have nearly constant sizes, so the getter's size-based
+	// reuse cannot detect a changed digest. Always fetch them into an empty
+	// directory, then replace the pointer only after a successful transfer.
+	if kind == pullSha {
+		if err := os.MkdirAll(destDir, 0o755); err != nil {
+			return "", false, fmt.Errorf("pull: creating sha directory: %w", err)
+		}
+		tmp, err := os.MkdirTemp(destDir, ".pull-")
+		if err != nil {
+			return "", false, fmt.Errorf("pull: staging sha pointer: %w", err)
+		}
+		defer func() {
+			if err := os.RemoveAll(tmp); err != nil {
+				// No logger is available here; leave cleanup errors visible
+				// to the caller rather than silently dropping them.
+				retErr = errors.Join(retErr, fmt.Errorf("pull: removing staged pointer: %w", err))
+			}
+		}()
+		if _, err := downloadFn(ctx, src, tmp, nil, interval); err != nil {
+			return "", false, fmt.Errorf("pull: unable to download sha pointer: %w", err)
+		}
+		if err := os.Rename(filepath.Join(tmp, filepath.Base(destFile)), destFile); err != nil {
+			return "", false, fmt.Errorf("pull: replacing sha pointer: %w", err)
+		}
+		return destFile, true, nil
+	}
+
+	downloaded, err = downloadFn(ctx, src, destDir, progress, interval)
 	if err != nil {
 		return "", false, fmt.Errorf("pull: unable to download: %w", err)
 	}

@@ -98,9 +98,14 @@ The sidebar groups related operations by subsystem.
 
 - **Models** lists local GGUF models and their metadata, effective
   configuration, sampling defaults, chat templates, and estimated VRAM.
+  Select an installed model and open **Update → Check for Updates** to check
+  its selected upstream revision and download changed files. The tab shows file
+  details, download progress, results, and cancellation. Configuration profiles
+  update their underlying model files. Unchanged files are reused; commit-pinned
+  files remain pinned. Unload and reload a running model to use updated files.
   Models can be pulled from HuggingFace, copied from another Kronk Model
   Server (KMS), or removed. Persistent configuration is read from
-  `~/.kronk/models/model_config.yaml`; the model details are read-only. A pull
+  `~/.kronk/models/model_config.yaml`; configuration details are read-only. A pull
   source that includes `owner/repo/file.gguf` pins that exact Hugging Face
   repository and file; a repository-only source opens its GGUF file list for
   selection.

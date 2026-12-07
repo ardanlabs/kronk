@@ -183,6 +183,7 @@ func TestDownloadSourceForms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	modelBody = append(modelBody, []byte("old weights")...)
 	projBody := []byte("matching F16 projection")
 	for _, source := range []string{
 		"test/model-Q8_0",
@@ -223,6 +224,25 @@ func TestDownloadSourceForms(t *testing.T) {
 				got, err := os.ReadFile(artifact.file)
 				if err != nil || !bytes.Equal(got, artifact.want) {
 					t.Errorf("downloaded %s: got %d bytes, err=%v, want matching artifact", artifact.file, len(got), err)
+				}
+			}
+
+			// Same-size upstream changes must not be mistaken for complete
+			// local files by either the index or the HTTP downloader.
+			updatedModel := append(bytes.Clone(modelBody[:len(modelBody)-len("old weights")]), []byte("new weights")...)
+			updatedProj := bytes.Repeat([]byte("p"), len(projBody))
+			g.contents["/test/test-repo/resolve/main/weights/model-Q8_0.gguf"] = updatedModel
+			g.contents["/test/test-repo/resolve/main/mmproj-F16.gguf"] = updatedProj
+			if _, err := m.Download(t.Context(), testLog, source); err != nil {
+				t.Fatalf("updated Download: %v", err)
+			}
+			for _, artifact := range []struct {
+				file string
+				want []byte
+			}{{mp.ModelFiles[0], updatedModel}, {mp.ProjFile, updatedProj}} {
+				got, err := os.ReadFile(artifact.file)
+				if err != nil || !bytes.Equal(got, artifact.want) {
+					t.Errorf("updated %s: got %d bytes, err=%v, want updated artifact", artifact.file, len(got), err)
 				}
 			}
 		})
@@ -460,9 +480,27 @@ func TestDownloadSplits_MultiShard(t *testing.T) {
 	if !reflect.DeepEqual(gotBases, wantBases) {
 		t.Errorf("ModelFiles bases = %v, want %v", gotBases, wantBases)
 	}
+
+	updated := []byte("shard-2-NEW--bytes\n")
+	g.contents[strings.TrimPrefix(urls[1], "https://huggingface.co")] = updated
+	callsBefore := len(g.calls)
+	if _, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, urls, "", CatalogDraft{}, nil); err != nil {
+		t.Fatalf("update split model: %v", err)
+	}
+	for i, want := range [][]byte{shard1, updated} {
+		got, err := os.ReadFile(mp.ModelFiles[i])
+		if err != nil || !bytes.Equal(got, want) {
+			t.Errorf("shard %d: got %q, %v, want %q", i, got, err, want)
+		}
+	}
+	for _, call := range g.calls[callsBefore:] {
+		if strings.Contains(call, "/resolve/") && strings.Contains(call, "00001-of-00002") {
+			t.Errorf("unchanged first shard downloaded again: %s", call)
+		}
+	}
 }
 
-func TestDownloadSplits_IndexHit_SecondCallNoNetwork(t *testing.T) {
+func TestDownloadSplits_IndexHit_ChecksUpstream(t *testing.T) {
 	body := []byte("body-for-index-hit\n")
 	g := &fakeGetter{
 		contents: map[string][]byte{
@@ -481,16 +519,94 @@ func TestDownloadSplits_IndexHit_SecondCallNoNetwork(t *testing.T) {
 
 	callsBefore := len(g.calls)
 
-	// downloadSplits forces Downloaded=true at the end of the loop even
-	// when every shard short-circuited on the index, so the aggregate
-	// flag is not a reliable signal for "fetched any bytes". Assert via
-	// the call count instead.
+	// An unchanged installed model still fetches its tiny pointer, but
+	// must not transfer the model body again.
 	if _, err := m.downloadSplits(context.Background(), testLog, []string{url}, "", "", nil); err != nil {
 		t.Fatalf("second downloadSplits: %v", err)
 	}
 
-	if len(g.calls) != callsBefore {
-		t.Errorf("expected no additional fake-getter calls on cache hit, got %d new (%v)", len(g.calls)-callsBefore, g.calls[callsBefore:])
+	if calls := g.calls[callsBefore:]; len(calls) != 1 || !strings.Contains(calls[0], "/raw/main/") {
+		t.Errorf("unchanged pull requests: got %v, want only the upstream pointer", calls)
+	}
+}
+
+func TestDownloadUpdatePreservesInstalledFileOnFailure(t *testing.T) {
+	const source = "https://huggingface.co/test/repo/resolve/main/model-Q8_0.gguf"
+	const key = "/test/repo/resolve/main/model-Q8_0.gguf"
+	old := []byte("original model weights")
+	updated := []byte("replaced model weights")
+	g := &fakeGetter{contents: map[string][]byte{key: old}}
+	withFakeGetter(t, g)
+	m := newTestModels(t)
+	mp, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, []string{source}, "", CatalogDraft{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := mp.ModelFiles[0]
+	pointer, err := os.ReadFile(artifactDigestPath(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.contents[key] = updated
+	for _, failure := range []string{"network", "integrity"} {
+		t.Run(failure, func(t *testing.T) {
+			switch failure {
+			case "network":
+				g.failOnURLSubstr = map[string]error{"/resolve/": errors.New("transfer failed")}
+			case "integrity":
+				g.failOnURLSubstr = nil
+				g.truncateBytes = map[string]int{source: 5}
+			}
+			if _, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, []string{source}, "", CatalogDraft{}, nil); err == nil {
+				t.Fatal("failed update: got nil, want an error")
+			}
+			for _, artifact := range []struct {
+				file string
+				want []byte
+			}{{file, old}, {artifactDigestPath(file), pointer}} {
+				got, err := os.ReadFile(artifact.file)
+				if err != nil || !bytes.Equal(got, artifact.want) {
+					t.Errorf("failed update changed %s: got %q, %v, want %q", artifact.file, got, err, artifact.want)
+				}
+			}
+		})
+	}
+	g.failOnURLSubstr, g.truncateBytes = nil, nil
+	if _, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, []string{source}, "", CatalogDraft{}, nil); err != nil {
+		t.Fatalf("retry update: %v", err)
+	}
+	got, err := os.ReadFile(file)
+	if err != nil || !bytes.Equal(got, updated) {
+		t.Errorf("retried update: got %q, %v, want %q", got, err, updated)
+	}
+}
+
+func TestDownloadPinnedRevisionDoesNotFollowMain(t *testing.T) {
+	const revision = "0123456789abcdef0123456789abcdef01234567"
+	const key = "/test/repo/resolve/" + revision + "/model-Q8_0.gguf"
+	const mainKey = "/test/repo/resolve/main/model-Q8_0.gguf"
+	pinned := []byte("pinned weights")
+	g := &fakeGetter{contents: map[string][]byte{key: pinned, mainKey: pinned}}
+	withFakeGetter(t, g)
+	m := newTestModels(t)
+	urls := []string{"https://huggingface.co" + key}
+	mp, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, urls, "", CatalogDraft{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.contents[mainKey] = []byte("newest weights")
+	before := len(g.calls)
+	if _, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, urls, "", CatalogDraft{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(mp.ModelFiles[0])
+	if err != nil || !bytes.Equal(got, pinned) {
+		t.Errorf("pinned model: got %q, %v, want %q", got, err, pinned)
+	}
+	for _, call := range g.calls[before:] {
+		if strings.Contains(call, "/main/") || strings.Contains(call, "/resolve/") {
+			t.Errorf("pinned pull fetched unrequested content: %s", call)
+		}
 	}
 }
 
