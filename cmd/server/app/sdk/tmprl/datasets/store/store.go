@@ -355,12 +355,9 @@ func (s *Store) add(ctx context.Context, id string, baseVersion int, addition Ad
 				return Dataset{}, ErrDocumentExists
 			}
 		}
-		// A question already in the dataset is skipped, not saved twice.
-		existing := make(map[string]bool)
-		for _, record := range snapshot.records() {
-			existing[training.Key(record.Prompt)] = true
-		}
-		records := slices.DeleteFunc(slices.Clone(addition.Records), func(r training.Record) bool { return existing[training.Key(r.Prompt)] })
+		// Count only records that survive the combined dataset's question and
+		// evaluation-fact rules. Existing contributions remain unchanged.
+		records := training.ContributionRecords(snapshot.records(), addition.Records)
 		if len(records) == 0 {
 			return Dataset{}, ErrQuestionsExist
 		}

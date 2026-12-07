@@ -131,11 +131,11 @@ function RunList({ visible }: { visible: boolean }) {
         {rows.map((run) => {
           const path = `/fine-tuning?${new URLSearchParams({ preparation: run.workflow_id, run: run.run_id })}`;
           return <tr key={runKey(run)}>
-            <td><Link className="prep-run-link" to={path}>{datasetName(run)}</Link>{run.source_document && <span className="prep-sub">{run.source_document}</span>}<span className="prep-sub">{version(run)}</span></td>
+            <td><Link className="prep-run-link" to={path}>{datasetName(run)}</Link><span className="prep-sub">{version(run)}</span></td>
             <td data-label="Status"><Badge run={run} />{run.state_stale && active(run) && <span className="prep-sub prep-stale-tag">Last known status</span>}</td>
             <td data-label="Step"><StepCell run={run} training={trainings.get(`${run.prepared_dataset_id}@${run.prepared_dataset_version}`)} /></td>
             <td data-label="Date created">{date(run.started_at)}</td>
-            <td className="prep-row-action"><div className="run-row-actions"><Link className={`btn ${reviewable(run) ? 'btn-primary' : 'btn-secondary'}`} aria-label={`Open ${datasetName(run)}${run.source_document ? `, ${run.source_document}` : ''}, created ${date(run.started_at)}`} to={path}>Open</Link><DeleteRunButton run={run} onDeleted={() => { setNotice('Run and its selected artifacts deleted.'); restart(); setAttempt((value) => value + 1); heading.current?.focus(); }} /></div></td>
+            <td className="prep-row-action"><div className="run-row-actions"><Link className={`btn ${reviewable(run) ? 'btn-primary' : 'btn-secondary'}`} aria-label={`Open ${datasetName(run)}, created ${date(run.started_at)}`} to={path}>Open</Link><DeleteRunButton run={run} onDeleted={() => { setNotice('Run and its selected artifacts deleted.'); restart(); setAttempt((value) => value + 1); heading.current?.focus(); }} /></div></td>
           </tr>;
         })}
         {!rows.length && <tr><td colSpan={5}><div className="empty-state"><h3>No preparation runs yet</h3><p>Choose + New dataset to start one.</p></div></td></tr>}

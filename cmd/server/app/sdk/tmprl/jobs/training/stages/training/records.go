@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -21,6 +22,48 @@ func Normalized(text string) string { return strings.Join(strings.Fields(text), 
 
 // Key normalizes text for case-insensitive identity and comparison.
 func Key(text string) string { return strings.ToLower(Normalized(text)) }
+
+// ContributionRecords selects the records a verified contribution adds to an
+// existing dataset. Questions are unique by Key. Evaluation questions require a
+// retained training fact and at most one question per fact and evaluation split.
+// Both inputs must already satisfy ValidateRecords.
+func ContributionRecords(existing, addition []Record) []Record {
+	prompts := make(map[string]bool, len(existing))
+	trained := make(map[string]bool)
+	type question struct {
+		fact       string
+		validation bool
+	}
+	asked := make(map[question]bool)
+	for _, r := range existing {
+		prompts[Key(r.Prompt)] = true
+		switch {
+		case r.ValidationPrompt || r.IndependentPrompt:
+			asked[question{r.FactID, r.ValidationPrompt}] = true
+		default:
+			trained[r.FactID] = true
+		}
+	}
+	selected := slices.DeleteFunc(slices.Clone(addition), func(r Record) bool {
+		return prompts[Key(r.Prompt)]
+	})
+	for _, r := range selected {
+		if !r.ValidationPrompt && !r.IndependentPrompt {
+			trained[r.FactID] = true
+		}
+	}
+	return slices.DeleteFunc(selected, func(r Record) bool {
+		if !r.ValidationPrompt && !r.IndependentPrompt {
+			return false
+		}
+		q := question{r.FactID, r.ValidationPrompt}
+		if !trained[r.FactID] || asked[q] {
+			return true
+		}
+		asked[q] = true
+		return false
+	})
+}
 
 // FactID identifies normalized evidence and target text.
 func FactID(evidence, target string) string {
