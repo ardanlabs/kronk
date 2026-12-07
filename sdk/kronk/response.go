@@ -1190,14 +1190,14 @@ func containsUnsupportedFileInput(v any) bool {
 		case "file", "input_file":
 			return true
 		}
-		return containsUnsupportedFileInput(value["content"])
+		return containsUnsupportedFileInput(value["content"]) || containsUnsupportedFileInput(value["output"])
 
 	case map[string]any:
 		switch value["type"] {
 		case "file", "input_file":
 			return true
 		}
-		return containsUnsupportedFileInput(value["content"])
+		return containsUnsupportedFileInput(value["content"]) || containsUnsupportedFileInput(value["output"])
 
 	case []model.D:
 		for _, item := range value {
@@ -1283,7 +1283,15 @@ func normalizeResponsesItems(d model.D) {
 			modified = true
 
 			callID, _ := msg["call_id"].(string)
-			output, _ := msg["output"].(string)
+			// The output is either a string or a list of content parts.
+			// Parts are converted later by normalizeResponsesContent.
+			var output any
+			switch v := msg["output"].(type) {
+			case []model.D:
+				output = v
+			default:
+				output, _ = v.(string)
+			}
 
 			result = append(result, model.D{
 				"role":         "tool",
