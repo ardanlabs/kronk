@@ -476,9 +476,9 @@ func testPreparationOnlySavedDataset(t *testing.T, db *moxiedb.DB) {
 	}
 	assertSteps(t, env, run.Execution, []string{"preparation/extract", "preparation/preview", "preparation/generate", "preparation/verify"})
 
-	// Dataset conflicts: a document already present is rejected before any work,
-	// and questions already present are skipped rather than failing the save.
-	prepare := func(content string, limit int) (tmprl.Run[job.Request, job.Artifacts], datasets.State) {
+	// Each overlap scenario gets its own dataset with the original six records.
+	// A successful replacement must not change another scenario's starting point.
+	prepare := func(t *testing.T, destination datasetstore.Dataset, content string, limit int) (tmprl.Run[job.Request, job.Artifacts], datasets.State) {
 		t.Helper()
 		head, err := j.Datasets().Get(ctx, destination.ID, 0)
 		if err != nil {
@@ -527,34 +527,89 @@ func testPreparationOnlySavedDataset(t *testing.T, db *moxiedb.DB) {
 	}}); !errors.Is(err, datasetstore.ErrDocumentExists) {
 		t.Fatalf("a document already in the dataset must be rejected at start: %v", err)
 	}
-	// Different bytes, same passages: the same five questions as the first run.
-	repeated, state := prepare(content+"\n", 5)
-	if repeated.Status != tmprl.StatusFailed || state.FailureReason != "dataset-questions-exist" {
-		t.Fatalf("an all-repeated run must fail with its reason: status %s reason %q", repeated.Status, state.FailureReason)
+	var exhausted strings.Builder
+	for _, record := range records[1:] {
+		fmt.Fprintf(&exhausted, "## Covered device\n\n%s\n\n", record.Target)
 	}
-	if db != nil {
-		// The saved status keeps the public log, never raw failure text or types.
-		rows, _, err := service.ListRuns(ctx, datasets.RunFilter{PageSize: 50, Mode: "preparation"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		i := slices.IndexFunc(rows, func(r datasets.State) bool { return r.Execution == repeated.Execution })
-		if i < 0 || rows[i].FailureReason != "dataset-questions-exist" || rows[i].Error != "" || rows[i].FailureTypes != nil {
-			t.Fatalf("catalog failure: %+v", rows)
-		}
-		log := rows[i].FailureLog
-		if len(log) == 0 || log[len(log)-1].Code != "dataset-questions-exist" || log[len(log)-1].Message != "Every generated question already exists in the dataset." {
-			t.Fatalf("catalog lost the failure log: %+v", log)
-		}
-	}
-	partial, state := prepare(content+"\n\n", 8)
-	prepared = partial.Artifacts.Preparation
-	if partial.Status != tmprl.StatusCompleted || prepared == nil || prepared.SavedSkippedRecords != 5 || prepared.SavedRecordCount != head.RecordCount+prepared.RecordCount-5 || state.SkippedRecordCount != 5 || state.FailureReason != "" {
-		t.Fatalf("repeated questions must be skipped and counted: %+v, state skipped %d reason %q", prepared, state.SkippedRecordCount, state.FailureReason)
-	}
-	saved, err := j.Datasets().Records(ctx, destination.ID, 0)
-	if err != nil || optimization.ValidateRecords(saved) != nil || len(saved) != prepared.SavedRecordCount {
-		t.Fatalf("saved dataset after skipping repeats: %d records, %v", len(saved), err)
+	for _, tc := range []struct {
+		name    string
+		content string
+		limit   int
+		added   int
+	}{
+		{"replace all initial duplicates", content + "\n", 5, 5},
+		{"replace partial overlap", content + "\n\n", 8, 8},
+		{"no unused facts", exhausted.String(), 5, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			destination, err := service.Create(ctx, tc.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			destination, err = service.Add(ctx, destination.ID, destination.Version, datasetstore.Addition{
+				PublicationID: destination.ID + "/old", Source: uploads.File{ID: "old-upload", Name: "harbor.txt", SHA256: strings.Repeat("a", 64)}, Records: records[:1],
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			destination, err = service.Add(ctx, destination.ID, destination.Version, datasetstore.Addition{
+				PublicationID: destination.ID + "/first", Source: upload, Records: records[1:],
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			repeated, state := prepare(t, destination, tc.content, tc.limit)
+			head, err := service.Get(ctx, destination.ID, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := j.Datasets().Records(ctx, destination.ID, head.Version)
+			if err != nil || len(saved) != 6+tc.added || !slices.Equal(saved[:6], records) {
+				t.Fatalf("overlap changed original records or saved the wrong contribution: %+v %v", saved, err)
+			}
+			if tc.added == 0 {
+				if repeated.Status != tmprl.StatusFailed || state.FailureReason != "dataset-questions-exist" || head.Version != destination.Version {
+					t.Fatalf("exhausted duplicates must fail without publishing: status %s reason %q version %d", repeated.Status, state.FailureReason, head.Version)
+				}
+				if db != nil {
+					// Keep coverage of the sanitized, persisted all-duplicate failure.
+					rows, _, err := service.ListRuns(ctx, datasets.RunFilter{PageSize: 50, Mode: "preparation"})
+					if err != nil {
+						t.Fatal(err)
+					}
+					i := slices.IndexFunc(rows, func(r datasets.State) bool { return r.Execution == repeated.Execution })
+					if i < 0 || rows[i].FailureReason != "dataset-questions-exist" || rows[i].Error != "" || rows[i].FailureTypes != nil {
+						t.Fatalf("catalog failure: %+v", rows)
+					}
+					log := rows[i].FailureLog
+					if len(log) == 0 || log[len(log)-1].Code != "dataset-questions-exist" || log[len(log)-1].Message != "Every generated question already exists in the dataset." {
+						t.Fatalf("catalog lost the failure log: %+v", log)
+					}
+				}
+				return
+			}
+			prepared := repeated.Artifacts.Preparation
+			if repeated.Status != tmprl.StatusCompleted || prepared == nil || prepared.SavedRecordCount != 6+tc.added || prepared.SavedVersion != destination.Version+1 || head.Version != prepared.SavedVersion || state.FailureReason != "" || state.DatasetRecordCount != len(saved) {
+				t.Fatalf("overlap did not replace the missing contribution: %+v state %+v", prepared, state)
+			}
+			if prepared.SavedSkippedRecords != 5 || state.SkippedRecordCount != 5 || optimization.ValidateRecords(saved) != nil {
+				t.Fatalf("duplicates were not excluded and counted: %+v, %+v", prepared, saved)
+			}
+			for _, record := range saved[6:] {
+				if record.SourceDocument != repeated.Request.Prepare.DatasetID || !strings.Contains(tc.content, record.Target) || !strings.Contains(record.Evidence, record.Target) || record.ValidationPrompt || record.IndependentPrompt {
+					t.Fatalf("replacement changed provenance, evidence or record kind: %+v", record)
+				}
+			}
+			file, err := service.OpenPreparedDataset(ctx, repeated.Execution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			download, err := optimization.ReadRecords(ctx, file)
+			file.Close()
+			if err != nil || !slices.Equal(download, saved) {
+				t.Fatalf("download differs from the saved version: %+v %v", download, err)
+			}
+		})
 	}
 }
 

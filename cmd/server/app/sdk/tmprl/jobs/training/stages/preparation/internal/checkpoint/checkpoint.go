@@ -49,6 +49,16 @@ type GenerationDecision struct {
 	Reason    string            `json:"reason,omitzero"`
 }
 
+// Replenishment pins the dataset seen when the publication shortfall was found.
+// The original per-kind targets distinguish replacement from a new generation
+// target. The existing generation cursor and reservations own the extra pass.
+type Replenishment struct {
+	DatasetRecords      []training.Record `json:"dataset_records"`
+	TrainingRecords     int               `json:"training_records"`
+	ValidationQuestions int               `json:"validation_questions"`
+	TestQuestions       int               `json:"test_questions"`
+}
+
 // State tracks independent generation and verification cursors. No final
 // artifact exists until verification succeeds.
 type State struct {
@@ -81,6 +91,7 @@ type State struct {
 	Verified                 int                           `json:"verified"`
 	Generated                bool                          `json:"generated"`
 	Result                   preparation.PreparationResult `json:"result"`
+	Replenishment            *Replenishment                `json:"replenishment,omitzero"`
 }
 
 // Load validates identity and checkpoint bounds. initialize permits a missing
@@ -226,6 +237,18 @@ func Load(ctx context.Context, input preparation.StepContext, initialize bool) (
 	}
 	if state.EvaluationRejections > 0 && (state.Generated || state.Next != len(state.Units) || p.Input.Kind != preparation.PreparationFull || p.Input.Request.Goal != preparation.GoalQuestionAnswer) {
 		return State{}, false, fmt.Errorf("evaluation rejection checkpoint has no pending evaluation question")
+	}
+	if replacement := state.Replenishment; replacement != nil {
+		if p.Input.Kind != preparation.PreparationFull || p.Input.Request.MaxQuestions < 1 ||
+			replacement.TrainingRecords < 1 || replacement.ValidationQuestions < 0 || replacement.TestQuestions < 0 ||
+			replacement.TrainingRecords+replacement.ValidationQuestions+replacement.TestQuestions > p.Input.Request.MaxQuestions {
+			return State{}, false, fmt.Errorf("invalid publication replenishment targets")
+		}
+		if len(replacement.DatasetRecords) > 0 {
+			if err := training.ValidateRecords(replacement.DatasetRecords); err != nil {
+				return State{}, false, err
+			}
+		}
 	}
 	if len(state.Records) > 0 {
 		if err := training.ValidateRecords(state.Records); err != nil {
