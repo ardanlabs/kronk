@@ -326,6 +326,48 @@ func TestConvertInputToMessagesRoleShapedImage(t *testing.T) {
 	}
 }
 
+func TestConvertInputToMessagesFunctionCallOutput(t *testing.T) {
+	tests := []struct {
+		name   string
+		output string
+		want   any
+	}{
+		{
+			name:   "string",
+			output: `"sunny"`,
+			want:   "sunny",
+		},
+		{
+			name:   "content parts",
+			output: `[{"type":"input_text","text":"sunny"},{"type":"input_image","image_url":"data:image/jpeg;base64,aW1hZ2U="}]`,
+			want: []model.D{
+				{"type": "text", "text": "sunny"},
+				{"type": "image_url", "image_url": model.D{"url": "data:image/jpeg;base64,aW1hZ2U="}},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var d model.D
+			body := `{"input":[{"type":"function_call_output","call_id":"call_1","output":` + tt.output + `}]}`
+			if err := json.Unmarshal([]byte(body), &d); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+
+			got, err := convertInputToMessages(d)
+			if err != nil {
+				t.Fatalf("convertInputToMessages: %v", err)
+			}
+
+			want := []model.D{{"role": "tool", "tool_call_id": "call_1", "content": tt.want}}
+			if diff := cmp.Diff(want, got["messages"]); diff != "" {
+				t.Errorf("messages mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestConvertInputToMessagesMapsMaxOutputTokens(t *testing.T) {
 	d := model.D{
 		"input":             "hello",
@@ -370,6 +412,20 @@ func TestConvertInputToMessagesRejectsFileInput(t *testing.T) {
 			input: model.D{
 				"input": []model.D{
 					{"type": "input_file", "filename": "document.txt", "file_data": "dGV4dA=="},
+				},
+			},
+		},
+		{
+			name: "function call output",
+			input: model.D{
+				"input": []model.D{
+					{
+						"type":    "function_call_output",
+						"call_id": "call_1",
+						"output": []model.D{
+							{"type": "input_file", "filename": "document.txt", "file_data": "dGV4dA=="},
+						},
+					},
 				},
 			},
 		},
