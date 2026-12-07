@@ -7,8 +7,10 @@ import (
 	"os"
 	"strings"
 
+	"github.com/ardanlabs/kronk/cmd/kronk/client"
 	"github.com/ardanlabs/kronk/sdk/kronk"
 	"github.com/ardanlabs/kronk/sdk/tools/diagnose"
+	"github.com/ardanlabs/kronk/sdk/tools/libs"
 	"github.com/spf13/cobra"
 	yaml "go.yaml.in/yaml/v2"
 )
@@ -27,6 +29,7 @@ func run(cmd *cobra.Command) (int, error) {
 	noBench, _ := cmd.Flags().GetBool("no-bench")
 	model, _ := cmd.Flags().GetString("model")
 	processor, _ := cmd.Flags().GetString("processor")
+	basePath := client.GetBasePath(cmd)
 
 	switch format {
 	case "text", "json", "yaml":
@@ -49,12 +52,17 @@ func run(cmd *cobra.Command) (int, error) {
 		diagnose.WithSkipBench(noBench),
 		diagnose.WithInstall(install),
 		diagnose.WithProcessor(processor),
+		diagnose.WithBasePath(basePath),
 		// Probe the real in-process library load (the path the server uses).
 		// This runs in this standalone process, so it never touches a running
 		// server — which is exactly why the server reaches diagnose by
 		// re-executing this command rather than calling Collect in-process.
 		diagnose.WithEngineProbe(func() error {
-			return kronk.Init()
+			lib, err := libs.New(libs.WithBasePath(basePath), libs.WithLibPath(os.Getenv("KRONK_LIB_PATH")))
+			if err != nil {
+				return err
+			}
+			return kronk.Init(kronk.WithLibPath(lib.LibsPath()))
 		}),
 	)
 	if err != nil {
