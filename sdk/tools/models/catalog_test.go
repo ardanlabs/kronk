@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1742,6 +1744,130 @@ func loadResolved(t *testing.T, path string) Catalog {
 
 // =============================================================================
 // MTP companion selection
+
+func TestResolveMTPCompanionWithEmbeddedHead(t *testing.T) {
+	t.Setenv("KRONK_SKIP_NETWORK_CHECK", "true")
+	for _, tt := range []struct {
+		name      string
+		nextN     uint32
+		tensor    string
+		laterHead bool
+		override  bool
+		invalid   bool
+		wantDraft bool
+	}{
+		{name: "Qwen4 embedded", nextN: 1, tensor: "blk.40.nextn.eh_proj.weight"},
+		{name: "embedded in later shard", nextN: 1, tensor: "blk.40.nextn.eh_proj.weight", laterHead: true},
+		{name: "Flash Next without embedded head", wantDraft: true},
+		{name: "stripped head metadata", nextN: 1, tensor: "blk.39.nextn.eh_proj.weight", wantDraft: true},
+		{name: "catalog override", nextN: 1, tensor: "blk.40.nextn.eh_proj.weight", override: true, wantDraft: true},
+		{name: "unreadable header retains companion", invalid: true, wantDraft: true},
+	} {
+		for _, form := range []string{"canonical", "tag", "pinned"} {
+			t.Run(tt.name+"/"+form, func(t *testing.T) {
+				const modelID = "Qwen4-35B-A3B-UD-Q2_K_XL"
+				const canonical = "test/" + modelID
+				files := []string{modelID + "-00001-of-00002.gguf", modelID + "-00002-of-00002.gguf"}
+				const companion = "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
+				first := mtpTestHeader(t, tt.nextN)
+				second := mtpTestHeader(t, 0)
+				if tt.tensor != "" {
+					if tt.laterHead {
+						second = mtpTestHeader(t, 0, tt.tensor)
+					} else {
+						first = mtpTestHeader(t, tt.nextN, tt.tensor)
+					}
+				}
+				if tt.invalid {
+					first = []byte("invalid GGUF")
+				}
+				contents := map[string][]byte{
+					"/test/repo/resolve/main/" + files[0]: first,
+					"/test/repo/resolve/main/" + files[1]: second,
+				}
+				if tt.wantDraft {
+					contents["/test/repo/resolve/main/"+companion] = []byte("companion weights")
+				}
+				srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					body, ok := contents[req.URL.Path]
+					if !ok || req.Header.Get("Range") == "" {
+						t.Errorf("unexpected header request: %s range %q", req.URL, req.Header.Get("Range"))
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					if _, err := w.Write(body); err != nil {
+						t.Errorf("write header: %v", err)
+					}
+				}))
+				previous := http.DefaultTransport
+				http.DefaultTransport = srv.Client().Transport
+				t.Cleanup(func() { http.DefaultTransport = previous })
+				withFakeGetter(t, &fakeGetter{contents: contents})
+				m := newTestModels(t)
+				r := newTestResolver(m, filepath.Join(m.BasePath(), "catalog", "catalog.yaml"), &fakeHF{
+					search: map[string][]string{"test|Qwen4-35B-A3B": {"test/repo"}},
+					metas:  map[string][]string{"test/repo": append(files, companion)},
+				})
+				if tt.override {
+					entry := CatalogEntry{Provider: "test", Family: "repo", Revision: "main", Files: files,
+						Draft: mtpDraft("mtp-"+modelID+".gguf", companion), DraftChecked: true}
+					if err := r.Save(Catalog{Version: catalogVersion, Models: map[string]CatalogEntry{canonical: entry}}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var res Resolution
+				var err error
+				switch form {
+				case "canonical":
+					res, err = r.Resolve(t.Context(), canonical)
+				case "tag":
+					res, err = r.Resolve(t.Context(), "test/repo:UD-Q2_K_XL")
+				case "pinned":
+					res, err = r.resolvePinned(t.Context(), "test", "repo", modelID, true)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (res.Draft.File != "") != tt.wantDraft || (res.DownloadDraft != "") != tt.wantDraft {
+					t.Fatalf("resolved draft = %+v, URL %q, want draft %t", res.Draft, res.DownloadDraft, tt.wantDraft)
+				}
+				mp, err := m.Download(t.Context(), testLog, canonical)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (mp.MTPFile != "") != tt.wantDraft {
+					t.Errorf("installed MTP file = %q, want companion %t", mp.MTPFile, tt.wantDraft)
+				}
+				cat := loadResolved(t, r.FilePath())
+				entry := cat.Models[canonical]
+				if (entry.Draft.File != "") != tt.wantDraft || !entry.DraftChecked {
+					t.Errorf("persisted draft = %+v, checked %t, want companion %t", entry.Draft, entry.DraftChecked, tt.wantDraft)
+				}
+			})
+		}
+	}
+}
+
+func mtpTestHeader(t *testing.T, nextN uint32, tensors ...string) []byte {
+	t.Helper()
+	var data bytes.Buffer
+	values := []any{
+		gguf.Header{Magic: gguf.Magic, Version: gguf.Version, TensorCount: uint64(len(tensors)), MetadataKvCount: 3},
+		uint64(len("general.architecture")), []byte("general.architecture"), gguf.MetadataValueTypeString,
+		uint64(len("qwen4exp")), []byte("qwen4exp"),
+		uint64(len("qwen4exp.block_count")), []byte("qwen4exp.block_count"), gguf.MetadataValueTypeUInt32, uint32(41),
+		uint64(len("qwen4exp.nextn_predict_layers")), []byte("qwen4exp.nextn_predict_layers"), gguf.MetadataValueTypeUInt32, nextN,
+	}
+	for _, tensor := range tensors {
+		values = append(values, uint64(len(tensor)), []byte(tensor), uint32(1), uint64(1), uint32(0), uint64(0))
+	}
+	for _, value := range values {
+		if err := binary.Write(&data, binary.LittleEndian, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return data.Bytes()
+}
 
 func TestSelectFiles_MTPCompanionCoLocated(t *testing.T) {
 	// Gemma-style: a normal GGUF repo ships the main model plus a

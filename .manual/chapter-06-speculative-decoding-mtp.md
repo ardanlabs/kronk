@@ -145,6 +145,15 @@ can provide `draft.url` when a compatible companion is hosted in another
 repository. Version 2, 3, and 3.1 entries are migrated automatically. A companion MTP head
 is not configured as a classic `draft-model`.
 
+For fresh HuggingFace model pulls, automatic MTP companion discovery first
+checks the target's GGUF headers for a supported embedded head, including
+later shards. When confirmed, the companion is not downloaded. NextN metadata
+alone is insufficient: the head's projection tensor must also be present.
+If inspection fails or no supported embedded head is found, the discovered
+companion remains selected. An explicit catalog `draft` block or pull override
+still selects the companion even when the target embeds a head. Existing
+catalog companion selections and installed companion files are not removed.
+
 Qwen3.8 Flash Next's `qwen4exp` MTP runtime supports embedded heads and
 self-contained companion GGUFs through the own-KV runtime. Existing
 shared-tensor sidecars are not compatible; the companion must contain its own

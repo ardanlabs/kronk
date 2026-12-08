@@ -371,7 +371,7 @@ func (r *Resolver) Resolve(ctx context.Context, id string) (Resolution, error) {
 			// disk; MMProjOrig records the HuggingFace source filename so
 			// DownloadProj URLs can be reconstructed from cache hits without
 			// another HF round-trip.
-			preserveDraft(&res, rm)
+			r.resolveDraft(ctx, &res, rm)
 			entry := r.buildEntry(res.Provider, res.Family, res.Revision, res.Files, res.MMProj, res.Draft)
 			entry.MMProjOrig = res.MMProjOrig
 			entry.DraftChecked = res.DraftChecked
@@ -473,7 +473,7 @@ func (r *Resolver) resolvePinned(ctx context.Context, provider, repo, modelID st
 		res.DownloadDraft = buildDownloadURL(provider, repo, "main", draft.Original)
 	}
 
-	preserveDraft(&res, rm)
+	r.resolveDraft(ctx, &res, rm)
 	entry := r.buildEntry(provider, repo, "main", files, res.MMProj, res.Draft)
 	entry.MMProjOrig = mmproj
 	entry.DraftChecked = res.DraftChecked
@@ -550,7 +550,7 @@ func (r *Resolver) resolveByTag(ctx context.Context, provider, repo, tag string)
 		res.DownloadDraft = buildDownloadURL(provider, repo, "main", draft.Original)
 	}
 
-	preserveDraft(&res, rm)
+	r.resolveDraft(ctx, &res, rm)
 	entry := r.buildEntry(provider, repo, "main", files, res.MMProj, res.Draft)
 	entry.MMProjOrig = mmproj
 	entry.DraftChecked = res.DraftChecked
@@ -824,11 +824,27 @@ func (r *Resolver) lookupCache(rm Catalog, provider, modelID string) (Resolution
 	return Resolution{}, false
 }
 
-func preserveDraft(res *Resolution, cat Catalog) {
+// resolveDraft preserves catalog overrides, otherwise omits an automatically
+// discovered MTP companion when the target already contains a supported head.
+func (r *Resolver) resolveDraft(ctx context.Context, res *Resolution, cat Catalog) {
 	if previous, ok := cat.Models[res.CanonicalID]; ok && previous.Draft.File != "" {
 		res.Draft = previous.Draft
 		res.DraftChecked = previous.DraftChecked
 		res.DownloadDraft = NewFiles(previous).Draft.URL
+		return
+	}
+	if !res.Draft.isMTP() || r.models == nil {
+		return
+	}
+	entry := CatalogEntry{Provider: res.Provider, Family: res.Family, Revision: res.Revision, Files: res.Files}
+	embedded, err := r.models.embeddedMTP(ctx, entry)
+	if err != nil {
+		applog.FmtLogger(ctx, "resolve: unable to inspect embedded MTP; retaining companion", "id", res.CanonicalID, "ERROR", err)
+		return
+	}
+	if embedded {
+		res.Draft = CatalogDraft{}
+		res.DownloadDraft = ""
 	}
 }
 
@@ -1002,6 +1018,9 @@ func (r *Resolver) discoverCompanions(ctx context.Context, entry CatalogEntry, l
 	if !entry.DraftChecked && entry.Draft.File == "" {
 		entry.DraftChecked = true
 		entry.Draft = pickDraftCompanion(drafts, entry.Family, entry.Files)
+		res := entryToResolution("", entry)
+		r.resolveDraft(ctx, &res, Catalog{})
+		entry.Draft = res.Draft
 		if entry.Draft.File != "" {
 			entry.Draft.Size = r.companionSize(entry, entry.Draft.File)
 		}
