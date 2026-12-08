@@ -985,13 +985,8 @@ models:
     mmproj: mmproj-Qwen4-35B-A3B-UD-Q2_K_XL.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 899283200
-    draft:
-      method: mtp
-      file: mtp-Qwen4-35B-A3B-UD-Q2_K_XL.gguf
-      original: MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf
-      size: 2006805984
     draft_checked: true
-    mtp_source: companion
+    mtp_source: embedded
     model_type: MoE
     architecture: qwen4exp
     sequence_processing: Hybrid
@@ -1015,13 +1010,8 @@ models:
     mmproj: mmproj-Qwen4-35B-A3B-UD-Q8_K_XL.gguf
     mmproj_orig: mmproj-F16.gguf
     mmproj_size: 899283200
-    draft:
-      method: mtp
-      file: mtp-Qwen4-35B-A3B-UD-Q8_K_XL.gguf
-      original: MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf
-      size: 2006805984
     draft_checked: true
-    mtp_source: companion
+    mtp_source: embedded
     model_type: MoE
     architecture: qwen4exp
     sequence_processing: Hybrid
