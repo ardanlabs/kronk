@@ -65,7 +65,7 @@ type config struct {
 	} `yaml:"tempo"`
 	Pool struct {
 		ModelConfigFile string        `yaml:"-"`
-		BudgetPercent   int           `conf:"help:Percent (1 to 100) of system and GPU memory the loaded models may use" yaml:"budget-percent"`
+		BudgetPercent   int           `conf:"help:Memory budget percent (1 to 100). Zero or negative uses full dedicated VRAM and an 85% RAM budget" yaml:"budget-percent"`
 		ModelsInPool    int           `conf:"help:Most models kept loaded at once regardless of memory" yaml:"models-in-pool"`
 		TTL             time.Duration `conf:"help:Unload a model after it is idle this long. 0 keeps it loaded" yaml:"ttl"`
 	} `yaml:"pool"`
@@ -109,7 +109,6 @@ func newConfig() config {
 	cfg.Tempo.Host = "localhost:4317"
 	cfg.Tempo.ServiceName = "kronk"
 	cfg.Tempo.Probability = 0.25
-	cfg.Pool.BudgetPercent = 90
 	cfg.Pool.ModelsInPool = 10
 	cfg.LibDownloadEnabled = true
 	cfg.MediaBackendsEnabled = true

@@ -32,9 +32,10 @@ var (
 // Device describes a single compute device known to the manager. Only GPU
 // devices are tracked; CPU entries from a device snapshot are ignored.
 type Device struct {
-	Name       string // e.g. "CUDA0", "Metal".
-	Type       string // "gpu_cuda", "gpu_metal", "gpu_rocm", "gpu_vulkan".
-	TotalBytes int64
+	Name          string // e.g. "CUDA0", "Metal".
+	Type          string // "gpu_cuda", "gpu_metal", "gpu_rocm", "gpu_vulkan".
+	TotalBytes    int64
+	UnifiedMemory bool // This GPU shares memory with the CPU.
 }
 
 // Snapshot captures the system resources the manager will reason about. It is
@@ -54,12 +55,13 @@ type Snapshot struct {
 
 // Config configures the resource manager.
 //
-// BudgetPercent is the fraction (1..100) of each device's total memory the
-// manager will hand out. Defaults to DefaultBudgetPercent (90) when zero.
+// BudgetPercent sets the percentage (1..100) used for GPU and RAM budgeting.
+// When zero or negative, dedicated GPUs use 100% and other memory uses 90%.
 //
 // HeadroomBytes is an additional per-GPU safety margin subtracted from the
 // budget after applying BudgetPercent. Defaults to DefaultHeadroomBytes
-// (256 MiB) when zero. Pass a negative number to opt out (clamped to zero).
+// (256 MiB) when zero, except on dedicated GPUs with no BudgetPercent.
+// Pass a negative number to opt out (clamped to zero).
 type Config struct {
 	Snapshot      Snapshot
 	BudgetPercent int

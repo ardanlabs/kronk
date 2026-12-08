@@ -44,8 +44,9 @@ import (
 // underlying backend pools consult for path / size resolution. At
 // least one must be supplied; any may be nil to disable that backend.
 //
-// BudgetPercent feeds the shared resman.Manager (defaults to 90 when
-// zero). ModelsInPool applies to both backend pools and defaults to 10
+// BudgetPercent feeds the shared resman.Manager. When zero or negative, dedicated GPUs
+// budget all VRAM and other memory keeps the default 90% policy.
+// ModelsInPool applies to both backend pools and defaults to 10
 // when zero. TTL also applies to both pools; zero disables idle
 // expiration and negative values are invalid.
 type Config struct {

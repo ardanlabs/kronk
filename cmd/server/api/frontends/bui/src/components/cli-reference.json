@@ -2124,7 +2124,7 @@
         "shorthand": "",
         "type": "int",
         "default": "0",
-        "usage": "Percentage (1..100) of system/VRAM memory the resource manager may consume (default: 90)",
+        "usage": "Memory budget percent (1..100); zero or negative uses full dedicated VRAM and an 85% RAM budget",
         "inherited": false
       },
       {

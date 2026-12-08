@@ -35,6 +35,11 @@ type DeviceInfo struct {
 	MMapSupported bool   `json:"mmap_supported"` // Verified CPU/Metal capability; unknown backends remain false.
 }
 
+// UsesUnifiedMemory reports whether this GPU shares memory with the CPU.
+func (d DeviceInfo) UsesUnifiedMemory() bool {
+	return d.HardwareType == llama.GGMLBackendDeviceTypeIGPU.String() || d.Type == "gpu_metal"
+}
+
 // Devices returns information about available compute devices.
 type Devices struct {
 	Devices            []DeviceInfo `json:"devices"`
@@ -147,7 +152,7 @@ func List(opts ...Option) Devices {
 		if strings.HasPrefix(devType, "gpu_") {
 			out.GPUCount++
 			out.GPUTotalBytes += di.TotalBytes
-			if usesUnifiedMemory(hardwareType, devType) {
+			if di.UsesUnifiedMemory() {
 				unifiedGPUs++
 			} else {
 				discreteGPUs++
@@ -225,8 +230,4 @@ func classifyDeviceType(deviceType llama.GGMLBackendDeviceType, backend string) 
 	default:
 		return "unknown"
 	}
-}
-
-func usesUnifiedMemory(deviceType llama.GGMLBackendDeviceType, classifiedType string) bool {
-	return deviceType == llama.GGMLBackendDeviceTypeIGPU || classifiedType == "gpu_metal"
 }

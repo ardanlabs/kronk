@@ -27,9 +27,21 @@ func TestNewConfigBuild(t *testing.T) {
 	}
 }
 
-func TestNewConfigMemoryBudget(t *testing.T) {
-	if got := newConfig().Pool.BudgetPercent; got != 90 {
-		t.Errorf("BudgetPercent: got %d, want 90", got)
+func TestLoadConfigOmittedMemoryBudget(t *testing.T) {
+	unsetEnv(t, "KRONK_POOL_BUDGET_PERCENT")
+	unsetEnv(t, "KRONK_HF_TOKEN")
+	unsetEnv(t, "KRONK_LLAMA_LOG")
+	path := filepath.Join(t.TempDir(), "model_config.yaml")
+	if err := os.WriteFile(path, []byte("version: 2\nmodels: {}\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KRONK_POOL_MODEL_CONFIG_FILE", path)
+	got, err := loadConfig(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Pool.BudgetPercent != 0 {
+		t.Errorf("BudgetPercent: got %d, want 0", got.Pool.BudgetPercent)
 	}
 }
 
@@ -109,8 +121,8 @@ kms:
 	if cfg.MCP.Enabled {
 		t.Error("MCP.Enabled: got true, want false")
 	}
-	if cfg.Pool.BudgetPercent != 75 {
-		t.Errorf("BudgetPercent: got %d, want %d", cfg.Pool.BudgetPercent, 75)
+	if got := cfg.Pool.BudgetPercent; got != 75 {
+		t.Errorf("BudgetPercent: got %d, want 75", got)
 	}
 	if cfg.Pool.TTL != 5*time.Minute {
 		t.Errorf("TTL: got %s, want %s", cfg.Pool.TTL, 5*time.Minute)
@@ -204,8 +216,8 @@ func TestLoadConfigVersionOneCompatibility(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}
-	if cfg.Pool.BudgetPercent != 80 {
-		t.Errorf("BudgetPercent: got %d, want 80", cfg.Pool.BudgetPercent)
+	if got := cfg.Pool.BudgetPercent; got != 80 {
+		t.Errorf("BudgetPercent: got %d, want 80", got)
 	}
 }
 

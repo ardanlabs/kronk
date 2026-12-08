@@ -2264,8 +2264,8 @@ kronk libs --local`}</code></pre>
               <tr>
                 <td><code>--budget-percent</code></td>
                 <td><code>KRONK_POOL_BUDGET_PERCENT</code></td>
-                <td><code>90</code></td>
-                <td>Memory-budget input for loaded models</td>
+                <td><code>0</code> (100% dedicated VRAM, 85% system RAM)</td>
+                <td>Override the model-pool memory budget</td>
               </tr>
               <tr>
                 <td><code>--models-in-pool</code></td>
@@ -2343,7 +2343,8 @@ kronk libs --local`}</code></pre>
             <li><code>models-in-pool</code> places a count limit on each backend pool.</li>
             <li><code>pool-ttl</code> unloads entries that remain unused past the configured duration. Set it to <code>0</code> to keep loaded models resident regardless of inactivity. This does not prevent eviction caused by the pool-count limit, memory pressure, explicit unload, or server shutdown.</li>
           </ul>
-          <p>At the default <code>budget-percent: 90</code>, each discrete GPU receives a 90% budget minus 256 MiB of headroom. Host RAM receives an 85% budget because Kronk reserves an additional five percentage points for the operating system, allocators, and memory not represented in model estimates. Apple Silicon unified memory is accounted as one host-memory pool rather than independent RAM and Metal VRAM.</p>
+          <p>When <code>budget-percent</code> is omitted, zero, or negative, each dedicated GPU gets a budget of 100% of its VRAM with no fixed reserve, and system RAM keeps its 85% budget. Unified-memory systems such as Apple Silicon still use one host-memory pool. On a machine with both GPU types, only dedicated GPUs get the new default.</p>
+          <p>When you set <code>budget-percent</code> to <code>1</code>–<code>100</code> through the flag, environment, or <code>kms.pool.budget-percent</code>, each separately budgeted GPU gets that percentage of its memory minus 256 MiB. The system RAM budget uses the configured percentage minus five percentage points, with a floor of zero. For example, explicitly setting <code>90</code> gives dedicated GPUs 90% minus 256 MiB and system RAM 85%.</p>
           <p>Admission uses predicted model, KV-cache, and runtime memory. These predictions are planning estimates, not a guarantee that every backend allocation will succeed. Context size, cache types, sequence count, CPU offload, and model architecture all affect the estimate.</p>
           <p>After a model and its target, draft/MTP, and projection contexts are initialized, Kronk checks the backend's live free-memory report before publishing the model to the pool. CUDA and ROCm loads that no longer retain the configured headroom are unloaded and rejected with an insufficient-memory error. Metal and Vulkan checks are advisory: Metal reports a recommended working-set limit rather than physical unified-memory capacity, while Vulkan drivers without the memory-budget extension can report the entire heap as free. CPU backends do not expose a portable live-memory value and skip this check.</p>
           <p>On multi-GPU systems, Kronk accounts for llama.cpp's model distribution across the selected devices. Automatic splits use available GPUs, while explicit <code>devices</code> and <code>tensor-split</code> configuration control the proportions. Each assigned share must fit within that GPU's individual budget; unused capacity on another card cannot satisfy an over-budget share.</p>
@@ -2392,7 +2393,7 @@ kms:
     service-name: kronk
     probability: 0.25
   pool:
-    budget-percent: 90
+    # budget-percent: 90  # Optional override. Omit for full dedicated VRAM.
     models-in-pool: 10
     ttl: 0m
   base-path: ""

@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.4](#v1334)
+  - [Dedicated GPU Memory Budget](#v1334-dedicated-gpu-memory-budget)
   - [OpenVINO Configuration and Compiled Cache](#v1334-openvino-configuration-and-compiled-cache)
   - [Remote GPU RPC Protocol](#v1334-remote-gpu-rpc-protocol)
   - [Companion Drafter Configuration](#v1334-companion-drafter-configuration)
@@ -71,6 +72,15 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.4
+
+### v1.33.4: Dedicated GPU Memory Budget
+
+When `budget-percent` is omitted, zero, or negative, dedicated GPUs use 100% of
+VRAM for the model-pool budget with no fixed reserve. Set `--budget-percent=90`,
+`KRONK_POOL_BUDGET_PERCENT=90`, or `kms.pool.budget-percent: 90` to keep the
+previous default of 90% minus 256 MiB per card. System RAM, unified memory,
+and explicit settings from `1` to `100` keep their existing behavior. SDK pool
+callers can set `BudgetPercent: 90` to retain the previous default.
 
 ### v1.33.4: OpenVINO Configuration and Compiled Cache
 
