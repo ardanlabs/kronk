@@ -123,8 +123,9 @@ func TestUsesUnifiedMemory(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := usesUnifiedMemory(tt.deviceType, tt.classifiedType); got != tt.want {
-				t.Errorf("usesUnifiedMemory(%s, %q) = %t, want %t", tt.deviceType, tt.classifiedType, got, tt.want)
+			d := DeviceInfo{HardwareType: tt.deviceType.String(), Type: tt.classifiedType}
+			if got := d.UsesUnifiedMemory(); got != tt.want {
+				t.Errorf("UsesUnifiedMemory(%s, %q) = %t, want %t", tt.deviceType, tt.classifiedType, got, tt.want)
 			}
 		})
 	}

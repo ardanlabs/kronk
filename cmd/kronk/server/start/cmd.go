@@ -69,7 +69,7 @@ func configure(cmd *cobra.Command) {
 	cmd.Flags().String("model-config-file", "", "Special config file for model specific config")
 
 	// Cache settings
-	cmd.Flags().Int("budget-percent", 0, "Percentage (1..100) of system/VRAM memory the resource manager may consume (default: 90)")
+	cmd.Flags().Int("budget-percent", 0, "Memory budget percent (1..100); zero or negative uses full dedicated VRAM and an 85% RAM budget")
 	cmd.Flags().Int("models-in-pool", 0, "Safety-net cap on the number of distinct models kept loaded, regardless of budget (default: 10)")
 	cmd.Flags().String("pool-ttl", "", "Idle model TTL (e.g., 5m, 1h; 0 disables expiration)")
 

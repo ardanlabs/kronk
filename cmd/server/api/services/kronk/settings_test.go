@@ -22,7 +22,7 @@ func TestSettings(t *testing.T) {
 		"web.api-host":        {Kind: KindString, Default: "127.0.0.1:11435"},
 		"web.write-timeout":   {Kind: KindDuration, Default: "1h1m"},
 		"web.admin.enabled":   {Kind: KindBool, Default: "true"},
-		"pool.budget-percent": {Kind: KindInt, Default: "90"},
+		"pool.budget-percent": {Kind: KindInt, Default: "0"},
 		"tempo.probability":   {Kind: KindFloat, Default: "0.25"},
 		"authorization.mode":  {Kind: KindChoice, Default: "open"},
 	} {

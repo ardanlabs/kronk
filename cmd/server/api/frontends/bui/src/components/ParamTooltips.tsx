@@ -178,14 +178,12 @@ export const PARAM_TOOLTIPS = {
   draftOverrideMethod: 'Method used by this draft companion: MTP, DSpark, DFlash2, or conventional. Compatible DSpark and DFlash2 companions are selected automatically in auto mode. Choose a companion compatible with the target model and bundled llama.cpp. DFlash2 defaults to 3 draft tokens per round and supports text-only requests with greedy or supported positive-temperature sampling.',
 
   // ── Pool / resource budget tooltips ──────────────────────────────────────
-  budgetPercent: 'Percentage of detected GPU VRAM and system RAM the pool is allowed to commit to loaded models. Reservations beyond this percentage trigger eviction of idle models. Default: 80%.',
-  budgetHeadroom: 'Per-GPU safety margin subtracted from each device\'s budget after the percentage is applied. Reserves a small cushion so the resman never hands out memory that would just-barely OOM under driver/compute-buffer overhead. Default: 256 MiB.',
   budgetDeviceTotal: 'Total physical memory the device reports. For GPUs this is dedicated VRAM; for the System RAM row this is the host\'s total RAM. On Apple Silicon (unified memory), the GPU shares this same pool.',
-  budgetDeviceBudget: 'How many bytes the resource manager will allow loaded models to consume on this device. Equals (Total × BudgetPercent / 100) − Headroom.',
+  budgetDeviceBudget: 'Memory the model pool can reserve on this device. Dedicated GPUs use their full VRAM if budget-percent is unset. With an explicit setting, each separately budgeted GPU uses that percentage minus 256 MiB. System RAM defaults to 85%.',
   budgetDeviceUsed: 'Currently reserved bytes on this device, summed across all live model reservations.',
   budgetDevicePctOfBudget: 'Used ÷ Budget. Approaches 100% as more models are kept warm; passing 100% would have triggered eviction first.',
   budgetDeviceFree: 'Bytes still available within the budget on this device. New models that exceed this trigger eviction of an idle model before loading.',
-  budgetUsageBar: 'Visual scaled to the device\'s physical Total. Filled segment = currently reserved bytes (green < 60% of Budget, amber 60–85%, red > 85%). The vertical tick marks the Budget cap (Total × BudgetPercent − Headroom). The dim tail to the right of the tick is physical memory the resman intentionally won\'t hand out — it\'s reserved for OS/driver overhead and the configured headroom.',
+  budgetUsageBar: 'Scaled to the device’s total memory. The filled segment shows reserved bytes (green below 60% of the budget, amber from 60% to 85%, and red above 85%). The tick marks the budget. The dim segment beyond it, if any, is outside the budget.',
   budgetReservationKey: 'Cache/reservation key. For catalog loads this is the model ID; playground sessions use modelID/playground/<session-id> so each session is tracked separately.',
   budgetReservationTotal: 'Total bytes the resman has charged for this reservation, summed across VRAM and system memory. This is the number that counts against the overall budget.',
   budgetReservationVRAM: 'Bytes charged against discrete GPU VRAM budgets. Zero on systems with no GPU and on Apple Silicon unified memory (where the GPU shares the system pool).',

@@ -429,8 +429,7 @@ func (l *Llama) Validate(ctx context.Context, req loader.LoadRequest, _ *kronk.K
 		return fmt.Errorf("validate: %w", err)
 	}
 
-	usage := l.resman.Usage()
-	checks := backendMemoryChecks(cfg, devices.List(), usage.BudgetPercent, usage.HeadroomBytes)
+	checks := backendMemoryChecks(cfg, devices.List(), l.resman.GPURequiredFree)
 	for _, check := range checks {
 		status := "ok"
 		if !check.enforced {
@@ -448,7 +447,6 @@ func (l *Llama) Validate(ctx context.Context, req loader.LoadRequest, _ *kronk.K
 			"total", backendMemoryBytes(check.total),
 			"required-free", backendMemoryBytes(check.requiredFree),
 			"report-wrapped", check.wrapped,
-			"budget-percent", usage.BudgetPercent,
 			"context-window", cfg.ContextWindow(),
 			"slots", cfg.NSeqMax(),
 		)
@@ -485,7 +483,7 @@ func backendMemoryBytes(value uint64) string {
 	return humanBytes(int64(min(value, uint64(math.MaxInt64))))
 }
 
-func backendMemoryChecks(cfg model.Config, snapshot devices.Devices, budgetPercent int, headroomBytes int64) []backendMemoryCheck {
+func backendMemoryChecks(cfg model.Config, snapshot devices.Devices, requiredFree func(devices.DeviceInfo) uint64) []backendMemoryCheck {
 	if !configUsesGPU(cfg) {
 		return nil
 	}
@@ -493,7 +491,7 @@ func backendMemoryChecks(cfg model.Config, snapshot devices.Devices, budgetPerce
 	selected := selectedBackendDevices(cfg, snapshot.Devices)
 	checks := make([]backendMemoryCheck, 0, len(selected))
 	for _, device := range selected {
-		if check, ok := backendMemoryCheckForDevice(device, budgetPercent, headroomBytes); ok {
+		if check, ok := backendMemoryCheckForDevice(device, requiredFree(device)); ok {
 			checks = append(checks, check)
 		}
 	}
@@ -501,69 +499,20 @@ func backendMemoryChecks(cfg model.Config, snapshot devices.Devices, budgetPerce
 	return checks
 }
 
-func backendMemoryCheckForDevice(device devices.DeviceInfo, budgetPercent int, headroomBytes int64) (backendMemoryCheck, bool) {
-	switch device.Type {
-	case "gpu_metal":
-		return metalBackendMemoryCheck(device, budgetPercent, headroomBytes)
-	case "gpu_cuda":
-		return cudaBackendMemoryCheck(device, budgetPercent, headroomBytes)
-	case "gpu_rocm":
-		return rocmBackendMemoryCheck(device, budgetPercent, headroomBytes)
-	case "gpu_vulkan":
-		return vulkanBackendMemoryCheck(device, budgetPercent, headroomBytes)
-	case "cpu":
-		return cpuBackendMemoryCheck(device, budgetPercent, headroomBytes)
-	default:
-		return unsupportedBackendMemoryCheck(device, budgetPercent, headroomBytes)
-	}
-}
-
-// metalBackendMemoryCheck is advisory because llama.cpp reports
-// recommendedMaxWorkingSetSize and currentAllocatedSize from Metal. The former
-// is a performance recommendation, not a hard limit on unified memory.
-func metalBackendMemoryCheck(device devices.DeviceInfo, budgetPercent int, headroomBytes int64) (backendMemoryCheck, bool) {
-	return reportedBackendMemoryCheck(device, budgetPercent, headroomBytes, false)
-}
-
-// cudaBackendMemoryCheck is enforceable because the CUDA runtime reports live
-// free and total device memory.
-func cudaBackendMemoryCheck(device devices.DeviceInfo, budgetPercent int, headroomBytes int64) (backendMemoryCheck, bool) {
-	return reportedBackendMemoryCheck(device, budgetPercent, headroomBytes, true)
-}
-
-// rocmBackendMemoryCheck is enforceable because the HIP runtime reports live
-// free and total device memory.
-func rocmBackendMemoryCheck(device devices.DeviceInfo, budgetPercent int, headroomBytes int64) (backendMemoryCheck, bool) {
-	return reportedBackendMemoryCheck(device, budgetPercent, headroomBytes, true)
-}
-
-// vulkanBackendMemoryCheck is advisory. Without VK_EXT_memory_budget, Vulkan
-// drivers may report the entire heap as free instead of live available memory.
-func vulkanBackendMemoryCheck(device devices.DeviceInfo, budgetPercent int, headroomBytes int64) (backendMemoryCheck, bool) {
-	return reportedBackendMemoryCheck(device, budgetPercent, headroomBytes, false)
-}
-
-// cpuBackendMemoryCheck intentionally skips validation. llama.cpp does not
-// currently expose a portable live host-memory value through this device API.
-func cpuBackendMemoryCheck(devices.DeviceInfo, int, int64) (backendMemoryCheck, bool) {
-	return backendMemoryCheck{}, false
-}
-
-// unsupportedBackendMemoryCheck is the boundary for future GGML backends.
-// Unknown memory-reporting semantics must remain non-enforcing until verified.
-func unsupportedBackendMemoryCheck(devices.DeviceInfo, int, int64) (backendMemoryCheck, bool) {
-	return backendMemoryCheck{}, false
-}
-
-func reportedBackendMemoryCheck(device devices.DeviceInfo, budgetPercent int, headroomBytes int64, enforced bool) (backendMemoryCheck, bool) {
+func backendMemoryCheckForDevice(device devices.DeviceInfo, requiredFree uint64) (backendMemoryCheck, bool) {
 	if device.TotalBytes == 0 && device.FreeBytes == 0 {
 		return backendMemoryCheck{}, false
 	}
 
-	reservePercent := max(100-budgetPercent, 0)
-	requiredFree := device.TotalBytes * uint64(reservePercent) / 100
-	if headroomBytes > 0 {
-		requiredFree += uint64(headroomBytes)
+	enforced := false
+	switch device.Type {
+	case "gpu_cuda", "gpu_rocm":
+		enforced = true
+	case "gpu_metal", "gpu_vulkan":
+		// Only advisory: Metal reports a working-set recommendation and
+		// Vulkan may not have a live memory-budget extension.
+	default:
+		return backendMemoryCheck{}, false
 	}
 
 	return backendMemoryCheck{

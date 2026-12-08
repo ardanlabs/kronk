@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { api } from '../services/api';
 import type { ModelDetailsResponse, PoolBudgetResponse } from '../types';
 import { formatBytes } from '../lib/format';
-import { labelWithTip, ParamTooltip } from './ParamTooltips';
+import { labelWithTip } from './ParamTooltips';
 import UsageBar from './UsageBar';
 
 function formatDate(dateStr: string): string {
@@ -88,16 +88,7 @@ export default function ModelPs() {
 
       {budget && (
         <div className="card">
-          <h3 style={{ marginTop: 0 }}>
-            Resource Budget — {budget.budget_percent}% of detected hardware
-            {' '}
-            <ParamTooltip tooltipKey="budgetPercent" />
-          </h3>
-          <p style={{ marginTop: 0, marginBottom: 16, color: 'var(--text-muted, #888)' }}>
-            Headroom per GPU: {formatBytes(budget.headroom_bytes)}
-            {' '}
-            <ParamTooltip tooltipKey="budgetHeadroom" />
-          </p>
+          <h3 style={{ marginTop: 0 }}>Resource Budget</h3>
 
           {budget.unified_memory && (
             <p style={{ marginTop: 0, marginBottom: 16, color: 'var(--text-muted, #888)' }}>

@@ -21,6 +21,8 @@ import (
 type Manager struct {
 	budgetPercent int
 	headroomBytes int64
+	defaultGPU    bool
+	defaultMargin bool
 	unifiedMemory bool
 	devices       []Device
 	deviceByName  map[string]int
@@ -36,11 +38,12 @@ type Manager struct {
 // New constructs a manager from the provided snapshot and budget settings.
 // CPU entries in the snapshot are ignored; only GPU devices are tracked.
 func New(cfg Config) (*Manager, error) {
-	if cfg.BudgetPercent == 0 {
+	defaultGPU := cfg.BudgetPercent <= 0
+	if defaultGPU {
 		cfg.BudgetPercent = DefaultBudgetPercent
 	}
 
-	if cfg.BudgetPercent < 1 || cfg.BudgetPercent > 100 {
+	if cfg.BudgetPercent > 100 {
 		return nil, fmt.Errorf("new: budget-percent[%d] must be between 1 and 100", cfg.BudgetPercent)
 	}
 
@@ -56,6 +59,8 @@ func New(cfg Config) (*Manager, error) {
 	m := Manager{
 		budgetPercent: cfg.BudgetPercent,
 		headroomBytes: headroom,
+		defaultGPU:    defaultGPU,
+		defaultMargin: cfg.HeadroomBytes == 0,
 		unifiedMemory: cfg.Snapshot.UnifiedMemory,
 		deviceByName:  make(map[string]int),
 		ramTotal:      cfg.Snapshot.RAMBytes,
@@ -75,7 +80,8 @@ func New(cfg Config) (*Manager, error) {
 		m.deviceByName[d.Name] = idx
 		m.devices = append(m.devices, d)
 
-		budget := max(int64(float64(d.TotalBytes)*float64(cfg.BudgetPercent)/100.0)-headroom, 0)
+		percent, margin := m.gpuBudget(d.UnifiedMemory || d.Type == "gpu_metal")
+		budget := max(int64(float64(d.TotalBytes)*float64(percent)/100.0)-margin, 0)
 		m.deviceBudget = append(m.deviceBudget, budget)
 		m.deviceUsed = append(m.deviceUsed, 0)
 	}
@@ -95,6 +101,23 @@ func New(cfg Config) (*Manager, error) {
 	}
 
 	return &m, nil
+}
+
+func (m *Manager) gpuBudget(shared bool) (percent int, margin int64) {
+	percent, margin = m.budgetPercent, m.headroomBytes
+	if m.defaultGPU && !m.unifiedMemory && !shared {
+		percent = 100
+		if m.defaultMargin {
+			margin = 0
+		}
+	}
+	return percent, margin
+}
+
+// GPURequiredFree returns the minimum free memory for a live GPU memory report.
+func (m *Manager) GPURequiredFree(d devices.DeviceInfo) uint64 {
+	percent, margin := m.gpuBudget(d.UsesUnifiedMemory())
+	return d.TotalBytes*uint64(100-percent)/100 + uint64(margin)
 }
 
 // FromDevices builds a Snapshot from a live devices.Devices result. The
@@ -119,9 +142,10 @@ func FromDevices(d devices.Devices) Snapshot {
 		}
 
 		out.Devices = append(out.Devices, Device{
-			Name:       di.Name,
-			Type:       di.Type,
-			TotalBytes: int64(di.TotalBytes),
+			Name:          di.Name,
+			Type:          di.Type,
+			TotalBytes:    int64(di.TotalBytes),
+			UnifiedMemory: di.UsesUnifiedMemory(),
 		})
 	}
 

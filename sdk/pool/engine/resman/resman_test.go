@@ -9,6 +9,7 @@ import (
 
 	"github.com/ardanlabs/kronk/sdk/pool/engine/resman"
 	"github.com/ardanlabs/kronk/sdk/tools/devices"
+	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
 // Common byte-size constants for readable test scenarios.
@@ -66,9 +67,7 @@ func Test_New_Defaults(t *testing.T) {
 		t.Fatalf("Devices: want 1, got %d", len(u.Devices))
 	}
 
-	// 90% of 16 GiB minus 256 MiB headroom.
-	total := float64(16 * GiB)
-	wantBudget := int64(total*0.90) - int64(resman.DefaultHeadroomBytes)
+	wantBudget := 16 * GiB
 	if u.Devices[0].BudgetBytes != wantBudget {
 		t.Errorf("BudgetBytes: want %d, got %d", wantBudget, u.Devices[0].BudgetBytes)
 	}
@@ -82,12 +81,55 @@ func Test_New_Defaults(t *testing.T) {
 	}
 }
 
+func TestDedicatedBudgetInMixedSystem(t *testing.T) {
+	const total = 10 * GiB
+	live := devices.Devices{SystemRAMBytes: uint64(20 * GiB), Devices: []devices.DeviceInfo{
+		{Name: "ROCm0", Type: "gpu_rocm", TotalBytes: uint64(total)},
+		{Name: "ROCm1", Type: "gpu_rocm", HardwareType: llama.GGMLBackendDeviceTypeIGPU.String(), TotalBytes: uint64(total)},
+	}}
+	for _, tt := range []struct {
+		name           string
+		percent        int
+		dedicatedFree  int64
+		integratedFree int64
+		ramBudget      int64
+	}{
+		{"omitted", 0, 0, GiB + 256*MiB, 17 * GiB},
+		{"negative", -5, 0, GiB + 256*MiB, 17 * GiB},
+		{"explicit default", 90, GiB + 256*MiB, GiB + 256*MiB, 17 * GiB},
+		{"explicit full", 100, 256 * MiB, 256 * MiB, 19 * GiB},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, err := resman.New(resman.Config{Snapshot: resman.FromDevices(live), BudgetPercent: tt.percent})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := m.Usage().RAMBudget; got != tt.ramBudget {
+				t.Errorf("RAM budget: got %d, want %d", got, tt.ramBudget)
+			}
+			for i, wantFree := range []int64{tt.dedicatedFree, tt.integratedFree} {
+				gpu := live.Devices[i]
+				if got := m.GPURequiredFree(gpu); got != uint64(wantFree) {
+					t.Errorf("%s minimum free: got %d, want %d", gpu.Name, got, wantFree)
+				}
+				req := resman.PlanRequest{Devices: []string{gpu.Name}, VRAMBytes: total - wantFree}
+				if err := m.VRAMFeasible(req); err != nil {
+					t.Errorf("%s at budget: %v", gpu.Name, err)
+				}
+				req.VRAMBytes++
+				if err := m.VRAMFeasible(req); !errors.Is(err, resman.ErrNoCapacity) {
+					t.Errorf("%s above budget: got %v, want ErrNoCapacity", gpu.Name, err)
+				}
+			}
+		})
+	}
+}
+
 func Test_New_BadConfig(t *testing.T) {
 	cases := []struct {
 		name string
 		cfg  resman.Config
 	}{
-		{"too low", resman.Config{Snapshot: snapshotSingle(), BudgetPercent: -5}},
 		{"too high", resman.Config{Snapshot: snapshotSingle(), BudgetPercent: 101}},
 		{"duplicate device", resman.Config{
 			Snapshot: resman.Snapshot{

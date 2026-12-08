@@ -121,7 +121,7 @@ Common settings can be supplied as flags or environment variables:
 | `--os` | `KRONK_OS` | Host operating system | Library-bundle operating-system override |
 | `--bucky-lib-path` | `KRONK_BUCKY_LIB_PATH` | Detected bundle under `<base>/bucky-libraries` | Exact whisper.cpp library directory |
 | `--model-config-file` | `KRONK_POOL_MODEL_CONFIG_FILE` | `<base>/models/model_config.yaml` | Per-model overrides |
-| `--budget-percent` | `KRONK_POOL_BUDGET_PERCENT` | `90` | Memory-budget input for loaded models |
+| `--budget-percent` | `KRONK_POOL_BUDGET_PERCENT` | `0` (100% dedicated VRAM, 85% system RAM) | Override the model-pool memory budget |
 | `--models-in-pool` | `KRONK_POOL_MODELS_IN_POOL` | `10` | Maximum loaded entries in each model pool |
 | `--pool-ttl` | `KRONK_POOL_TTL` | `0m` | Idle model retention time; `0` disables idle expiration |
 | `--web-admin-enabled` | `KRONK_WEB_ADMIN_ENABLED` | `true` | Serve the BUI under `/admin/` |
@@ -224,11 +224,16 @@ request. Three settings govern retention:
   does not prevent eviction caused by the pool-count limit, memory pressure,
   explicit unload, or server shutdown.
 
-At the default `budget-percent: 90`, each discrete GPU receives a 90% budget
-minus 256 MiB of headroom. Host RAM receives an 85% budget because Kronk reserves
-an additional five percentage points for the operating system, allocators, and
-memory not represented in model estimates. Apple Silicon unified memory is
-accounted as one host-memory pool rather than independent RAM and Metal VRAM.
+When `budget-percent` is omitted, zero, or negative, each dedicated GPU gets a
+budget of 100% of its VRAM with no fixed reserve, and system RAM keeps its 85%
+budget. Unified-memory systems such as Apple Silicon still use one host-memory
+pool. On a machine with both GPU types, only dedicated GPUs get the new default.
+
+When you set `budget-percent` to `1`–`100` through the flag, environment, or
+`kms.pool.budget-percent`, each separately budgeted GPU gets that percentage
+of its memory minus 256 MiB. The system RAM budget uses the configured
+percentage minus five percentage points, with a floor of zero. For example,
+explicitly setting `90` gives dedicated GPUs 90% minus 256 MiB and system RAM 85%.
 
 Admission uses predicted model, KV-cache, and runtime memory. These predictions
 are planning estimates, not a guarantee that every backend allocation will
@@ -322,7 +327,7 @@ kms:
     service-name: kronk
     probability: 0.25
   pool:
-    budget-percent: 90
+    # budget-percent: 90  # Optional override. Omit for full dedicated VRAM.
     models-in-pool: 10
     ttl: 0m
   base-path: ""

@@ -245,7 +245,11 @@ func TestBackendMemoryChecks(t *testing.T) {
 		{Name: "CPU", Type: "cpu", Backend: "CPU", FreeBytes: 1, TotalBytes: 1},
 	}}
 
-	checks := backendMemoryChecks(model.Config{}, snapshot, 90, 0)
+	rm, err := resman.New(resman.Config{BudgetPercent: 90, HeadroomBytes: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := backendMemoryChecks(model.Config{}, snapshot, rm.GPURequiredFree)
 	if len(checks) != 3 {
 		t.Fatalf("checks: got %d, want 3", len(checks))
 	}
@@ -266,7 +270,7 @@ func TestBackendMemoryChecksTreatsWrappedAndUnavailableValues(t *testing.T) {
 		{Name: "unavailable", Type: "gpu_cuda"},
 	}}
 
-	checks := backendMemoryChecks(model.Config{}, snapshot, 100, -1)
+	checks := backendMemoryChecks(model.Config{}, snapshot, func(devices.DeviceInfo) uint64 { return 0 })
 	if len(checks) != 1 {
 		t.Fatalf("checks: got %d, want 1", len(checks))
 	}
@@ -320,7 +324,7 @@ func TestBackendMemoryCheckPolicies(t *testing.T) {
 				Type:       tt.deviceType,
 				FreeBytes:  50,
 				TotalBytes: 100,
-			}, 90, 0)
+			}, 10)
 			if ok != tt.wantCheck {
 				t.Fatalf("check available: got %t, want %t", ok, tt.wantCheck)
 			}
@@ -371,7 +375,7 @@ func TestSelectedBackendDevicesHonorsExplicitAndSingleGPUPlacement(t *testing.T)
 func TestBackendMemoryChecksSkipsCPUOnlyConfiguration(t *testing.T) {
 	checks := backendMemoryChecks(model.Config{PtrNGpuLayers: new(-1)}, devices.Devices{
 		Devices: []devices.DeviceInfo{{Name: "CUDA0", Type: "gpu_cuda", FreeBytes: 1, TotalBytes: 2}},
-	}, 90, 0)
+	}, func(devices.DeviceInfo) uint64 { return 0 })
 	if len(checks) != 0 {
 		t.Errorf("checks: got %d, want 0", len(checks))
 	}
