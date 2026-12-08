@@ -235,11 +235,12 @@ func resetCurrentSessionMetadata(s *imcSession) {
 
 	cache := s.cache
 	*cache = imcPrefix{}
+	s.rollbackPosition = 0
 	s.updatePrefixHash()
 	s.completedHistory = nil
 	clear(s.pendingH[:cap(s.pendingH)])
 	s.pendingH = s.pendingH[:0]
-	s.snapshotBytes = imcSnapshotBytes(s.kvState, s.draftKVState, s.pendingH)
+	s.snapshotBytes = imcSnapshotBytes(s.kvState, s.draftKVState, s.pendingH) + s.rollbackState.Cap()
 }
 
 func resetSessionStores(ctx context.Context, s *imcSession) error {
@@ -248,11 +249,16 @@ func resetSessionStores(ctx context.Context, s *imcSession) error {
 	}
 
 	var errs []error
+	if err := s.rollbackState.Reset(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("reset rollback store: %w", err))
+	}
+
 	if s.kvState != nil {
 		if err := s.kvState.Reset(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("reset target store: %w", err))
 		}
 	}
+
 	if s.draftKVState != nil {
 		if err := s.draftKVState.Reset(ctx); err != nil {
 			errs = append(errs, fmt.Errorf("reset draft store: %w", err))
@@ -455,7 +461,7 @@ func (m *Model) imcPublishSession(session *imcSession) {
 	session.kvState.observe(session.cache.cachedMsgCount)
 	session.draftKVState.observe(session.cache.cachedMsgCount)
 	session.allocatedContext = max(session.allocatedContext, session.cache.totalTokensCached)
-	session.snapshotBytes = imcSnapshotBytes(session.kvState, session.draftKVState, session.pendingH)
+	session.snapshotBytes = imcSnapshotBytes(session.kvState, session.draftKVState, session.pendingH) + session.rollbackState.Cap()
 	session.highWaterContext = max(session.highWaterContext, session.cache.totalTokensCached)
 	session.reserved = m.imcStorageEnabled()
 	m.cacheMu.Unlock()

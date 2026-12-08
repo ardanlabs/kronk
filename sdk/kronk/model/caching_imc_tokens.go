@@ -10,8 +10,8 @@ import (
 )
 
 // processIMCTokenPlan selects a text session using cached tokens as the
-// authority. Only complete cached sequences are reusable; divergence never
-// trims an existing session and instead rebuilds an empty/LRU session.
+// authority. Complete matches may advance their session. An earlier Qwen
+// checkpoint serves only disposable forks and never trims the saved session.
 func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, system []llama.Token, requestStart time.Time) cacheResult {
 	result := cacheResult{modifiedD: d}
 	if len(actual) == 0 || !tokensHavePrefix(actual, stable) {
@@ -64,6 +64,18 @@ func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, sy
 	}
 
 	if best == nil {
+		for _, session := range m.imcSessions {
+			if !session.reserved && m.imcRollbackMatch(session, target) > 0 {
+				// Resolve the source again on the batch loop, just like an
+				// explicit read-only request. Even a later miss stays read-only.
+				result.imcReadTarget = targetLen
+				result.imcTailTokens = slices.Clone(actual)
+				result.imcMatchKind = "rollback"
+				result.imcExpectedRenderHash = renderFingerprint
+				m.cacheMu.Unlock()
+				return result
+			}
+		}
 		best = m.imcFindStoredSession(ctx, target, nil, matches)
 	}
 
@@ -197,6 +209,25 @@ func (m *Model) releaseIMCTextCheckpoint(session *imcSession) {
 	m.cacheMu.Lock()
 	session.restoring = false
 	m.cacheMu.Unlock()
+}
+
+// borrowIMCRollbackCheckpoint is the read-only fallback when no complete
+// checkpoint matches. The synchronous batch-loop borrow also protects the
+// partial state from request-side replacement until both restores complete.
+func (m *Model) borrowIMCRollbackCheckpoint(target []llama.Token) (*imcSession, int) {
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	var best *imcSession
+	var position int
+	for _, session := range m.imcSessions {
+		if p := m.imcRollbackMatch(session, target); p > position {
+			best, position = session, p
+		}
+	}
+	if best != nil {
+		best.restoring = true
+	}
+	return best, position
 }
 
 func imcTextPrefixMatches(session *imcSession, target []llama.Token, fingerprint string, fingerprintOK bool) bool {

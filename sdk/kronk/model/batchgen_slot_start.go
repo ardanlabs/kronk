@@ -209,6 +209,10 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 
 	switch {
 	case job.imcReadTarget > 0:
+		// Explicit read-only and automatic rollback forks share the same
+		// nonpublishing execution path, including misses at slot startup.
+		job.params.IMCReadOnly = true
+
 		var err error
 		cacheIdx, err = e.restoreReadOnlyIMC(s, job)
 		if err != nil {
@@ -517,7 +521,13 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 // failure. The guard is released before the caller starts prefill or cleanup.
 func (e *batchEngine) restoreReadOnlyIMC(s *slot, job *chatJob) (llama.Pos, error) {
 	job.imcSessionID = -1
-	source := e.model.borrowIMCTextCheckpoint(job.samplerPromptTokens[:job.imcReadTarget], job.imcExpectedRenderHash)
+	target := job.samplerPromptTokens[:job.imcReadTarget]
+	source := e.model.borrowIMCTextCheckpoint(target, job.imcExpectedRenderHash)
+
+	var rollbackPosition int
+	if source == nil {
+		source, rollbackPosition = e.model.borrowIMCRollbackCheckpoint(target)
+	}
 	if source == nil {
 		return 0, nil
 	}
@@ -536,6 +546,14 @@ func (e *batchEngine) restoreReadOnlyIMC(s *slot, job *chatJob) (llama.Pos, erro
 	e.model.decodeMu.Unlock()
 	if n != uint64(len(data)) {
 		return 0, fmt.Errorf("start-slot: read-only IMC restore for seq %d consumed %d of %d bytes", s.seqID, n, len(data))
+	}
+	if rollbackPosition > 0 {
+		if err := e.restoreIMCRollback(job.ctx, s, source, rollbackPosition); err != nil {
+			return 0, err
+		}
+		pos = llama.Pos(rollbackPosition)
+		e.model.log(job.ctx, "imc", "status", "rollback-restored", "read_only", true,
+			"imc_cache_entry", source.id, "slot", s.id, "position", pos)
 	}
 	if ext, ok := e.model.draft.(draftKVExternalizer); ok {
 		var length int

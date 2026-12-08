@@ -70,6 +70,8 @@ type imcSession struct {
 	prefixHash       [32]byte       // Reject-only lookup digest; exact resident verification is mandatory.
 	seqID            llama.SeqId    // KV sequence id the session is currently bound to, or imcSeqIDUnbound when its state is externalized.
 	kvState          *imcCheckpoint // Internal RAM checkpoint of the target sequence.
+	rollbackState    imcCheckpoint  // RAM-only recurrent state at an earlier text boundary; ordinary KV comes from kvState.
+	rollbackPosition int            // Token boundary described by rollbackState within cache.cachedTokens.
 	draftKVState     *imcCheckpoint // Independent draft KV paired with kvState; nil without the checkpoint capability.
 	pendingH         []float32      // Optional algorithm-owned checkpoint vector. Legacy name retained in persisted metadata; interpreted only by the drafter.
 	lastUsed         time.Time      // Last access time (for eviction)
@@ -1000,6 +1002,9 @@ func (m *Model) cleanupGenerationRuntime(ctx context.Context, cause error) error
 		if sess == nil {
 			continue
 		}
+		if err := sess.rollbackState.Close(); err != nil {
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("cleanup-generation-runtime: session[%d] rollback store: %w", i, err))
+		}
 		if sess.kvState != nil {
 			if err := sess.kvState.Close(); err != nil {
 				cleanupErrs = append(cleanupErrs, fmt.Errorf("cleanup-generation-runtime: session[%d] store: %w", i, err))
@@ -1446,6 +1451,9 @@ func (m *Model) Unload(ctx context.Context) error {
 	for i, sess := range m.imcSessions {
 		if sess == nil {
 			continue
+		}
+		if err := sess.rollbackState.Close(); err != nil {
+			m.log(ctx, "unload", "status", "rollback-session-store-close-failed", "session", i, "err", err.Error())
 		}
 		if sess.kvState != nil {
 			if err := sess.kvState.Close(); err != nil {

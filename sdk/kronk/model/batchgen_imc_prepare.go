@@ -157,10 +157,16 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 		e.advanceIMCMediaPreparation(s, selectorStart, selectedIndex, preparationSlots, buf)
 		return
 	}
+
 	chunkSize := e.prefillChunkSize(s)
 	boundary := job.imcSystemBoundaryTokens
 	end := imcPreparationChunkEnd(prep.nextToken, prep.position, len(prep.tokens),
 		chunkSize, boundary, job.imcNewTotalCached)
+
+	rollbackBoundary := e.model.imcRollbackBoundary(s)
+	if rollbackBoundary > prep.position {
+		end = min(end, prep.nextToken+rollbackBoundary-prep.position)
+	}
 
 	chunk := prep.tokens[prep.nextToken:end]
 	e.publishDiagnostics(true)
@@ -205,6 +211,15 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 
 	if boundary > int(prep.cacheIdx) && boundary < job.imcNewTotalCached && prep.position == boundary {
 		e.snapshotSystemCache(job.ctx, s, job, boundary)
+	}
+
+	if rollbackBoundary > 0 && prep.position == rollbackBoundary {
+		if err := e.snapshotIMCRollback(s, rollbackBoundary); err != nil {
+			e.imcPrepNext = imcPreparationNext(selectedIndex, len(e.slots), true)
+			err = errors.Join(err, e.clearFailedIMCPreparation(s))
+			e.finishSlot(s, fmt.Errorf("prepare IMC rollback: %w", err))
+			return
+		}
 	}
 
 	if prep.nextToken < len(prep.tokens) {

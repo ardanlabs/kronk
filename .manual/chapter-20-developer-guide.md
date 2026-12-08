@@ -518,6 +518,19 @@ after the borrow returns, and must hide any mismatched metadata and bytes until
 publication. A future output-token checkpoint must follow the same rule; an
 off-loop publisher would need explicit ownership against outstanding borrows.
 
+Qwen text sessions without a drafter can also own one RAM-only `rollbackState`
+and `rollbackPosition`. Bounded preparation splits at the earlier boundary and
+captures native `PARTIAL_ONLY` state; publication pairs it with the complete
+snapshot and matching prefix tokens. The partial state omits ordinary attention
+KV. A fork borrows both stores synchronously, restores the full snapshot into its
+own sequence, restores the earlier recurrent state, and removes the suffix.
+Never truncate the parent's saved state or turn a rollback fork into a session
+writer. Automatic forks use the same nonpublishing path as `imc_readonly`, even
+if their source disappears before execution. Reset invalidates the boundary,
+snapshot accounting includes partial capacity, and persistence does not save it.
+The architecture eligibility check is deliberately limited to tested Qwen families;
+new families require native recovery and request-level evidence before admission.
+
 Store slices are borrowed rather than transferred. Treat `Bytes` results as read-only,
 and do not retain a `Bytes` or `Prepare` result across the next prepare, commit, reset,
 or close operation. `Prepare` invalidates the committed length until `Commit` succeeds;

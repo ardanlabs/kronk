@@ -7,6 +7,7 @@
 - [5.2 How Kronk Reuses a Text Prefix](#52-how-kronk-reuses-a-text-prefix)
   - [5.2.1 System Cache Lifecycle and Template Behavior](#521-system-cache-lifecycle-and-template-behavior)
   - [5.2.2 Read-only side requests](#522-read-only-side-requests)
+  - [5.2.3 Qwen rollback forks](#523-qwen-rollback-forks)
 - [5.3 Sessions, Slots, and Snapshots](#53-sessions-slots-and-snapshots)
 - [5.4 Media Requests](#54-media-requests)
 - [5.5 Configuration and Storage](#55-configuration-and-storage)
@@ -75,17 +76,18 @@ changes historical turns. It does not retain a user-turn boundary or a
 progressively discovered common prefix.
 
 Kronk never restores an arbitrary longest common prefix (LCP). It restores only
-a complete Current or System snapshot whose full token sequence prefixes
-the new stable rendering. Without a compatible snapshot or live slot state,
-Kronk rebuilds from the beginning. The LCP itself is not model state and is not
-a safe restoration boundary.
+a complete Current or System snapshot, or a supported earlier rollback checkpoint,
+whose full token prefix matches the new stable rendering. Without compatible saved
+or live slot state, Kronk rebuilds from the beginning. The LCP itself is not model
+state and is not a safe restoration boundary.
 
 The complete generation lifecycle is introduced in
 [Chapter 4 §4.3](https://www.kronkai.com/manual#43-the-generation-inference-lifecycle).
 IMC first searches every available working cache and selects the longest
-complete match. Only when no working cache matches does it search the model's
-System cache pool. A System hit is copied into a separately selected working
-session. If neither tier matches, Kronk selects an empty working session or
+complete match. Eligible Qwen requests can then use an earlier checkpoint as a
+read-only fork. Otherwise, Kronk searches the model's System cache pool.
+A System hit is copied into a separately selected working session.
+If none of these sources matches, Kronk selects an empty working session or
 resets an available least-recently-used one.
 
 The planning process has five steps.
@@ -272,7 +274,8 @@ A non-causal cached session or a native-prefix mismatch can require a rebuild.
 The cached portion avoids repeated model media encoding and prefill, but the
 complete input may still require host-side media preparation and tokenization.
 
-**Rebuild** means no eligible working cache or exact System checkpoint matches.
+**Rebuild** means no eligible working cache, rollback checkpoint, or exact System
+checkpoint matches.
 Kronk selects an empty session or the least recently used available session,
 resets it, processes the stable plan from the beginning, snapshots the
 resulting state, and then processes the generation tail. Rebuild is not a
@@ -308,7 +311,7 @@ same stable prefix before the session can be selected again.
 ## 5.2 How Kronk Reuses a Text Prefix
 
 Kronk compares the complete stable token sequence with the Current and fixed
-System sequences in available sessions. The result is one of three match
+System sequences in available sessions. The result is one of four match
 types for the portable snapshot path. Compatible live slot state can avoid
 restoration and some of this processing, as described in
 [Sessions, Slots, and Snapshots](#53-sessions-slots-and-snapshots).
@@ -318,16 +321,21 @@ restoration and some of this processing, as described in
 - **Append** — A cached sequence is a complete prefix of the new stable
   sequence. Kronk restores it, processes the appended stable tokens, and then
   processes the generation-ready tail.
+- **Rollback fork** — No available complete Current sequence matches, but a
+  supported earlier Qwen checkpoint matches. Kronk reuses that boundary without
+  advancing or replacing the parent session. The fork remains read-only even
+  when the request does not set `imc_readonly`.
 - **Rebuild** — No complete cached sequence prefixes the new stable sequence.
   Kronk uses an empty session or replaces the least recently used available
   session and processes the stable prefix from the beginning.
 
-Only complete-prefix snapshot reuse is allowed. If an earlier message is edited,
-removed, reordered, or rendered differently, Kronk can reuse System only when
+Outside supported rollback forks, only complete-prefix snapshot reuse is allowed.
+If an earlier message is edited, removed, reordered, or rendered differently,
+Kronk can reuse System only when
 that complete fixed state still prefixes the new rendering. Kronk
 does not turn a coincidental partial token match into cached model state.
 
-For example:
+Without a compatible rollback checkpoint, for example:
 
 ```text
 Cached stable tokens: [A B C D]
@@ -398,11 +406,46 @@ side request can miss if a normal turn has already replaced the prefix.
 On a miss, the side request prefills normally without creating, importing, or
 evicting a session.
 
+On supported Qwen models, a side request can also reuse an earlier rollback
+checkpoint when the latest complete conversation prefix no longer matches.
+It still cannot publish its branch or change the parent's saved state.
+
 For one-shot requests that should neither read nor write IMC, set
 `imc_ignore: true`. This bypasses IMC for text and media requests without changing
 the model's cache setting or existing sessions and persisted records. It takes
 precedence over read-only mode. See
 [Chapter 10](https://www.kronkai.com/manual#108-cache-control).
+
+### 5.2.3 Qwen rollback forks
+
+Text-only Qwen hybrid models with GGUF architecture `qwen35`, `qwen35moe`, or
+`qwen4exp` retain one earlier checkpoint alongside their latest complete IMC
+snapshot when speculative decoding is disabled. This supports changed questions
+after a shared document and subagents that fork an earlier conversation.
+Other architectures and media-bearing sessions keep their existing reuse paths.
+
+The initial checkpoint leaves 512 stable prompt tokens to replay, or half the
+stable prompt for prompts shorter than 1,024 tokens. Its prefix must meet
+`cache-min-tokens`. A normal append can replace it with a newer checkpoint when
+prefill reaches a suitable later boundary; otherwise the earlier checkpoint stays.
+This is one saved restart point, not arbitrary history access. Every token before
+that point must match the fork's rendered prompt.
+
+Rollback reuse is automatically read-only. The fork runs in its own execution
+sequence and does not create or advance a working session, replace the parent's
+snapshots, or save a new persistent revision. Exact and append matches retain their
+normal behavior unless the caller explicitly sets `imc_readonly: true`. If a planned
+fork's source is unavailable when execution starts, the request prefills without
+writing IMC. Set `imc_readonly: true` when a side request must never write IMC,
+including when no rollback checkpoint matches during planning.
+
+The extra RAM holds the earlier recurrent state, not another full attention-KV
+snapshot. Measured partial checkpoints were approximately 19.27 MiB for
+Qwen3.5-0.8B Q8 and 63.09 MiB for Qwen4-35B-A3B Q8; size depends on the model.
+This allocation is lazy per working session, retains capacity across resets, and
+is included in snapshot memory accounting. Earlier checkpoints are RAM-only and
+disappear on model unload or restart; persistent conversation records retain their
+existing format.
 
 ## 5.3 Sessions, Slots, and Snapshots
 
@@ -648,7 +691,8 @@ IMC has several practical costs:
 
 - Planning text reuse requires rendering and tokenizing complete prompts.
 - Snapshot and restore operations use host memory bandwidth.
-- Edited text rebuilds instead of reusing an arbitrary partial prefix.
+- Edited text rebuilds unless a supported rollback checkpoint, complete System
+  prefix, or compatible live slot state provides a safe restart point.
 - The session pool is finite, so inactive least-recently-used branches can be
   replaced as new branches arrive.
 - MTP can require additional draft-side state. If Kronk restores the target
@@ -673,6 +717,10 @@ System-preload append decisions. The server emits these through its Info
 logger; embedded application logging depends on the configured logger.
 Request-completion events include whether IMC participated
 and whether a prior snapshot was restored.
+
+`rollback-checkpoint` reports the saved earlier position and partial-state bytes.
+`rollback-restored` identifies read-only recovery at that position; completion
+reports `read-only-hit` and the actual reused token count for the fork.
 
 `imc-resident-hit` identifies direct live-state reuse, including
 `reused_input_tokens`, `input_tokens_to_decode`, the fallback and stable
