@@ -380,7 +380,8 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		var feedback strings.Builder
 		feedback.WriteString(state.GenerationRejectionReason)
 		if state.GenerationRejectedPrompt != "" {
-			feedback.WriteString(" The previous batch contained this rejected duplicate prompt: " + strconv.Quote(state.GenerationRejectedPrompt))
+			feedback.WriteString(" The previous batch contained this rejected duplicate prompt: ")
+			feedback.WriteString(strconv.Quote(state.GenerationRejectedPrompt))
 		}
 		for i, decision := range state.GenerationDecisions {
 			for _, record := range decision.Records {
