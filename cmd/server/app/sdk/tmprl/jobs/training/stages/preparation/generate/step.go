@@ -130,29 +130,24 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		return state.Records
 	}
 	count := func() int {
-		if state.Replenishment == nil {
-			return len(state.Records)
-		}
-		trainingRecords := 0
-		for _, r := range retained() {
-			if !r.ValidationPrompt && !r.IndependentPrompt {
-				trainingRecords++
-			}
-		}
-		return trainingRecords
+		return training.TrainingRecordCount(retained())
 	}
+	evaluationPhase := false
 	report := func(progress tmprl.Progress) {
-		if limit > 0 && p.Input.Kind == preparation.PreparationFull {
-			// Count this run's retained records, not its source-passage cursor.
-			// Accepted preview records count immediately; pending candidates do not.
-			progress.Completed, progress.Total = len(state.Records), limit
-			if s.Verify != nil {
-				progress.Completed = min(len(state.Records), max(state.Verified, state.ReviewedCount))
-			}
+		// Resume directly into evaluation without briefly showing training again.
+		if !evaluationPhase && state.EvaluationNext > 0 {
+			return
 		}
-		if state.Replenishment != nil {
-			progress.Completed = len(training.ContributionRecords(p.DatasetRecords, state.Records[:state.Verified]))
-			progress.Total = limit
+		if !evaluationPhase && limit > 0 && p.Input.Kind == preparation.PreparationFull {
+			// Accepted previews count toward training; evaluation is separate.
+			records := state.Records
+			if s.Verify != nil {
+				records = records[:min(len(records), max(state.Verified, state.ReviewedCount))]
+			}
+			if state.Replenishment != nil {
+				records = training.ContributionRecords(p.DatasetRecords, records)
+			}
+			progress.Completed, progress.Total = training.TrainingRecordCount(records), limit
 		}
 		if input.Publish != nil {
 			input.Publish(progress)
@@ -162,14 +157,14 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 	// needs. Datasets without fact identities cannot hold evaluation questions.
 	var base []training.Record
 	baseKeys := make(map[string]bool)
-	baseValidation, baseTest := make(map[string]bool), make(map[string]bool)
+	baseValidation, baseTest := 0, 0
 	for _, r := range p.DatasetRecords {
 		baseKeys[training.Key(r.Prompt)] = true
 		switch {
 		case r.ValidationPrompt:
-			baseValidation[r.FactID] = true
+			baseValidation++
 		case r.IndependentPrompt:
-			baseTest[r.FactID] = true
+			baseTest++
 		default:
 			base = append(base, r)
 		}
@@ -183,44 +178,13 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 			return 0, 0
 		}
 		validation, test = training.EvaluationNeeds(trainingRecords)
-		return max(0, validation-len(baseValidation)), max(0, test-len(baseTest))
+		return max(0, validation-baseValidation), max(0, test-baseTest)
 	}
-	// The record limit covers this run's training records and the evaluation
-	// questions the dataset then needs. Without room for both, the run saves
-	// training records only.
+	// Evaluation questions are additional to this run's training target.
 	target := limit
-	for t := limit; t >= 1; t-- {
-		if validation, test := missing(len(base) + t); len(base)+t >= training.MinimumTrainingRecords && t+validation+test <= limit {
-			target = t
-			break
-		}
-	}
 	if state.Replenishment != nil {
 		target = state.Replenishment.TrainingRecords
 	}
-	// Multiple question variants of a fact belong to training, not to the
-	// one-training-question-per-fact evaluation recipe.
-	updateTarget := func() {
-		if state.Replenishment != nil {
-			return
-		}
-		seen := make(map[string]bool)
-		records := state.Records
-		if s.Verify != nil {
-			records = records[:state.Verified]
-		}
-		for _, r := range records {
-			if r.ValidationPrompt || r.IndependentPrompt {
-				continue
-			}
-			if seen[r.FactID] {
-				evaluate = false
-				target = limit
-			}
-			seen[r.FactID] = true
-		}
-	}
-	updateTarget()
 	// verifyAll verifies pending records so rejected ones are replaced while
 	// passages or evaluation candidates remain.
 	verifyAll := func() error {
@@ -294,7 +258,6 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 				return err
 			}
 		}
-		updateTarget()
 		if target > 0 && count() >= target {
 			// Verified records count toward the limit; rejected ones are replaced.
 			if err := verifyAll(); err != nil {
@@ -322,12 +285,11 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 			if err := verifyAll(); err != nil {
 				return tmprl.StepResult[preparation.Artifacts]{}, err
 			}
-			updateTarget()
-			if state.Replenishment != nil || target == 0 || p.Input.Kind != preparation.PreparationFull || len(state.Records) >= target || len(state.Units) == 0 || state.EvaluationNext > 0 {
+			if state.Replenishment != nil || target == 0 || p.Input.Kind != preparation.PreparationFull || count() >= target || len(state.Units) == 0 || state.EvaluationNext > 0 {
 				break
 			}
 			state.GenerationStalls++
-			if len(state.Records) > state.GenerationRoundStart {
+			if count() > state.GenerationRoundStart {
 				state.GenerationStalls = 0
 			}
 			if state.GenerationStalls >= 3 {
@@ -335,12 +297,12 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 				break
 			}
 			state.GenerationRound++
-			state.GenerationRoundStart = len(state.Records)
+			state.GenerationRoundStart = count()
 			state.Next = 0
 			if err := tmprl.WriteJSON(input.Workspace, checkpoint.File, state); err != nil {
 				return tmprl.StepResult[preparation.Artifacts]{}, err
 			}
-			report(tmprl.Progress{Completed: len(state.Records), Total: limit, Message: "Generating additional records to reach the requested count"})
+			report(tmprl.Progress{Completed: count(), Total: limit, Message: "Generating additional training records to reach the requested count"})
 		}
 		if target > 0 && count() >= target {
 			if err := commitBatch(state.Next); err != nil {
@@ -440,7 +402,7 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 			case state.Replenishment != nil:
 				fmt.Fprintf(&feedback, "\nReplace only the %d missing training records. Return at most %d new examples across all evidence blocks in this request, using supported facts. Do not add alternate wordings of saved examples merely to fill the count. Do not repeat saved prompts or invent facts.", needed, needed)
 			default:
-				fmt.Fprintf(&feedback, "\nGenerate toward the requested %d verified records including evaluation questions. %d more training records are needed. Return up to three NEW questions per passage on this request. Prefer unused supported facts; different standalone questions about a saved fact are also allowed. Do not repeat saved prompts or invent facts.", limit, needed)
+				fmt.Fprintf(&feedback, "\nGenerate toward the requested %d verified training records. Evaluation questions are generated separately. %d more training records are needed. Return up to three NEW questions per passage on this request. Prefer unused supported facts; different standalone questions about a saved fact are also allowed. Do not repeat saved prompts or invent facts.", limit, needed)
 			}
 		}
 		if len(pending) == 0 {
@@ -551,8 +513,8 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		return tmprl.StepResult[preparation.Artifacts]{}, err
 	}
 	// Evaluation questions reword training records from any document in the
-	// dataset: validation questions first, then test questions, one of each kind
-	// per record at most. A rejected question is replaced from the next record.
+	// dataset: validation questions first, then test questions. Different records
+	// may share a fact. A rejected question is replaced from the next record.
 	facts := slices.DeleteFunc(slices.Clone(retained()), func(r training.Record) bool {
 		return r.ValidationPrompt || r.IndependentPrompt || baseKeys[training.Key(r.Prompt)]
 	})
@@ -569,42 +531,28 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		}
 		return validation, test
 	}
-	// A partial evaluation set cannot split, so it is added only when it fits.
-	if validation, test := asked(); limit > 0 && len(retained())-validation-test+needValidation+needTest > limit {
-		needValidation, needTest = 0, 0
-	}
+	evaluationPhase = true
 	type slot struct {
 		fact       training.Record
 		validation bool
 	}
 	var slots []slot
 	for _, f := range facts {
-		if !baseValidation[f.FactID] {
-			slots = append(slots, slot{f, true})
-		}
+		slots = append(slots, slot{f, true})
 	}
 	for _, f := range facts {
-		if !baseTest[f.FactID] {
-			slots = append(slots, slot{f, false})
-		}
+		slots = append(slots, slot{f, false})
 	}
 	if needValidation+needTest > 0 {
 		validation, test := asked()
 		report(tmprl.Progress{Completed: validation + test, Total: needValidation + needTest, Message: "Generating evaluation questions"})
 	}
-	for state.EvaluationNext < len(slots) && (limit == 0 || len(retained()) < limit) {
+	for state.EvaluationNext < len(slots) {
 		validation, test := asked()
 		if validation >= needValidation && test >= needTest {
 			break
 		}
 		next := slots[state.EvaluationNext]
-		if state.Replenishment != nil && slices.ContainsFunc(retained(), func(r training.Record) bool {
-			return r.FactID == next.fact.FactID &&
-				(next.validation && r.ValidationPrompt || !next.validation && r.IndependentPrompt)
-		}) {
-			state.EvaluationNext++
-			continue
-		}
 		if next.validation && validation >= needValidation || !next.validation && test >= needTest {
 			state.EvaluationNext++
 			continue
@@ -649,13 +597,17 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		report(tmprl.Progress{Completed: validation + test, Total: needValidation + needTest, Message: "Generating evaluation questions"})
 	}
 	if !state.Generated {
+		if validation, test := asked(); validation < needValidation || test < needTest {
+			state.Result.Warnings = append(state.Result.Warnings, fmt.Sprintf("Evaluation incomplete: %d of %d validation questions and %d of %d test questions passed verification; training remains available with at least %d training records", validation, needValidation, test, needTest, training.MinimumTrainingRecords))
+		}
 		state.Generated = true
 		if err := tmprl.WriteJSON(input.Workspace, checkpoint.File, state); err != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, err
 		}
 	}
 	if limit > 0 && p.Input.Kind == preparation.PreparationFull {
-		report(tmprl.Progress{Message: "Generated batch saved; verification still required"})
+		validation, test := asked()
+		report(tmprl.Progress{Completed: validation + test, Total: needValidation + needTest, Message: "Evaluation generation complete"})
 	}
 	if err := checkpoint.SafePoint(ctx, input); err != nil {
 		return tmprl.StepResult[preparation.Artifacts]{}, err

@@ -90,7 +90,7 @@ func TestRunDatasetReadiness(t *testing.T) {
 				Status:  tmprl.StatusRunning,
 				Request: training.Request{PreparationOnly: true, Prepare: &preparation.PreparationRequest{DatasetID: "upload-source"}},
 				Artifacts: training.Artifacts{Preparation: &preparation.PreparationResult{
-					DatasetID: test.source, RecordsPath: test.path, RecordCount: 5,
+					DatasetID: test.source, RecordsPath: test.path, RecordCount: 5, TrainingRecords: new(5),
 					SavedDatasetID: test.savedID, SavedVersion: version, SavedRecordCount: test.savedCount, SavedTrainingReady: test.savedReady,
 				}},
 			}

@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
 after(() => server.close());
 const { runStopState } = await server.ssrLoadModule('/src/contexts/FineTuningRunnerContext.tsx');
-const { Badge } = await server.ssrLoadModule('/src/components/PreparationRuns.tsx');
+const { Badge, Progress } = await server.ssrLoadModule('/src/components/PreparationRuns.tsx');
 const { trainingLabel } = await server.ssrLoadModule('/src/components/TrainingRun.tsx');
 
 const run = (changes = {}) => ({
@@ -46,4 +46,28 @@ test('terminal cancellation is permanent and distinct from a resumable stop', ()
 test('resume intent clears the stopped presentation', () => {
   assert.equal(runStopState(run({ control_action: 'resume', control_revision: 4 })), null);
   assert.equal(runStopState(run({ control_action: undefined })), null);
+});
+
+test('generation combines both phases without combining their record counters', () => {
+  for (const [message, completed, total, percent, unit] of [
+    ['Generating training examples', 15, 20, 37, 'records'],
+    ['Generating training examples', 20, 20, 50, 'records'],
+    ['Generating evaluation questions', 0, 24, 50, 'evaluation records'],
+    ['Generating evaluation questions', 12, 24, 75, 'evaluation records'],
+    ['Generating evaluation questions', 24, 24, 100, 'evaluation records'],
+    ['Evaluation generation complete', 11, 24, 100, 'evaluation records'],
+  ]) {
+    const markup = renderToStaticMarkup(createElement(Progress, { run: run({
+      step: 'generate', settings: { max_questions: 20 },
+      progress: { step: 'generate', completed, total, message },
+    }) }));
+    assert.match(markup, new RegExp(`aria-valuenow="${percent}"`));
+    assert.ok(markup.includes(`${completed} of ${total} ${unit}`));
+    assert.ok(!markup.includes('44 of 44'));
+    assert.ok(!markup.includes('target:'));
+  }
+  const verify = renderToStaticMarkup(createElement(Progress, { run: run({
+    step: 'verify', progress: { step: 'verify', completed: 3, total: 4 },
+  }) }));
+  assert.match(verify, /aria-valuenow="75"/);
 });

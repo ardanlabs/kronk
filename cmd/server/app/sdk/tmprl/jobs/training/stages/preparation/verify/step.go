@@ -106,6 +106,7 @@ func (Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl.S
 		return tmprl.StepResult[preparation.Artifacts]{}, err
 	}
 	result.RecordCount = len(state.Records)
+	result.TrainingRecords = new(training.TrainingRecordCount(state.Records))
 	result.RecordsPath = filepath.Join(input.Workspace.Name(), name+".jsonl")
 	result.ReportPath = filepath.Join(input.Workspace.Name(), name+"-report.json")
 	if err := training.WriteRecords(input.Workspace, name+".jsonl", state.Records); err != nil {

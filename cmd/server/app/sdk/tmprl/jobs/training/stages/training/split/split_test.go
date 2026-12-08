@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/training"
@@ -16,6 +17,55 @@ import (
 )
 
 type trainer struct{ err error }
+
+func TestExplicitRecordSplits(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		train, validation, test, facts int
+	}{
+		{"complete repeated facts", 20, 8, 16, 6},
+		{"partial repeated facts", 20, 8, 11, 6},
+		{"partial distinct facts", 20, 8, 11, 20},
+		{"test only", 20, 0, 11, 6},
+		{"validation only", 20, 8, 0, 6},
+		{"training only", 20, 0, 0, 6},
+		{"below training minimum", 19, 8, 16, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var records []training.Record
+			for _, group := range []struct {
+				name  string
+				count int
+			}{{"train", tc.train}, {"validation", tc.validation}, {"test", tc.test}} {
+				for i := range group.count {
+					evidence := fmt.Sprintf("Harbor %d opens at dawn.", i%tc.facts)
+					records = append(records, training.Record{Prompt: fmt.Sprintf("%s question %d?", group.name, i), Target: "dawn", Evidence: evidence, FactID: training.FactID(evidence, "dawn"), ValidationPrompt: group.name == "validation", IndependentPrompt: group.name == "test"})
+				}
+			}
+			got, err := training.Split(records)
+			if tc.train < 20 {
+				if err == nil {
+					t.Fatal("accepted fewer than 20 training records")
+				}
+				return
+			}
+			if err != nil || !slices.Equal(got.Train, records[:tc.train]) || !slices.Equal(got.Validation, records[tc.train:tc.train+tc.validation]) || !slices.Equal(got.Test, records[tc.train+tc.validation:]) {
+				t.Fatalf("split changed or discarded assigned records: train/validation/test %d/%d/%d, %v; want %d/%d/%d", len(got.Train), len(got.Validation), len(got.Test), err, tc.train, tc.validation, tc.test)
+			}
+			duplicate := append(slices.Clone(records), records[0])
+			if _, err := training.Split(duplicate); err == nil {
+				t.Fatal("accepted a duplicate prompt")
+			}
+			if tc.validation > 0 {
+				invalid := slices.Clone(records)
+				invalid[tc.train].IndependentPrompt = true
+				if _, err := training.Split(invalid); err == nil {
+					t.Fatal("accepted conflicting split flags")
+				}
+			}
+		})
+	}
+}
 
 func (tr trainer) Validate(_ context.Context, job training.TrainingJob) error {
 	if len(job.Dataset.Train) < 20 || len(job.Dataset.Validation) < 10 || len(job.Dataset.Test) < 20 {
