@@ -189,7 +189,7 @@ func (j *Job) previewDeletion(ctx context.Context, e tmprl.Execution) (DeletionP
 			if info.SHA256 != version.SnapshotSHA256 || info.Size != version.SnapshotBytes {
 				return result, fmt.Errorf("%w: dataset snapshot changed; inspect it before deleting", datasetstore.ErrDatasetConflict)
 			}
-			result.Snapshots = append(result.Snapshots, DeletionSnapshot{Version: version.Version, RemovedRecords: info.Dataset.RecordCount, SHA256: info.SHA256, Delete: true})
+			result.Snapshots = append(result.Snapshots, DeletionSnapshot{Version: version.Version, RemovedRecords: info.Dataset.TrainingRecords, SHA256: info.SHA256, Delete: true})
 		}
 	}
 	selectedStatus := tmprl.Status(entry.Attempt.ExecutionStatus.String)
@@ -391,12 +391,13 @@ func (j *Job) resumeDeletion(ctx context.Context, operation moxiedb.Deletion) (r
 // CatalogObservation is a bounded projection, not a checkpoint or an execution
 // input. Preview text, decisions, source contents and private paths stay out of SQL.
 type CatalogObservation struct {
-	State          State `json:"state"`
-	Prepared       bool  `json:"prepared"`
-	RecordCount    int   `json:"record_count"`
-	TrainingReady  bool  `json:"training_ready"`
-	SkippedRecords int   `json:"skipped_records,omitzero"`
-	NotCompared    bool  `json:"not_compared,omitzero"`
+	State           State `json:"state"`
+	Prepared        bool  `json:"prepared"`
+	RecordCount     int   `json:"record_count"`
+	TrainingRecords *int  `json:"training_records,omitzero"`
+	TrainingReady   bool  `json:"training_ready"`
+	SkippedRecords  int   `json:"skipped_records,omitzero"`
+	NotCompared     bool  `json:"not_compared,omitzero"`
 }
 
 type submitCommand struct {
@@ -583,6 +584,7 @@ func (j *Job) observe(ctx context.Context, a moxiedb.Attempt, run tmprl.Run[Requ
 	if output := run.Artifacts.Preparation; output != nil {
 		projection.Prepared = run.Request.Prepare != nil && output.DatasetID == run.Request.Prepare.DatasetID && output.RecordsPath != ""
 		projection.RecordCount, projection.TrainingReady = output.RecordCount, output.TrainingReady
+		projection.TrainingRecords = output.TrainingRecords
 		projection.SkippedRecords = output.SavedSkippedRecords
 	}
 	projection.State.Definition, projection.State.Decisions = nil, nil

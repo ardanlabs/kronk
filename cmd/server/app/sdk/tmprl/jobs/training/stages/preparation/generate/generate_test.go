@@ -464,16 +464,24 @@ func TestGenerationSafePointContinuation(t *testing.T) {
 
 func TestRequestedRecordsAcrossPasses(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		target     int
-		want       int
-		reject     bool
-		pause      bool
-		noProgress bool
+		name           string
+		target         int
+		want           int
+		baseTraining   int
+		baseValidation int
+		baseTest       int
+		reject         bool
+		pause          bool
+		noProgress     bool
 	}{
-		{name: "fifty from six passages", target: 50, want: 50},
-		{name: "replace rejected records", target: 50, want: 50, reject: true},
-		{name: "resume additional pass", target: 50, want: 50, pause: true},
+		{name: "twenty from six passages", target: 20, want: 44},
+		{name: "fifty from six passages", target: 50, want: 74},
+		{name: "replace rejected records", target: 50, want: 74, reject: true},
+		{name: "resume additional pass", target: 50, want: 74, pause: true},
+		{name: "five reaches twenty combined", target: 5, baseTraining: 15, want: 29},
+		{name: "existing repeated-fact evaluation complete", target: 5, baseTraining: 20, baseValidation: 8, baseTest: 16, want: 5},
+		{name: "top up repeated-fact evaluation", target: 5, baseTraining: 20, baseValidation: 8, baseTest: 11, want: 10},
+		{name: "below training minimum", target: 19, want: 19},
 		{name: "trim final batch", target: 7, want: 7},
 		{name: "unlimited unchanged", want: 6},
 		{name: "no progress saves available records", target: 50, want: 6, noProgress: true},
@@ -493,11 +501,27 @@ func TestRequestedRecordsAcrossPasses(t *testing.T) {
 				evidence := fmt.Sprintf("Facility %d opens at dawn.", i)
 				state.Units = append(state.Units, preparation.SourceUnit{Reference: fmt.Sprintf("facility-%d", i), Evidence: evidence, Targets: []string{evidence}})
 			}
+			for i := range tc.baseTraining {
+				evidence := state.Units[i%6].Evidence
+				input.Preparation.DatasetRecords = append(input.Preparation.DatasetRecords, training.Record{Prompt: fmt.Sprintf("Existing facility question %d?", i), Target: "dawn", Evidence: evidence, FactID: training.FactID(evidence, "dawn"), SourceDocument: "previous"})
+			}
+			for _, group := range []struct {
+				name  string
+				count int
+			}{{"validation", tc.baseValidation}, {"test", tc.baseTest}} {
+				for i := range group.count {
+					r := input.Preparation.DatasetRecords[i%tc.baseTraining]
+					r.Prompt = fmt.Sprintf("Existing %s question %d?", group.name, i)
+					r.ValidationPrompt, r.IndependentPrompt = group.name == "validation", group.name == "test"
+					input.Preparation.DatasetRecords = append(input.Preparation.DatasetRecords, r)
+				}
+			}
 			if err := tmprl.WriteJSON(input.Workspace, checkpoint.File, state); err != nil {
 				t.Fatal(err)
 			}
 			attempts := make([]int, 6)
 			rejected := false
+			evaluations := 0
 			input.Preparation.Completer = completionFunc(func(_ context.Context, request providers.CompletionRequest) (providers.Completion, error) {
 				prompt := request.Messages[1].Content
 				if request.EnableThinking {
@@ -515,6 +539,10 @@ func TestRequestedRecordsAcrossPasses(t *testing.T) {
 					}
 					data, err := json.Marshal(verdicts)
 					return providers.Completion{Content: string(data)}, err
+				}
+				if !strings.Contains(prompt, "[EVIDENCE 1]") {
+					evaluations++
+					return providers.Completion{Content: fmt.Sprintf(`{"record_1":"When does the facility open for evaluation question %d?"}`, evaluations)}, nil
 				}
 				var decisions []any
 				for i, unit := range state.Units {
@@ -562,6 +590,17 @@ func TestRequestedRecordsAcrossPasses(t *testing.T) {
 			records, err := training.ReadRecords(t.Context(), file)
 			if err != nil || len(records) != tc.want {
 				t.Fatalf("saved records = %d, %v; want %d", len(records), err, tc.want)
+			}
+			wantTraining := tc.want
+			if tc.target+tc.baseTraining >= 20 && !tc.noProgress {
+				wantTraining = tc.target
+				validation, test := evaluationCounts(records)
+				if validation != 8-tc.baseValidation || test != 16-tc.baseTest {
+					t.Fatalf("record-based evaluation shortfall: validation=%d test=%d result=%+v", validation, test, result.Artifacts.Preparation)
+				}
+			}
+			if result.Artifacts.Preparation.TrainingRecords == nil || *result.Artifacts.Preparation.TrainingRecords != wantTraining {
+				t.Fatalf("published training count = %v, want %d", result.Artifacts.Preparation.TrainingRecords, wantTraining)
 			}
 			for _, record := range records {
 				if record.Target != "dawn" || tc.reject && record.Prompt == "When does facility 0 open (question 1)?" {
@@ -660,29 +699,36 @@ func TestVerificationFeedbackRepairsRecordsAfterResume(t *testing.T) {
 }
 
 func TestDocumentQuestionCap(t *testing.T) {
-	// The limit covers training records and the 24 evaluation questions that 20
-	// or more training records need. Below 44 there is no room for both, so the
-	// run saves training records only. The document has 34 passages. A dataset
-	// that already holds 52 training records needs its 24 questions from this
-	// run, rewording its earlier records. Verification rejections are replaced.
+	// The limit covers training only. Evaluation questions are additional from
+	// 20 training records, including when facts have multiple training variants.
 	for _, test := range []struct {
-		name          string
-		limit         int
-		want          int
-		evaluation    int
-		base          int
-		reject        bool
-		rejectVariant bool
+		name           string
+		limit          int
+		want           int
+		evaluation     int
+		base           int
+		baseValidation int
+		baseTest       int
+		reject         bool
+		rejectVariant  bool
+		variants       bool
 	}{
-		{name: "3", limit: 3, want: 3}, {name: "20", limit: 20, want: 20}, {name: "21", limit: 21, want: 21}, {name: "43", limit: 43, want: 34},
-		{name: "44", limit: 44, want: 44, evaluation: 24}, {name: "50", limit: 50, want: 50, evaluation: 24}, {name: "60", limit: 60, want: 58, evaluation: 24}, {name: "0", want: 58, evaluation: 24},
-		{name: "dataset", limit: 30, want: 30, evaluation: 24, base: 52},
-		{name: "rejected", limit: 20, want: 20, reject: true},
-		{name: "rejected variant preserves evaluation", limit: 50, want: 50, evaluation: 24, rejectVariant: true},
+		{name: "3", limit: 3, want: 3}, {name: "19", limit: 19, want: 19}, {name: "20", limit: 20, want: 44, evaluation: 24}, {name: "21", limit: 21, want: 45, evaluation: 24}, {name: "43", limit: 43, want: 67, evaluation: 24},
+		{name: "44", limit: 44, want: 68, evaluation: 24}, {name: "50", limit: 50, want: 74, evaluation: 24}, {name: "60", limit: 60, want: 84, evaluation: 24}, {name: "0", want: 104, evaluation: 24},
+		{name: "dataset", limit: 6, want: 30, evaluation: 24, base: 52},
+		{name: "dataset missing evaluation only", limit: 6, want: 14, evaluation: 8, base: 52, baseValidation: 6, baseTest: 10},
+		{name: "dataset complete evaluation", limit: 6, want: 6, base: 52, baseValidation: 8, baseTest: 16},
+		{name: "rejected", limit: 20, want: 44, evaluation: 24, reject: true},
+		{name: "rejected variant preserves evaluation", limit: 50, want: 74, evaluation: 24, rejectVariant: true},
+		{name: "retained variants preserve evaluation", limit: 50, want: 74, evaluation: 24, variants: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			input, state := generationInput(t)
 			input.Preparation.Input.Request.MaxQuestions = test.limit
+			for i := 34; i < 80; i++ {
+				evidence := fmt.Sprintf("Harbor %d opens at dawn.", i)
+				state.Units = append(state.Units, preparation.SourceUnit{Reference: fmt.Sprintf("harbor-%d", i), Evidence: evidence, Targets: []string{evidence}})
+			}
 			baseFacts := make(map[string]bool)
 			for i := range test.base {
 				evidence := fmt.Sprintf("Pier %d closes at dusk.", i)
@@ -690,8 +736,18 @@ func TestDocumentQuestionCap(t *testing.T) {
 				r.FactID = training.FactID(r.Evidence, r.Target)
 				input.Preparation.DatasetRecords = append(input.Preparation.DatasetRecords, r)
 				baseFacts[r.FactID] = true
+				if i < test.baseValidation {
+					r.Prompt = fmt.Sprintf("At what time does pier %d close?", i)
+					r.ValidationPrompt = true
+					input.Preparation.DatasetRecords = append(input.Preparation.DatasetRecords, r)
+				}
+				if i < test.baseTest {
+					r.Prompt = fmt.Sprintf("What is pier %d's closing time?", i)
+					r.ValidationPrompt, r.IndependentPrompt = false, true
+					input.Preparation.DatasetRecords = append(input.Preparation.DatasetRecords, r)
+				}
 			}
-			step := generate.Step{}
+			step := generate.Step{Verify: verify.Batch}
 			rejected := func(r training.Record) bool {
 				if test.rejectVariant {
 					return strings.Contains(r.Prompt, " rejected variant?")
@@ -725,6 +781,14 @@ func TestDocumentQuestionCap(t *testing.T) {
 			}
 			evaluations := 0
 			input.Preparation.Completer = completionFunc(func(_ context.Context, request providers.CompletionRequest) (providers.Completion, error) {
+				if request.EnableThinking {
+					verdicts := make(map[string]string)
+					for i := range strings.Count(request.Messages[1].Content, "[RECORD ") {
+						verdicts[fmt.Sprintf("record_%d", i+1)] = "pass"
+					}
+					data, err := json.Marshal(verdicts)
+					return providers.Completion{Content: string(data)}, err
+				}
 				if !strings.Contains(request.Messages[1].Content, "[EVIDENCE 1]") {
 					evaluations++
 					return providers.Completion{Content: fmt.Sprintf(`{"record_1":"What is the opening time for evaluation question %d?"}`, evaluations)}, nil
@@ -738,6 +802,9 @@ func TestDocumentQuestionCap(t *testing.T) {
 					if test.rejectVariant && unit.Reference == "harbor-3" {
 						examples = append(examples, map[string]any{"prompt": "What is the opening schedule? rejected variant?", "answer_quote": unit.Evidence, "target_id": 0})
 					}
+					if test.variants {
+						examples = append(examples, map[string]any{"prompt": "At what time can I enter? " + unit.Reference + "?", "answer_quote": unit.Evidence, "target_id": 0})
+					}
 					decisions = append(decisions, map[string]any{"evidence_id": len(decisions) + 1, "reason": "none", "examples": examples})
 				}
 				data, err := json.Marshal(map[string]any{"decisions": decisions})
@@ -748,11 +815,21 @@ func TestDocumentQuestionCap(t *testing.T) {
 			}
 			got := savedState(t, input)
 			validation, independent := evaluationCounts(got.Records)
+			output, err := (verify.Step{}).Execute(t.Context(), input)
+			if err != nil || output.Artifacts.Preparation == nil || output.Artifacts.Preparation.TrainingRecords == nil || *output.Artifacts.Preparation.TrainingRecords != test.want-test.evaluation {
+				t.Fatalf("training-only published count: %+v, %v", output.Artifacts.Preparation, err)
+			}
 			if len(got.Records) != test.want || validation+independent != test.evaluation || !got.Generated || !slices.Equal(got.Records[:3], input.Review.Records) {
 				t.Fatalf("cap %d: got %d records with %d evaluation questions, generated=%v; want %d with %d and review preserved", test.limit, len(got.Records), validation+independent, got.Generated, test.want, test.evaluation)
 			}
 			if evaluations != test.evaluation {
 				t.Fatalf("cap %d: %d evaluation requests, want %d", test.limit, evaluations, test.evaluation)
+			}
+			if test.base == 0 && test.evaluation != 0 {
+				dataset, err := training.Split(got.Records)
+				if err != nil || len(dataset.Train) != test.want-test.evaluation || len(dataset.Validation) != 8 || len(dataset.Test) != 16 {
+					t.Fatalf("split lost training or evaluation records: %d/%d/%d, %v", len(dataset.Train), len(dataset.Validation), len(dataset.Test), err)
+				}
 			}
 			fromBase := 0
 			for _, r := range got.Records {
@@ -770,7 +847,7 @@ func TestDocumentQuestionCap(t *testing.T) {
 			}
 			// Six run records cover 6 validation and 6 test questions; the rest
 			// reword the dataset's earlier records.
-			if test.base > 0 && fromBase != 12 || test.base == 0 && fromBase != 0 {
+			if fromBase != max(0, test.evaluation-12) && test.base > 0 || test.base == 0 && fromBase != 0 {
 				t.Fatalf("%d evaluation questions reword earlier dataset records", fromBase)
 			}
 			if test.reject && got.Verified != len(got.Records) {
@@ -1668,11 +1745,11 @@ func TestGenerationReservationBoundary(t *testing.T) {
 
 func TestOldCheckpointRequiresFreshPreparation(t *testing.T) {
 	for _, step := range []preparation.StepHandler{extract.Step{}, generate.Step{}} {
-		for _, version := range []int{0, 2} {
+		for _, version := range []int{0, 2, 6} {
 			t.Run(fmt.Sprintf("%s-version-%d", step.Name(), version), func(t *testing.T) {
 				input, state := generationInput(t)
 				legacy := map[string]any{"fingerprint": state.Fingerprint, "passages": []string{"We read"}, "next": 60, "records": slices.Repeat(state.Records[:1], 63)}
-				if version == 2 {
+				if version > 0 {
 					state.Version = version
 					data, err := json.Marshal(state)
 					if err != nil {
@@ -1905,6 +1982,11 @@ func TestEvaluationRejectsInvalidCheckpoint(t *testing.T) {
 
 func TestEvaluationCompletesAndReplays(t *testing.T) {
 	input, original := evaluationInput(t)
+	input.Publish = func(p tmprl.Progress) {
+		if p.Message != "Generating evaluation questions" && p.Message != "Evaluation generation complete" {
+			t.Fatalf("evaluation resume published training progress again: %+v", p)
+		}
+	}
 	calls := 0
 	input.Preparation.Completer = completionFunc(func(context.Context, providers.CompletionRequest) (providers.Completion, error) {
 		calls++

@@ -13,6 +13,7 @@ import (
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/datasets/store"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training"
+	optimization "github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/training"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/moxiedb"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl"
 )
@@ -88,14 +89,36 @@ func (s *Service) describe(ctx context.Context, run training.State) State {
 	if prepared := run.Artifacts.Preparation; prepared != nil {
 		state.PreparedDatasetID, state.PreparedDatasetVersion = prepared.SavedDatasetID, prepared.SavedVersion
 		state.DatasetAvailable = run.Request.Prepare != nil && prepared.DatasetID == run.Request.Prepare.DatasetID && prepared.RecordsPath != ""
-		state.DatasetRecordCount = prepared.RecordCount
 		state.TrainingReady = state.DatasetAvailable && prepared.TrainingReady
+		count := prepared.TrainingRecords
 		if prepared.SavedDatasetID != "" {
-			state.DatasetRecordCount, state.SkippedRecordCount = prepared.SavedRecordCount, prepared.SavedSkippedRecords
+			state.SkippedRecordCount = prepared.SavedSkippedRecords
+			if count != nil {
+				count = new(prepared.SavedRecordCount)
+			}
 			state.TrainingReady = state.DatasetAvailable && prepared.SavedTrainingReady
 		}
+		state.DatasetRecordCount = s.preparedTrainingCount(ctx, &state, count)
 	}
 	return state
+}
+
+// preparedTrainingCount reads legacy outputs instead of treating their physical
+// row total as a training count. Missing output never appears trainable.
+func (s *Service) preparedTrainingCount(ctx context.Context, state *State, count *int) int {
+	if count != nil {
+		return *count
+	}
+	file, err := s.OpenPreparedDataset(ctx, state.Execution)
+	if err == nil {
+		defer file.Close()
+		records, readErr := optimization.ReadRecords(ctx, file)
+		if readErr == nil {
+			return optimization.TrainingRecordCount(records)
+		}
+	}
+	state.DatasetAvailable, state.TrainingReady = false, false
+	return 0
 }
 
 // StartRun submits dataset work and returns its initial application state.
@@ -340,7 +363,7 @@ func (s *Service) fromCatalog(ctx context.Context, entry moxiedb.CatalogEntry) (
 	}
 	state := State{State: observation.State, JobID: entry.Job.JobID, AttemptID: a.AttemptID,
 		ObservationRevision: a.ObservationRevision, ObservedAt: a.ObservedAt.Time,
-		DatasetAvailable: observation.Prepared, DatasetRecordCount: observation.RecordCount, SkippedRecordCount: observation.SkippedRecords, TrainingReady: observation.TrainingReady,
+		DatasetAvailable: observation.Prepared, SkippedRecordCount: observation.SkippedRecords, TrainingReady: observation.TrainingReady,
 		Mode: entry.Job.Mode, NotCompared: observation.NotCompared}
 	state.WorkflowID, state.RunID = a.WorkflowID, a.RunID.String
 	job := entry.Job
@@ -371,7 +394,9 @@ func (s *Service) fromCatalog(ctx context.Context, entry moxiedb.CatalogEntry) (
 			return State{}, err
 		}
 		state.PreparedDatasetID, state.PreparedDatasetVersion = dataset.ID, dataset.Version
-		state.DatasetAvailable, state.DatasetRecordCount, state.TrainingReady = true, dataset.RecordCount, dataset.TrainingReady
+		state.DatasetAvailable, state.DatasetRecordCount, state.TrainingReady = true, dataset.TrainingRecords, dataset.TrainingReady
+	} else if observation.Prepared {
+		state.DatasetRecordCount = s.preparedTrainingCount(ctx, &state, observation.TrainingRecords)
 	}
 	return state, nil
 }

@@ -82,11 +82,12 @@ func (d *Dataset) count(records []training.Record) {
 
 // Document identifies a prepared contribution, not the original upload.
 type Document struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	RecordCount int    `json:"record_count"`
-	PageStart   int    `json:"page_start"`
-	PageEnd     int    `json:"page_end"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	RecordCount     int    `json:"record_count"`
+	PageStart       int    `json:"page_start"`
+	PageEnd         int    `json:"page_end"`
+	TrainingRecords int    `json:"-"` // Derived on read; RecordCount retains physical-row integrity metadata.
 }
 
 // Addition binds verified records to an idempotent preparation run.
@@ -361,7 +362,7 @@ func (s *Store) add(ctx context.Context, id string, baseVersion int, addition Ad
 		if len(records) == 0 {
 			return Dataset{}, ErrQuestionsExist
 		}
-		document := Document{ID: addition.PublicationID, Name: addition.Source.Name, RecordCount: len(records), PageStart: addition.PageStart, PageEnd: addition.PageEnd}
+		document := Document{ID: addition.PublicationID, Name: addition.Source.Name, RecordCount: len(records), PageStart: addition.PageStart, PageEnd: addition.PageEnd, TrainingRecords: training.TrainingRecordCount(records)}
 		snapshot.Contributions = append(snapshot.Contributions, datasetContribution{Document: document, SHA256: addition.Source.SHA256, Records: records})
 		if err := training.ValidateRecords(snapshot.records()); err != nil {
 			return Dataset{}, fmt.Errorf("%w: combined dataset: %s", ErrDatasetConflict, err)
@@ -424,8 +425,8 @@ func sameSource(sha string, document Document, source string, pageStart, pageEnd
 }
 
 // records combines the contributions. An evaluation question can reword a record
-// from another document, so one whose training record was removed or skipped is
-// dropped, and each training record keeps only its first question of each kind.
+// from another document, so questions whose supporting training knowledge was
+// removed or skipped are dropped. Distinct questions may share a fact.
 func (snapshot datasetSnapshot) records() []training.Record {
 	trained := make(map[string]bool)
 	for _, contribution := range snapshot.Contributions {
@@ -435,20 +436,11 @@ func (snapshot datasetSnapshot) records() []training.Record {
 			}
 		}
 	}
-	type question struct {
-		fact       string
-		validation bool
-	}
-	asked := make(map[question]bool)
 	records := []training.Record{}
 	for _, contribution := range snapshot.Contributions {
 		for _, r := range contribution.Records {
-			if r.ValidationPrompt || r.IndependentPrompt {
-				q := question{r.FactID, r.ValidationPrompt}
-				if !trained[r.FactID] || asked[q] {
-					continue
-				}
-				asked[q] = true
+			if (r.ValidationPrompt || r.IndependentPrompt) && !trained[r.FactID] {
+				continue
 			}
 			records = append(records, r)
 		}
@@ -535,6 +527,13 @@ func (s *Store) read(ctx context.Context, id string, version int) (datasetSnapsh
 		return datasetSnapshot{}, fmt.Errorf("dataset snapshot identity mismatch")
 	}
 	snapshot.Dataset.Versions = versions
+	for i := range snapshot.Contributions {
+		contribution := &snapshot.Contributions[i]
+		contribution.Document.TrainingRecords = training.TrainingRecordCount(contribution.Records)
+		if i < len(snapshot.Dataset.Documents) {
+			snapshot.Dataset.Documents[i].TrainingRecords = contribution.Document.TrainingRecords
+		}
+	}
 	// The count and readiness follow the current dataset rules, not the rules a
 	// version was saved under.
 	records := snapshot.records()

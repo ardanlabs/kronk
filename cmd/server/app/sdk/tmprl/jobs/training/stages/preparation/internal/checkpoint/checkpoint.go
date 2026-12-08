@@ -24,8 +24,8 @@ import (
 const File = "steps.json"
 
 // Version identifies the passage plan, multi-example recovery, omission policy,
-// inline verification and per-dataset evaluation questions.
-const Version = 5
+// inline verification and training-only targets with record-based evaluation.
+const Version = 7
 
 // SafePoint is called only where no work is in flight and File contains the
 // committed cursor/results. A suspension must propagate without wrapping it as
@@ -241,7 +241,7 @@ func Load(ctx context.Context, input preparation.StepContext, initialize bool) (
 	if replacement := state.Replenishment; replacement != nil {
 		if p.Input.Kind != preparation.PreparationFull || p.Input.Request.MaxQuestions < 1 ||
 			replacement.TrainingRecords < 1 || replacement.ValidationQuestions < 0 || replacement.TestQuestions < 0 ||
-			replacement.TrainingRecords+replacement.ValidationQuestions+replacement.TestQuestions > p.Input.Request.MaxQuestions {
+			replacement.TrainingRecords > p.Input.Request.MaxQuestions {
 			return State{}, false, fmt.Errorf("invalid publication replenishment targets")
 		}
 		if len(replacement.DatasetRecords) > 0 {

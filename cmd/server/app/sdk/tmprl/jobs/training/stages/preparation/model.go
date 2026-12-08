@@ -53,7 +53,7 @@ type PreparationRequest struct {
 	Goal            Goal              `json:"goal"`
 	Instructions    string            `json:"instructions,omitzero"`
 	PreviewRecords  int               `json:"preview_records,omitzero"`
-	MaxQuestions    int               `json:"max_questions,omitzero"` // Requested records, including review and evaluation; zero is unlimited.
+	MaxQuestions    int               `json:"max_questions,omitzero"` // Requested training records, including review but excluding evaluation; zero is unlimited.
 	PageStart       int               `json:"page_start,omitzero"`
 	PageEnd         int               `json:"page_end,omitzero"`
 	ReviewedRecords []training.Record `json:"reviewed_records,omitzero"`
@@ -75,7 +75,8 @@ type PreparationResult struct {
 	SavedSkippedRecords int               `json:"saved_skipped_records,omitzero"` // Records not saved because the dataset already had their question.
 	RecordsPath         string            `json:"records_path"`
 	ReportPath          string            `json:"report_path"`
-	RecordCount         int               `json:"record_count"`
+	RecordCount         int               `json:"record_count"`              // Physical rows, including evaluation, for output integrity.
+	TrainingRecords     *int              `json:"training_records,omitzero"` // Nil on legacy outputs without a separate training count.
 	Preview             []training.Record `json:"preview,omitzero"`
 	PromptTokens        int               `json:"prompt_tokens"`
 	CompletionTokens    int               `json:"completion_tokens"`

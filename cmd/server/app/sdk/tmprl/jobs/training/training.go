@@ -933,9 +933,9 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 					return err
 				}
 				contribution := optimization.ContributionRecords(latestRecords, records)
-				if len(contribution) > request.MaxQuestions {
+				if count := optimization.TrainingRecordCount(contribution); count > request.MaxQuestions {
 					return temporal.NewNonRetryableApplicationError(
-						fmt.Sprintf("publication would add %d records, exceeding the requested limit of %d; verified progress was preserved", len(contribution), request.MaxQuestions),
+						fmt.Sprintf("publication would add %d training records, exceeding the requested limit of %d; verified progress was preserved", count, request.MaxQuestions),
 						"preparation-publication-limit", nil,
 					)
 				}
@@ -958,9 +958,9 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 				return tmprl.StepResult[Artifacts]{}, stepError(saveErr)
 			}
 			artifacts.Preparation.SavedDatasetID, artifacts.Preparation.SavedVersion = saved.ID, saved.Version
-			artifacts.Preparation.SavedRecordCount, artifacts.Preparation.SavedTrainingReady = saved.RecordCount, saved.TrainingReady
+			artifacts.Preparation.SavedRecordCount, artifacts.Preparation.SavedTrainingReady = saved.TrainingRecords, saved.TrainingReady
 			if i := slices.IndexFunc(saved.Documents, func(d datasetstore.Document) bool { return d.ID == r.RunID }); i >= 0 {
-				artifacts.Preparation.SavedSkippedRecords = len(records) - saved.Documents[i].RecordCount
+				artifacts.Preparation.SavedSkippedRecords = optimization.TrainingRecordCount(records) - saved.Documents[i].TrainingRecords
 			}
 			return tmprl.StepResult[Artifacts]{Artifacts: artifacts, Status: output.Status}, nil
 		}

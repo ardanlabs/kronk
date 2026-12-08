@@ -416,11 +416,11 @@ func (d *NewDataset) Decode(data []byte) error {
 }
 
 func toAppDataset(d datasetstore.Dataset) Dataset {
-	result := Dataset{ID: d.ID, Name: d.Name, Version: d.Version, RecordCount: d.RecordCount, TrainingReady: d.TrainingReady,
+	result := Dataset{ID: d.ID, Name: d.Name, Version: d.Version, RecordCount: d.TrainingRecords, TrainingReady: d.TrainingReady,
 		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, Versions: slices.Clone(d.Versions), Documents: make([]DatasetDocument, len(d.Documents)),
 		TrainingRecords: d.TrainingRecords, ValidationQuestions: d.ValidationQuestions, ValidationNeeded: d.ValidationNeeded, TestQuestions: d.TestQuestions, TestNeeded: d.TestNeeded}
 	for i, document := range d.Documents {
-		result.Documents[i] = DatasetDocument{ID: document.ID, Name: document.Name, RecordCount: document.RecordCount, PageStart: document.PageStart, PageEnd: document.PageEnd}
+		result.Documents[i] = DatasetDocument{ID: document.ID, Name: document.Name, RecordCount: document.TrainingRecords, PageStart: document.PageStart, PageEnd: document.PageEnd}
 	}
 	return result
 }
@@ -558,7 +558,8 @@ func publicProgressMessage(message string) string {
 		"Converting Word document; waiting for extraction results", "Page batch extracted; continuing document conversion",
 		"Source extraction complete", "Generated batch saved; verification still required",
 		"Generating training examples", "Generating additional records to reach the requested count",
-		"Generating evaluation questions", "Verifying prepared records":
+		"Generating additional training records to reach the requested count",
+		"Generating evaluation questions", "Evaluation generation complete", "Verifying prepared records":
 		return message
 	}
 	return ""
