@@ -263,9 +263,9 @@ func (a *app) pullModels(ctx context.Context, r *http.Request) web.Encoder {
 			err = rerr
 			break
 		}
-		mp, err = a.models.DownloadDraftURLsWithProgress(ctx, logger, modelURLs, projURL, draft, progress)
+		mp, err = a.models.DownloadDraftURLsWithProgress(ctx, logger, modelURLs, projURL, draft, progress, models.DownloadOptions{Update: req.Update})
 	default:
-		mp, err = a.models.DownloadWithProgress(ctx, logger, req.ModelURL, progress)
+		mp, err = a.models.DownloadWithProgress(ctx, logger, req.ModelURL, progress, models.DownloadOptions{Update: req.Update})
 	}
 	if err != nil {
 		ver := toAppPull(err.Error(), models.Path{})
@@ -723,7 +723,7 @@ func (a *app) downloadFromPeer(ctx context.Context, log kronk.Logger, req PullRe
 		draft.URL = toDownloadServerURL(req.DownloadServer, draft.URL)
 	}
 
-	return a.models.DownloadDraftURLsWithProgress(ctx, log, modelURLs, projURL, draft, progress)
+	return a.models.DownloadDraftURLsWithProgress(ctx, log, modelURLs, projURL, draft, progress, models.DownloadOptions{Update: req.Update})
 }
 
 // resolvePullURLs returns the HuggingFace download URLs for the given

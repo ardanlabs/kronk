@@ -485,6 +485,7 @@ type PullRequest struct {
 	ProjURL        string              `json:"proj_url"`
 	Draft          models.CatalogDraft `json:"draft,omitzero"`
 	DownloadServer string              `json:"download_server"`
+	Update         bool                `json:"update,omitempty"`
 }
 
 // Decode implements the decoder interface.

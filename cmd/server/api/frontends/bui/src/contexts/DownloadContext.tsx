@@ -48,7 +48,7 @@ interface DownloadContextType {
   isDownloading: boolean;
   startDownload: (modelUrl: string, projUrl?: string, draft?: DraftMetadata) => void;
   startBatchDownload: (modelUrls: string[], projUrl?: string) => void;
-  startCatalogDownload: (catalogId: string, downloadServer?: string) => void;
+  startCatalogDownload: (catalogId: string, downloadServer?: string, update?: boolean) => void;
   startBuckyDownload: (modelID: string) => void;
   startMalinaDownload: (bundleID: string) => void;
   cancelDownload: () => void;
@@ -237,7 +237,7 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
     pullNext(0);
   }, [pullOne, addMessage, invalidate]);
 
-  const startCatalogDownload = useCallback((catalogId: string, downloadServer?: string) => {
+  const startCatalogDownload = useCallback((catalogId: string, downloadServer?: string, update = false) => {
     if (abortRef.current) {
       return;
     }
@@ -307,7 +307,9 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
         abortRef.current = null;
         invalidate();
       },
-      downloadServer
+      downloadServer,
+      undefined,
+      update
     );
   }, [addMessage, updateLastMessage, handleProgress, invalidate]);
 

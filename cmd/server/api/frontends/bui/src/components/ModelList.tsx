@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '../services/api';
 import { useModelList } from '../contexts/ModelListContext';
+import { useDownload } from '../contexts/DownloadContext';
 import type { AutoTuneRecommendation, ModelInfoResponse, ListModelDetail } from '../types';
 import { formatBytes, fmtNum, fmtVal } from '../lib/format';
 import { labelWithTip } from './ParamTooltips';
@@ -9,9 +10,11 @@ import KeyValueTable from './KeyValueTable';
 import ModelCard from './ModelCard';
 import ModelSummary from './ModelSummary';
 import CodeBlock from './CodeBlock';
+import DownloadInfoTable from './DownloadInfoTable';
+import DownloadProgressBar from './DownloadProgressBar';
 import { VRAMFormulaModal, VRAMCalculatorPanel, getCatalogConfigDefaults, useVRAMState } from './vram';
 
-type ModelListSection = 'summary' | 'model-card' | 'draft-card' | 'config' | 'sampling' | 'template' | 'vram';
+type ModelListSection = 'summary' | 'model-card' | 'draft-card' | 'config' | 'sampling' | 'template' | 'vram' | 'update';
 
 const SECTION_LABELS: Record<ModelListSection, string> = {
   summary: 'Summary',
@@ -21,6 +24,7 @@ const SECTION_LABELS: Record<ModelListSection, string> = {
   sampling: 'Sampling Parameters',
   template: 'Template',
   vram: 'VRAM Calculator',
+  update: 'Update',
 };
 
 type SortField = 'id' | 'owner' | 'family' | 'projection' | 'size' | 'modified';
@@ -43,11 +47,17 @@ function formatDate(dateStr: string): string {
 
 export default function ModelList() {
   const { models, loading, error, loadModels, invalidate } = useModelList();
+  const { download, isDownloading, startCatalogDownload, cancelDownload, clearDownload } = useDownload();
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [modelInfo, setModelInfo] = useState<ModelInfoResponse | null>(null);
   const [infoLoading, setInfoLoading] = useState(false);
   const [infoError, setInfoError] = useState<string | null>(null);
   const [activeSection, setActiveSection] = useState<ModelListSection>('summary');
+
+  // Configuration profiles share their parent model's downloaded files.
+  const updateModelId = selectedModelId?.split('/').slice(0, 2).join('/') ?? '';
+  const isModelUpdate = download?.kind === 'catalog' && download.catalogId === updateModelId;
+  const updating = isModelUpdate && isDownloading;
 
   const [draftModelInfo, setDraftModelInfo] = useState<ModelInfoResponse | null>(null);
   const [draftInfoLoading, setDraftInfoLoading] = useState(false);
@@ -119,7 +129,7 @@ export default function ModelList() {
       .catch(() => { /* AutoTune annotations are best-effort. */ });
 
     return () => { cancelled = true; };
-  }, [selectedModelId]);
+  }, [selectedModelId, isModelUpdate && download?.status === 'complete']);
 
   // Derive draft model presence from the detail config (fetched per-model).
   const allModels = models?.data ?? [];
@@ -608,6 +618,53 @@ export default function ModelList() {
                 ) : (
                   <div className="empty-state">
                     <p>No chat template found in metadata.</p>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeSection === 'update' && (
+              <div>
+                <h3 style={{ marginBottom: '16px' }}>Update: {updateModelId}</h3>
+                <p style={{ marginBottom: '16px' }}>
+                  Check the selected upstream revision and download new or changed files.
+                  Unchanged files are left alone, and commit-pinned files stay pinned.
+                  Unload and reload a running model to use updated files.
+                </p>
+
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '16px' }}>
+                  <button
+                    className="btn btn-primary"
+                    onClick={() => startCatalogDownload(updateModelId, undefined, true)}
+                    disabled={isDownloading}
+                  >
+                    {updating ? 'Checking / updating…' : 'Check for Updates'}
+                  </button>
+                  {updating && (
+                    <button className="btn btn-danger" onClick={cancelDownload}>
+                      Cancel
+                    </button>
+                  )}
+                  {isModelUpdate && !isDownloading && (
+                    <button className="btn" onClick={clearDownload}>
+                      Clear progress
+                    </button>
+                  )}
+                </div>
+
+                {isModelUpdate && download.meta && (
+                  <DownloadInfoTable meta={download.meta} />
+                )}
+                {isModelUpdate && download.progress && updating && (
+                  <DownloadProgressBar progress={download.progress} meta={download.meta} />
+                )}
+                {isModelUpdate && download.messages.length > 0 && (
+                  <div className="status-box">
+                    {download.messages.map((msg, idx) => (
+                      <div key={idx} className={`status-line ${msg.type}`}>
+                        {msg.text}
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>

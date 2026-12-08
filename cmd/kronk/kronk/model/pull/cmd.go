@@ -27,6 +27,9 @@ provider and persist the resolution. Multi-file (split) models are downloaded
 in full when the resolver expands them. Successful pulls update the catalog so
 the next request becomes a cache hit.
 
+Complete installed files are reused by default. Use --update to check upstream
+for changed model files and companions and download verified replacements.
+
 Use --proj <URL> to pin a projection file. Use --draft <URL> with
 --draft-method <mtp|dspark|dflash2|conventional> to pin a draft companion.
 Companions are installed as <method>-<target-model-id>.gguf. Companion download
@@ -54,6 +57,7 @@ Environment Variables (--local mode):
 
 func init() {
 	Cmd.Flags().Bool("local", false, "Run without the model server")
+	Cmd.Flags().Bool("update", false, "Check upstream and download changed model files and companions")
 	Cmd.Flags().String("proj", "", "Fully qualified projection (mmproj) URL to pin")
 	Cmd.Flags().String("draft", "", "Fully qualified draft companion URL to pin (requires --draft-method)")
 	Cmd.Flags().String("draft-method", "", "Draft companion method: mtp, dspark, dflash2, or conventional (requires --draft)")
@@ -61,6 +65,7 @@ func init() {
 
 func run(cmd *cobra.Command, args []string) error {
 	local, _ := cmd.Flags().GetBool("local")
+	update, _ := cmd.Flags().GetBool("update")
 	projURL, _ := cmd.Flags().GetString("proj")
 	draftURL, _ := cmd.Flags().GetString("draft")
 	draftMethod, _ := cmd.Flags().GetString("draft-method")
@@ -75,7 +80,7 @@ func run(cmd *cobra.Command, args []string) error {
 	ctx := cmd.Context()
 
 	if !local {
-		return runWeb(ctx, args[0], projURL, draft)
+		return runWeb(ctx, args[0], projURL, draft, update)
 	}
 
 	basePath := client.GetBasePath(cmd)
@@ -85,5 +90,5 @@ func run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("unable to create models system: %w", err)
 	}
 
-	return runLocal(ctx, mdls, args[0], projURL, draft)
+	return runLocal(ctx, mdls, args[0], projURL, draft, update)
 }

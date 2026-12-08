@@ -262,11 +262,15 @@ class ApiService {
     onError: (error: string) => void,
     onComplete: () => void,
     downloadServer?: string,
-    draft?: DraftMetadata
+    draft?: DraftMetadata,
+    update = false
   ): () => void {
     const controller = new AbortController();
 
-    const body: { model_url: string; proj_url?: string; draft?: DraftMetadata; download_server?: string } = { model_url: modelUrl };
+    const body: { model_url: string; proj_url?: string; draft?: DraftMetadata; download_server?: string; update?: boolean } = { model_url: modelUrl };
+    if (update) {
+      body.update = true;
+    }
     if (projUrl) {
       body.proj_url = projUrl;
     }
