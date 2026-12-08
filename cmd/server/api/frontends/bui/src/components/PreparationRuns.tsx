@@ -65,9 +65,8 @@ export function Progress({ run }: { run: TrainingRun }) {
   const read = pagesRead(run);
   if (read) return <span className="prep-sub">{read} pages read</span>;
   if (!progress?.total) return null;
-  const percent = Math.min(100, Math.floor(progress.completed / progress.total * 100));
-  const cap = progress.step === 'generate' && progress.total !== run.settings?.max_questions ? run.settings?.max_questions : 0;
-  return <><span className="prep-sub">{progress.completed} of {progress.total} {progressUnit(run)}{cap ? ` · stops as soon as ${records(cap)} are saved, which can be before this count finishes` : ''}</span><div className="prep-track" role="progressbar" aria-label={`${stepLabel(progress.step)} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}><span style={{ width: `${percent}%` }} /></div></>;
+  const percent = progressPercent(run);
+  return <><span className="prep-sub">{progress.completed} of {progress.total} {progressUnit(run)}</span><div className="prep-track" role="progressbar" aria-label={`${stepLabel(progress.step)} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}><span style={{ width: `${percent}%` }} /></div></>;
 }
 export type StepState = 'completed' | 'running' | 'review' | 'pausing' | 'paused' | 'failed' | 'stopped' | 'pending';
 export const stepStateLabels: Record<StepState, string> = { completed: 'Done', running: 'Running', review: 'Waiting for you', pausing: 'Stopping…', paused: 'Stopped', failed: 'Failed', stopped: 'Cancelled', pending: 'Not started' };
@@ -121,10 +120,21 @@ const stepCopy: Record<string, string> = {
 function progressUnit(run: TrainingRun) {
   const progress = run.progress;
   if (progress?.step === 'generate') {
-    if ((run.settings?.max_questions && progress.total === run.settings.max_questions) || progress.message === 'Generating additional records to reach the requested count') return 'records';
-    if (progress.message === 'Generating evaluation questions') return 'evaluation questions';
+    if (progress.message === 'Generating evaluation questions' || progress.message === 'Evaluation generation complete') return 'evaluation records';
+    if ((run.settings?.max_questions && progress.total === run.settings.max_questions) || progress.message === 'Generating additional records to reach the requested count' || progress.message === 'Generating additional training records to reach the requested count') return 'records';
   }
   return ({ extract: 'pages read', generate: 'sections', verify: 'records checked' } as Record<string, string>)[progress?.step ?? ''] ?? '';
+}
+
+// Generation reserves half for training records and half for evaluation. Keep
+// the backend's phase counts unchanged for the counter and timing estimates.
+function progressPercent(run: TrainingRun) {
+  const progress = run.progress;
+  if (!progress?.total) return 0;
+  const fraction = Math.max(0, Math.min(1, progress.completed / progress.total));
+  if (progress.step !== 'generate') return Math.floor(fraction * 100);
+  if (progress.message === 'Evaluation generation complete') return 100;
+  return progressUnit(run) === 'evaluation records' ? 50 + Math.floor(fraction * 50) : Math.floor(fraction * 50);
 }
 
 // RunActivity records only updates observed on this screen, not a durable log.
@@ -312,8 +322,7 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
   const stoppedAt = tl.find((item) => item.state === 'failed' || item.state === 'stopped')?.name;
   const index = Math.max(0, steps.findIndex(([name]) => name === (stoppedAt ?? run.step))) + 1;
   const stepProgress = state === 'running' && run.progress?.total && run.progress.step === run.step ? run.progress : undefined;
-  const percent = stepProgress ? Math.min(100, Math.floor(stepProgress.completed / stepProgress.total * 100)) : null;
-  const cap = stepProgress?.step === 'generate' && stepProgress.total !== settings?.max_questions ? settings?.max_questions : 0;
+  const percent = stepProgress ? progressPercent(run) : null;
   const finishedRun = state === 'failed' || state === 'stopped';
   const left = estimate ? estimate * 1000 - Math.max(0, now - estimateAt) : 0;
   const read = state === 'running' ? pagesRead(run) : 0;
@@ -394,7 +403,7 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
           <p className="prep-copy">{copy}</p>
           {state !== 'failed' && issues.length > 0 && <button className="prep-inline-link run-issues-link" type="button" onClick={openIssues}>View issues</button>}
           {trainable && <p className="prep-copy"><strong>{dataset.name} version {dataset.version} has {records(dataset.record_count)} and can still be used for training.</strong></p>}
-          {stepProgress && <p className="live-count"><strong>{stepProgress.completed} of {stepProgress.total}</strong> {progressUnit(run)}{cap ? ` · stops once ${records(cap)} are saved` : ''}</p>}
+          {stepProgress && <p className="live-count"><strong>{stepProgress.completed} of {stepProgress.total}</strong> {progressUnit(run)}</p>}
           {reviewable(run) && draft && <p className="prep-copy">You have unsent edits.</p>}
           {(reviewable(run) || (finishedRun && trainable)) && <div className="prep-actions">
             {reviewable(run) ? <>{reviewButton(false)}{!!viewedCheckpoint && viewedCheckpoint === run.checkpoint?.id && <button className="btn btn-primary hero-action" disabled={!validReview || !!busy} onClick={() => void acceptReview()}>{busy === 'review' ? 'Sending…' : 'Accept and continue'}</button>}</>
@@ -446,7 +455,7 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
               ...(settings ? [['Page range', settings.page_start ? `Pages ${settings.page_start}–${settings.page_end}` : 'Entire document'], ['Record limit', settings.max_questions || 'Unlimited'], ['Preparation model', settings.model], ['Goal', goalLabel(settings.goal)]] : []),
               ...(run.preview?.records.length ? [['Preview examples', <button id="prep-view-preview" className="prep-inline-link" type="button" onClick={() => setReview(true)}>View {examples(run.preview.records.length)}</button>]] : []),
               ['Date created', date(run.started_at)], ['Updated', date(run.updated_at)], ['Run ID', `${run.workflow_id} · ${run.run_id}`],
-            ] as [string, React.ReactNode][]).map(([label, value]) => <div key={label} className={label === 'Run ID' ? 'prep-run-id' : label === 'Date created' ? 'prep-created' : undefined}><dt>{label}</dt><dd>{value}</dd></div>)}
+            ] as [string, React.ReactNode][]).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
               {settings && <div className="prep-instructions"><dt>Instructions</dt><dd>{settings.instructions || 'None'}</dd></div>}
             </dl>
           </>}

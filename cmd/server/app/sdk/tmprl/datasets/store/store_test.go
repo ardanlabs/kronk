@@ -172,8 +172,8 @@ func TestDatasetVersionsAndDocumentRemoval(t *testing.T) {
 	}
 }
 
-// Evaluation questions can reword another document's records; each record keeps
-// one question per kind, and questions leave with the record they reword.
+// Distinct evaluation questions can share another document's training fact;
+// questions leave when no supporting training record remains.
 func TestDatasetEvaluationQuestionsFollowTheirRecords(t *testing.T) {
 	ctx := t.Context()
 	store, err := datasets.New(datasets.Config{Root: t.TempDir()})
@@ -199,11 +199,11 @@ func TestDatasetEvaluationQuestionsFollowTheirRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	added, err := store.Add(ctx, dataset.ID, 2, second)
-	if err != nil || added.RecordCount != 3 {
+	if err != nil || added.RecordCount != 4 {
 		t.Fatalf("second document: %+v, %v", added, err)
 	}
-	if records, err := store.Records(ctx, dataset.ID, 3); err != nil || len(records) != 3 || records[2] != question {
-		t.Fatalf("one validation question per record: %+v, %v", records, err)
+	if records, err := store.Records(ctx, dataset.ID, 3); err != nil || len(records) != 4 || records[2] != question || records[3] != repeat {
+		t.Fatalf("distinct validation questions were discarded: %+v, %v", records, err)
 	}
 	removed, err := store.Remove(ctx, dataset.ID, 3, first.PublicationID)
 	if err != nil || removed.RecordCount != 1 {

@@ -161,15 +161,15 @@ History separates saved datasets and preparation-only runs from training runs.
 ## Document review and training authorization
 
 In the BUI's Prepare Dataset settings, **Record target → Set record count**
-sets the requested verified record count for each document. It maps to
+sets the requested verified training record count for each document. It maps to
 `prepare.max_questions` (a nonnegative integer); omitted or `0` means **Unlimited**.
-The count includes accepted Preview examples and held-out evaluation questions,
+The count includes accepted Preview examples but excludes held-out evaluation questions,
 and applies to every preparation goal. Preparation makes additional passes over
 the selected source and replaces rejected candidates to reach this count. The
 three-example response size is not a lifetime limit on a passage. Different
 standalone questions may share a supported answer; exact duplicate prompts and
 unsupported answers are not accepted. Question variants remain training records
-rather than using the one-training-question-per-fact evaluation recipe. Preview
+and do not disable separate evaluation generation. Preview
 remains a separate sample of one to five records, not the full target.
 
 If three consecutive passes produce no additional verified records, preparation
@@ -186,12 +186,34 @@ Docling converts only the selected pages; Preview and full generation use that
 same extraction. The original upload is unchanged, and the page range is part of
 the extraction cache identity. Page ranges are rejected for non-PDF sources.
 For example, pages 11–25 with `max_questions: 50` generates toward 50 verified
-records from that section, including evaluation questions, without converting the
+training records from that section, plus separate evaluation questions, without converting the
 rest of the PDF.
 
-Training requires at least 20 training, 10 validation, and 20 protected test
-examples, with valid fact coverage and split isolation. A target of 20 is a
-preparation-only test; even 50 records does not guarantee training readiness.
+Training requires at least 20 verified training records. Once the combined dataset
+has 20 training records, preparation generates validation and protected test
+questions separately from its training records, including when several records
+share the same fact. Evaluation questions must use distinct prompts and remain
+outside the training records. This tests new wording of trained knowledge, not
+generalization to unseen facts. For a new
+question-answer dataset, a target of 20 requests 20 training records plus 8
+validation and 16 test questions; a target of 50 requests 50 training records plus
+8 validation and 16 test questions. These are targets, not guarantees: only
+verified examples are saved. When adding to an existing dataset, preparation
+generates only its missing evaluation questions, including when additions of
+fewer than 20 records bring the combined dataset to 20. An evaluation shortfall
+does not block training: valid validation and test questions are retained, and
+any available test questions are compared with the base model. Fewer than 16 test
+questions cannot meet the evaluation acceptance requirement, even with perfect
+answers. **Unlimited** still makes only one source pass for training
+examples, with evaluation generated separately when eligible.
+
+Public dataset and document `record_count`, and run `dataset_record_count`, report
+training examples only, not training plus evaluation. Downloads retain
+the evaluation questions alongside training examples; their total line count can
+therefore exceed the public training record count.
+
+Pending preparations saved under an earlier generation policy require a
+new Preparation and Preview. Saved datasets and completed outputs remain unchanged.
 
 The BUI's estimated step remaining time comes from worker timing saved in Temporal
 heartbeats, not browser-local samples. Reloading the page retains the latest

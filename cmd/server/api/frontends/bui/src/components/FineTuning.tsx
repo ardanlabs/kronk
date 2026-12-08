@@ -445,7 +445,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
                   <input id="fine-max-questions" className="form-input" type="text" inputMode="numeric" autoComplete="off" data-lpignore="true" required value={maxQuestions} disabled={busy} aria-invalid={!!capError} aria-describedby={`fine-cap-help${capError ? ' fine-cap-error' : ''}`} onChange={(event) => setMaxQuestions(event.target.value)} />
                   {capError && <p id="fine-cap-error" className="fine-error">{capError}</p>}
                 </>}
-                <p id="fine-cap-help" className="fine-action-note">Training needs at least 20 training records. A new dataset needs at least 44 total records to include validation and test questions.</p>
+                <p id="fine-cap-help" className="fine-action-note">Training requires at least 20 records. We recommend starting with 50 records for better results.</p>
               </div>
 
               <div className="form-group fine-preparation-instructions">

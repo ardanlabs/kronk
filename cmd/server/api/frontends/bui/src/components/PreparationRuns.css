@@ -67,9 +67,8 @@
 .prep-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px 20px; }
 .prep-facts dd { margin: 4px 0 0; font-size: 14px; overflow-wrap: anywhere; }
 .prep-run-facts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-.prep-created { grid-column: 1; }
-.prep-run-id { grid-column: span 2; min-width: 0; }
-.prep-instructions { grid-column: 1 / -1; min-width: 0; }
+.prep-run-facts > div { min-width: 0; }
+.prep-instructions { grid-column: 1 / -1; }
 .prep-instructions dd { white-space: pre-wrap; line-height: 1.6; }
 .prep-warning { background: var(--color-warning-bg); color: var(--color-warning-text-alt); padding: 10px 14px; border-radius: 6px; font-size: 13px; margin-top: 12px; }
 .prep-confirm { flex-basis: 100%; border: 1px solid var(--color-error); background: var(--color-error-bg); border-radius: 8px; padding: 14px; font-size: 14px; }
@@ -107,7 +106,6 @@
   .prep-counts { grid-template-columns: 1fr; }
   .prep-heading > div:first-child { flex-basis: 100%; }
   .prep-facts { grid-template-columns: 1fr; }
-  .prep-run-id { grid-column: auto; }
   .prep-run-detail .prep-done-header { position: relative; display: block; }
   .prep-done-header .done-top { display: block; }
   .prep-done-header .dash-done-mark { display: none; }

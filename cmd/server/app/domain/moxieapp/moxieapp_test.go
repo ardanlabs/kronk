@@ -386,16 +386,35 @@ func testPreparationDatasetRoutes(t *testing.T, db *moxiedb.DB) {
 	for i := 1; i < 20; i++ {
 		trainingRows = append(trainingRows, optimization.Record{Prompt: fmt.Sprintf("Where is dock %d?", i), Target: fmt.Sprintf("Pier %d.", i), Evidence: fmt.Sprintf("Dock %d is on pier %d.", i, i), SourceDocument: "upload-a"})
 	}
+	for i := range trainingRows {
+		trainingRows[i].FactID = optimization.FactID(trainingRows[i].Evidence, trainingRows[i].Target)
+	}
+	row = trainingRows[0]
+	for i := range 16 {
+		record := trainingRows[i]
+		record.Prompt = fmt.Sprintf("What is the answer for evaluation question %d?", i)
+		record.IndependentPrompt = true
+		trainingRows = append(trainingRows, record)
+		if i < 8 {
+			record.Prompt = fmt.Sprintf("What is the answer for validation question %d?", i)
+			record.IndependentPrompt, record.ValidationPrompt = false, true
+			trainingRows = append(trainingRows, record)
+		}
+	}
 	if _, err := service.Add(t.Context(), dataset.ID, 1, datasetstore.Addition{PublicationID: "run-a", Source: uploads.File{ID: "upload-a", Name: "harbor.txt", SHA256: strings.Repeat("a", 64)}, Records: trainingRows}); err != nil {
 		t.Fatal(err)
 	}
 	path := "/v1/training/datasets/" + dataset.ID
-	request(http.MethodGet, path, "", http.StatusOK)
+	response := request(http.MethodGet, path, "", http.StatusOK)
+	var counts moxieapp.Dataset
+	if err := json.Unmarshal(response.Body.Bytes(), &counts); err != nil || counts.RecordCount != 20 || counts.TrainingRecords != 20 || counts.ValidationQuestions != 8 || counts.TestQuestions != 16 || len(counts.Documents) != 1 || counts.Documents[0].RecordCount != 20 {
+		t.Fatalf("training/evaluation counts: %+v, %v", counts, err)
+	}
 	request(http.MethodGet, "/v1/training/datasets", "", http.StatusOK)
 	before := request(http.MethodGet, path+"/versions/2/download", "", http.StatusOK)
 	originalDownload := before.Body.String()
 	rows, err := optimization.ReadRecords(t.Context(), before.Body)
-	if err != nil || len(rows) != 20 || rows[0] != row || before.Header().Get("Content-Disposition") == "" {
+	if err != nil || len(rows) != 44 || rows[0] != row || before.Header().Get("Content-Disposition") == "" {
 		t.Fatalf("version download: %+v, %v", rows, err)
 	}
 	request(http.MethodDelete, path+"/documents/run-a?base_version=1", "", http.StatusConflict)
@@ -711,7 +730,7 @@ func TestReadSavedDatasetTraining(t *testing.T) {
 }
 
 func TestReadProgressEstimate(t *testing.T) {
-	for _, mode := range []string{"running", "paused", "stale", "wrong step", "old heartbeat"} {
+	for _, mode := range []string{"running", "evaluation", "evaluation complete", "untrusted message", "paused", "stale", "wrong step", "old heartbeat"} {
 		t.Run(mode, func(t *testing.T) {
 			c := new(mocks.Client)
 			api, _ := testAPI(t, c)
@@ -719,6 +738,15 @@ func TestReadProgressEstimate(t *testing.T) {
 			e := tmprl.Execution{WorkflowID: "training-example", RunID: "run-2"}
 			state := tmprl.Run[training.Request, training.Artifacts]{Execution: e, Status: tmprl.StatusRunning, Stage: "preparation", Step: "generate"}
 			progress := tmprl.Progress{Execution: e, Stage: "preparation", Step: "generate", Message: "Generating training examples", InitialCompleted: 12, Completed: 16, Total: 20, StartedAt: start, UpdatedAt: start.Add(2 * time.Minute)}
+			wantMessage := progress.Message
+			switch mode {
+			case "evaluation":
+				progress.Message, wantMessage = "Generating evaluation questions", "Generating evaluation questions"
+			case "evaluation complete":
+				progress.Message, wantMessage = "Evaluation generation complete", "Evaluation generation complete"
+			case "untrusted message":
+				progress.Message, wantMessage = "private provider text", ""
+			}
 			if mode == "paused" {
 				state.Status = tmprl.StatusPaused
 			}
@@ -758,13 +786,13 @@ func TestReadProgressEstimate(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := int64(0)
-			if mode == "running" {
+			if mode == "running" || mode == "evaluation" || mode == "evaluation complete" || mode == "untrusted message" {
 				want = 120
 			}
 			if got.Progress.RemainingSeconds != want {
 				t.Fatalf("remaining seconds = %d, want %d", got.Progress.RemainingSeconds, want)
 			}
-			if mode == "running" && (got.Progress.Message != "Generating training examples" || !got.Progress.UpdatedAt.Equal(start.Add(2*time.Minute))) {
+			if want > 0 && (got.Progress.Message != wantMessage || !got.Progress.UpdatedAt.Equal(start.Add(2*time.Minute))) {
 				t.Fatalf("public activity message and timestamp: %+v", got.Progress)
 			}
 		})
@@ -772,7 +800,7 @@ func TestReadProgressEstimate(t *testing.T) {
 }
 
 func TestDownloadDataset(t *testing.T) {
-	for _, name := range []string{"ready", "small test dataset", "training failed", "not prepared", "wrong source", "missing artifact", "foreign reference", "missing file"} {
+	for _, name := range []string{"ready", "legacy evaluation", "small test dataset", "training failed", "not prepared", "wrong source", "missing artifact", "foreign reference", "missing file"} {
 		t.Run(name, func(t *testing.T) {
 			api, state, path := readyTrainingAPI(t, new(mocks.Client))
 			state.Artifacts.Preparation.RecordsPath = "/private/worker/dataset.jsonl"
@@ -781,10 +809,44 @@ func TestDownloadDataset(t *testing.T) {
 				t.Fatal(err)
 			}
 			available, ready, status := true, true, http.StatusOK
+			wantTraining := 50
 			switch name {
+			case "legacy evaluation":
+				records, err := optimization.ReadRecords(t.Context(), bytes.NewReader(want))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i := range records {
+					records[i].FactID = optimization.FactID(records[i].Evidence, records[i].Target)
+				}
+				for i := range 16 {
+					record := records[i]
+					record.Prompt = fmt.Sprintf("Which code identifies device %d?", i)
+					record.IndependentPrompt = true
+					records = append(records, record)
+					if i < 8 {
+						record.Prompt = fmt.Sprintf("What is device %d's identifier?", i)
+						record.IndependentPrompt, record.ValidationPrompt = false, true
+						records = append(records, record)
+					}
+				}
+				var data bytes.Buffer
+				for _, record := range records {
+					if err := json.NewEncoder(&data).Encode(record); err != nil {
+						t.Fatal(err)
+					}
+				}
+				want = data.Bytes()
+				if err := os.WriteFile(path, want, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				state.Artifacts.Preparation.RecordCount = 74
+				state.Artifacts.Preparation.TrainingRecords = nil
 			case "small test dataset":
 				state.Artifacts.Preparation.TrainingReady = false
 				state.Artifacts.Preparation.RecordCount = 5
+				state.Artifacts.Preparation.TrainingRecords = new(5)
+				wantTraining = 5
 				ready = false
 			case "training failed":
 				state.Status = tmprl.StatusFailed
@@ -827,7 +889,7 @@ func TestDownloadDataset(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil || w.Code != http.StatusOK || run.DatasetAvailable != available || run.TrainingReady != ready {
 				t.Fatalf("dataset state: %+v, %v (%d)", run, err, w.Code)
 			}
-			if state.Artifacts.Preparation != nil && run.DatasetRecordCount != state.Artifacts.Preparation.RecordCount {
+			if state.Artifacts.Preparation != nil && run.DatasetRecordCount != wantTraining {
 				t.Fatalf("incorrect prepared record count: %d", run.DatasetRecordCount)
 			}
 			if strings.Contains(w.Body.String(), "/private/") {
@@ -1354,7 +1416,7 @@ func readyTrainingAPI(t *testing.T, c *mocks.Client) (*web.App, *tmprl.Run[train
 		Checkpoint: &tmprl.Checkpoint{ID: "run-2/preparation//start-training", Name: "start-training", Stage: "preparation"},
 		Request:    training.Request{Prepare: &preparation.PreparationRequest{DatasetID: "upload-source"}},
 		Stages:     []tmprl.StageState{{Name: "preparation", Status: tmprl.StatusCompleted}, {Name: "training", Status: tmprl.StatusQueued}},
-		Artifacts:  training.Artifacts{Preparation: &preparation.PreparationResult{DatasetID: "upload-source", TrainingReady: true, RecordCount: 50}},
+		Artifacts:  training.Artifacts{Preparation: &preparation.PreparationResult{DatasetID: "upload-source", TrainingReady: true, RecordCount: 50, TrainingRecords: new(50)}},
 	}
 	path := filepath.Join(root, "training-jobs", "run-2", "steps", "preparation", "dataset.jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
