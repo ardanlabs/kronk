@@ -28,6 +28,7 @@ func TestMTPIMCRollbackForks(t *testing.T) {
 		"unsloth/Qwen3.8-Flash-Next-UD-Q2_K_XL",
 		"unsloth/gemma-4-E4B-it-Q4_K_M",
 		"unsloth/gemma-4-26B-A4B-it-UD-Q4_K_M",
+		"unsloth/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-UD-Q4_K_XL",
 	} {
 		for _, swaFull := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/swa-full=%t", id, swaFull), func(t *testing.T) {

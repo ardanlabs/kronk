@@ -14,7 +14,7 @@ import (
 )
 
 func TestIMCRollbackForkPreservesParent(t *testing.T) {
-	for _, architecture := range []string{"qwen35", "qwen35moe", "qwen4exp", "gemma4"} {
+	for _, architecture := range []string{"qwen35", "qwen35moe", "qwen4exp", "gemma4", "nemotron_h_moe"} {
 		for _, draft := range []drafter{nil, &mtpDrafter{}, &separateMTPDrafter{}, &sharedMTPDrafter{}} {
 			name := "target-only"
 			if draft != nil {

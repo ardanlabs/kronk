@@ -84,7 +84,7 @@ state and is not a safe restoration boundary.
 The complete generation lifecycle is introduced in
 [Chapter 4 §4.3](https://www.kronkai.com/manual#43-the-generation-inference-lifecycle).
 IMC first searches every available working cache and selects the longest
-complete match. Eligible Qwen and Gemma4 requests can then use an earlier checkpoint as a
+complete match. Eligible Qwen, Gemma4, and Nemotron requests can then use an earlier checkpoint as a
 read-only fork. Otherwise, Kronk searches the model's System cache pool.
 A System hit is copied into a separately selected working session.
 If none of these sources matches, Kronk selects an empty working session or
@@ -406,7 +406,7 @@ side request can miss if a normal turn has already replaced the prefix.
 On a miss, the side request prefills normally without creating, importing, or
 evicting a session.
 
-On supported Qwen and Gemma4 models, a side request can also reuse an earlier rollback
+On supported Qwen, Gemma4, and Nemotron models, a side request can also reuse an earlier rollback
 checkpoint when the latest complete conversation prefix no longer matches.
 It still cannot publish its branch or change the parent's saved state.
 
@@ -418,11 +418,13 @@ precedence over read-only mode. See
 
 ### 5.2.3 Rollback forks
 
-Text-only models with GGUF architecture `qwen35`, `qwen35moe`, `qwen4exp`, or
-`gemma4` retain one earlier checkpoint alongside their latest complete IMC
+Text-only models with GGUF architecture `qwen35`, `qwen35moe`, `qwen4exp`,
+`gemma4`, or `nemotron_h_moe` retain one earlier checkpoint alongside their latest complete IMC
 snapshot with MTP enabled or with speculative decoding disabled. This supports
 changed questions after a shared document and subagents that fork an earlier conversation.
 Gemma4 E4B and 26B-A4B have been validated with `swa-full` both enabled and disabled.
+Nemotron 3.5 Super VL 120B-A12B has been validated with its embedded MTP head;
+other Nemotron architectures and separate Nemotron MTP companions are not included.
 Other speculative methods, other architectures including earlier Gemma generations,
 and media-bearing sessions keep their existing reuse paths.
 
@@ -441,10 +443,11 @@ fork's source is unavailable when execution starts, the request prefills without
 writing IMC. Set `imc_readonly: true` when a side request must never write IMC,
 including when no rollback checkpoint matches during planning.
 
-The extra RAM holds the earlier recurrent state for Qwen hybrids or the required
+The extra RAM holds the earlier recurrent state for Qwen and Nemotron hybrids or the required
 sliding-window KV for Gemma4, not another full attention-KV snapshot. Measured partial
 checkpoints were approximately 19.27 MiB for Qwen3.5-0.8B Q8, 63.09 MiB for
-Qwen4-35B-A3B Q8, 20.01 MiB for Gemma4 E4B Q4, and 200.01 MiB for Gemma4 26B-A4B Q4.
+Qwen4-35B-A3B Q8, 20.01 MiB for Gemma4 E4B Q4, 200.01 MiB for Gemma4 26B-A4B Q4,
+and 164.69 MiB for Nemotron 3.5 Super VL 120B-A12B Q4.
 Size depends on the model's recurrent or window state rather than the full context length.
 MTP additionally retains its hidden vector at the earlier boundary and any required
 partial draft state. Independent draft attention KV comes from the existing latest

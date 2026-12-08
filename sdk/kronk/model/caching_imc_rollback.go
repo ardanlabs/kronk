@@ -24,7 +24,7 @@ func (m *Model) imcRollbackEligible() bool {
 		}
 	}
 	switch m.modelInfo.profile.Architecture {
-	case "qwen35", "qwen35moe", "qwen4exp", "gemma4":
+	case "qwen35", "qwen35moe", "qwen4exp", "gemma4", "nemotron_h_moe":
 		return true
 	default:
 		return false
