@@ -563,9 +563,10 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 	// Lock to prevent concurrent decode with cache population.
 	decodeStarted := time.Now()
 	e.model.decodeMu.Lock()
-	// Only ordinary, output-free text can remain in flight. Media and draft
-	// contexts consume additional state even when no logits were requested.
-	deferCompletion := e.model.draft == nil && e.model.projFile == ""
+	// Only ordinary, output-free text can remain in flight. A loaded projector
+	// does not consume target outputs; draft contexts can consume them even
+	// when no logits were requested.
+	deferCompletion := e.model.draft == nil
 	for _, entry := range e.batch.entries {
 		if !entry.hasToken || len(entry.embedding) != 0 || entry.positionCount != 1 || entry.output != extendedBatchOutputNone {
 			deferCompletion = false
