@@ -7,8 +7,8 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
-// llamaStatePartialOnly omits ordinary attention KV, retaining the recurrent
-// state that cannot be recovered by truncating KV positions alone.
+// llamaStatePartialOnly omits ordinary attention KV, retaining recurrent state
+// or sliding-window KV that cannot be recovered by truncating positions alone.
 const llamaStatePartialOnly uint32 = 1
 
 // imcRollbackEligible deliberately names the validated architecture families.
@@ -19,7 +19,7 @@ func (m *Model) imcRollbackEligible() bool {
 		return false
 	}
 	switch m.modelInfo.profile.Architecture {
-	case "qwen35", "qwen35moe", "qwen4exp":
+	case "qwen35", "qwen35moe", "qwen4exp", "gemma4":
 		return true
 	default:
 		return false

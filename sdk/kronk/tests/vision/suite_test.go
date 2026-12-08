@@ -143,7 +143,7 @@ func testMediaResponse(t *testing.T, krn *kronk.Kronk) {
 			t.Logf("%s: %s, st: %v, en: %v, Duration: %s", id, krn.ModelInfo().ID, now.Format("15:04:05.000"), done.Format("15:04:05.000"), done.Sub(now))
 		}()
 
-		resp, err := krn.Response(ctx, testlib.DMedia)
+		resp, err := krn.Response(ctx, testlib.DMedia.Clone())
 		if err != nil {
 			return fmt.Errorf("response: %w", err)
 		}
@@ -178,7 +178,7 @@ func testMediaResponseStreaming(t *testing.T, krn *kronk.Kronk) {
 			t.Logf("%s: %s, st: %v, en: %v, Duration: %s", id, krn.ModelInfo().ID, now.Format("15:04:05.000"), done.Format("15:04:05.000"), done.Sub(now))
 		}()
 
-		ch, err := krn.ResponseStreaming(ctx, testlib.DMedia)
+		ch, err := krn.ResponseStreaming(ctx, testlib.DMedia.Clone())
 		if err != nil {
 			return fmt.Errorf("response streaming: %w", err)
 		}

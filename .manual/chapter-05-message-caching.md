@@ -7,7 +7,7 @@
 - [5.2 How Kronk Reuses a Text Prefix](#52-how-kronk-reuses-a-text-prefix)
   - [5.2.1 System Cache Lifecycle and Template Behavior](#521-system-cache-lifecycle-and-template-behavior)
   - [5.2.2 Read-only side requests](#522-read-only-side-requests)
-  - [5.2.3 Qwen rollback forks](#523-qwen-rollback-forks)
+  - [5.2.3 Rollback forks](#523-rollback-forks)
 - [5.3 Sessions, Slots, and Snapshots](#53-sessions-slots-and-snapshots)
 - [5.4 Media Requests](#54-media-requests)
 - [5.5 Configuration and Storage](#55-configuration-and-storage)
@@ -84,7 +84,7 @@ state and is not a safe restoration boundary.
 The complete generation lifecycle is introduced in
 [Chapter 4 §4.3](https://www.kronkai.com/manual#43-the-generation-inference-lifecycle).
 IMC first searches every available working cache and selects the longest
-complete match. Eligible Qwen requests can then use an earlier checkpoint as a
+complete match. Eligible Qwen and Gemma4 requests can then use an earlier checkpoint as a
 read-only fork. Otherwise, Kronk searches the model's System cache pool.
 A System hit is copied into a separately selected working session.
 If none of these sources matches, Kronk selects an empty working session or
@@ -322,7 +322,7 @@ restoration and some of this processing, as described in
   sequence. Kronk restores it, processes the appended stable tokens, and then
   processes the generation-ready tail.
 - **Rollback fork** — No available complete Current sequence matches, but a
-  supported earlier Qwen checkpoint matches. Kronk reuses that boundary without
+  supported earlier checkpoint matches. Kronk reuses that boundary without
   advancing or replacing the parent session. The fork remains read-only even
   when the request does not set `imc_readonly`.
 - **Rebuild** — No complete cached sequence prefixes the new stable sequence.
@@ -406,7 +406,7 @@ side request can miss if a normal turn has already replaced the prefix.
 On a miss, the side request prefills normally without creating, importing, or
 evicting a session.
 
-On supported Qwen models, a side request can also reuse an earlier rollback
+On supported Qwen and Gemma4 models, a side request can also reuse an earlier rollback
 checkpoint when the latest complete conversation prefix no longer matches.
 It still cannot publish its branch or change the parent's saved state.
 
@@ -416,13 +416,15 @@ the model's cache setting or existing sessions and persisted records. It takes
 precedence over read-only mode. See
 [Chapter 10](https://www.kronkai.com/manual#108-cache-control).
 
-### 5.2.3 Qwen rollback forks
+### 5.2.3 Rollback forks
 
-Text-only Qwen hybrid models with GGUF architecture `qwen35`, `qwen35moe`, or
-`qwen4exp` retain one earlier checkpoint alongside their latest complete IMC
+Text-only models with GGUF architecture `qwen35`, `qwen35moe`, `qwen4exp`, or
+`gemma4` retain one earlier checkpoint alongside their latest complete IMC
 snapshot when speculative decoding is disabled. This supports changed questions
 after a shared document and subagents that fork an earlier conversation.
-Other architectures and media-bearing sessions keep their existing reuse paths.
+Gemma4 E4B and 26B-A4B have been validated with `swa-full` both enabled and disabled.
+Other architectures, including earlier Gemma generations, and media-bearing sessions
+keep their existing reuse paths.
 
 The initial checkpoint leaves 512 stable prompt tokens to replay, or half the
 stable prompt for prompts shorter than 1,024 tokens. Its prefix must meet
@@ -439,9 +441,11 @@ fork's source is unavailable when execution starts, the request prefills without
 writing IMC. Set `imc_readonly: true` when a side request must never write IMC,
 including when no rollback checkpoint matches during planning.
 
-The extra RAM holds the earlier recurrent state, not another full attention-KV
-snapshot. Measured partial checkpoints were approximately 19.27 MiB for
-Qwen3.5-0.8B Q8 and 63.09 MiB for Qwen4-35B-A3B Q8; size depends on the model.
+The extra RAM holds the earlier recurrent state for Qwen hybrids or the required
+sliding-window KV for Gemma4, not another full attention-KV snapshot. Measured partial
+checkpoints were approximately 19.27 MiB for Qwen3.5-0.8B Q8, 63.09 MiB for
+Qwen4-35B-A3B Q8, 20.01 MiB for Gemma4 E4B Q4, and 200.01 MiB for Gemma4 26B-A4B Q4.
+Size depends on the model's recurrent or window state rather than the full context length.
 This allocation is lazy per working session, retains capacity across resets, and
 is included in snapshot memory accounting. Earlier checkpoints are RAM-only and
 disappear on model unload or restart; persistent conversation records retain their

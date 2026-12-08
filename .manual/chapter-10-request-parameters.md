@@ -287,11 +287,11 @@ the side request's history. Other requests can reuse the same checkpoint in
 their own slots. If no prefix matches when the slot starts, the request
 prefills in full without changing the cache.
 
-Supported Qwen hybrid text models can also reuse an earlier rollback checkpoint.
+Supported Qwen hybrid and Gemma4 text models can also reuse an earlier rollback checkpoint.
 Any request served through that checkpoint runs as a read-only fork, even when
 `imc_readonly` is false or omitted. Set `imc_readonly: true` explicitly when the
 request must also avoid writes if no rollback checkpoint matches. See
-[Qwen rollback forks](https://www.kronkai.com/manual#523-qwen-rollback-forks).
+[Rollback forks](https://www.kronkai.com/manual#523-rollback-forks).
 
 Read-only requests do not reuse the System cache, load durable-only checkpoints,
 or reuse media prefixes. Media requests with `imc_readonly: true` bypass IMC.

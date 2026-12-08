@@ -14,7 +14,7 @@ import (
 )
 
 func TestIMCRollbackForkPreservesParent(t *testing.T) {
-	for _, architecture := range []string{"qwen35", "qwen35moe", "qwen4exp"} {
+	for _, architecture := range []string{"qwen35", "qwen35moe", "qwen4exp", "gemma4"} {
 		t.Run(architecture, func(t *testing.T) {
 			parent := &imcSession{
 				cache:   &imcPrefix{cachedTokens: []llama.Token{1, 2, 3, 4, 5}, totalTokensCached: 5},
@@ -81,10 +81,12 @@ func TestIMCRollbackUnsupportedPaths(t *testing.T) {
 		draft   drafter
 		media   bool
 	}{
-		{name: "unvalidated architecture", profile: modelprofile.Profile{Architecture: "gemma4"}},
+		{name: "unvalidated architecture", profile: modelprofile.Profile{Architecture: "gemma3"}},
 		{name: "no persistent cache", profile: modelprofile.Profile{Architecture: "qwen35", NoPersistentCache: true}},
 		{name: "draft", profile: modelprofile.Profile{Architecture: "qwen35"}, draft: &mtpDrafter{}},
 		{name: "media", profile: modelprofile.Profile{Architecture: "qwen35"}, media: true},
+		{name: "gemma draft", profile: modelprofile.Profile{Architecture: "gemma4"}, draft: &mtpDrafter{}},
+		{name: "gemma media", profile: modelprofile.Profile{Architecture: "gemma4"}, media: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &imcSession{cache: &imcPrefix{cachedTokens: []llama.Token{1, 2, 3}, totalTokensCached: 3, hasMedia: tt.media},

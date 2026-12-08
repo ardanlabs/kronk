@@ -3,7 +3,7 @@
 ## Index
 
 - [v1.33.4](#v1334)
-  - [Qwen IMC Rollback Forks](#v1334-qwen-imc-rollback-forks)
+  - [IMC Rollback Forks](#v1334-imc-rollback-forks)
   - [Dedicated GPU Memory Budget](#v1334-dedicated-gpu-memory-budget)
   - [OpenVINO Configuration and Compiled Cache](#v1334-openvino-configuration-and-compiled-cache)
   - [Remote GPU RPC Protocol](#v1334-remote-gpu-rpc-protocol)
@@ -74,9 +74,9 @@
 
 ## v1.33.4
 
-### v1.33.4: Qwen IMC Rollback Forks
+### v1.33.4: IMC Rollback Forks
 
-With IMC enabled and speculation disabled, supported Qwen hybrid text models can
+With IMC enabled and speculation disabled, supported Qwen hybrid and Gemma4 text models can
 reuse an earlier checkpoint after the latest complete prompt diverges. Requests
 served this way are now read-only forks automatically, even when `imc_readonly`
 is omitted or false. They no longer allocate or replace a working session or
@@ -86,7 +86,7 @@ their existing behavior.
 Applications that relied on divergent requests creating durable IMC branches
 must retain those fork histories themselves; rollback reuse has no force-write
 override. Set `imc_readonly: true` explicitly for subagents that must also avoid
-writes on cache misses. See [Qwen rollback forks](.manual/chapter-05-message-caching.md#523-qwen-rollback-forks)
+writes on cache misses. See [Rollback forks](.manual/chapter-05-message-caching.md#523-rollback-forks)
 for checkpoint coverage and memory limits.
 
 ### v1.33.4: Dedicated GPU Memory Budget
