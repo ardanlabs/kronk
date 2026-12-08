@@ -635,7 +635,7 @@ export default function ModelList() {
                 <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', marginBottom: '16px' }}>
                   <button
                     className="btn btn-primary"
-                    onClick={() => startCatalogDownload(updateModelId)}
+                    onClick={() => startCatalogDownload(updateModelId, undefined, true)}
                     disabled={isDownloading}
                   >
                     {updating ? 'Checking / updating…' : 'Check for Updates'}

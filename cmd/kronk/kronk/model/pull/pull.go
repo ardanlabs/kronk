@@ -15,7 +15,7 @@ import (
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
 
-func runWeb(ctx context.Context, source string, projURL string, draft models.CatalogDraft) error {
+func runWeb(ctx context.Context, source string, projURL string, draft models.CatalogDraft, update bool) error {
 	url, err := client.DefaultURL("/v1/kronk/models/pull")
 	if err != nil {
 		return fmt.Errorf("default-url: %w", err)
@@ -26,6 +26,7 @@ func runWeb(ctx context.Context, source string, projURL string, draft models.Cat
 	body := client.D{
 		"model_url": source,
 		"proj_url":  projURL,
+		"update":    update,
 	}
 	if draft != (models.CatalogDraft{}) {
 		body["draft"] = draft
@@ -73,7 +74,7 @@ func runWeb(ctx context.Context, source string, projURL string, draft models.Cat
 	return nil
 }
 
-func runLocal(ctx context.Context, mdls *models.Models, source string, projURL string, draft models.CatalogDraft) error {
+func runLocal(ctx context.Context, mdls *models.Models, source string, projURL string, draft models.CatalogDraft, update bool) error {
 	prt := progressPrinter{
 		w:       os.Stdout,
 		rewrite: isTerminal(os.Stdout),
@@ -101,7 +102,7 @@ func runLocal(ctx context.Context, mdls *models.Models, source string, projURL s
 	// both the projection and draft companions automatically. This
 	// mirrors the model server's pull endpoint (and the BUI).
 	if projURL == "" && draft.URL == "" {
-		if _, err := mdls.DownloadWithProgress(ctx, log, source, progress); err != nil {
+		if _, err := mdls.DownloadWithProgress(ctx, log, source, progress, models.DownloadOptions{Update: update}); err != nil {
 			return fmt.Errorf("download-model: %w", err)
 		}
 
@@ -111,7 +112,7 @@ func runLocal(ctx context.Context, mdls *models.Models, source string, projURL s
 	// Explicit companion override — full-control workflow. When the
 	// source is a URL, pair it directly with the supplied companion URLs.
 	if isURL(source) {
-		if _, err := mdls.DownloadDraftURLsWithProgress(ctx, log, []string{source}, projURL, draft, progress); err != nil {
+		if _, err := mdls.DownloadDraftURLsWithProgress(ctx, log, []string{source}, projURL, draft, progress, models.DownloadOptions{Update: update}); err != nil {
 			return fmt.Errorf("download-model: %w", err)
 		}
 
@@ -137,7 +138,7 @@ func runLocal(ctx context.Context, mdls *models.Models, source string, projURL s
 
 	fmt.Printf("Resolved %s → %s/%s (%d file(s))\n", source, res.Provider, res.Family, len(res.DownloadURLs))
 
-	if _, err := mdls.DownloadDraftURLsWithProgress(ctx, log, res.DownloadURLs, projURL, draft, progress); err != nil {
+	if _, err := mdls.DownloadDraftURLsWithProgress(ctx, log, res.DownloadURLs, projURL, draft, progress, models.DownloadOptions{Update: update}); err != nil {
 		return fmt.Errorf("download-model: %w", err)
 	}
 

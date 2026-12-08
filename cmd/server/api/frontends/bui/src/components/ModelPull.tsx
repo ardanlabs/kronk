@@ -172,7 +172,7 @@ export default function ModelPull() {
   };
 
   const handlePull = () => {
-    if (!resolved || isDownloading) return;
+    if (!resolved || isDownloading || resolved.installed) return;
 
     // Send only explicit overrides. Otherwise the server selects companions
     // from the catalog, preserving their source and installed filenames.
@@ -519,8 +519,8 @@ export default function ModelPull() {
                 type="button"
                 className="btn btn-primary"
                 onClick={handlePull}
-                disabled={isDownloading}
-                title="Check upstream and download new or changed files"
+                disabled={isDownloading || resolved.installed}
+                title={resolved.installed ? 'Model is already installed' : ''}
               >
                 {isDownloading ? 'Downloading…' : 'Pull'}
               </button>

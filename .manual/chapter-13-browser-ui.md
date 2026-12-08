@@ -103,6 +103,8 @@ The sidebar groups related operations by subsystem.
   details, download progress, results, and cancellation. Configuration profiles
   update their underlying model files. Unchanged files are reused; commit-pinned
   files remain pinned. Unload and reload a running model to use updated files.
+  Ordinary pulls reuse complete installed files without checking upstream;
+  updating is an explicit action.
   Models can be pulled from HuggingFace, copied from another Kronk Model
   Server (KMS), or removed. Persistent configuration is read from
   `~/.kronk/models/model_config.yaml`; configuration details are read-only. A pull

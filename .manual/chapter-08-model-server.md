@@ -590,17 +590,32 @@ Catalog entries identify the provider, source family, revision, files, sizes,
 and detected capabilities. Chat templates come from downloaded GGUF metadata
 and are not stored as catalog configuration.
 
-Every online pull checks the selected upstream files for changes, including
-installed models. This applies to `kronk model pull` in local and server modes,
-the BUI **Kronk → Models → Pull** page, an installed model's **Update** tab,
-and the catalog's **Pull** tab. No update
-flag or prior deletion is needed. Unchanged files report **already up to date**
-without downloading their bodies. Changed model shards, projectors, and draft
-companions are downloaded and verified before replacing each installed file.
-An update transfer or checksum failure is reported as an error and leaves that
-file's previous installed copy intact; a later pull retries the update.
+Model pulls reuse complete installed files by default, without checking whether
+upstream changed. This applies to CLI local and server modes, SDK downloads, and
+the BUI model and catalog pull pages. Missing or incomplete files are still
+downloaded.
 
-A branch revision such as `main` follows updates to that branch. To lock a file,
+Use `--update` to check the selected upstream files for changes and download
+verified replacements:
+
+```shell
+kronk model pull --local --update unsloth/Qwen3-0.6B-Q8_0
+# Ask the running model server to update its copy instead:
+kronk model pull --update unsloth/Qwen3-0.6B-Q8_0
+```
+
+In the BUI, select an installed model and use **Update → Check for Updates**.
+API clients opt in with `"update": true` in `POST /v1/kronk/models/pull`.
+SDK callers pass `models.DownloadOptions{Update: true}` to
+`DownloadWithProgress` or `DownloadDraftURLsWithProgress`.
+Unchanged files are reused without downloading their bodies. Changed model
+shards, projectors, and draft companions are downloaded and verified before
+replacing each installed file. An update transfer or checksum failure is reported
+as an error and leaves that file's previous installed copy intact; a later
+explicit update retries the transfer.
+
+A branch revision such as `main` follows updates to that branch when an update
+is requested. To lock a file,
 use its full HuggingFace URL with a commit ID in place of `main`, for example
 `https://huggingface.co/OWNER/REPO/resolve/COMMIT_ID/model.gguf`. Pin companion
 URLs separately when they must also remain fixed. Offline pulls can reuse a

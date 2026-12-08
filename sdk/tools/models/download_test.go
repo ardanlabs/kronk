@@ -233,7 +233,23 @@ func TestDownloadSourceForms(t *testing.T) {
 			updatedProj := bytes.Repeat([]byte("p"), len(projBody))
 			g.contents["/test/test-repo/resolve/main/weights/model-Q8_0.gguf"] = updatedModel
 			g.contents["/test/test-repo/resolve/main/mmproj-F16.gguf"] = updatedProj
+			before := len(g.calls)
 			if _, err := m.Download(t.Context(), testLog, source); err != nil {
+				t.Fatalf("repeat Download: %v", err)
+			}
+			if len(g.calls) != before {
+				t.Errorf("default pull contacted upstream: %v", g.calls[before:])
+			}
+			for _, artifact := range []struct {
+				file string
+				want []byte
+			}{{mp.ModelFiles[0], modelBody}, {mp.ProjFile, projBody}} {
+				got, err := os.ReadFile(artifact.file)
+				if err != nil || !bytes.Equal(got, artifact.want) {
+					t.Errorf("default pull changed %s: got %q, %v", artifact.file, got, err)
+				}
+			}
+			if _, err := m.DownloadWithProgress(t.Context(), testLog, source, nil, DownloadOptions{Update: true}); err != nil {
 				t.Fatalf("updated Download: %v", err)
 			}
 			for _, artifact := range []struct {
@@ -246,6 +262,56 @@ func TestDownloadSourceForms(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestDownloadRenamedModel(t *testing.T) {
+	const source = "unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL"
+	const repo = "Qwen3.6-35B-A3B-MTP-GGUF"
+	const upstream = "Qwen3.6-35B-A3B-UD-Q2_K_XL.gguf"
+	const key = "/unsloth/" + repo + "/resolve/main/" + upstream
+	old, updated := []byte("old model weights"), []byte("new model weights")
+	g := &fakeGetter{contents: map[string][]byte{key: old}}
+	withFakeGetter(t, g)
+	m := newTestModels(t)
+	r := NewResolver(m, filepath.Join(m.BasePath(), "catalog", "catalog.yaml"))
+	entry := CatalogEntry{Provider: "unsloth", Family: repo, Revision: "main", Files: []string{upstream}, DraftChecked: true}
+	if err := r.Save(Catalog{Version: catalogVersion, Models: map[string]CatalogEntry{source: entry}}); err != nil {
+		t.Fatal(err)
+	}
+	mp, err := m.Download(t.Context(), testLog, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(mp.ModelFiles[0]) != "mtp-"+upstream {
+		t.Fatalf("installed name: got %s, want mtp-%s", mp.ModelFiles[0], upstream)
+	}
+	g.contents[key] = updated
+	before := len(g.calls)
+	// Even a cached URL based on the local filename must not prevent reuse.
+	entry.Files = []string{"mtp-" + upstream}
+	if err := r.Save(Catalog{Version: catalogVersion, Models: map[string]CatalogEntry{source: entry}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Download(t.Context(), testLog, source); err != nil {
+		t.Fatalf("repeat pull: %v", err)
+	}
+	if got, err := os.ReadFile(mp.ModelFiles[0]); err != nil || !bytes.Equal(got, old) {
+		t.Errorf("default pull: got %q, %v, want original weights", got, err)
+	}
+	if len(g.calls) != before {
+		t.Errorf("default pull contacted upstream: %v", g.calls[before:])
+	}
+	// With the upstream source recorded, explicit updates retain the local name.
+	entry.Files = []string{upstream}
+	if err := r.Save(Catalog{Version: catalogVersion, Models: map[string]CatalogEntry{source: entry}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.DownloadWithProgress(t.Context(), testLog, source, nil, DownloadOptions{Update: true}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if got, err := os.ReadFile(mp.ModelFiles[0]); err != nil || !bytes.Equal(got, updated) {
+		t.Errorf("update: got %q, %v, want new weights", got, err)
 	}
 }
 
@@ -333,6 +399,7 @@ func TestDownloadSplits_BareModel(t *testing.T) {
 		"",
 		"",
 		nil,
+		false,
 	)
 	if err != nil {
 		t.Fatalf("downloadSplits: %v", err)
@@ -382,6 +449,7 @@ func TestDownloadSplits_WithProjection(t *testing.T) {
 		"https://huggingface.co/Qwen/Qwen3-VL-GGUF/resolve/main/mmproj-F16.gguf",
 		"",
 		nil,
+		false,
 	)
 	if err != nil {
 		t.Fatalf("downloadSplits: %v", err)
@@ -415,6 +483,7 @@ func TestDownloadSplits_WithMTPCompanion(t *testing.T) {
 		"",
 		"https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/mtp-gemma-4-26B-A4B-it.gguf",
 		nil,
+		false,
 	)
 	if err != nil {
 		t.Fatalf("downloadSplits: %v", err)
@@ -460,7 +529,7 @@ func TestDownloadSplits_MultiShard(t *testing.T) {
 		"https://huggingface.co/unsloth/Llama-3.3-70B-Instruct-GGUF/resolve/main/Llama-3.3-70B-Instruct-Q8_0-00002-of-00002.gguf",
 	}
 
-	mp, err := m.downloadSplits(context.Background(), testLog, urls, "", "", nil)
+	mp, err := m.downloadSplits(context.Background(), testLog, urls, "", "", nil, false)
 	if err != nil {
 		t.Fatalf("downloadSplits: %v", err)
 	}
@@ -484,7 +553,7 @@ func TestDownloadSplits_MultiShard(t *testing.T) {
 	updated := []byte("shard-2-NEW--bytes\n")
 	g.contents[strings.TrimPrefix(urls[1], "https://huggingface.co")] = updated
 	callsBefore := len(g.calls)
-	if _, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, urls, "", CatalogDraft{}, nil); err != nil {
+	if _, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, urls, "", CatalogDraft{}, nil, DownloadOptions{Update: true}); err != nil {
 		t.Fatalf("update split model: %v", err)
 	}
 	for i, want := range [][]byte{shard1, updated} {
@@ -513,7 +582,7 @@ func TestDownloadSplits_IndexHit_ChecksUpstream(t *testing.T) {
 
 	url := "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf"
 
-	if _, err := m.downloadSplits(context.Background(), testLog, []string{url}, "", "", nil); err != nil {
+	if _, err := m.downloadSplits(context.Background(), testLog, []string{url}, "", "", nil, false); err != nil {
 		t.Fatalf("first downloadSplits: %v", err)
 	}
 
@@ -521,7 +590,7 @@ func TestDownloadSplits_IndexHit_ChecksUpstream(t *testing.T) {
 
 	// An unchanged installed model still fetches its tiny pointer, but
 	// must not transfer the model body again.
-	if _, err := m.downloadSplits(context.Background(), testLog, []string{url}, "", "", nil); err != nil {
+	if _, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, []string{url}, "", CatalogDraft{}, nil, DownloadOptions{Update: true}); err != nil {
 		t.Fatalf("second downloadSplits: %v", err)
 	}
 
@@ -557,7 +626,7 @@ func TestDownloadUpdatePreservesInstalledFileOnFailure(t *testing.T) {
 				g.failOnURLSubstr = nil
 				g.truncateBytes = map[string]int{source: 5}
 			}
-			if _, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, []string{source}, "", CatalogDraft{}, nil); err == nil {
+			if _, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, []string{source}, "", CatalogDraft{}, nil, DownloadOptions{Update: true}); err == nil {
 				t.Fatal("failed update: got nil, want an error")
 			}
 			for _, artifact := range []struct {
@@ -572,7 +641,7 @@ func TestDownloadUpdatePreservesInstalledFileOnFailure(t *testing.T) {
 		})
 	}
 	g.failOnURLSubstr, g.truncateBytes = nil, nil
-	if _, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, []string{source}, "", CatalogDraft{}, nil); err != nil {
+	if _, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, []string{source}, "", CatalogDraft{}, nil, DownloadOptions{Update: true}); err != nil {
 		t.Fatalf("retry update: %v", err)
 	}
 	got, err := os.ReadFile(file)
@@ -596,7 +665,7 @@ func TestDownloadPinnedRevisionDoesNotFollowMain(t *testing.T) {
 	}
 	g.contents[mainKey] = []byte("newest weights")
 	before := len(g.calls)
-	if _, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, urls, "", CatalogDraft{}, nil); err != nil {
+	if _, err := m.DownloadDraftURLsWithProgress(t.Context(), testLog, urls, "", CatalogDraft{}, nil, DownloadOptions{Update: true}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(mp.ModelFiles[0])
@@ -623,7 +692,7 @@ func TestDownloadSplits_IndexStale_FileDeleted(t *testing.T) {
 
 	url := "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf"
 
-	mp, err := m.downloadSplits(context.Background(), testLog, []string{url}, "", "", nil)
+	mp, err := m.downloadSplits(context.Background(), testLog, []string{url}, "", "", nil, false)
 	if err != nil {
 		t.Fatalf("first downloadSplits: %v", err)
 	}
@@ -635,7 +704,7 @@ func TestDownloadSplits_IndexStale_FileDeleted(t *testing.T) {
 
 	callsBefore := len(g.calls)
 
-	if _, err := m.downloadSplits(context.Background(), testLog, []string{url}, "", "", nil); err != nil {
+	if _, err := m.downloadSplits(context.Background(), testLog, []string{url}, "", "", nil, false); err != nil {
 		t.Fatalf("second downloadSplits: %v", err)
 	}
 
@@ -988,6 +1057,7 @@ func TestDownloadSplits_OversizedCompanionLeftover(t *testing.T) {
 		"https://huggingface.co/Qwen/Qwen3-VL-GGUF/resolve/main/mmproj-F16.gguf",
 		"",
 		nil,
+		false,
 	)
 	if err != nil {
 		t.Fatalf("downloadSplits: %v", err)
@@ -1070,7 +1140,7 @@ func TestDownloadCompanion_ReuseByURLNameRequiresPointer(t *testing.T) {
 				t.Fatalf("newLocator: %v", err)
 			}
 
-			got, fetched, err := m.downloadCompanion(context.Background(), testLog, loc, filepath.Join(dir, "Qwen3-VL-Q8_0.gguf"), companionProj, nil)
+			got, fetched, err := m.downloadCompanion(context.Background(), testLog, loc, filepath.Join(dir, "Qwen3-VL-Q8_0.gguf"), companionProj, nil, false)
 			if err != nil {
 				t.Fatalf("downloadCompanion: %v", err)
 			}
@@ -1147,7 +1217,7 @@ func TestDownloadModelFile_UnverifiableBodyIsNotAdopted(t *testing.T) {
 	}
 	t.Cleanup(func() { downloadFn = pull })
 
-	if _, err := m.downloadSplits(context.Background(), testLog, []string{modelURL}, "", "", nil); err == nil {
+	if _, err := m.downloadSplits(context.Background(), testLog, []string{modelURL}, "", "", nil, false); err == nil {
 		t.Fatal("downloadSplits: got nil, want a failure — nothing on disk could verify the model body")
 	}
 
@@ -1201,7 +1271,7 @@ func TestDownloadCompanion_ReuseBySHAStillShortCircuits(t *testing.T) {
 				t.Fatalf("newLocator: %v", err)
 			}
 
-			got, fetched, err := m.downloadCompanion(context.Background(), testLog, loc, filepath.Join(dir, "Qwen3-VL-Q8_0.gguf"), companionProj, nil)
+			got, fetched, err := m.downloadCompanion(context.Background(), testLog, loc, filepath.Join(dir, "Qwen3-VL-Q8_0.gguf"), companionProj, nil, false)
 			if err != nil {
 				t.Fatalf("downloadCompanion: %v", err)
 			}
@@ -1290,11 +1360,11 @@ func TestSHAPointerDownloadsUseRequestContext(t *testing.T) {
 	cancel()
 	m := newTestModels(t)
 
-	if _, _, err := m.downloadModelFile(ctx, testLog, loc, nil); !errors.Is(err, context.Canceled) {
+	if _, _, err := m.downloadModelFile(ctx, testLog, loc, nil, false); !errors.Is(err, context.Canceled) {
 		t.Errorf("downloadModelFile: got %v, want context.Canceled", err)
 	}
 	modelFile := filepath.Join(m.modelsPath, "provider", "family", "model.gguf")
-	if _, _, err := m.downloadCompanion(ctx, testLog, loc, modelFile, companionProj, nil); !errors.Is(err, context.Canceled) {
+	if _, _, err := m.downloadCompanion(ctx, testLog, loc, modelFile, companionProj, nil, false); !errors.Is(err, context.Canceled) {
 		t.Errorf("downloadCompanion: got %v, want context.Canceled", err)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -107,6 +108,7 @@ func TestPullDraftCompanion(t *testing.T) {
 			bodies := map[string]string{
 				modelFile: "tiny target fixture", "mmproj.gguf": "tiny projection fixture", original: "different draft fixture",
 			}
+			originalBodies := maps.Clone(bodies)
 			var mu sync.Mutex
 			var bodyGets int
 			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -200,37 +202,44 @@ func TestPullDraftCompanion(t *testing.T) {
 				t.Fatalf("catalog draft source: got %+v, %v, want upstream %s", catalog.Models[id].Draft, err, draft.URL)
 			}
 
-			for _, update := range []bool{false, true} {
+			for _, scenario := range []struct{ changed, update bool }{{false, false}, {true, false}, {false, true}} {
 				mu.Lock()
 				before := bodyGets
-				if update {
+				if scenario.changed {
 					for name, body := range bodies {
 						bodies[name] = "!" + body[1:]
 					}
 				}
 				mu.Unlock()
+				req.Update = scenario.update
+				data, err := json.Marshal(req)
+				if err != nil {
+					t.Fatal(err)
+				}
 				request := httptest.NewRequest(http.MethodPost, "/v1/kronk/models/pull", strings.NewReader(string(data)))
 				rec := httptest.NewRecorder()
 				api.ServeHTTP(rec, request)
 				if !strings.Contains(rec.Body.String(), `"status":"downloaded"`) {
-					t.Fatalf("repeat pull (updated=%t): %s", update, rec.Body.String())
+					t.Fatalf("repeat pull (%+v): %s", scenario, rec.Body.String())
 				}
 				mu.Lock()
 				gotTransfers := bodyGets - before
 				mu.Unlock()
 				wantTransfers := 0
-				if update {
+				wantBodies := originalBodies
+				if scenario.update {
 					wantTransfers = 3
+					wantBodies = bodies
 				}
 				if gotTransfers != wantTransfers {
-					t.Errorf("body transfers (updated=%t): got %d, want %d", update, gotTransfers, wantTransfers)
+					t.Errorf("body transfers (%+v): got %d, want %d", scenario, gotTransfers, wantTransfers)
 				}
 				for file, name := range map[string]string{
 					complete.ModelFiles[0]: modelFile, complete.ProjFile: "mmproj.gguf", complete.DraftFile: original,
 				} {
 					body, err := os.ReadFile(file)
-					if err != nil || string(body) != bodies[name] {
-						t.Errorf("repeat pull %s: got %q, %v, want %q", name, body, err, bodies[name])
+					if err != nil || string(body) != wantBodies[name] {
+						t.Errorf("repeat pull %s: got %q, %v, want %q", name, body, err, wantBodies[name])
 					}
 				}
 			}

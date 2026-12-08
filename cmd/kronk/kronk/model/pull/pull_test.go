@@ -86,31 +86,42 @@ func TestRunWebReturnsTerminalServerError(t *testing.T) {
 
 	t.Setenv("KRONK_WEB_API_HOST", srv.URL)
 
-	err := runWeb(context.Background(), "owner/model", "", models.CatalogDraft{})
+	err := runWeb(context.Background(), "owner/model", "", models.CatalogDraft{}, false)
 	if err == nil || !strings.Contains(err.Error(), "upstream download failed") {
 		t.Fatalf("runWeb: got %v, want upstream download failure", err)
 	}
 }
 
 func TestRunWebCompletes(t *testing.T) {
-	draft := models.CatalogDraft{Method: models.DraftMethodDSpark, URL: "https://huggingface.co/other/repo/resolve/main/dspark-head.gguf_file"}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req toolapp.PullRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Error(err)
-		}
-		if req.ModelURL != "owner/model" || req.ProjURL != "projection" || req.Draft != draft {
-			t.Errorf("request: got %+v, want model, projection and DSpark override", req)
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintln(w, `data: {"status":"downloaded"}`)
-	}))
-	defer srv.Close()
+	for _, update := range []bool{false, true} {
+		t.Run(fmt.Sprintf("update=%t", update), func(t *testing.T) {
+			draft := models.CatalogDraft{Method: models.DraftMethodDSpark, URL: "https://huggingface.co/other/repo/resolve/main/dspark-head.gguf_file"}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req toolapp.PullRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Error(err)
+				}
+				if req.ModelURL != "owner/model" || req.ProjURL != "projection" || req.Draft != draft || req.Update != update {
+					t.Errorf("request: got %+v, want model, projection, DSpark override and update=%t", req, update)
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintln(w, `data: {"status":"downloaded"}`)
+			}))
+			defer srv.Close()
 
-	t.Setenv("KRONK_WEB_API_HOST", srv.URL)
+			t.Setenv("KRONK_WEB_API_HOST", srv.URL)
 
-	if err := runWeb(context.Background(), "owner/model", "projection", draft); err != nil {
-		t.Fatalf("runWeb: %v", err)
+			cmd := &cobra.Command{}
+			cmd.SetContext(t.Context())
+			cmd.Flags().Bool("local", false, "")
+			cmd.Flags().Bool("update", update, "")
+			cmd.Flags().String("proj", "projection", "")
+			cmd.Flags().String("draft", draft.URL, "")
+			cmd.Flags().String("draft-method", draft.Method.String(), "")
+			if err := run(cmd, []string{"owner/model"}); err != nil {
+				t.Fatalf("runWeb: %v", err)
+			}
+		})
 	}
 }
 

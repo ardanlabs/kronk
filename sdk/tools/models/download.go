@@ -60,8 +60,8 @@ var hasNetworkFn = hasNetwork
 //
 // Successful downloads — whether triggered by URL or by id — are persisted
 // to the resolver file so subsequent lookups become cache hits.
-// Online pulls check upstream SHA-256 pointers even for installed files;
-// unchanged files are reused and changed files are verified before replacement.
+// Complete installed files are reused without checking upstream. To check for
+// updates, use DownloadWithProgress with DownloadOptions.Update set to true.
 //
 // To take full control of which files are downloaded — including pinning
 // a specific projection file or downloading no projection at all — use
@@ -70,6 +70,12 @@ var hasNetworkFn = hasNetwork
 // Set KRONK_HF_TOKEN to access gated models.
 func (m *Models) Download(ctx context.Context, log applog.Logger, modelSource string) (Path, error) {
 	return m.DownloadWithProgress(ctx, log, modelSource, logDownloadProgress(ctx, log))
+}
+
+// DownloadOptions controls whether a pull checks installed files for updates.
+// The zero value reuses complete installed files without checking upstream.
+type DownloadOptions struct {
+	Update bool
 }
 
 // DownloadProgress reports the current state of a model file download.
@@ -86,20 +92,23 @@ type DownloadProgressFunc func(progress DownloadProgress)
 
 // DownloadWithProgress performs the default download workflow and reports
 // structured progress to the supplied function. A nil function suppresses
-// progress reporting.
-func (m *Models) DownloadWithProgress(ctx context.Context, log applog.Logger, modelSource string, progress DownloadProgressFunc) (Path, error) {
+// progress reporting. The optional DownloadOptions enables upstream update checks.
+func (m *Models) DownloadWithProgress(ctx context.Context, log applog.Logger, modelSource string, progress DownloadProgressFunc, options ...DownloadOptions) (Path, error) {
+	update := len(options) > 0 && options[0].Update
 	if isURL(modelSource) {
-		return m.downloadByURL(ctx, log, modelSource, progress)
+		return m.downloadByURL(ctx, log, modelSource, progress, update)
 	}
 
-	return m.downloadByID(ctx, log, modelSource, progress)
+	return m.downloadByID(ctx, log, modelSource, progress, update)
 }
 
 // DownloadDraftURLsWithProgress installs explicit model and projection URLs and
 // a generic draft artifact, preserving its method, installed basename and URL.
 // An empty draft omits draft downloading. When File is empty, method and URL
 // overrides use the <method>-<target-model>.gguf installed name. Progress may be nil.
-func (m *Models) DownloadDraftURLsWithProgress(ctx context.Context, log applog.Logger, modelURLs []string, projURL string, draft CatalogDraft, progress DownloadProgressFunc) (Path, error) {
+// The optional DownloadOptions enables upstream update checks.
+func (m *Models) DownloadDraftURLsWithProgress(ctx context.Context, log applog.Logger, modelURLs []string, projURL string, draft CatalogDraft, progress DownloadProgressFunc, options ...DownloadOptions) (Path, error) {
+	update := len(options) > 0 && options[0].Update
 	if len(modelURLs) == 0 {
 		return Path{}, fmt.Errorf("download-urls: no model URLs provided")
 	}
@@ -137,7 +146,7 @@ func (m *Models) DownloadDraftURLsWithProgress(ctx context.Context, log applog.L
 	if err := m.persistDraftResolution(modelURLs, projURL, draft); err != nil {
 		return Path{}, err
 	}
-	mp, err := m.downloadSplits(ctx, log, modelURLs, projURL, "", progress, draft)
+	mp, err := m.downloadSplits(ctx, log, modelURLs, projURL, "", progress, update, draft)
 	if err != nil {
 		return mp, err
 	}
@@ -160,14 +169,14 @@ func (m *Models) DownloadDraftURLsWithProgress(ctx context.Context, log applog.L
 // resolves a companion projection file by deriving the canonical id
 // from the URL. When the projection lookup fails the model is still
 // downloaded; only the projection is skipped.
-func (m *Models) downloadByURL(ctx context.Context, log applog.Logger, modelURL string, progress DownloadProgressFunc) (Path, error) {
+func (m *Models) downloadByURL(ctx context.Context, log applog.Logger, modelURL string, progress DownloadProgressFunc, update bool) (Path, error) {
 	projURL, draft := m.lookupCompanionsForURL(ctx, modelURL)
-	return m.DownloadDraftURLsWithProgress(ctx, log, []string{modelURL}, projURL, draft, progress)
+	return m.DownloadDraftURLsWithProgress(ctx, log, []string{modelURL}, projURL, draft, progress, DownloadOptions{Update: update})
 }
 
 // downloadByID resolves a canonical id or pinned repository/file shorthand and
 // downloads the resulting files, including any projection or MTP companion.
-func (m *Models) downloadByID(ctx context.Context, log applog.Logger, modelSource string, progress DownloadProgressFunc) (Path, error) {
+func (m *Models) downloadByID(ctx context.Context, log applog.Logger, modelSource string, progress DownloadProgressFunc, update bool) (Path, error) {
 	rfile, err := defaults.CatalogFile("", m.basePath)
 	if err != nil {
 		return Path{}, fmt.Errorf("download: resolver-file: %w", err)
@@ -180,9 +189,8 @@ func (m *Models) downloadByID(ctx context.Context, log applog.Logger, modelSourc
 		return Path{}, fmt.Errorf("download: resolve %q: %w", modelSource, err)
 	}
 
-	// Offline reuse only. Online pulls must check upstream pointers even
-	// when the resolver finds complete local files. attachLocal/lookupLocal only
-	// populate LocalPaths when every expected file is present, so the
+	// Reuse installed files unless an online update was requested.
+	// attachLocal/lookupLocal only populate LocalPaths when every expected file is present, so the
 	// resolver already knows the on-disk layout via Family and we can
 	// build the Path directly without consulting the model index.
 	//
@@ -191,7 +199,7 @@ func (m *Models) downloadByID(ctx context.Context, log applog.Logger, modelSourc
 	// verifyAllSizes against the sha pointer files before short-circuiting;
 	// on a size mismatch fall through to the regular download path so the
 	// truncated shard (or projection) gets re-fetched.
-	if len(res.LocalPaths) > 0 && !hasNetworkFn() {
+	if len(res.LocalPaths) > 0 && (!update || !hasNetworkFn()) {
 		mp := Path{
 			ModelFiles: append([]string(nil), res.LocalPaths...),
 			ProjFile:   res.LocalProj,
@@ -220,7 +228,9 @@ func (m *Models) downloadByID(ctx context.Context, log applog.Logger, modelSourc
 			log(ctx, "download-model: on-disk copy is incomplete, re-downloading", "provider", res.Provider, "family", res.Family, "ERROR", sizeErr)
 
 		default:
-			log(ctx, "download-model: offline, using installed files; upstream not checked", "model", modelSource)
+			logArtifactStatus(ctx, log, artifactModel, mp.ModelFiles[0], false)
+			logArtifactStatus(ctx, log, artifactProj, mp.ProjFile, false)
+			logArtifactStatus(ctx, log, "draft", mp.DraftFile, false)
 
 			return mp, nil
 		}
@@ -235,7 +245,7 @@ func (m *Models) downloadByID(ctx context.Context, log applog.Logger, modelSourc
 		return Path{}, fmt.Errorf("download: draft %q has no download URL", draft.File)
 	}
 	draft.URL = res.DownloadDraft
-	mp, err := m.downloadSplits(ctx, log, res.DownloadURLs, res.DownloadProj, "", progress, draft)
+	mp, err := m.downloadSplits(ctx, log, res.DownloadURLs, res.DownloadProj, "", progress, update, draft)
 	if err != nil {
 		return Path{}, fmt.Errorf("download: download %q: %w", modelSource, err)
 	}
@@ -334,7 +344,7 @@ func logDownloadProgress(ctx context.Context, log applog.Logger) DownloadProgres
 // downloadSplits performs a complete workflow for downloading and installing
 // the specified model. If you need to set your HuggingFace token, use the
 // environment variable KRONK_HF_TOKEN.
-func (m *Models) downloadSplits(ctx context.Context, log applog.Logger, modelURLs []string, projURL, mtpURL string, report DownloadProgressFunc, drafts ...CatalogDraft) (result Path, retErr error) {
+func (m *Models) downloadSplits(ctx context.Context, log applog.Logger, modelURLs []string, projURL, mtpURL string, report DownloadProgressFunc, update bool, drafts ...CatalogDraft) (result Path, retErr error) {
 	if len(modelURLs) == 0 {
 		return Path{}, fmt.Errorf("download-splits: no model URLs provided")
 	}
@@ -436,7 +446,7 @@ func (m *Models) downloadSplits(ctx context.Context, log applog.Logger, modelURL
 		}
 		log(ctx, fmt.Sprintf("download-model: model-url[%s] proj-url[%s] draft-url[%s] draft-method[%s] model-id[%s] file[%d/%d]", mLoc.RawURL, logProjURL, logDraft.URL, logDraft.Method, modelID, i+1, len(modelURLs)))
 
-		mp, errOrg := m.downloadModel(ctx, log, mLoc, pLoc, dLoc, progress)
+		mp, errOrg := m.downloadModel(ctx, log, mLoc, pLoc, dLoc, progress, update)
 		if errOrg != nil {
 			log(ctx, "download-model:", "ERROR", errOrg, "model-file-url", mLoc.RawURL)
 			return Path{}, fmt.Errorf("download-model: unable to download model file: %w", errOrg)
@@ -458,7 +468,7 @@ func (m *Models) downloadSplits(ctx context.Context, log applog.Logger, modelURL
 		// Keep the source URL verbatim while installing beside the target,
 		// never in the source repository and never under its .gguf_file name.
 		loc.Owner, loc.Repo, loc.DiskFile = mLoc0.Owner, mLoc0.Repo, draft.File
-		file, fetched, err := m.downloadModelFile(ctx, log, loc, progress)
+		file, fetched, err := m.downloadModelFile(ctx, log, loc, progress, update)
 		if err != nil {
 			return Path{}, fmt.Errorf("download-draft: %w", err)
 		}
@@ -522,7 +532,7 @@ func (m *Models) markValidatedAfterSplits(ctx context.Context, log applog.Logger
 // Each companion runs the same reuse-by-URL-name / reuse-by-SHA / fall-
 // through-pull state machine (see downloadCompanion). Downloaded is true
 // when the model body OR any companion body was freshly fetched.
-func (m *Models) downloadModel(ctx context.Context, log applog.Logger, mLoc Locator, projLoc *Locator, mtpLoc *Locator, progress downloader.ProgressFunc) (Path, error) {
+func (m *Models) downloadModel(ctx context.Context, log applog.Logger, mLoc Locator, projLoc *Locator, mtpLoc *Locator, progress downloader.ProgressFunc, update bool) (Path, error) {
 	if !strings.Contains(mLoc.RawURL, "/resolve/") {
 		return Path{}, fmt.Errorf("download-model: invalid model download url, missing /resolve/: %s", mLoc.RawURL)
 	}
@@ -533,7 +543,7 @@ func (m *Models) downloadModel(ctx context.Context, log applog.Logger, mLoc Loca
 		return Path{}, fmt.Errorf("download-model: invalid mtp download url, missing /resolve/: %s", mtpLoc.RawURL)
 	}
 
-	modelFileName, downloadedMF, err := m.downloadModelFile(ctx, log, mLoc, progress)
+	modelFileName, downloadedMF, err := m.downloadModelFile(ctx, log, mLoc, progress, update)
 	if err != nil {
 		return Path{}, err
 	}
@@ -542,7 +552,7 @@ func (m *Models) downloadModel(ctx context.Context, log applog.Logger, mLoc Loca
 	mp := Path{ModelFiles: []string{modelFileName}, Downloaded: downloadedMF}
 
 	if projLoc != nil {
-		projFileName, fetched, err := m.downloadCompanion(ctx, log, *projLoc, modelFileName, companionProj, progress)
+		projFileName, fetched, err := m.downloadCompanion(ctx, log, *projLoc, modelFileName, companionProj, progress, update)
 		if err != nil {
 			return Path{}, err
 		}
@@ -554,7 +564,7 @@ func (m *Models) downloadModel(ctx context.Context, log applog.Logger, mLoc Loca
 	}
 
 	if mtpLoc != nil {
-		mtpFileName, fetched, err := m.downloadCompanion(ctx, log, *mtpLoc, modelFileName, companionMTP, progress)
+		mtpFileName, fetched, err := m.downloadCompanion(ctx, log, *mtpLoc, modelFileName, companionMTP, progress, update)
 		if err != nil {
 			return Path{}, err
 		}
@@ -584,7 +594,7 @@ func logArtifactStatus(ctx context.Context, log applog.Logger, label, file strin
 		return
 	}
 
-	state := "already up to date"
+	state := "already downloaded"
 	if downloaded {
 		state = "downloaded"
 	}
@@ -616,17 +626,17 @@ var (
 //
 // The returned bool reports whether the companion body was freshly fetched
 // (false on a reuse hit) so the caller can maintain the Downloaded flag.
-func (m *Models) downloadCompanion(ctx context.Context, log applog.Logger, loc Locator, modelFileName string, kind companionKind, progress downloader.ProgressFunc) (string, bool, error) {
+func (m *Models) downloadCompanion(ctx context.Context, log applog.Logger, loc Locator, modelFileName string, kind companionKind, progress downloader.ProgressFunc, update bool) (string, bool, error) {
 	dstFileName := createCompanionFileName(modelFileName, kind.namePrefix)
 
-	if checked, fetched, err := m.refreshInstalledFile(ctx, log, loc, dstFileName, progress); checked || err != nil {
+	if checked, fetched, err := m.refreshInstalledFile(ctx, log, loc, dstFileName, progress, update); checked || err != nil {
 		return dstFileName, fetched, err
 	}
 
 	// An independently installed URL-named copy also needs an upstream
 	// check before the canonical companion can reuse it.
 	if loc.ModelPath(m) != dstFileName {
-		checked, fetched, err := m.refreshInstalledFile(ctx, log, loc, loc.ModelPath(m), progress)
+		checked, fetched, err := m.refreshInstalledFile(ctx, log, loc, loc.ModelPath(m), progress, update)
 		if err != nil {
 			return "", false, err
 		}
@@ -698,8 +708,8 @@ func (m *Models) downloadCompanion(ctx context.Context, log applog.Logger, loc L
 // The boolean indicates whether the body was freshly downloaded (false
 // when the getter no-op'd because the file already existed at the expected
 // size).
-func (m *Models) downloadModelFile(ctx context.Context, log applog.Logger, mLoc Locator, progress downloader.ProgressFunc) (string, bool, error) {
-	if checked, fetched, err := m.refreshInstalledFile(ctx, log, mLoc, mLoc.ModelPath(m), progress); checked || err != nil {
+func (m *Models) downloadModelFile(ctx context.Context, log applog.Logger, mLoc Locator, progress downloader.ProgressFunc, update bool) (string, bool, error) {
+	if checked, fetched, err := m.refreshInstalledFile(ctx, log, mLoc, mLoc.ModelPath(m), progress, update); checked || err != nil {
 		return mLoc.ModelPath(m), fetched, err
 	}
 
@@ -721,15 +731,15 @@ func (m *Models) downloadModelFile(ctx context.Context, log applog.Logger, mLoc 
 	return modelFileName, downloaded, nil
 }
 
-// refreshInstalledFile checks a complete installed artifact against a fresh
-// pointer. Changed bodies are staged beside the model store and verified before
+// refreshInstalledFile reuses a complete installed artifact, checking a fresh
+// pointer only when update is true. Changed bodies are staged and verified before
 // replacement. The first bool is false when the regular install/resume path is
 // needed instead. No installed pointer is overwritten on a failed refresh.
-func (m *Models) refreshInstalledFile(ctx context.Context, log applog.Logger, loc Locator, file string, progress downloader.ProgressFunc) (bool, bool, error) {
+func (m *Models) refreshInstalledFile(ctx context.Context, log applog.Logger, loc Locator, file string, progress downloader.ProgressFunc, update bool) (bool, bool, error) {
 	if err := checkModelStrict(ctx, log, file); err != nil {
 		return false, false, nil
 	}
-	if !hasNetworkFn() {
+	if !update || !hasNetworkFn() {
 		return true, false, nil
 	}
 

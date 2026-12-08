@@ -9,7 +9,6 @@
   - [Generic Draft Pull Options](#v1334-generic-draft-pull-options)
   - [Catalog Draft Schema](#v1334-catalog-draft-schema)
   - [Reranking Compatibility and Scores](#v1334-reranking-compatibility-and-scores)
-  - [Model Pull Update Checks](#v1334-model-pull-update-checks)
 - [v1.33.3](#v1333)
   - [Malina Data and Workflow APIs](#v1333-malina-data-and-workflow-apis)
   - [Custom Grammar Token Rules](#v1333-custom-grammar-token-rules)
@@ -72,18 +71,6 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.4
-
-### v1.33.4: Model Pull Update Checks
-
-Online model pulls now check upstream fingerprints and replace changed files
-instead of returning immediately when a complete local copy exists. This applies
-to the CLI, BUI model and catalog pulls, and the SDK model download methods.
-Unchanged files are not downloaded again. A failed online update returns an error
-instead of reporting success with the previous installed version.
-
-If repeat pulls must never change a file, pin its source URL to a HuggingFace
-commit ID rather than a moving branch such as `main`. Pin companion URLs as well
-when their versions must remain fixed. Ordinary model loading is unchanged.
 
 ### v1.33.4: OpenVINO Configuration and Compiled Cache
 
