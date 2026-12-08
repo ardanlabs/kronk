@@ -518,12 +518,20 @@ after the borrow returns, and must hide any mismatched metadata and bytes until
 publication. A future output-token checkpoint must follow the same rule; an
 off-loop publisher would need explicit ownership against outstanding borrows.
 
-Qwen hybrid and Gemma4 text sessions without a drafter can also own one RAM-only `rollbackState`
-and `rollbackPosition`. Bounded preparation splits at the earlier boundary and
+Qwen hybrid and Gemma4 text sessions with MTP or without a drafter can also own
+one RAM-only `rollbackState` and `rollbackPosition`. Bounded preparation splits at the earlier boundary and
 captures native `PARTIAL_ONLY` state; publication pairs it with the complete
 snapshot and matching prefix tokens. The partial state omits ordinary attention
 KV. A fork borrows both stores synchronously, restores the full snapshot into its
 own sequence, restores the earlier recurrent state or sliding-window KV, and removes the suffix.
+MTP capture also pairs `rollbackPendingH` with that boundary. Own-KV MTP restores
+the latest full draft snapshot, overlays `rollbackDraftState` using `PARTIAL_ONLY`,
+and truncates to the same position before installing the earlier hidden vector.
+Shared-KV Gemma4 restores only the target memory and the earlier hidden vector;
+never serialize or restore the assistant's aliased KV. A missing MTP pair rejects
+rollback reuse, and a failed paired restore fails the request rather than silently
+running the fork with inconsistent or disabled MTP. No additional full historical
+draft snapshot is retained.
 Never truncate the parent's saved state or turn a rollback fork into a session
 writer. Automatic forks use the same nonpublishing path as `imc_readonly`, even
 if their source disappears before execution. Reset invalidates the boundary,

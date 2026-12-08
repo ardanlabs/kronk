@@ -552,20 +552,38 @@ func (e *batchEngine) restoreReadOnlyIMC(s *slot, job *chatJob) (llama.Pos, erro
 			return 0, err
 		}
 		pos = llama.Pos(rollbackPosition)
-		e.model.log(job.ctx, "imc", "status", "rollback-restored", "read_only", true,
-			"imc_cache_entry", source.id, "slot", s.id, "position", pos)
 	}
 	if ext, ok := e.model.draft.(draftKVExternalizer); ok {
 		var length int
 		if source.draftKVState != nil {
 			length = source.draftKVState.Len()
 		}
-		if err := e.restoreDraftCheckpoint(job.ctx, ext, s, source.draftKVState, length, source.pendingH, pos); err != nil {
+		if err := e.restoreDraftCheckpoint(job.ctx, ext, s, source.draftKVState, length, source.pendingH, llama.Pos(source.prefixLen)); err != nil {
 			return 0, err
+		}
+		if rollbackPosition > 0 {
+			if s.draftNPast != llama.Pos(source.prefixLen) {
+				return 0, fmt.Errorf("start-slot: rollback requires the paired MTP draft checkpoint")
+			}
+			if err := e.restoreIMCPartial(job.ctx, ext.draftKVCtx(), ext.core().mem, s.seqID, &source.rollbackDraftState, pos); err != nil {
+				return 0, fmt.Errorf("start-slot: restore draft rollback: %w", err)
+			}
+		}
+	}
+	if rollbackPosition > 0 {
+		if d, ok := e.model.draft.(mtpBackendDrafter); ok {
+			if !d.restoreDraftCheckpoint(s, pos, source.rollbackPendingH) {
+				return 0, fmt.Errorf("start-slot: restore MTP rollback hidden state at position %d", pos)
+			}
+			s.draftResumeSource = "rollback-checkpoint"
 		}
 	}
 	if err := job.ctx.Err(); err != nil {
 		return 0, err
+	}
+	if rollbackPosition > 0 {
+		e.model.log(job.ctx, "imc", "status", "rollback-restored", "read_only", true,
+			"imc_cache_entry", source.id, "slot", s.id, "position", pos)
 	}
 	job.imcSessionID = source.id
 	return pos, nil

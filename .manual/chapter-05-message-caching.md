@@ -420,11 +420,11 @@ precedence over read-only mode. See
 
 Text-only models with GGUF architecture `qwen35`, `qwen35moe`, `qwen4exp`, or
 `gemma4` retain one earlier checkpoint alongside their latest complete IMC
-snapshot when speculative decoding is disabled. This supports changed questions
-after a shared document and subagents that fork an earlier conversation.
+snapshot with MTP enabled or with speculative decoding disabled. This supports
+changed questions after a shared document and subagents that fork an earlier conversation.
 Gemma4 E4B and 26B-A4B have been validated with `swa-full` both enabled and disabled.
-Other architectures, including earlier Gemma generations, and media-bearing sessions
-keep their existing reuse paths.
+Other speculative methods, other architectures including earlier Gemma generations,
+and media-bearing sessions keep their existing reuse paths.
 
 The initial checkpoint leaves 512 stable prompt tokens to replay, or half the
 stable prompt for prompts shorter than 1,024 tokens. Its prefix must meet
@@ -446,6 +446,10 @@ sliding-window KV for Gemma4, not another full attention-KV snapshot. Measured p
 checkpoints were approximately 19.27 MiB for Qwen3.5-0.8B Q8, 63.09 MiB for
 Qwen4-35B-A3B Q8, 20.01 MiB for Gemma4 E4B Q4, and 200.01 MiB for Gemma4 26B-A4B Q4.
 Size depends on the model's recurrent or window state rather than the full context length.
+MTP additionally retains its hidden vector at the earlier boundary and any required
+partial draft state. Independent draft attention KV comes from the existing latest
+snapshot; Gemma4's assistant reuses the target KV. Neither requires another complete
+historical draft snapshot, and MTP remains active on the fork.
 This allocation is lazy per working session, retains capacity across resets, and
 is included in snapshot memory accounting. Earlier checkpoints are RAM-only and
 disappear on model unload or restart; persistent conversation records retain their

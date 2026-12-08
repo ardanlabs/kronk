@@ -12,11 +12,16 @@ import (
 const llamaStatePartialOnly uint32 = 1
 
 // imcRollbackEligible deliberately names the validated architecture families.
-// Media, speculative sidecars, and other architectures require separate proof
+// Media, non-MTP sidecars, and other architectures require separate proof
 // before sharing this checkpoint/recovery contract.
 func (m *Model) imcRollbackEligible() bool {
-	if m.draft != nil || m.modelInfo.profile.NoPersistentCache {
+	if m.modelInfo.profile.NoPersistentCache {
 		return false
+	}
+	if m.draft != nil {
+		if _, ok := m.draft.(mtpBackendDrafter); !ok {
+			return false
+		}
 	}
 	switch m.modelInfo.profile.Architecture {
 	case "qwen35", "qwen35moe", "qwen4exp", "gemma4":
@@ -38,6 +43,15 @@ func (m *Model) imcRollbackMatch(s *imcSession, target []llama.Token) int {
 		s.kvState == nil || s.kvState.Len() == 0 || s.rollbackState.Len() == 0 ||
 		!tokensHavePrefix(target, s.cache.cachedTokens[:p]) {
 		return 0
+	}
+	if m.draft != nil && len(s.rollbackPendingH) == 0 {
+		return 0
+	}
+	if _, ok := m.draft.(draftKVExternalizer); ok {
+		if s.draftKVState == nil || s.draftKVState.Len() == 0 ||
+			len(s.pendingH) == 0 || s.rollbackDraftState.Len() == 0 {
+			return 0
+		}
 	}
 	return p
 }
@@ -69,62 +83,95 @@ func (e *batchEngine) snapshotIMCRollback(s *slot, position int) error {
 	m.cacheMu.Lock()
 	session.rollbackPosition = 0
 	m.cacheMu.Unlock()
+	var hidden []float32
+	if d, ok := m.draft.(mtpBackendDrafter); ok {
+		state, ready := d.draftCheckpointState(s, llama.Pos(position))
+		if !ready {
+			return nil
+		}
+		hidden = state
+	}
+	if err := e.snapshotIMCPartial(s.job.ctx, m.lctx, s.seqID, &session.rollbackState); err != nil {
+		return err
+	}
+	if ext, ok := m.draft.(draftKVExternalizer); ok {
+		if err := e.snapshotIMCPartial(s.job.ctx, ext.draftKVCtx(), s.seqID, &session.rollbackDraftState); err != nil {
+			return fmt.Errorf("snapshot draft rollback: %w", err)
+		}
+	}
+	m.cacheMu.Lock()
+	session.rollbackPendingH = append(session.rollbackPendingH[:0], hidden...)
+	session.rollbackPosition = position
+	m.cacheMu.Unlock()
+	m.log(s.job.ctx, "imc", "status", "rollback-checkpoint", "imc_cache_entry", session.id,
+		"position", position, "partial_bytes", session.rollbackState.Len(),
+		"draft_partial_bytes", session.rollbackDraftState.Len(), "state_values", len(hidden))
+	return nil
+}
+
+// snapshotIMCPartial retains only native state that suffix removal cannot recover.
+// Both target and independent MTP contexts use the same native format.
+func (e *batchEngine) snapshotIMCPartial(ctx context.Context, lctx llama.Context, seqID llama.SeqId, store *imcCheckpoint) error {
+	m := e.model
 	m.decodeMu.Lock()
-	if err := llama.Synchronize(m.lctx); err != nil {
+	if err := llama.Synchronize(lctx); err != nil {
 		m.decodeMu.Unlock()
 		return fmt.Errorf("synchronize rollback checkpoint: %w", err)
 	}
-	size := llama.StateSeqGetSizeExt(m.lctx, s.seqID, llamaStatePartialOnly)
+	size := llama.StateSeqGetSizeExt(lctx, seqID, llamaStatePartialOnly)
 	m.decodeMu.Unlock()
-	buf, err := prepareSessionSnapshot(s.job.ctx, &session.rollbackState, size)
+	buf, err := prepareSessionSnapshot(ctx, store, size)
 	if err != nil {
 		return err
 	}
 	m.decodeMu.Lock()
-	n := llama.StateSeqGetDataExt(m.lctx, buf, s.seqID, llamaStatePartialOnly)
+	n := llama.StateSeqGetDataExt(lctx, buf, seqID, llamaStatePartialOnly)
 	m.decodeMu.Unlock()
 	if n == 0 || n != size {
 		return fmt.Errorf("extract rollback checkpoint: got %d bytes, want non-zero %d", n, size)
 	}
-	if err := session.rollbackState.Commit(s.job.ctx, int(n)); err != nil {
-		return err
-	}
-	m.cacheMu.Lock()
-	session.rollbackPosition = position
-	m.cacheMu.Unlock()
-	m.log(s.job.ctx, "imc", "status", "rollback-checkpoint", "imc_cache_entry", session.id,
-		"position", position, "partial_bytes", n)
-	return nil
+	return store.Commit(ctx, int(n))
 }
 
 // restoreIMCRollback modifies only the request's sequence. The caller has
 // already restored ordinary KV from the source's full snapshot and holds its
 // borrow guard; neither source checkpoint is mutated, even on failure.
 func (e *batchEngine) restoreIMCRollback(ctx context.Context, s *slot, source *imcSession, position int) error {
-	data, err := source.rollbackState.Bytes(ctx)
+	return e.restoreIMCPartial(ctx, e.model.lctx, e.model.mem, s.seqID, &source.rollbackState, llama.Pos(position))
+}
+
+// restoreIMCPartial overlays the earlier partial state on the latest full KV,
+// truncates the request's sequence, and verifies its exact continuation position.
+func (e *batchEngine) restoreIMCPartial(ctx context.Context, lctx llama.Context, mem llama.Memory, seqID llama.SeqId, store *imcCheckpoint, position llama.Pos) error {
+	data, err := store.Bytes(ctx)
 	if err != nil {
 		return err
 	}
 	m := e.model
 	m.decodeMu.Lock()
 	defer m.decodeMu.Unlock()
-	n := llama.StateSeqSetDataExt(m.lctx, data, s.seqID, llamaStatePartialOnly)
+	n := llama.StateSeqSetDataExt(lctx, data, seqID, llamaStatePartialOnly)
 	if n != uint64(len(data)) {
 		return fmt.Errorf("restore rollback checkpoint: read %d of %d bytes", n, len(data))
 	}
-	removed, err := llama.MemorySeqRm(m.mem, s.seqID, llama.Pos(position), -1)
+	removed, err := llama.MemorySeqRm(mem, seqID, position, -1)
 	if err != nil {
 		return fmt.Errorf("truncate rollback sequence: %w", err)
 	}
 	if !removed {
 		return fmt.Errorf("truncate rollback sequence: boundary %d rejected", position)
 	}
-	last, err := llama.MemorySeqPosMax(m.mem, s.seqID)
+	last, err := llama.MemorySeqPosMax(mem, seqID)
 	if err != nil {
 		return fmt.Errorf("verify rollback sequence: %w", err)
 	}
-	if last != llama.Pos(position)-1 {
+	if last != position-1 {
 		return fmt.Errorf("verify rollback sequence: last position %d, want %d", last, position-1)
 	}
 	return nil
+}
+
+// rollbackBytes counts retained capacity, including the earlier MTP hidden row.
+func (s *imcSession) rollbackBytes() int {
+	return s.rollbackState.Cap() + s.rollbackDraftState.Cap() + cap(s.rollbackPendingH)*4
 }
