@@ -121,6 +121,9 @@ func TestCompanionDiscoveryAndDownload(t *testing.T) {
 			}
 			withFakeGetter(t, &fakeGetter{contents: contents})
 			m := newTestModels(t)
+			if err := m.CacheGGUFHeadFromFile("target", "repo", modelID, modelFile); err != nil {
+				t.Fatal(err)
+			}
 			r := NewResolverWithClient(m, filepath.Join(m.BasePath(), "catalog", "catalog.yaml"), &fakeHF{
 				search: map[string][]string{"target|Inkling-2-Mini": {"target/repo"}, "target|dspark-Inkling-2-Mini": {"target/repo"}, "target|dflash2-Inkling-2-Mini": {"target/repo"}},
 				metas:  map[string][]string{"target/repo": siblings},

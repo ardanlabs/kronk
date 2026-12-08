@@ -2,11 +2,15 @@ package models
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
+	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
+	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
 	"github.com/ardanlabs/kronk/sdk/tools/defaults"
 )
 
@@ -105,6 +109,56 @@ func (m *Models) RemoveGGUFHeadCache(provider, family, modelID string) error {
 }
 
 // =============================================================================
+
+// embeddedMTP confirms a supported head from metadata and its projection
+// tensor, not just a retained nextn_predict_layers key. Only headers are read;
+// the projection can live in a later shard. An inconclusive probe returns an
+// error so discovery can retain the companion rather than assume it is absent.
+func (m *Models) embeddedMTP(ctx context.Context, entry CatalogEntry) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+
+	data, err := m.GGUFHead(ctx, entry)
+	if err != nil {
+		return false, err
+	}
+	metadata, err := gguf.ParseMetadata(data)
+	if err != nil {
+		return false, err
+	}
+	profile := arch.Resolve(metadata)
+	nextN := profile.Speculation.NextNPredictLayers
+	if nextN <= 0 || !modelprofile.MTPEnabled(profile.Speculation.MTPArchitecture) {
+		return false, nil
+	}
+	blocks := profile.Dimensions.BlockCount
+	if blocks < nextN {
+		return false, fmt.Errorf("MTP layer count %d exceeds block count %d", nextN, blocks)
+	}
+	head := fmt.Sprintf("blk.%d.nextn.eh_proj.weight", blocks-nextN)
+	for i, file := range entry.Files {
+		if i > 0 {
+			local := filepath.Join(m.modelsPath, entry.Provider, entry.Family, diskName(entry.Family, file))
+			data, err = gguf.ReadHeaderBytes(local)
+			if errors.Is(err, os.ErrNotExist) {
+				data, _, err = gguf.FetchHeaderBytes(ctx, buildDownloadURL(entry.Provider, entry.Family, entry.Revision, file))
+			}
+			if err != nil {
+				return false, err
+			}
+		}
+		_, tensors, err := gguf.ParseHeaderAndTensors(data, 0)
+		if err != nil {
+			return false, err
+		}
+		for _, tensor := range tensors {
+			if tensor.Name == head {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
 
 // ggufCacheFile returns the absolute path to the cache file for a single
 // catalog entry. Creates parent directories on demand. The cache lives at

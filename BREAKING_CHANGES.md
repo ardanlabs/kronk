@@ -174,6 +174,12 @@ Go callers of `models.CatalogEntry` and `models.Resolution` must use the new
 generic draft fields instead of the removed MTP artifact fields. Existing
 MTP download APIs and MTP-specific HTTP compatibility fields remain available.
 
+Automatic MTP companion discovery now skips the sidecar when GGUF headers
+confirm a supported embedded head. To continue downloading a companion in
+that case, declare it explicitly in the catalog's `draft` block or use the
+`--draft` and `--draft-method mtp` pull override. Existing catalog companion
+selections and installed files are preserved.
+
 ### v1.33.4: Reranking Compatibility and Scores
 
 Reranker loading now rejects GGUFs without a supported relevance-scoring head,

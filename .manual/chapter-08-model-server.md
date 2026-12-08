@@ -654,6 +654,14 @@ the source is built from the target's provider, family, revision, and
 `draft_checked` records whether automatic companion discovery has completed;
 set it to `true` when configuring a companion explicitly.
 
+Automatic MTP discovery skips the sidecar when the target's GGUF headers
+confirm a supported embedded head. This applies to fresh model-level
+HuggingFace pulls and unchecked catalog entries, including sharded targets.
+An inconclusive header check retains the discovered sidecar. An explicit
+catalog `draft` block takes precedence over embedded-head detection; remove
+that block to stop selecting the sidecar. Existing installed files are not
+deleted automatically.
+
 For newly resolved models and unchecked catalog entries, Kronk automatically
 discovers a matching `dspark-<family>` or `dflash2-<family>`
 companion with a `.gguf` or `.gguf_file` extension. It searches for a
