@@ -208,7 +208,7 @@ func (m *Model) decodeTokensIntoCache(ctx context.Context, tokens []llama.Token,
 
 		m.pendingDecode = true
 		ret, err := batch.process(llama.ProcessTypeDecode)
-		if err != nil || ret != 0 || m.draft != nil || m.projFile != "" {
+		if err != nil || ret != 0 || m.draft != nil {
 			err = errors.Join(err, m.synchronizeDecode())
 		}
 		if err != nil || ret != 0 {

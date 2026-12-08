@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -305,6 +306,125 @@ func TestIMCMediaAppendAfterTextGrowth(t *testing.T) {
 				t.Logf("%s: prompt=%d cached=%d", step.name, response.Usage.PromptTokens, response.Usage.PromptTokensDetails.CachedTokens)
 			}
 		})
+	}
+}
+
+func TestMediaRequestDuringTextPrefill(t *testing.T) {
+	mdls, err := models.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := mdls.FullPath("unsloth/Qwen3.5-0.8B-Q8_0")
+	if err != nil || len(path.ModelFiles) == 0 || path.ProjFile == "" {
+		t.Skip("Qwen3.5-0.8B vision model not downloaded")
+	}
+	image, err := os.ReadFile(filepath.Join(os.Getenv("GITHUB_WORKSPACE"), "examples/samples/giraffe.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kronk.Init(); err != nil {
+		t.Fatal(err)
+	}
+	var overlap atomic.Bool
+	var krn *kronk.Kronk
+	krn, err = kronk.New(model.WithModelFiles(path.ModelFiles), model.WithProjFile(path.ProjFile),
+		model.WithContextWindow(16384), model.WithNSeqMax(2),
+		model.WithPrefillBatchSize(64), model.WithPhysicalBatchSize(32),
+		model.WithIncrementalCache(false),
+		model.WithLog(func(ctx context.Context, msg string, args ...any) {
+			if msg != "prefill-media" || len(args) < 2 || args[0] != "status" ||
+				(args[1] != "encoding-image" && args[1] != "encoding-shared") {
+				return
+			}
+			// Observe encoding while the other sequence still has text to
+			// prefill, rather than merely submitting two overlapping requests.
+			snapshot, _ := krn.BatchEngineSnapshot()
+			for _, slot := range snapshot.Slots {
+				if slot.PrefilledTokens > 0 && slot.PrefillRemaining > 0 {
+					overlap.Store(true)
+				}
+			}
+		}),
+		model.WithSpeculationMode(model.MustParseSpeculationMode("disabled")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := krn.Unload(context.Background()); err != nil {
+			t.Errorf("unload: %v", err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	var textResponse model.ChatResponse
+	var textErr error
+	textDone := make(chan struct{})
+	go func() {
+		defer close(textDone)
+		textResponse, textErr = krn.Chat(ctx, model.D{
+			"messages": model.Messages(model.TextMessage(model.RoleUser,
+				strings.Repeat("This is background information about crates in a warehouse.\n", 600)+
+					"The secret code is AMBER-482. Reply with only the secret code.")),
+			"max_tokens": 24, "temperature": 0.0, "top_k": 1, "enable_thinking": false,
+		})
+	}()
+	defer func() {
+		cancel()
+		<-textDone
+	}()
+	ticker := time.NewTicker(time.Millisecond)
+	defer ticker.Stop()
+waiting:
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-textDone:
+			t.Fatalf("text request ended before partial prefill was observed: %v", textErr)
+		case <-ticker.C:
+			snapshot, ok := krn.BatchEngineSnapshot()
+			if !ok {
+				t.Fatal("generation scheduler unavailable")
+			}
+			for _, slot := range snapshot.Slots {
+				if slot.PrefilledTokens > 0 && slot.PrefillRemaining > 0 {
+					break waiting
+				}
+			}
+		}
+	}
+	mediaResponse, err := krn.Chat(ctx, model.D{
+		"messages":   model.ImageMessage("Name the animal.", image, "jpg"),
+		"max_tokens": 24, "temperature": 0.0, "top_k": 1, "enable_thinking": false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	case <-textDone:
+	}
+	if textErr != nil {
+		t.Fatal(textErr)
+	}
+	if !overlap.Load() {
+		t.Error("media encoding did not overlap incomplete text prefill")
+	}
+	for _, tc := range []struct {
+		name     string
+		response model.ChatResponse
+		want     string
+	}{
+		{"text", textResponse, "AMBER-482"},
+		{"media", mediaResponse, "giraffe"},
+	} {
+		if len(tc.response.Choices) != 1 || tc.response.Choices[0].Message == nil {
+			t.Fatalf("%s response: got %+v, want one answer", tc.name, tc.response)
+		}
+		if got := tc.response.Choices[0].Message.Content; !strings.Contains(strings.ToLower(got), strings.ToLower(tc.want)) {
+			t.Errorf("%s answer: got %q, want mention of %q", tc.name, got, tc.want)
+		}
 	}
 }
 

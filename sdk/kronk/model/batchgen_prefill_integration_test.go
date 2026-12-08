@@ -151,20 +151,31 @@ func TestTextPrefillCancellationAndReuse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, err := mdls.FullPath("unsloth/Qwen3-0.6B-Q8_0")
-	if err != nil || len(path.ModelFiles) == 0 {
-		t.Skip("Qwen3-0.6B model not downloaded")
-	}
 	if err := kronk.Init(); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, imc := range []bool{false, true} {
-		t.Run(fmt.Sprintf("IMC=%t", imc), func(t *testing.T) {
-			krn, err := kronk.New(model.WithModelFiles(path.ModelFiles),
+	for _, tc := range []struct {
+		modelID string
+		imc     bool
+	}{
+		{"unsloth/Qwen3-0.6B-Q8_0", false},
+		{"unsloth/Qwen3-0.6B-Q8_0", true},
+		{"unsloth/Qwen3.5-0.8B-Q8_0", false},
+		{"unsloth/Qwen3.5-0.8B-Q8_0", true},
+	} {
+		t.Run(fmt.Sprintf("%s/IMC=%t", tc.modelID, tc.imc), func(t *testing.T) {
+			path, err := mdls.FullPath(tc.modelID)
+			if err != nil || len(path.ModelFiles) == 0 {
+				t.Skipf("%s model not downloaded", tc.modelID)
+			}
+			if tc.modelID == "unsloth/Qwen3.5-0.8B-Q8_0" && path.ProjFile == "" {
+				t.Skip("Qwen3.5-0.8B projector not downloaded")
+			}
+			krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithProjFile(path.ProjFile),
 				model.WithContextWindow(8192), model.WithNSeqMax(1),
 				model.WithPrefillBatchSize(64), model.WithPhysicalBatchSize(32),
-				model.WithIncrementalCache(imc), model.WithCacheMinTokens(1),
+				model.WithIncrementalCache(tc.imc), model.WithCacheMinTokens(1),
 				model.WithSpeculationMode(model.MustParseSpeculationMode("disabled")))
 			if err != nil {
 				t.Fatal(err)
@@ -244,7 +255,7 @@ func TestTextPrefillCancellationAndReuse(t *testing.T) {
 				if resp.Usage == nil || resp.Usage.PromptTokens <= 64 || resp.Usage.CompletionTokens == 0 {
 					t.Fatalf("usage: got %+v, want multi-chunk prompt and completion", resp.Usage)
 				}
-				if imc && run == 1 && resp.Usage.PromptTokensDetails.CachedTokens == 0 {
+				if tc.imc && run == 1 && resp.Usage.PromptTokensDetails.CachedTokens == 0 {
 					t.Error("repeated request did not reuse the IMC snapshot")
 				}
 			}
