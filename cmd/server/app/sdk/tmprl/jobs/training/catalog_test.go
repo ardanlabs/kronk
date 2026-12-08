@@ -77,8 +77,8 @@ func TestRunDeletionSharedVersionsAndRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	add("prep-a", "a", "When does harbor A open?", 0)
-	add("prep-b", "b", "When does harbor B open?", 1)
+	add("prep-a", "a", "When does harbor A open?", 1)
+	add("prep-b", "b", "When does harbor B open?", 2)
 	seed := func(id, mode, status string, version int) tmprl.Execution {
 		t.Helper()
 		e := tmprl.Execution{WorkflowID: "workflow-" + id, RunID: id}

@@ -23,24 +23,27 @@ func Normalized(text string) string { return strings.Join(strings.Fields(text), 
 // Key normalizes text for case-insensitive identity and comparison.
 func Key(text string) string { return strings.ToLower(Normalized(text)) }
 
+// TrainingRecordCount counts training examples without validation or test questions.
+func TrainingRecordCount(records []Record) int {
+	count := 0
+	for _, r := range records {
+		if !r.ValidationPrompt && !r.IndependentPrompt {
+			count++
+		}
+	}
+	return count
+}
+
 // ContributionRecords selects the records a verified contribution adds to an
 // existing dataset. Questions are unique by Key. Evaluation questions require a
-// retained training fact and at most one question per fact and evaluation split.
+// retained training fact; distinct questions may share that fact.
 // Both inputs must already satisfy ValidateRecords.
 func ContributionRecords(existing, addition []Record) []Record {
 	prompts := make(map[string]bool, len(existing))
 	trained := make(map[string]bool)
-	type question struct {
-		fact       string
-		validation bool
-	}
-	asked := make(map[question]bool)
 	for _, r := range existing {
 		prompts[Key(r.Prompt)] = true
-		switch {
-		case r.ValidationPrompt || r.IndependentPrompt:
-			asked[question{r.FactID, r.ValidationPrompt}] = true
-		default:
+		if !r.ValidationPrompt && !r.IndependentPrompt {
 			trained[r.FactID] = true
 		}
 	}
@@ -56,12 +59,7 @@ func ContributionRecords(existing, addition []Record) []Record {
 		if !r.ValidationPrompt && !r.IndependentPrompt {
 			return false
 		}
-		q := question{r.FactID, r.ValidationPrompt}
-		if !trained[r.FactID] || asked[q] {
-			return true
-		}
-		asked[q] = true
-		return false
+		return !trained[r.FactID]
 	})
 }
 

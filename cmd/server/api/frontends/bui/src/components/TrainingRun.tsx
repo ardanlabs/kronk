@@ -506,7 +506,7 @@ function TrainingRunView({ run, visible, onRefresh }: { run: Run; visible: boole
         ['Dataset', trainedOn(run)], ['Version', run.training_dataset_version ? `Version ${run.training_dataset_version}` : '—'], ['Base model', settings?.model ?? FINE_TUNING_MODEL_ID],
         ...settingFields.map(([key, label]) => [label, settings ? settings[key] : '—']),
         ['Date created', date(run.started_at)], ['Updated', date(run.updated_at)], ['Run ID', `${run.workflow_id} · ${run.run_id}`],
-      ] as [string, string | number][]).map(([label, value]) => <div key={label} className={label === 'Run ID' ? 'prep-run-id' : label === 'Date created' ? 'prep-created' : undefined}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
+      ] as [string, string | number][]).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
     </DetailTabs>
   </div>;
 }

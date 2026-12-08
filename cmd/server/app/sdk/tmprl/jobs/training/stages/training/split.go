@@ -33,13 +33,36 @@ func TrainingReadiness(records []Record) error {
 	return err
 }
 
-// Split validates readiness and allocates records with a fixed seed. A dataset
-// without a complete evaluation set still trains on its training records when
-// it has at least MinimumTrainingRecords; it then has no validation or test
-// records, so training is not compared with the base model.
+// Split preserves explicit split assignments, including partial evaluation.
+// Unflagged datasets use fixed-seed allocation where possible, or train without
+// evaluation with at least MinimumTrainingRecords.
 func Split(records []Record) (TrainingDataset, error) {
 	if err := ValidateRecords(records); err != nil {
 		return TrainingDataset{}, err
+	}
+	if slices.ContainsFunc(records, func(r Record) bool { return r.ValidationPrompt || r.IndependentPrompt }) {
+		var dataset TrainingDataset
+		trained := make(map[string]bool)
+		for _, r := range records {
+			switch {
+			case r.ValidationPrompt:
+				dataset.Validation = append(dataset.Validation, r)
+			case r.IndependentPrompt:
+				dataset.Test = append(dataset.Test, r)
+			default:
+				dataset.Train = append(dataset.Train, r)
+				trained[r.FactID] = true
+			}
+		}
+		if len(dataset.Train) < MinimumTrainingRecords {
+			return TrainingDataset{}, fmt.Errorf("training requires at least %d training records", MinimumTrainingRecords)
+		}
+		for _, r := range records {
+			if (r.ValidationPrompt || r.IndependentPrompt) && !trained[r.FactID] {
+				return TrainingDataset{}, fmt.Errorf("evaluation questions require retained training knowledge")
+			}
+		}
+		return dataset, nil
 	}
 	dataset, err := split(records)
 	if err == nil {
@@ -52,9 +75,8 @@ func Split(records []Record) (TrainingDataset, error) {
 	return TrainingDataset{Train: train}, nil
 }
 
-// split allocates evaluation records. Explicit evaluation flags are
-// authoritative; unflagged fact variants and non-fact examples are split
-// without introducing source-group leakage.
+// split allocates unflagged fact variants and non-fact examples without
+// introducing source-group leakage.
 func split(records []Record) (TrainingDataset, error) {
 	if len(records) == 0 {
 		return TrainingDataset{}, fmt.Errorf("empty dataset")
@@ -62,8 +84,6 @@ func split(records []Record) (TrainingDataset, error) {
 	dataset := TrainingDataset{}
 	validation, test := 10, 20
 	if records[0].FactID != "" {
-		hasValidation := slices.ContainsFunc(records, func(r Record) bool { return r.ValidationPrompt })
-		hasTest := slices.ContainsFunc(records, func(r Record) bool { return r.IndependentPrompt })
 		groups := make(map[string][]Record)
 		for _, r := range records {
 			groups[r.FactID] = append(groups[r.FactID], r)
@@ -73,39 +93,13 @@ func split(records []Record) (TrainingDataset, error) {
 			keys = append(keys, key)
 		}
 		slices.Sort(keys)
-		if hasValidation {
-			// Flagged evaluation questions are sized to the training records.
-			validation, test = EvaluationNeeds(len(keys))
-		}
-		if !hasValidation && len(keys) < 30 {
+		if len(keys) < 30 {
 			return TrainingDataset{}, fmt.Errorf("unflagged evaluation requires at least 30 independently testable facts")
 		}
 		for _, key := range keys {
 			rows := groups[key]
-			if hasValidation {
-				train, validation, test := 0, 0, 0
-				for _, r := range rows {
-					switch {
-					case r.ValidationPrompt:
-						validation++
-						dataset.Validation = append(dataset.Validation, r)
-					case r.IndependentPrompt:
-						test++
-						dataset.Test = append(dataset.Test, r)
-					default:
-						train++
-						dataset.Train = append(dataset.Train, r)
-					}
-				}
-				if train != 1 || validation > 1 || test > 1 {
-					return TrainingDataset{}, fmt.Errorf("each fact requires one training question and at most one question per evaluation split")
-				}
-				continue
-			}
-			independent := slices.DeleteFunc(slices.Clone(rows), func(r Record) bool { return !r.IndependentPrompt })
-			rows = slices.DeleteFunc(slices.Clone(rows), func(r Record) bool { return r.IndependentPrompt })
-			if len(rows) < 5 || (hasTest && len(independent) != 1) {
-				return TrainingDataset{}, fmt.Errorf("unflagged facts require five question variants and, when present, one independent test question per fact")
+			if len(rows) < 5 {
+				return TrainingDataset{}, fmt.Errorf("unflagged facts require five question variants per fact")
 			}
 			for _, r := range rows {
 				if r.UserApproved {
@@ -113,22 +107,14 @@ func split(records []Record) (TrainingDataset, error) {
 				}
 			}
 			rows = slices.DeleteFunc(rows, func(r Record) bool { return r.UserApproved })
-			needed := 1
-			if len(independent) == 0 {
-				needed++
-			}
-			if len(rows) < needed {
+			if len(rows) < 2 {
 				return TrainingDataset{}, fmt.Errorf("unflagged facts require unapproved questions for validation and protected testing")
 			}
 			slices.SortFunc(rows, func(a, b Record) int { return compareTrainingOrder(Key(a.Prompt), Key(b.Prompt)) })
 			dataset.Validation = append(dataset.Validation, rows[0])
 			rows = rows[1:]
-			if len(independent) > 0 {
-				dataset.Test = append(dataset.Test, independent...)
-			} else {
-				dataset.Test = append(dataset.Test, rows[0])
-				rows = rows[1:]
-			}
+			dataset.Test = append(dataset.Test, rows[0])
+			rows = rows[1:]
 			dataset.Train = append(dataset.Train, rows...)
 		}
 	} else {

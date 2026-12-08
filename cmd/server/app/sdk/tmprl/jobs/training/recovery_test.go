@@ -412,8 +412,8 @@ func (h *recoveryHarness) finish(ctx context.Context, e tmprl.Execution, records
 }
 
 // unlimitedRecords is the uninterrupted output for the 20-device source with no
-// example limit: 20 generated examples plus 30 evaluation questions.
-const unlimitedRecords = 50
+// example limit: 20 generated examples plus 8 validation and 16 test questions.
+const unlimitedRecords = 44
 
 // TestRecoveryCrashMatrix kills the worker process at each interruption point
 // and requires a new process to continue from durable progress.

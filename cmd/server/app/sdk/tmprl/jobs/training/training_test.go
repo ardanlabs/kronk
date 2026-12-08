@@ -1142,7 +1142,7 @@ func TestDatasetFactContractValidation(t *testing.T) {
 			allowed[i].Evidence = allowed[0].Evidence // Same evidence, different target is different knowledge.
 		}
 	}
-	// An incomplete evaluation set trains on the training records without it.
+	// Incomplete evaluation does not block training; available questions remain separate.
 	t.Run("missing-validation", func(t *testing.T) {
 		assertPreparedDataset(t, "missing-validation.jsonl", encode(append(slices.Clone(records[:20]), records[21:]...)), true)
 	})
