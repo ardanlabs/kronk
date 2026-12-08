@@ -765,3 +765,18 @@ func TestResponsesReasoningHistory(t *testing.T) {
 		t.Errorf("history (-want +got):\n%s", diff)
 	}
 }
+
+func TestResponseStreamingRequestsUsage(t *testing.T) {
+	// A shut down instance stops the call at admission, after the request has
+	// been prepared for the model.
+	krn := Kronk{shutdownFlag: true}
+	d := model.D{"input": "hello", "stream": true}
+
+	if _, err := krn.ResponseStreaming(t.Context(), d); err == nil {
+		t.Fatal("ResponseStreaming: expected an admission error")
+	}
+
+	if !streamIncludeUsage(d, false) {
+		t.Errorf("stream_options: got %v, want include_usage true", d["stream_options"])
+	}
+}

@@ -193,6 +193,10 @@ func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (<-chan Resp
 		return nil, fmt.Errorf("responses-streaming: %w", err)
 	}
 
+	// The Responses API always reports usage in response.completed, but the
+	// model only emits it for a stream when asked to.
+	d["stream_options"] = model.D{"include_usage": true}
+
 	f := func(m *model.Model) (<-chan model.ChatResponse, error) {
 		return m.ChatStreaming(ctx, d)
 	}
