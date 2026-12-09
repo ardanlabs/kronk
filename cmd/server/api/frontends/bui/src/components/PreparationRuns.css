@@ -225,6 +225,7 @@
 .train-result-not_compared { color: var(--color-gray-700); background: var(--color-gray-100); }
 a.train-result-accepted, a.train-result-needs_improvement, a.train-result-not_compared { background: none; padding: 0; }
 .fine-panel.train-done-needs_improvement { border-color: var(--color-warning-border); }
+.train-done .done-actions { margin-top: 16px; }
 .train-done-needs_improvement .fine-eyebrow { color: var(--color-warning-text-alt); }
 .train-done-needs_improvement .dash-done-mark { background: var(--color-warning-text-alt); }
 .fine-panel.train-done-not_compared, .fine-panel.train-done-stopped { border-color: var(--color-gray-300); }

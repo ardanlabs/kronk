@@ -8,11 +8,20 @@ const server = await createServer({ server: { middlewareMode: true }, appType: '
 after(() => server.close());
 const { runStopState } = await server.ssrLoadModule('/src/contexts/FineTuningRunnerContext.tsx');
 const { Badge, Progress } = await server.ssrLoadModule('/src/components/PreparationRuns.tsx');
-const { trainingLabel } = await server.ssrLoadModule('/src/components/TrainingRun.tsx');
+const { trainingLabel, UseAdapter } = await server.ssrLoadModule('/src/components/TrainingRun.tsx');
 
 const run = (changes = {}) => ({
   status: 'running', control_action: 'pause', control_revision: 3,
   control_acknowledged_revision: 2, stages: [], ...changes,
+});
+
+test('adapter setup checks configuration for accepted and rejected runs and always explains restart', () => {
+  for (const status of ['completed', 'needs_improvement']) {
+    const markup = renderToStaticMarkup(createElement(UseAdapter, { run: run({ status, state_stale: false }) }));
+    assert.match(markup, />Checking configuration…</);
+    assert.match(markup, /Changes to the adapter configuration require a server restart/);
+    assert.match(markup, /disabled/);
+  }
 });
 
 test('stop waits for the current control revision to be acknowledged', () => {

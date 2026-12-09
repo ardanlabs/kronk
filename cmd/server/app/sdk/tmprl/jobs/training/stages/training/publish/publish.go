@@ -1,4 +1,4 @@
-// Package publish releases only candidates accepted by evaluation.
+// Package publish saves evaluated candidates without changing their verdict.
 package publish
 
 import (
@@ -28,7 +28,7 @@ func Run(ctx context.Context, workspace *os.Root, incoming training.Artifacts) (
 	if err := json.Unmarshal(data, &report); err != nil {
 		return training.Artifacts{}, err
 	}
-	if !report.Accepted || !incoming.Accepted {
+	if report.Accepted != incoming.Accepted {
 		return training.Artifacts{}, training.InvalidOutput("publish")
 	}
 	if err := train.CopyArtifact(ctx, workspace, "adapter.gguf", file); err != nil {

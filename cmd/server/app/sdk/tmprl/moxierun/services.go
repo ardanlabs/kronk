@@ -25,13 +25,14 @@ import (
 // Config supplies Moxie settings and borrowed model resources. Root defaults to
 // ~/.moxie. An empty DatabaseURL retains file-only storage.
 type Config struct {
-	Address      string
-	Namespace    string
-	Models       []string
-	Root         string
-	DatabaseURL  string
-	ModelCatalog *models.Models
-	ModelPool    *pool.Pool
+	Address         string
+	Namespace       string
+	Models          []string
+	Root            string
+	DatabaseURL     string
+	ModelConfigFile string
+	ModelCatalog    *models.Models
+	ModelPool       *pool.Pool
 }
 
 // Services contains the services owned by a Runtime and borrowed by its callers.
@@ -111,8 +112,8 @@ func start(ctx, serviceCtx context.Context, log *logger.Logger, cfg Config) (_ S
 
 	job, err := training.New(temporalClient, training.Config{
 		Uploads: store, Datasets: datasetFiles, MoxieDB: database, StorageRoot: root,
-		Namespace: cfg.Namespace,
-		Models:    approvedModels, ModelCatalog: cfg.ModelCatalog, ModelPool: cfg.ModelPool, Extractor: extractor, Log: log.Info,
+		Namespace: cfg.Namespace, ModelConfigFile: cfg.ModelConfigFile,
+		Models: approvedModels, ModelCatalog: cfg.ModelCatalog, ModelPool: cfg.ModelPool, Extractor: extractor, Log: log.Info,
 	})
 	if err != nil {
 		return Services{}, stop, fmt.Errorf("initializing training job: %w", err)
