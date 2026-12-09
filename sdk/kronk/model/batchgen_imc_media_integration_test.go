@@ -613,8 +613,16 @@ waiting:
 	if repeated.Usage == nil || repeated.Usage.PromptTokensDetails.CachedTokens == 0 || repeated.Usage.PromptTokens != response.Usage.PromptTokens || len(repeated.Choices) == 0 {
 		t.Fatalf("cache reuse: first=%+v repeated=%+v", response.Usage, repeated.Usage)
 	}
-	if got, want := repeated.Choices[0].Message.Content, response.Choices[0].Message.Content; got != want {
-		t.Errorf("cached response: got %q, want %q", got, want)
+	// The first response shares generation batches with the counting stream;
+	// the replay runs alone. Backend arithmetic can change prose across those
+	// workloads, so check both answers against the image's subject.
+	for name, resp := range map[string]model.ChatResponse{"initial": response, "cached": repeated} {
+		if resp.Choices[0].Message == nil {
+			t.Fatalf("%s response: got no message, want a description of giraffes", name)
+		}
+		if got := resp.Choices[0].Message.Content; !strings.Contains(strings.ToLower(got), "giraffe") {
+			t.Errorf("%s response: got %q, want mention of giraffe", name, got)
+		}
 	}
 	t.Logf("media prompt=%d cached=%d; concurrent progress=%t",
 		repeated.Usage.PromptTokens, repeated.Usage.PromptTokensDetails.CachedTokens, progress)
