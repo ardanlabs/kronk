@@ -43,6 +43,8 @@
 #               fewer limits. See DOCKER IN JOBS in supervise-runner.sh.
 #   DIND_IMAGE  the sidecar's image  (default docker:29-dind-rootless, or
 #               docker:29-dind with DOCKER=privileged)
+#   DIND_MIRROR a Docker Hub pull-through cache for the sidecar daemons,
+#               http://host:port or https://host:port   (default none)
 #   LABELS      runner labels, used verbatim when set. The default is
 #               self-hosted,Linux,X64, plus gpu,<backend> with GPU on
 #               (<backend> from the image's com.ardanlabs.kronk.backend
@@ -188,6 +190,7 @@ LOG_DIR="${LOG_DIR:-$HOME/.kronk-runners}"
 GPU="${GPU:-auto}"
 DOCKER="${DOCKER:-rootless}"
 DIND_IMAGE="${DIND_IMAGE:-}"
+DIND_MIRROR="${DIND_MIRROR:-}"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -421,6 +424,7 @@ for (( i = 1; i <= COUNT; i++ )); do
     APP_ID="$APP_ID" APP_KEY="$APP_KEY" \
     GPU="$GPU" VIDEO_GID="$VIDEO_GID" RENDER_GID="$RENDER_GID" \
     DOCKER="$DOCKER" DIND_IMAGE="$DIND_IMAGE" DIND_MEMORY="$DIND_MEMORY" \
+    DIND_MIRROR="$DIND_MIRROR" \
     MEMORY_SCOPE="$MEMORY_SCOPE" SLICE="$slice" \
         setsid nohup "${here}/supervise-runner.sh" "$name" \
         >>"$LOG_DIR/${name}.log" 2>&1 &
