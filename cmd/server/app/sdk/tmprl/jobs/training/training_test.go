@@ -881,7 +881,7 @@ func TestTrainingJob(t *testing.T) {
 			if err != nil || polled.Status != test.status || !reflect.DeepEqual(polled.Artifacts, result.Artifacts) {
 				t.Fatalf("workerless polling: got %+v, %v, want terminal result artifacts", polled, err)
 			}
-			if polled.EvaluationAvailable != (test.mode != "fail") || polled.AdapterAvailable != (test.status == tmprl.StatusCompleted) || polled.DatasetAvailable != test.document || polled.TrainingReady != test.document {
+			if polled.EvaluationAvailable != (test.mode != "fail") || polled.AdapterAvailable != (test.mode != "fail") || polled.DatasetAvailable != test.document || polled.TrainingReady != test.document {
 				t.Fatalf("application output readiness: %+v", polled)
 			}
 			if test.mode != "fail" {
@@ -891,7 +891,7 @@ func TestTrainingJob(t *testing.T) {
 				}
 			}
 			adapter, err := trainingJob.OpenAdapter(ctx, run.Execution)
-			if test.status == tmprl.StatusCompleted {
+			if test.mode != "fail" {
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -906,7 +906,7 @@ func TestTrainingJob(t *testing.T) {
 			if test.mode != "fail" {
 				wantSteps = append(wantSteps, "training/evaluate")
 			}
-			if test.status == tmprl.StatusCompleted {
+			if test.mode != "fail" {
 				wantSteps = append(wantSteps, "training/publish")
 			}
 			if test.document {
@@ -947,7 +947,7 @@ func TestTrainingJob(t *testing.T) {
 						}
 						if listed.Execution == run.Execution {
 							found = true
-							if listed.EvaluationAvailable != (test.mode != "fail") || listed.AdapterAvailable != (test.status == tmprl.StatusCompleted) || listed.DatasetAvailable != test.document || listed.TrainingReady != test.document {
+							if listed.EvaluationAvailable != (test.mode != "fail") || listed.AdapterAvailable != (test.mode != "fail") || listed.DatasetAvailable != test.document || listed.TrainingReady != test.document {
 								t.Fatalf("listed application output readiness: %+v", listed)
 							}
 							if listed.ClosedAt.IsZero() || !reflect.DeepEqual(listed.Artifacts, result.Artifacts) {

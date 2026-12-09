@@ -28,6 +28,67 @@ const stepCopy: Record<string, string> = {
 const baseModelName = 'Gemma 3 1B IT · Q8_0';
 const trainingControlIDs = new Map<string, string>();
 
+export function UseAdapter({ run }: { run: Run }) {
+  const [busy, setBusy] = useState(false);
+  const [configured, setConfigured] = useState(false);
+  const [checking, setChecking] = useState(true);
+  const [error, setError] = useState('');
+  const changing = useRef(false);
+  useEffect(() => {
+    let controller: AbortController | undefined;
+    async function check() {
+      if (changing.current) return;
+      controller?.abort();
+      const request = new AbortController();
+      controller = request;
+      setChecking(true);
+      try {
+        const status = await api.trainingAdapterConfiguration(run.workflow_id, run.run_id, request.signal);
+        if (!request.signal.aborted) {
+          setConfigured(status.configured);
+          setError('');
+        }
+      } catch (err) {
+        if (!request.signal.aborted) setError(err instanceof ApiError && err.status >= 500
+          ? 'Could not check the saved adapter configuration. Check the server configuration, then return to this page to retry.'
+          : requestMessage(err, 'Could not check the saved adapter configuration. Return to this page to retry.'));
+      } finally {
+        if (!request.signal.aborted) setChecking(false);
+      }
+    }
+    void check();
+    window.addEventListener('focus', check);
+    return () => { controller?.abort(); window.removeEventListener('focus', check); };
+  }, [run.workflow_id, run.run_id]);
+  async function useAdapter() {
+    if (busy || checking || configured) return;
+    const warning = notAccepted(run) ? 'This adapter did not meet the evaluation requirements. ' : '';
+    changing.current = true;
+    if (!window.confirm(`${warning}Configure this adapter on the existing model, replacing any configured adapters? You will need to restart the server to use it.`)) {
+      changing.current = false;
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      await api.useTrainingAdapter(run.workflow_id, run.run_id);
+      setConfigured(true);
+    } catch (err) {
+      setError(err instanceof ApiError && err.status >= 500
+        ? 'The adapter could not be configured. The server has not been restarted. Check the server configuration, then try again.'
+        : requestMessage(err, 'The setup request could not be confirmed. The server has not been restarted. Retry to confirm the configuration.'));
+    } finally {
+      changing.current = false;
+      setBusy(false);
+    }
+  }
+  return <div className="done-actions">
+    <button className="btn btn-primary" type="button" disabled={busy || checking || configured} onClick={useAdapter}>{busy ? 'Configuring adapter…' : checking ? 'Checking configuration…' : configured ? 'Adapter configured' : 'Use adapter'}</button>
+    <p className="prep-copy" role="status">Changes to the adapter configuration require a server restart.</p>
+    {error && <p className="fine-error" role="alert">{error}</p>}
+  </div>;
+}
+
 export const trainedOn = (run: Run) => run.training_dataset_name ?? run.training_dataset_id ?? 'Uploaded dataset';
 const span = (from?: string, to?: string) => from && to ? duration(Date.parse(to) - Date.parse(from)) : '—';
 
@@ -431,6 +492,7 @@ function TrainingRunView({ run, visible, onRefresh }: { run: Run; visible: boole
         <div><dt>Epochs</dt><dd>{settings ? `Up to ${settings.maximum_epochs}` : '—'}<small>best epoch kept</small></dd></div>
         <div><dt>Base model</dt><dd>Gemma 3 1B<small>Q8_0</small></dd></div>
       </dl>
+      {run.adapter_available && <UseAdapter key={runKey(run)} run={run} />}
     </section>;
   } else if (!active(run)) {
     const failed = run.status === 'failed';

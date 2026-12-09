@@ -101,7 +101,7 @@ func Describe(run tmprl.Run[Request, Artifacts]) State {
 	state := State{
 		Run:                 run,
 		EvaluationAvailable: run.Artifacts.Training.Report != "",
-		AdapterAvailable: run.Status == tmprl.StatusCompleted && run.Artifacts.Training.Accepted &&
+		AdapterAvailable: (run.Status == tmprl.StatusCompleted || run.Status == optimization.StatusNeedsImprovement) &&
 			run.Artifacts.Training.Report != "" && run.Artifacts.Training.Adapter != "",
 		FailureReason: FailureReason(run.FailureTypes),
 		FailureLog:    failureLog(run),
@@ -118,19 +118,20 @@ func Describe(run tmprl.Run[Request, Artifacts]) State {
 // Trainer defaults to GoMLX.
 // ModelPool supplies KMS inference for the default trainer and completer.
 type Config struct {
-	TaskQueue    string
-	Namespace    string
-	Uploads      *uploads.Store
-	Datasets     *datasetstore.Store
-	MoxieDB      *moxiedb.DB
-	StorageRoot  string
-	Models       map[string]string
-	ModelCatalog *models.Models
-	Trainer      optimization.Trainer
-	ModelPool    *pool.Pool
-	Extractor    preparation.DocumentExtractor
-	Completer    preparation.ModelCompleter
-	Log          applog.Logger
+	TaskQueue       string
+	Namespace       string
+	Uploads         *uploads.Store
+	Datasets        *datasetstore.Store
+	MoxieDB         *moxiedb.DB
+	StorageRoot     string
+	ModelConfigFile string
+	Models          map[string]string
+	ModelCatalog    *models.Models
+	Trainer         optimization.Trainer
+	ModelPool       *pool.Pool
+	Extractor       preparation.DocumentExtractor
+	Completer       preparation.ModelCompleter
+	Log             applog.Logger
 }
 
 // Job validates training submissions and connects stage resources to the runner.
@@ -443,7 +444,7 @@ func (j *Job) Evaluation(ctx context.Context, e tmprl.Execution) (evaluate.Evalu
 	return report, err
 }
 
-// OpenAdapter streams an accepted, published adapter. The caller closes it.
+// OpenAdapter streams a saved, evaluated adapter. The caller closes it.
 func (j *Job) OpenAdapter(ctx context.Context, e tmprl.Execution) (io.ReadCloser, error) {
 	file, err := j.openArtifact(ctx, e, true)
 	if err != nil {
@@ -591,44 +592,46 @@ func (j *Job) validate(ctx context.Context, r Request) (Request, error) {
 	return r, nil
 }
 
-func (j *Job) openArtifact(ctx context.Context, e tmprl.Execution, adapter bool) (*os.File, error) {
+// artifactState binds saved artifacts to the exact, nondeleted execution even
+// after Temporal history expires. Artifact paths always come from StorageRoot.
+func (j *Job) artifactState(ctx context.Context, e tmprl.Execution) (State, error) {
 	if err := e.Validate(); err != nil {
-		return nil, err
+		return State{}, err
 	}
 	if j.cfg.MoxieDB != nil {
 		deleted, err := j.cfg.MoxieDB.IsDeletedExecution(ctx, j.cfg.Namespace, e.WorkflowID, e.RunID)
 		if err != nil {
-			return nil, err
+			return State{}, err
 		}
 		if deleted {
-			return nil, ErrNotFound
+			return State{}, ErrNotFound
 		}
-	}
-	var state State
-	if !adapter && j.cfg.MoxieDB != nil {
-		// Evaluation evidence outlives Temporal history. The catalog binds the
-		// exact execution to its readiness; it never supplies an artifact path.
 		entry, err := j.cfg.MoxieDB.GetCatalogExecution(ctx, j.cfg.Namespace, e.WorkflowID, e.RunID)
 		switch {
 		case err == nil:
 			var observation CatalogObservation
 			if err := json.Unmarshal(entry.Attempt.Observation, &observation); err != nil {
-				return nil, fmt.Errorf("reading job observation: %w", err)
+				return State{}, fmt.Errorf("reading job observation: %w", err)
 			}
-			state = observation.State
+			state := observation.State
 			state.RunID = entry.Attempt.RunID.String
+			return state, nil
 		case !errors.Is(err, moxiedb.ErrNotFound):
-			return nil, err
+			return State{}, err
 		}
 	}
-	if state.RunID == "" {
-		// Preserve live reads for legacy executions not yet in the catalog,
-		// and the existing publication checks for adapter downloads.
-		run, err := j.jobs.Get(ctx, e)
-		if err != nil {
-			return nil, executionError(err)
-		}
-		state = Describe(run)
+	// Preserve live reads for executions not yet in the catalog.
+	run, err := j.jobs.Get(ctx, e)
+	if err != nil {
+		return State{}, executionError(err)
+	}
+	return Describe(run), nil
+}
+
+func (j *Job) openArtifact(ctx context.Context, e tmprl.Execution, adapter bool) (*os.File, error) {
+	state, err := j.artifactState(ctx, e)
+	if err != nil {
+		return nil, err
 	}
 	name := "evaluation.json"
 	if !state.EvaluationAvailable || adapter && !state.AdapterAvailable {

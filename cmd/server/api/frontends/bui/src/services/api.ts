@@ -1411,6 +1411,19 @@ class ApiService {
     });
   }
 
+  async trainingAdapterConfiguration(workflowID: string, runID: string, signal?: AbortSignal): Promise<{ configured: boolean }> {
+    return this.request<{ configured: boolean }>(`/training/runs/${encodeURIComponent(workflowID)}/${encodeURIComponent(runID)}/adapter/configuration`, {
+      signal: AbortSignal.any([AbortSignal.timeout(30_000), ...(signal ? [signal] : [])]),
+    });
+  }
+
+  async useTrainingAdapter(workflowID: string, runID: string): Promise<void> {
+    return this.request<void>(`/training/runs/${encodeURIComponent(workflowID)}/${encodeURIComponent(runID)}/adapter/use`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(30_000),
+    });
+  }
+
   async trainingEvaluation(workflowID: string, runID: string, signal?: AbortSignal): Promise<TrainingEvaluation> {
     return this.request<TrainingEvaluation>(`/training/runs/${encodeURIComponent(workflowID)}/${encodeURIComponent(runID)}/evaluation`, {
       signal,

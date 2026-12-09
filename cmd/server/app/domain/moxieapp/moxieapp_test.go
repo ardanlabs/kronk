@@ -37,6 +37,7 @@ import (
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl/uploads"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/web"
+	"github.com/ardanlabs/kronk/sdk/tools/modelconfig"
 	"github.com/stretchr/testify/mock"
 	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -899,6 +900,146 @@ func TestDownloadDataset(t *testing.T) {
 	}
 }
 
+func TestUseAdapter(t *testing.T) {
+	for _, name := range []string{"accepted", "rejected", "running", "failed", "missing adapter", "unapproved model", "preparation", "invalid config", "no config"} {
+		t.Run(name, func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "model_config.yaml")
+			original := "# preserve this\nversion: 2\nmodels:\n  model-a:\n    context-window: 4096\n  other-model:\n    context-window: 2048\n"
+			if name == "invalid config" {
+				original = "models: [invalid"
+			}
+			if err := os.WriteFile(configPath, []byte(original), 0o640); err != nil {
+				t.Fatal(err)
+			}
+			configured := configPath
+			if name == "no config" {
+				configured = ""
+			}
+			api, state, datasetPath := readyTrainingAPI(t, new(mocks.Client), configured)
+			state.Request.Model = "model-a"
+			state.Status = tmprl.StatusCompleted
+			state.Artifacts.Training.Accepted = true
+			state.Artifacts.Training.Report = "evaluation.json"
+			state.Artifacts.Training.Adapter = "untrusted-history-path.gguf"
+			path := filepath.Join(filepath.Dir(filepath.Dir(datasetPath)), "training", "adapter.gguf")
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if name != "missing adapter" {
+				if err := os.WriteFile(path, []byte("saved adapter"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch name {
+			case "rejected":
+				state.Status = optimization.StatusNeedsImprovement
+				state.Artifacts.Training.Accepted = false
+			case "running":
+				state.Status = tmprl.StatusRunning
+			case "failed":
+				state.Status = tmprl.StatusFailed
+			case "unapproved model":
+				state.Request.Model = "foreign-model"
+			case "preparation":
+				state.Request.PreparationOnly = true
+			}
+			checkConfiguration := func(want bool, available bool) {
+				t.Helper()
+				before, err := os.ReadFile(configPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := httptest.NewRecorder()
+				api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, statePath+"/adapter/configuration", nil))
+				if !available {
+					if w.Code < 400 || strings.Contains(w.Body.String(), configPath) {
+						t.Fatalf("unsafe configuration status: %d %s", w.Code, w.Body)
+					}
+					return
+				}
+				var got moxieapp.AdapterConfiguration
+				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.Configured != want || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("configuration status: %d %s, %v", w.Code, w.Body, err)
+				}
+				after, err := os.ReadFile(configPath)
+				if err != nil || !bytes.Equal(before, after) {
+					t.Fatalf("reading status changed configuration: %v", err)
+				}
+			}
+			checkConfiguration(false, name == "accepted" || name == "rejected")
+			for range 2 {
+				w := httptest.NewRecorder()
+				api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, statePath+"/adapter/use", nil))
+				if name != "accepted" && name != "rejected" {
+					got, err := os.ReadFile(configPath)
+					if w.Code < 400 || err != nil || string(got) != original || strings.Contains(w.Body.String(), configPath) {
+						t.Fatalf("rejected setup changed config or leaked path: %d %s; config %q, %v", w.Code, w.Body, got, err)
+					}
+					continue
+				}
+				if w.Code != http.StatusNoContent || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("setup: %d %s", w.Code, w.Body)
+				}
+				checkConfiguration(true, true)
+			}
+			if name != "accepted" && name != "rejected" {
+				return
+			}
+			doc, err := modelconfig.Load(configPath)
+			if err != nil || len(doc.Models) != 2 || len(doc.Models["model-a"].Adapters) != 1 || len(doc.Models["other-model"].Adapters) != 0 {
+				t.Fatalf("startup cannot read updated config: %+v, %v", doc, err)
+			}
+			adapter := doc.Models["model-a"].Adapters[0]
+			if adapter.PtrScale == nil || *adapter.PtrScale != 1 || !filepath.IsAbs(adapter.Path) {
+				t.Fatalf("wrong adapter configuration: %+v", adapter)
+			}
+			// Another run's weights must not inherit the configured button state.
+			if err := os.WriteFile(path, []byte("different run adapter"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			checkConfiguration(false, true)
+			w := httptest.NewRecorder()
+			api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, statePath+"/adapter/use", nil))
+			if w.Code != http.StatusNoContent {
+				t.Fatalf("switch adapter: %d %s", w.Code, w.Body)
+			}
+			checkConfiguration(true, true)
+			if err := os.WriteFile(path, []byte("saved adapter"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			checkConfiguration(false, true)
+			for _, entry := range []struct {
+				adapters string
+				want     bool
+			}{
+				{fmt.Sprintf("[{path: %q, scale: 1}]", adapter.Path), true},
+				{fmt.Sprintf("[{path: %q}]", adapter.Path), true},
+				{fmt.Sprintf("[{path: %q, scale: 0}]", adapter.Path), false},
+				{fmt.Sprintf("[{path: %q, scale: 0.5}]", adapter.Path), false},
+				{fmt.Sprintf("[{path: %q, scale: 1}, {path: /other.gguf}]", adapter.Path), false},
+				{"[{path: /other.gguf, scale: 1}]", false},
+				{"[]", false},
+			} {
+				config := fmt.Sprintf("version: 2\nmodels:\n  model-a:\n    adapters: %s\n", entry.adapters)
+				if err := os.WriteFile(configPath, []byte(config), 0o640); err != nil {
+					t.Fatal(err)
+				}
+				checkConfiguration(entry.want, true)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(adapter.Path)
+			if err != nil || string(got) != "saved adapter" {
+				t.Fatalf("configured adapter did not survive removal of training artifact: %q, %v", got, err)
+			}
+			if state.Artifacts.Training.Accepted != (name == "accepted") {
+				t.Fatal("setup changed the evaluation verdict")
+			}
+		})
+	}
+}
+
 func TestDownloadAdapter(t *testing.T) {
 	for _, name := range []string{"published", "rejected", "running", "waiting", "failed", "not accepted", "no report", "no adapter", "missing file", "foreign reference"} {
 		t.Run(name, func(t *testing.T) {
@@ -930,6 +1071,8 @@ func TestDownloadAdapter(t *testing.T) {
 				wantStatus = http.StatusOK
 			case "rejected":
 				state.Status = optimization.StatusNeedsImprovement
+				state.Artifacts.Training.Accepted = false
+				wantStatus = http.StatusOK
 			case "running":
 				state.Status = tmprl.StatusRunning
 			case "waiting":
@@ -938,6 +1081,7 @@ func TestDownloadAdapter(t *testing.T) {
 				state.Status = tmprl.StatusFailed
 			case "not accepted":
 				state.Artifacts.Training.Accepted = false
+				wantStatus = http.StatusOK
 			case "no report":
 				state.Artifacts.Training.Report = ""
 			case "no adapter":
@@ -972,7 +1116,7 @@ func TestDownloadAdapter(t *testing.T) {
 			w = httptest.NewRecorder()
 			api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, statePath, nil))
 			var run moxieapp.Run
-			wantAvailable := name == "published" || name == "foreign reference" || name == "missing file"
+			wantAvailable := name == "published" || name == "foreign reference" || name == "missing file" || name == "rejected" || name == "not accepted"
 			if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil || w.Code != http.StatusOK || run.AdapterAvailable != wantAvailable {
 				t.Fatalf("adapter availability: %+v, %v (%d); want %t", run, err, w.Code, wantAvailable)
 			}
@@ -1392,15 +1536,19 @@ func TestContinuePreview(t *testing.T) {
 	c.AssertExpectations(t)
 }
 
-func readyTrainingAPI(t *testing.T, c *mocks.Client) (*web.App, *tmprl.Run[training.Request, training.Artifacts], string) {
+func readyTrainingAPI(t *testing.T, c *mocks.Client, configs ...string) (*web.App, *tmprl.Run[training.Request, training.Artifacts], string) {
 	t.Helper()
 	store, err := uploads.New(uploads.Config{Root: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
+	var configPath string
+	if len(configs) > 0 {
+		configPath = configs[0]
+	}
 	job, err := training.New(c, training.Config{
-		Uploads: store, StorageRoot: root, Models: map[string]string{"model-a": filepath.Join(t.TempDir(), "model.gguf")},
+		Uploads: store, StorageRoot: root, ModelConfigFile: configPath, Models: map[string]string{"model-a": filepath.Join(t.TempDir(), "model.gguf")},
 		// Authorization must not perform computation or load a model.
 		Trainer: struct{ optimization.Trainer }{}, Completer: struct{ preparation.ModelCompleter }{},
 		Log: func(context.Context, string, ...any) {},
@@ -1943,6 +2091,16 @@ func TestReadStateRequiresAuthorization(t *testing.T) {
 					api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, statePath+"/start-training", strings.NewReader(startTrainingBody)))
 					if w.Code != test.status {
 						t.Fatalf("start training response: %d %s", w.Code, w.Body)
+					}
+					w = httptest.NewRecorder()
+					api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, statePath+"/adapter/use", nil))
+					if w.Code != test.status {
+						t.Fatalf("use adapter authorization: %d %s", w.Code, w.Body)
+					}
+					w = httptest.NewRecorder()
+					api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, statePath+"/adapter/configuration", nil))
+					if w.Code != test.status {
+						t.Fatalf("adapter configuration authorization: %d %s", w.Code, w.Body)
 					}
 					for _, action := range []string{"pause", "continue"} {
 						w := httptest.NewRecorder()

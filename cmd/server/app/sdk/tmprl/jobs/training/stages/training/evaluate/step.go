@@ -13,7 +13,7 @@ type Step struct{}
 // Name identifies the evaluation step within the training stage.
 func (Step) Name() string { return "evaluate" }
 
-// Execute merges the evaluation report and ends rejected pipelines.
+// Execute merges the evaluation report before the candidate is saved.
 func (s Step) Execute(ctx context.Context, input training.StepContext) (tmprl.StepResult[training.Artifacts], error) {
 	output, err := Run(ctx, input.Workspace, input.Trainer, input.Job, input.Publish)
 	if err != nil {
@@ -25,9 +25,5 @@ func (s Step) Execute(ctx context.Context, input training.StepContext) (tmprl.St
 	artifacts := input.Artifacts
 	artifacts.Report = output.Report
 	artifacts.Accepted, artifacts.NotCompared = output.Accepted, output.NotCompared
-	result := tmprl.StepResult[training.Artifacts]{Artifacts: artifacts}
-	if !output.Accepted {
-		result.Status = training.StatusNeedsImprovement
-	}
-	return result, nil
+	return tmprl.StepResult[training.Artifacts]{Artifacts: artifacts}, nil
 }

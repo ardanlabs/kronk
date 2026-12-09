@@ -146,9 +146,6 @@ func TestRunAcceptance(t *testing.T) {
 			}
 			incoming.Report, incoming.Accepted, incoming.NotCompared = artifacts.Report, tc.accepted, tc.total == 0
 			var status tmprl.Status
-			if !tc.accepted {
-				status = training.StatusNeedsImprovement
-			}
 			if step.Name() != "evaluate" || result.Status != status || result.Artifacts != incoming {
 				t.Fatalf("stage result = %+v, want artifacts %+v and status %q", result, incoming, status)
 			}

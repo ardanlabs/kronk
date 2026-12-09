@@ -487,6 +487,39 @@ func (a *app) adapter(ctx context.Context, r *http.Request) web.Encoder {
 	return a.downloadArtifact(ctx, r, "adapter")
 }
 
+func (a *app) adapterConfiguration(ctx context.Context, r *http.Request) web.Encoder {
+	web.GetWriter(ctx).Header().Set("Cache-Control", "no-store")
+	execution := tmprl.Execution{WorkflowID: r.PathValue("workflow_id"), RunID: r.PathValue("run_id")}
+	if err := execution.Validate(); err != nil {
+		return errs.New(errs.InvalidArgument, err)
+	}
+	configured, err := a.training.AdapterConfigured(ctx, execution)
+	if err != nil {
+		appError := toAppError(err)
+		if appError.Code == errs.Internal {
+			return errs.Errorf(errs.Internal, "the adapter configuration could not be read")
+		}
+		return appError
+	}
+	return AdapterConfiguration{Configured: configured}
+}
+
+func (a *app) useAdapter(ctx context.Context, r *http.Request) web.Encoder {
+	web.GetWriter(ctx).Header().Set("Cache-Control", "no-store")
+	execution := tmprl.Execution{WorkflowID: r.PathValue("workflow_id"), RunID: r.PathValue("run_id")}
+	if err := execution.Validate(); err != nil {
+		return errs.New(errs.InvalidArgument, err)
+	}
+	if err := a.training.UseAdapter(ctx, execution); err != nil {
+		appError := toAppError(err)
+		if appError.Code == errs.Internal {
+			return errs.Errorf(errs.Internal, "the adapter could not be configured; the server has not been restarted")
+		}
+		return appError
+	}
+	return nil
+}
+
 func (a *app) dataset(ctx context.Context, r *http.Request) web.Encoder {
 	return a.downloadArtifact(ctx, r, "dataset")
 }

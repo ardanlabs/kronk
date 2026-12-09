@@ -9,6 +9,7 @@ as a reference, not as a dependency or an alternative execution path in this job
 | Location | Responsibility |
 | --- | --- |
 | `training.go` | Submission/review/control application API, execution-state interpretation, application errors, step registration, resources and artifact access |
+| `adapter.go` | Same-model adapter setup, durable storage and saved-configuration status; no live reload |
 | `app/sdk/tmprl/datasets` | Application service: preparation runs, shared history, saved-output readiness and dataset management |
 | `app/sdk/tmprl/datasets/store` | Dataset identity, immutable versions, safe publication, concurrency guards and dataset-ID validation; no job coordination |
 | `input.go` | Nonretryable input and step error helpers |
@@ -112,6 +113,24 @@ There are no stage-specific provider subpackages or compatibility aliases.
 - Submit validated requests with `job.Start(ctx, request)`.
 - Use `job.Get` and `job.List` for execution observations, report/adapter availability
   and ETA. Dataset-output identity/count/readiness is interpreted by datasets.
+- Completed training saves its adapter even when evaluation reports Needs improvement.
+  Evaluation thresholds and results do not change. Failed or unfinished training
+  does not expose an adapter. Older rejected runs without a saved adapter must be
+  trained again before setup is available.
+- `job.UseAdapter` requires `Config.ModelConfigFile` and an approved training
+  model. It copies the saved adapter to durable fine-tuning storage and replaces
+  that existing model ID's adapter list at scale 1. Unrelated settings and comments
+  are preserved, though YAML formatting can normalize. Setup rejects ambiguous
+  YAML aliases/merges and symlink configuration files without changing them.
+  The server must restart to apply the change; setup never reloads a live model.
+  New run observations retain the original model ID in the durable catalog, so
+  saved-adapter setup, configuration checks and downloads survive Temporal history
+  expiry. The catalog and saved adapter file must remain available. This does not
+  recover model identities missing from older observations.
+- `job.AdapterConfigured` reads the startup configuration on each call and checks
+  whether this run's saved adapter alone is configured at scale 1. This describes
+  the saved configuration, never whether the running pool has loaded it. The UI
+  checks when opened or focused and always displays the restart notice.
 - Request cooperative cancellation through `job.Stop`; an accepted request does
   not claim that execution has already stopped or that committed outputs are gone.
 - Host infrastructure can still use `job.Jobs().Wait`, `Pause`, `Resume`, `History`

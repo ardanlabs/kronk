@@ -590,8 +590,8 @@ func (j *Job) observe(ctx context.Context, a moxiedb.Attempt, run tmprl.Run[Requ
 	projection.State.Definition, projection.State.Decisions = nil, nil
 	// Keep only the allowlisted failure reason and log, never raw errors or types.
 	projection.State.Error, projection.State.WorkerHost, projection.State.FailureTypes = "", "", nil
-	// Training options and the saved dataset are shown with the run; the model path is not.
-	projection.State.Request = Request{PreparationOnly: run.Request.PreparationOnly, Training: run.Request.Training, SavedDataset: run.Request.SavedDataset}
+	// Retain the approved model ID for saved adapter setup, never its file path.
+	projection.State.Request = Request{Model: run.Request.Model, PreparationOnly: run.Request.PreparationOnly, Training: run.Request.Training, SavedDataset: run.Request.SavedDataset}
 	projection.State.Artifacts = Artifacts{}
 	projection.State.Stages = slices.Clone(run.Stages)
 	for i := range projection.State.Stages {

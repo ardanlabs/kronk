@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl/providers"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl/uploads"
+	"github.com/ardanlabs/kronk/sdk/tools/modelconfig"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
@@ -450,6 +452,115 @@ type expiredCatalogClient struct{ client.Client }
 
 func (c expiredCatalogClient) DescribeWorkflowExecution(context.Context, string, string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
 	return nil, serviceerror.NewNotFound("workflow history expired")
+}
+
+func TestCatalogAdapterAfterHistoryExpiry(t *testing.T) {
+	for _, mode := range []string{"accepted", "reject"} {
+		t.Run(mode, func(t *testing.T) {
+			db, _ := newCatalogDatabase(t)
+			env := newTestEnvironment(t)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			root := t.TempDir()
+			files, err := uploads.New(uploads.Config{Root: filepath.Join(root, "uploads")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			name, data := source(t, false)
+			dataset, err := files.Put(ctx, uploads.Input{Name: name}, strings.NewReader(data))
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := filepath.Join(root, "model.gguf")
+			config := filepath.Join(root, "model_config.yaml")
+			if err := os.WriteFile(model, []byte("controlled base model"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(config, []byte("version: 2\nmodels:\n  gemma:\n    context-window: 4096\n  other:\n    context-window: 8192\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg := job.Config{TaskQueue: env.TaskQueue, Namespace: env.Namespace, Uploads: files, StorageRoot: root,
+				MoxieDB: db, Models: map[string]string{"gemma": model, "other": model}, ModelConfigFile: config, Trainer: &trainer{mode: mode}, Log: env.Log}
+			j, err := job.New(env.Client, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := j.Start(ctx, job.Request{Model: "gemma", DatasetID: dataset.ID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := j.UseAdapter(ctx, run.Execution); !errors.Is(err, tmprl.ErrInvalidArgument) {
+				t.Fatalf("unfinished adapter accepted: %v", err)
+			}
+			for _, worker := range j.Workers() {
+				if err := worker.Start(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(worker.Stop)
+			}
+			if _, err := j.Jobs().Wait(ctx, run.Execution); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := j.Get(ctx, run.Execution); err != nil {
+				t.Fatal(err)
+			}
+			// A new service instance has no usable execution history or cached state.
+			expired, err := job.New(expiredCatalogClient{}, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := expired.Get(ctx, run.Execution); !errors.Is(err, job.ErrNotFound) {
+				t.Fatalf("history expiry was not exercised: %v", err)
+			}
+			if configured, err := expired.AdapterConfigured(ctx, run.Execution); err != nil || configured {
+				t.Fatalf("initial configuration: %v, %v", configured, err)
+			}
+			if err := expired.UseAdapter(ctx, run.Execution); err != nil {
+				t.Fatal(err)
+			}
+			doc, err := modelconfig.Load(config)
+			if err != nil || len(doc.Models) != 2 || len(doc.Models["gemma"].Adapters) != 1 || len(doc.Models["other"].Adapters) != 0 {
+				t.Fatalf("adapter must target the original model only: %+v, %v", doc, err)
+			}
+			if configured, err := expired.AdapterConfigured(ctx, run.Execution); err != nil || !configured {
+				t.Fatalf("saved configuration after expiry: %v, %v", configured, err)
+			}
+			adapter, err := expired.OpenAdapter(ctx, run.Execution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content, err := io.ReadAll(adapter)
+			if closeErr := adapter.Close(); err != nil || closeErr != nil || string(content) != "controlled adapter" {
+				t.Fatalf("download after expiry: %q, %v, %v", content, err, closeErr)
+			}
+			report, err := expired.Evaluation(ctx, run.Execution)
+			if err != nil || report.Accepted != (mode == "accepted") {
+				t.Fatalf("evaluation verdict changed: %+v, %v", report, err)
+			}
+			for _, other := range []tmprl.Execution{
+				{WorkflowID: "wrong-workflow", RunID: run.RunID},
+				{WorkflowID: run.WorkflowID, RunID: "wrong-run"},
+			} {
+				if err := expired.UseAdapter(ctx, other); !errors.Is(err, job.ErrNotFound) {
+					t.Fatalf("unregistered execution accepted: %v", err)
+				}
+			}
+			cfg.Models = map[string]string{"other": model}
+			unapproved, err := job.New(expiredCatalogClient{}, cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := unapproved.UseAdapter(ctx, run.Execution); !errors.Is(err, tmprl.ErrInvalidArgument) {
+				t.Fatalf("unapproved original model accepted: %v", err)
+			}
+			if err := os.Remove(filepath.Join(root, "training-jobs", run.RunID, "steps", "training", "adapter.gguf")); err != nil {
+				t.Fatal(err)
+			}
+			if err := expired.UseAdapter(ctx, run.Execution); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("missing artifact accepted: %v", err)
+			}
+		})
+	}
 }
 
 func TestCatalogHistoricalEvaluation(t *testing.T) {
