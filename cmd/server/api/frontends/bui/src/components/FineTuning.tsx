@@ -69,6 +69,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   const datasetPending = useRef(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const preparedInput = useRef<HTMLInputElement>(null);
+  const preparationFields = useRef<HTMLDivElement>(null);
   const datasetID = searchParams.get('dataset') || '';
   // Document uploads run on their own, so more documents can be chosen meanwhile.
   const busy = submitting || datasetBusy;
@@ -118,6 +119,21 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
     if (visible && !datasetID) setDatasetName('');
     setPassedSections([]);
   }, [visible, datasetID]);
+
+  useEffect(() => {
+    const fields = preparationFields.current;
+    const page = fields?.closest('.main-content');
+    if (!visible || !fields || !page) return;
+    const markPassedSections = () => {
+      const top = page.getBoundingClientRect().top;
+      const sections = [...fields.querySelectorAll<HTMLElement>(':scope > section')];
+      const passed = sections.filter((section) => section.getBoundingClientRect().bottom <= top).map((section) => section.id);
+      if (page.scrollTop > 0 && page.scrollTop + page.clientHeight >= page.scrollHeight - 1) passed.push(...sections.map((section) => section.id));
+      setPassedSections((current) => passed.every((id) => current.includes(id)) ? current : [...new Set([...current, ...passed])]);
+    };
+    page.addEventListener('scroll', markPassedSections, { passive: true });
+    return () => page.removeEventListener('scroll', markPassedSections);
+  }, [visible]);
 
   useEffect(() => {
     setSelectedDataset(null);
@@ -198,8 +214,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   const previews = uploaded.length > 1 ? `${uploaded.length} previews` : 'preview';
   const goToField = (id: string) => {
     const field = document.getElementById(id);
-    const scroller = field?.closest('.fine-preparation-fields');
-    if (field && scroller) scroller.scrollTo({ top: scroller.scrollTop + field.getBoundingClientRect().top - scroller.getBoundingClientRect().top - (scroller.clientHeight - field.clientHeight) / 2 });
+    field?.scrollIntoView({ block: 'center' });
     field?.focus({ preventScroll: true });
   };
 
@@ -300,18 +315,11 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
       </div>
       <div className="fine-setup-wrapper">
         <form className="fine-configure-view" onSubmit={start}>
-          <div className="fine-preparation-fields" onBlurCapture={(event) => {
+          <div ref={preparationFields} className="fine-preparation-fields" onBlurCapture={(event) => {
             const section = event.target.closest('section');
             if (section && event.relatedTarget instanceof HTMLElement && !section.contains(event.relatedTarget)) {
               setPassedSections((current) => current.includes(section.id) ? current : [...current, section.id]);
             }
-          }} onScroll={(event) => {
-            const scroller = event.currentTarget;
-            const top = scroller.getBoundingClientRect().top;
-            const sections = [...scroller.querySelectorAll<HTMLElement>(':scope > section')];
-            const passed = sections.filter((section) => section.getBoundingClientRect().bottom <= top).map((section) => section.id);
-            if (scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1) passed.push(...sections.map((section) => section.id));
-            setPassedSections((current) => passed.every((id) => current.includes(id)) ? current : [...new Set([...current, ...passed])]);
           }}>
           <section className="fine-panel fine-configure-intro" id="fine-source" tabIndex={-1}>
             <div className="fine-panel-heading">
