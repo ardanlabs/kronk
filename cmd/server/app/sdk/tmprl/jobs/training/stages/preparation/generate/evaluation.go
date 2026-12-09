@@ -20,8 +20,8 @@ type duplicateQuestion struct{ prompt string }
 func (*duplicateQuestion) Error() string { return "generated record repeats an existing prompt" }
 
 // EvaluationRecord rephrases an existing question for a locked source fact.
-// It requests one candidate, using the last rejected question on retries.
-// Temporal still owns all retries.
+// It requests one candidate, using the last rejected question for correction.
+// The generation step handles bounded duplicate corrections; Temporal retries errors.
 func EvaluationRecord(ctx context.Context, completer preparation.ModelCompleter, request preparation.PreparationRequest, fact training.Record, previous []training.Record, rejections uint32, rejectedPrompt string) (training.Record, providers.Completion, error) {
 	var excluded strings.Builder
 	for _, r := range previous {
