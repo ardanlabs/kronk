@@ -51,6 +51,7 @@ func TestFailureLog(t *testing.T) {
 		{"timeout:START_TO_CLOSE", "The step exceeded its execution time limit."},
 		{"preparation-extractor-unavailable", "The document conversion service (Docling) was unavailable."},
 		{"preparation-verification-limit", "The preparation model could not finish checking one example within its response limit. Try another preparation model."},
+		{"duplicateQuestion", "Generated record repeats an existing prompt."},
 		{"training-records-insufficient", "The dataset has too few training records."},
 		{"private-unknown-type", "An internal error stopped this step. Its recorded error has no public diagnostic category."},
 	} {
@@ -62,9 +63,13 @@ func TestFailureLog(t *testing.T) {
 					{Name: "preview", Status: tmprl.StatusFailed, Attempt: 3, StartedAt: stamp.Add(time.Second), ClosedAt: stamp.Add(9 * time.Second)},
 					{Name: "generate", Status: tmprl.StatusQueued},
 				}}}}
-			log := job.Describe(run).FailureLog
-			if test.kind == "preparation-verification-limit" && job.Describe(run).FailureReason != test.kind {
-				t.Fatal("verification limit was not exposed as a recognized failure reason")
+			state := job.Describe(run)
+			log := state.FailureLog
+			if state.FailureDetails != run.Error {
+				t.Fatalf("full error was not preserved: %q", state.FailureDetails)
+			}
+			if (test.kind == "preparation-verification-limit" || test.kind == "duplicateQuestion") && job.Describe(run).FailureReason != test.kind {
+				t.Fatal("known failure was not exposed as a recognized failure reason")
 			}
 			if len(log) != 3 || log[0].Code != "step-completed" || log[0].Message != "Document extraction completed." || !log[0].Time.Equal(stamp) || log[1].Code != "step-started" || log[2].Step != "preview" || log[2].Attempt != 3 || !log[2].Time.Equal(stamp.Add(9*time.Second)) || log[2].Message != test.want {
 				t.Fatalf("incorrect public failure log: %+v", log)
@@ -75,6 +80,9 @@ func TestFailureLog(t *testing.T) {
 			}
 			for _, status := range []tmprl.Status{tmprl.StatusRunning, tmprl.StatusCompleted, tmprl.StatusStopped, optimization.StatusNeedsImprovement} {
 				run.Status = status
+				if details := job.Describe(run).FailureDetails; details != "" {
+					t.Fatalf("%s exposed a terminal error: %q", status, details)
+				}
 				if log := job.Describe(run).FailureLog; len(log) != 0 {
 					t.Fatalf("%s is not an execution failure: %+v", status, log)
 				}
@@ -84,6 +92,12 @@ func TestFailureLog(t *testing.T) {
 	legacy := job.Describe(tmprl.Run[job.Request, job.Artifacts]{Status: tmprl.StatusFailed}).FailureLog
 	if len(legacy) != 1 || legacy[0].Code != "unclassified-failure" || !legacy[0].Time.IsZero() || legacy[0].Attempt != 0 || legacy[0].Message != "The saved run does not contain a recoverable failure cause." {
 		t.Fatalf("legacy evidence must not be invented: %+v", legacy)
+	}
+	fallback := job.Describe(tmprl.Run[job.Request, job.Artifacts]{Status: tmprl.StatusFailed,
+		Stages: []tmprl.StageState{{Steps: []tmprl.StepState{{Name: "train", Status: tmprl.StatusFailed, LastError: "saved step error"}}}},
+	})
+	if fallback.FailureDetails != "saved step error" {
+		t.Fatalf("missing step error fallback: %q", fallback.FailureDetails)
 	}
 }
 

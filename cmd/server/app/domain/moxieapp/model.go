@@ -224,6 +224,7 @@ type Run struct {
 	SkippedRecords         int             `json:"skipped_records,omitzero"`
 	FailureReason          string          `json:"failure_reason,omitzero"`
 	FailureLog             []FailureEntry  `json:"failure_log,omitempty"`
+	FailureDetails         string          `json:"failure_details,omitzero"`
 	Issues                 []RunIssue      `json:"issues,omitempty"`
 	TrainingReady          bool            `json:"training_ready"`
 	EvaluationAvailable    bool            `json:"evaluation_available"`
@@ -600,6 +601,9 @@ func toAppRun(run datasets.State) Run {
 		PreparedDatasetID: run.PreparedDatasetID, PreparedDatasetVersion: run.PreparedDatasetVersion,
 		TargetDatasetID: run.TargetDatasetID, TargetDatasetName: run.TargetDatasetName,
 		BaseVersion: run.BaseVersion, SourceDocument: run.SourceDocument,
+	}
+	if run.Status == tmprl.StatusFailed {
+		result.FailureDetails = run.FailureDetails
 	}
 	for _, issue := range run.Issues {
 		result.Issues = append(result.Issues, RunIssue{Code: issue.Code, Count: issue.Count, Required: issue.Required})

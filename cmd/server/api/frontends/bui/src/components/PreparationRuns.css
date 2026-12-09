@@ -271,6 +271,7 @@ a.train-result-accepted, a.train-result-needs_improvement, a.train-result-not_co
 .run-issue-technical .prep-facts { margin: 12px 0 16px; }
 .run-issue-technical code { font-size: 12px; }
 .run-issue-technical .prep-copy { margin-top: 8px; }
+.run-failure-details { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; border: 1px solid var(--color-gray-200); border-radius: 6px; background: var(--color-gray-50); font-size: 12px; line-height: 1.6; }
 .prep-workspace .run-issues-link { font-size: 13px; margin-top: 4px; }
 .prep-run-detail .run-issues-link { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 14px; margin-top: 8px; border: 1px solid var(--color-gray-300); border-radius: 6px; background: var(--color-white); font-size: 13px; font-weight: 600; text-decoration: none; }
 .prep-run-detail .run-issues-link:hover { background: var(--color-gray-50); border-color: var(--color-active-blue); }
