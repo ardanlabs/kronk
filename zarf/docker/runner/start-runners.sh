@@ -376,7 +376,8 @@ fi
 
 # Every cache is per-runner: ~/.kronk, the Go module cache, the Go build cache,
 # the actions tool cache (setup-go/setup-node downloads) and _diag. Named after
-# the runner ("<prefix>-<n>-...") rather than the index, because two fleets both start at index 1 and would collide.
+# the runner ("<prefix>-<n>-...") rather than the index, because two fleets
+# both start at index 1 and would collide.
 #
 # _diag is a volume because the containers are --rm: those logs are the only
 # place llama.cpp's stderr survives a job.
