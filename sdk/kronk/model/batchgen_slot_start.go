@@ -43,7 +43,7 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 	// Skip reasoning mode when grammar is specified — grammar constrains
 	// the output format, so free-form thinking is counterproductive and
 	// would consume max_tokens before producing any constrained content.
-	trimmedPrompt := strings.TrimRight(job.prompt, " \t\r\n")
+	trimmedPrompt := strings.TrimRight(job.prompt.text, " \t\r\n")
 	if (strings.HasSuffix(trimmedPrompt, "<think>") ||
 		strings.HasSuffix(trimmedPrompt, "<|open|>think<|sep|>")) && job.params.Grammar == "" {
 		// Drive the state machine into reasoning mode by feeding the same
@@ -881,15 +881,10 @@ func (e *batchEngine) startSlotText(s *slot, job *chatJob, cacheIdx llama.Pos) b
 	// a fallback for internal jobs constructed without that preparation.
 	addBOS := cacheIdx == 0 && e.model.addBOSToken
 
-	// Guard against passing a prompt that still carries an unresolved media
-	// marker into libllama's tokenizer. That happens when a media-bearing
-	// request is mis-routed to the text path (e.g. media bytes failed to
-	// extract, template rendered the marker but the bitmap list is empty).
-	// Tokenizing a marker with parseSpecial=true can NULL-deref deep inside
-	// libllama, which is an uncatchable cgo SIGSEGV. Fail the slot cleanly
-	// instead so the caller gets an error and the process stays up.
-	if marker := mtmd.DefaultMarker(); !job.imcTokenPlan && marker != "" && strings.Contains(job.prompt, marker) {
-		err := fmt.Errorf("start-slot: prompt routed to text path still contains media marker %q (object=%s, media_count=%d) — refusing to tokenize to avoid libllama SIGSEGV", marker, job.object, len(job.media))
+	// Reject unresolved attachment placeholders routed to the text path.
+	// Literal default-marker text is ordinary text, not an attachment.
+	if marker := job.prompt.mediaMarker; !job.imcTokenPlan && marker != "" && strings.Contains(job.prompt.text, marker) {
+		err := fmt.Errorf("start-slot: prompt routed to text path still contains a media placeholder (object=%s, media_count=%d)", job.object, len(job.media))
 		e.finishSlot(s, err)
 		return false
 	}
@@ -900,7 +895,7 @@ func (e *batchEngine) startSlotText(s *slot, job *chatJob, cacheIdx llama.Pos) b
 	} else if job.textTokens != nil {
 		tokens = job.textTokens
 	} else {
-		tokens = llama.Tokenize(e.model.vocab, job.prompt, addBOS, true)
+		tokens = llama.Tokenize(e.model.vocab, job.prompt.text, addBOS, true)
 	}
 
 	// suffixTokens is the number of new tokens to process (not cached).
@@ -1036,7 +1031,7 @@ func (e *batchEngine) startSlotTextMRoPE(s *slot, job *chatJob, cacheIdx llama.P
 	if job.imcTokenPlan {
 		tokens = job.tailTokens
 	} else {
-		tokens = llama.Tokenize(e.model.vocab, job.prompt, addBOS, true)
+		tokens = llama.Tokenize(e.model.vocab, job.prompt.text, addBOS, true)
 	}
 
 	suffixTokens := len(tokens)

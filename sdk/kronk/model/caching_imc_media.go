@@ -154,7 +154,7 @@ func (m *Model) newIMCMediaPreparation(ctx context.Context, cacheD D, seqID llam
 	}
 
 	m.log(ctx, "imc-media-cache", "status", "prompt-created", "seq", seqID,
-		"prompt_len", len(prompt), "media_count", len(media))
+		"prompt_len", len(prompt.text), "media_count", len(media))
 
 	// Step 2: Create bitmaps from raw media bytes. Images are decoded in Go
 	// (newMediaBitmap) and built via the stable mtmd_bitmap_init core API;

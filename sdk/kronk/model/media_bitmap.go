@@ -70,11 +70,13 @@ func newMediaBitmap(ctx mtmd.Context, med []byte) (mtmd.Bitmap, error) {
 // explicit mtmd input parts. The Jinja renderer uses media markers as
 // placeholders, but mtmd receives the final text and bitmap sequence without
 // having to infer their relationship from those markers.
-func tokenizeMedia(ctx mtmd.Context, chunks mtmd.InputChunks, prompt string, bitmaps []mtmd.Bitmap) error {
-	marker := mtmd.DefaultMarker()
-	segments := strings.Split(prompt, marker)
+func tokenizeMedia(ctx mtmd.Context, chunks mtmd.InputChunks, prompt renderedPrompt, bitmaps []mtmd.Bitmap) error {
+	segments := []string{prompt.text}
+	if prompt.mediaMarker != "" {
+		segments = strings.Split(prompt.text, prompt.mediaMarker)
+	}
 	if len(segments) != len(bitmaps)+1 {
-		return fmt.Errorf("prompt has %d %q markers but %d bitmaps were prepared", len(segments)-1, marker, len(bitmaps))
+		return fmt.Errorf("prompt has %d media markers but %d bitmaps were prepared", len(segments)-1, len(bitmaps))
 	}
 
 	parts := make([]*mtmd.InputPart, 0, len(segments)+len(bitmaps))

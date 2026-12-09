@@ -188,7 +188,7 @@ type preparedChat struct {
 	d          D
 	imcRequest D
 	object     string
-	prompt     string
+	prompt     renderedPrompt
 	media      [][]byte
 	params     Params
 	cache      cacheResult
@@ -250,7 +250,7 @@ func (m *Model) prepareTextBudget(ctx context.Context, prepared *preparedChat) e
 	if prepared.cache.imcTokenPlan {
 		prepared.textTokens = prepared.cache.imcSamplerPromptTokens
 	} else {
-		prepared.textTokens = llama.Tokenize(m.vocab, prepared.prompt, m.addBOSToken, true)
+		prepared.textTokens = llama.Tokenize(m.vocab, prepared.prompt.text, m.addBOSToken, true)
 	}
 
 	contextWindow := m.cfg.ContextWindow()
@@ -420,7 +420,7 @@ func (m *Model) prepareContext(ctx context.Context, d D) (D, string, error) {
 
 // prepareCacheAndPrompt handles cache processing and prompt creation. Returns
 // the prompt, media bytes, cache result, and any error.
-func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, requestStart time.Time, params Params) (string, [][]byte, cacheResult, error) {
+func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, requestStart time.Time, params Params) (renderedPrompt, [][]byte, cacheResult, error) {
 	var cache cacheResult
 
 	// Deserialize tool call arguments from JSON strings to maps so Jinja
@@ -445,16 +445,16 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 
 		actualPrompt, actualMedia, err := m.createPrompt(ctx, actualD)
 		if err != nil {
-			return "", nil, cache, fmt.Errorf("chat-streaming: render complete actual prompt: %w", err)
+			return renderedPrompt{}, nil, cache, fmt.Errorf("chat-streaming: render complete actual prompt: %w", err)
 		}
 		stablePrompt, stableMedia, err := m.createPrompt(ctx, stableD)
 		if err != nil {
-			return "", nil, cache, fmt.Errorf("chat-streaming: render complete stable prompt: %w", err)
+			return renderedPrompt{}, nil, cache, fmt.Errorf("chat-streaming: render complete stable prompt: %w", err)
 		}
 
 		if params.IMCReadOnly {
-			actual := llama.Tokenize(m.vocab, actualPrompt, m.addBOSToken, true)
-			stable := llama.Tokenize(m.vocab, stablePrompt, m.addBOSToken, true)
+			actual := llama.Tokenize(m.vocab, actualPrompt.text, m.addBOSToken, true)
+			stable := llama.Tokenize(m.vocab, stablePrompt.text, m.addBOSToken, true)
 			cache.modifiedD = d
 			if len(actualMedia) == 0 && len(stableMedia) == 0 && len(actual) > 0 && tokensHavePrefix(actual, stable) {
 				cache.imcReadTarget = min(len(stable), len(actual)-1)
@@ -470,13 +470,13 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 		if object == ObjectChatMedia {
 			cache = m.processIMCMediaTokenPlan(ctx, d, stableD, actualPrompt, stablePrompt, actualMedia, stableMedia, systemTokens, requestStart)
 		} else {
-			actualTokens := llama.Tokenize(m.vocab, actualPrompt, m.addBOSToken, true)
-			stableTokens := llama.Tokenize(m.vocab, stablePrompt, m.addBOSToken, true)
+			actualTokens := llama.Tokenize(m.vocab, actualPrompt.text, m.addBOSToken, true)
+			stableTokens := llama.Tokenize(m.vocab, stablePrompt.text, m.addBOSToken, true)
 
 			cache = m.processIMCTokenPlan(ctx, d, actualTokens, stableTokens, systemTokens, requestStart)
 		}
 		if cache.err != nil {
-			return "", nil, cache, cache.err
+			return renderedPrompt{}, nil, cache, cache.err
 		}
 		if cache.imcTokenPlan {
 			return actualPrompt, nil, cache, nil
@@ -490,7 +490,7 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 
 	prompt, media, err := m.createPrompt(ctx, d)
 	if err != nil {
-		return "", nil, cache, fmt.Errorf("chat-streaming: unable to apply jinja template: %w", err)
+		return renderedPrompt{}, nil, cache, fmt.Errorf("chat-streaming: unable to apply jinja template: %w", err)
 	}
 
 	return prompt, media, cache, nil
@@ -695,7 +695,7 @@ func (m *Model) prepareMediaContext(ctx context.Context, d D) (D, error) {
 	return d, nil
 }
 
-func (m *Model) createPrompt(ctx context.Context, d D) (string, [][]byte, error) {
+func (m *Model) createPrompt(ctx context.Context, d D) (renderedPrompt, [][]byte, error) {
 	ctx, span := otel.AddSpan(ctx, "create-prompt")
 	defer span.End()
 
@@ -706,7 +706,7 @@ func (m *Model) createPrompt(ctx context.Context, d D) (string, [][]byte, error)
 
 	prompt, media, err := m.applyRequestJinjaTemplate(ctx, d)
 	if err != nil {
-		return "", nil, err
+		return renderedPrompt{}, nil, err
 	}
 
 	return prompt, media, nil

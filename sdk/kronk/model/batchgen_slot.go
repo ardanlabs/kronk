@@ -30,19 +30,19 @@ type chatJob struct {
 	// -------------------------------------------------------------------------
 	// Request Content
 
-	d                   D             // Original request document (messages, parameters)
-	imcRequest          D             // Owned, unnormalized request retained for completed IMC history.
-	object              string        // Request type: ObjectChatText or ObjectChatMedia
-	prompt              string        // Templated prompt string ready for tokenization
-	media               [][]byte      // Raw media bytes (images/audio) for vision/audio models
-	params              Params        // Sampling and generation parameters
-	textTokens          []llama.Token // Complete text prompt tokenized during synchronous request preparation.
-	samplerPromptTokens []llama.Token // Complete logical text-token prompt used to prime the request sampler.
-	tailTokens          []llama.Token // Non-empty inference tail after the stable cached target.
-	imcTokenPlan        bool          // True when samplerPromptTokens/tailTokens are authoritative.
-	imcReadTarget       int           // Maximum prefix length for a read-only lookup at slot startup.
-	imcMatchKind        string        // exact, append, anchor, media-append, or rebuild; used for diagnostics.
-	imcPromptPlan       promptPlan    // Logical stable prefix committed with the session.
+	d                   D              // Original request document (messages, parameters)
+	imcRequest          D              // Owned, unnormalized request retained for completed IMC history.
+	object              string         // Request type: ObjectChatText or ObjectChatMedia
+	prompt              renderedPrompt // Templated text and render-scoped media placeholder
+	media               [][]byte       // Raw media bytes (images/audio) for vision/audio models
+	params              Params         // Sampling and generation parameters
+	textTokens          []llama.Token  // Complete text prompt tokenized during synchronous request preparation.
+	samplerPromptTokens []llama.Token  // Complete logical text-token prompt used to prime the request sampler.
+	tailTokens          []llama.Token  // Non-empty inference tail after the stable cached target.
+	imcTokenPlan        bool           // True when samplerPromptTokens/tailTokens are authoritative.
+	imcReadTarget       int            // Maximum prefix length for a read-only lookup at slot startup.
+	imcMatchKind        string         // exact, append, anchor, media-append, or rebuild; used for diagnostics.
+	imcPromptPlan       promptPlan     // Logical stable prefix committed with the session.
 
 	// -------------------------------------------------------------------------
 	// Incremental Message Cache (IMC)

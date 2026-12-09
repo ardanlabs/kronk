@@ -491,12 +491,12 @@ installation, and removal. The compatibility matrix is kept in the repository
 environment settings and their restart requirements are covered in
 [Chapter 3](https://www.kronkai.com/manual#native-backend-environment-settings).
 
-The 1.33.4 release candidate pins llama.cpp b12972. Install the pinned bundle
+The 1.33.4 release candidate pins llama.cpp b13107. Install the pinned bundle
 with `kronk libs --local`, then restart Kronk. User-managed library directories
 must be rebuilt or replaced manually with the matching native version.
 
 If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers
-alongside Kronk's native runtime. b12972 uses RPC protocol 11; it cannot connect
+alongside Kronk's native runtime. b13107 uses RPC protocol 11; it cannot connect
 to servers using protocol 10. Using the same llama.cpp build on both ends is
 the simplest way to keep them compatible. This does not change Kronk's HTTP API
 or affect inference using only local CPUs/GPUs.
@@ -534,7 +534,7 @@ Intel GPU, or Intel NPU. They do not provide acceleration for AMD or NVIDIA
 GPUs; use ROCm or Vulkan for AMD GPUs and CUDA for NVIDIA GPUs.
 
 The updated yzma resolver selects the published OpenVINO 2026.5 archives for
-b12972 and b13098. No archive-name workaround is required. Linux hosts still
+b13107. No archive-name workaround is required. Linux hosts still
 need the OpenMP runtime (`libgomp1` on Debian/Ubuntu); Windows hosts need the
 Microsoft Visual C++ 2015–2022 x64 Redistributable. The bundles supply the
 OpenVINO, TBB and OpenCL loader libraries, but not the Intel GPU/NPU host drivers.
