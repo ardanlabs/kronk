@@ -8,9 +8,10 @@ import (
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/training"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/training/evaluate"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/training/publish"
+	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl"
 )
 
-func TestBothAcceptancesRequired(t *testing.T) {
+func TestEvaluationAgreementRequired(t *testing.T) {
 	for _, stored := range []bool{false, true} {
 		for _, incoming := range []bool{false, true} {
 			root, err := os.OpenRoot(t.TempDir())
@@ -28,22 +29,26 @@ func TestBothAcceptancesRequired(t *testing.T) {
 				t.Fatal(err)
 			}
 			artifacts, err := publish.Run(t.Context(), root, training.Artifacts{Accepted: incoming})
-			if (err == nil) != (stored && incoming) {
+			if (err == nil) != (stored == incoming) {
 				t.Fatalf("stored=%v incoming=%v: %v", stored, incoming, err)
 			}
 			previous := training.Artifacts{Dataset: "dataset", Checkpoint: "checkpoint", Report: "report", Adapter: "old", Accepted: incoming}
 			var step training.TrainingStep = publish.Step{}
 			result, err := step.Execute(t.Context(), training.StepContext{Workspace: root, Artifacts: previous})
-			if (err == nil) != (stored && incoming) {
+			if (err == nil) != (stored == incoming) {
 				t.Fatalf("stage stored=%v incoming=%v: %v", stored, incoming, err)
 			}
-			if stored && incoming {
+			if stored == incoming {
 				previous.Adapter = artifacts.Adapter
-				if step.Name() != "publish" || result.Status != "" || result.Artifacts != previous {
+				var status tmprl.Status
+				if !stored {
+					status = training.StatusNeedsImprovement
+				}
+				if step.Name() != "publish" || result.Status != status || result.Artifacts != previous {
 					t.Fatalf("stage result = %+v, want artifacts %+v and continuing status", result, previous)
 				}
 			}
-			if !stored || !incoming {
+			if stored != incoming {
 				if _, err := root.Stat("adapter.gguf"); !os.IsNotExist(err) {
 					t.Fatalf("rejected adapter published: %v", err)
 				}
