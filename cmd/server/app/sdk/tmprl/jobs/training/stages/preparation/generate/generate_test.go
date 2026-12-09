@@ -1788,59 +1788,39 @@ func TestEvaluationRecovery(t *testing.T) {
 	input, original := evaluationInput(t)
 	// A normalized duplicate from a DIFFERENT fact must also be rejected.
 	duplicate := "  WHEN does  harbor 12 open?  "
+	stop := errors.New("stop at next question")
 	calls := 0
 	input.Preparation.Completer = completionFunc(func(_ context.Context, request providers.CompletionRequest) (providers.Completion, error) {
 		calls++
-		if request.Seed != 3407 {
-			t.Fatalf("first seed = %d", request.Seed)
-		}
 		if len(request.Messages) != 4 || request.Messages[2].Role != "assistant" || request.Messages[3].Role != "user" {
 			t.Fatalf("evaluation must request a rewrite of the existing question: %+v", request.Messages)
-		}
-		var example map[string]string
-		if err := json.Unmarshal([]byte(request.Messages[2].Content), &example); err != nil || example["record_1"] != original.Records[4].Prompt {
-			t.Fatalf("initial rewrite lost the original question: %+v, %v", example, err)
-		}
-		return providers.Completion{Content: `{"record_1":"` + duplicate + `"}`, PromptTokens: 13, CompletionTokens: 5}, nil
-	})
-	if _, err := (generate.Step{}).Execute(t.Context(), input); err == nil || strings.Contains(err.Error(), "harbor") || calls != 1 {
-		t.Fatalf("duplicate must fail once without logging content: calls=%d err=%v", calls, err)
-	}
-	reopen(t, &input)
-	state := savedState(t, input)
-	if !reflect.DeepEqual(state.Records, original.Records) || state.Next != 17 || state.EvaluationNext != 4 || state.Generated {
-		t.Fatalf("rejection changed committed progress: %+v", state)
-	}
-	if state.Result.PromptTokens != 114 || state.Result.CompletionTokens != 52 {
-		t.Fatalf("rejected completion usage was not persisted once: %+v", state.Result)
-	}
-	stop := errors.New("stop at next question")
-	calls = 0
-	input.Preparation.Completer = completionFunc(func(_ context.Context, request providers.CompletionRequest) (providers.Completion, error) {
-		calls++
-		if len(request.Messages) != 4 {
-			t.Fatalf("missing rewrite conversation: %+v", request.Messages)
 		}
 		var example map[string]string
 		if err := json.Unmarshal([]byte(request.Messages[2].Content), &example); err != nil {
 			t.Fatal(err)
 		}
-		if calls == 2 {
+		if calls == 1 {
+			if request.Seed != 3407 || example["record_1"] != original.Records[4].Prompt {
+				t.Fatalf("initial rewrite lost the original question: %+v", request)
+			}
+			return providers.Completion{Content: `{"record_1":"` + duplicate + `"}`, PromptTokens: 13, CompletionTokens: 5}, nil
+		}
+		if calls == 3 {
 			if request.Seed != 3407 || example["record_1"] != original.Records[5].Prompt {
 				t.Fatal("rejection feedback leaked into the next question")
 			}
 			return providers.Completion{}, stop
 		}
 		if request.Seed != 3408 || example["record_1"] != strings.TrimSpace(duplicate) || !strings.Contains(request.Messages[1].Content, original.Records[4].Evidence) || !strings.Contains(request.Messages[3].Content, "original evidence and locked target") {
-			t.Fatalf("reloaded retry did not change seed/feedback while preserving the fact: %+v", request)
+			t.Fatalf("duplicate correction did not change seed/feedback while preserving the fact: %+v", request)
 		}
 		return providers.Completion{Content: `{"record_1":"At which hour does harbor 4 open?"}`, PromptTokens: 17, CompletionTokens: 3}, nil
 	})
-	if _, err := (generate.Step{}).Execute(t.Context(), input); !errors.Is(err, stop) || calls != 2 {
+	if _, err := (generate.Step{}).Execute(t.Context(), input); !errors.Is(err, stop) || calls != 3 {
 		t.Fatalf("recovery: calls=%d err=%v", calls, err)
 	}
 	reopen(t, &input)
-	state = savedState(t, input)
+	state := savedState(t, input)
 	if len(state.Records) != 25 || state.EvaluationNext != 5 || !reflect.DeepEqual(state.Records[:24], original.Records) {
 		t.Fatalf("accepted record did not advance exactly once: %+v", state)
 	}
@@ -1856,28 +1836,62 @@ func TestEvaluationRecovery(t *testing.T) {
 
 func TestEvaluationPersistentDuplicates(t *testing.T) {
 	input, original := evaluationInput(t)
-	for attempt := range 3 {
-		calls := 0
-		input.Preparation.Completer = completionFunc(func(_ context.Context, request providers.CompletionRequest) (providers.Completion, error) {
-			calls++
-			if request.Seed != uint32(3407+attempt) {
-				t.Fatalf("attempt %d seed = %d", attempt, request.Seed)
+	stop := errors.New("stop after replacement")
+	calls := 0
+	input.Preparation.Completer = completionFunc(func(_ context.Context, request providers.CompletionRequest) (providers.Completion, error) {
+		calls++
+		if calls <= 3 {
+			if request.Seed != uint32(3406+calls) {
+				t.Fatalf("attempt %d seed = %d", calls, request.Seed)
 			}
-			// Exercise both the selected fact and a different saved fact.
-			return providers.Completion{Content: fmt.Sprintf(`{"record_1":%q}`, original.Records[4+attempt].Prompt), PromptTokens: 7 + attempt, CompletionTokens: 2}, nil
-		})
-		if _, err := (generate.Step{}).Execute(t.Context(), input); err == nil || calls != 1 {
-			t.Fatalf("attempt %d: calls=%d err=%v", attempt, calls, err)
+			return providers.Completion{Content: fmt.Sprintf(`{"record_1":%q}`, original.Records[3+calls].Prompt), PromptTokens: 7, CompletionTokens: 2}, nil
 		}
-		reopen(t, &input)
-		state := savedState(t, input)
-		if state.EvaluationRejections != uint32(attempt+1) || state.EvaluationRejectedPrompt != original.Records[4+attempt].Prompt || state.EvaluationNext != 4 || !reflect.DeepEqual(state.Records, original.Records) || state.Generated {
-			t.Fatalf("persistent rejection changed progress or lost feedback: %+v", state)
+		if calls == 4 {
+			if request.Seed != 3407 || !strings.Contains(request.Messages[1].Content, original.Records[5].Prompt) {
+				t.Fatal("did not advance to the next record with fresh feedback")
+			}
+			return providers.Completion{Content: `{"record_1":"At which hour does harbor 5 open?"}`, PromptTokens: 11, CompletionTokens: 3}, nil
 		}
+		return providers.Completion{}, stop
+	})
+	if _, err := (generate.Step{}).Execute(t.Context(), input); !errors.Is(err, stop) || calls != 5 {
+		t.Fatalf("replacement: calls=%d err=%v", calls, err)
 	}
+	reopen(t, &input)
 	state := savedState(t, input)
-	if state.Result.PromptTokens != 125 || state.Result.CompletionTokens != 53 {
-		t.Fatalf("repeated rejection usage = %+v", state.Result)
+	want := original.Records[5]
+	want.Prompt, want.ValidationPrompt, want.UserApproved = "At which hour does harbor 5 open?", true, false
+	if len(state.Records) != 25 || !reflect.DeepEqual(state.Records[:24], original.Records) || state.Records[24] != want || state.EvaluationNext != 6 || state.Generated {
+		t.Fatalf("replacement lost records or accepted a duplicate: %+v", state)
+	}
+	if state.EvaluationRejections != 0 || state.EvaluationRejectedPrompt != "" || state.Result.PromptTokens != 133 || state.Result.CompletionTokens != 56 {
+		t.Fatalf("replacement retained feedback or lost usage: %+v", state)
+	}
+}
+
+func TestEvaluationDuplicatesExhaustAvailableRecords(t *testing.T) {
+	input, original := evaluationInput(t)
+	calls := 0
+	input.Preparation.Completer = completionFunc(func(context.Context, providers.CompletionRequest) (providers.Completion, error) {
+		calls++
+		if calls > 108 {
+			t.Fatal("duplicate recovery exceeded three attempts per remaining record and split")
+		}
+		return providers.Completion{Content: `{"record_1":"When does harbor 4 open?"}`, PromptTokens: 7, CompletionTokens: 2}, nil
+	})
+	if _, err := (generate.Step{}).Execute(t.Context(), input); err != nil {
+		t.Fatalf("duplicates failed generation instead of reporting incomplete evaluation: %v", err)
+	}
+	reopen(t, &input)
+	state := savedState(t, input)
+	if calls != 108 || !state.Generated || !reflect.DeepEqual(state.Records, original.Records) {
+		t.Fatalf("exhaustion lost valid records or failed to finish: calls=%d state=%+v", calls, state)
+	}
+	if len(state.Result.Warnings) != 1 || !strings.Contains(state.Result.Warnings[0], "4 of 8 validation questions and 0 of 16 test questions") {
+		t.Fatalf("missing incomplete-evaluation warning: %v", state.Result.Warnings)
+	}
+	if state.Result.PromptTokens != 857 || state.Result.CompletionTokens != 263 {
+		t.Fatalf("exhaustion lost rejected completion usage: %+v", state.Result)
 	}
 }
 
