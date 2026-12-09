@@ -82,6 +82,41 @@ func TestLazyReservationDeviceSelection(t *testing.T) {
 	}
 }
 
+func TestMoEStagingDeviceSelection(t *testing.T) {
+	devs := devices.Devices{MMapSupported: true, Devices: []devices.DeviceInfo{
+		{Name: "CUDA0", Type: "gpu_cuda", HardwareType: "GPU"},
+		{Name: "CUDA1", Type: "gpu_cuda", HardwareType: "GPU"},
+		{Name: "CPU", Type: "cpu", HardwareType: "CPU", MMapSupported: true},
+	}}
+	for _, tt := range []struct {
+		name     string
+		cfg      Config
+		directIO string
+		want     int64
+	}{
+		{"automatic GPUs", Config{}, "", 128 << 20},
+		{"one selected GPU", Config{Devices: []string{"CUDA1"}}, "", 64 << 20},
+		{"single GPU split", Config{PtrSplitMode: new(SplitModeNone)}, "", 64 << 20},
+		{"CPU selected", Config{Devices: []string{"CPU"}}, "1", 0},
+		{"explicit mmap", Config{LoadMode: LoadModeMMap}, "1", 128 << 20},
+		{"non mmap", Config{LoadMode: LoadModeNone}, "1", 0},
+		{"mlock without mmap", Config{LoadMode: LoadModeMLock}, "1", 0},
+		{"model direct IO", Config{LoadMode: LoadModeDirectIO}, "1", 0},
+		{"reader disabled", Config{}, "0", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("LLAMA_MOE_CACHE_DIRECT_IO", tt.directIO)
+			want := tt.want
+			if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+				want = 0
+			}
+			if got := tt.cfg.VRAMWeightLoading(devs).MoEStagingBytes; got != want {
+				t.Errorf("host staging allowance: got %d, want %d", got, want)
+			}
+		})
+	}
+}
+
 func TestMoEMode(t *testing.T) {
 	tests := []struct {
 		name    string
