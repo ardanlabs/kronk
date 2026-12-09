@@ -9,10 +9,47 @@ after(() => server.close());
 const { runStopState } = await server.ssrLoadModule('/src/contexts/FineTuningRunnerContext.tsx');
 const { Badge, Progress } = await server.ssrLoadModule('/src/components/PreparationRuns.tsx');
 const { trainingLabel, UseAdapter } = await server.ssrLoadModule('/src/components/TrainingRun.tsx');
+const { RunIssues, runIssues } = await server.ssrLoadModule('/src/components/RunIssues.tsx');
 
 const run = (changes = {}) => ({
   status: 'running', control_action: 'pause', control_revision: 3,
   control_acknowledged_revision: 2, stages: [], ...changes,
+});
+
+test('duplicate-question failures keep a readable summary and full technical error', () => {
+  for (const savedLog of [false, true]) {
+    const failed = run({
+      status: 'failed', preparation_only: true, failure_reason: 'duplicateQuestion',
+      source_document: 'FE-UGN-41.pdf',
+      stages: [{ name: 'preparation', steps: [{ name: 'generate', status: 'failed', attempt: 3 }] }],
+      failure_details: 'activity error: generated record repeats an existing prompt (type: duplicateQuestion, retryable: true)',
+      failure_log: savedLog ? [{ step: 'generate', code: 'duplicateQuestion', message: 'Generated record repeats an existing prompt.', attempt: 3 }] : undefined,
+    });
+    const markup = renderToStaticMarkup(createElement(RunIssues, { run: failed, issues: runIssues(failed) }));
+    assert.match(markup, /The model generated a question that already exists\./);
+    assert.doesNotMatch(markup, /Evaluation question generation stopped after/);
+    assert.match(markup, /No records were saved; earlier versions are unchanged\./);
+    assert.match(markup, /Generated record repeats an existing prompt\./);
+    assert.match(markup, /Attempt 3/);
+    assert.match(markup, /duplicateQuestion/);
+    assert.match(markup, /retryable: true/);
+    assert.match(markup, /<pre class="run-failure-details">activity error:/);
+  }
+});
+
+test('all failed runs expose recorded errors as text only, with honest missing-history fallback', () => {
+  for (const preparation_only of [false, true]) {
+    const failed = run({ status: 'failed', preparation_only, step: preparation_only ? 'preview' : 'train',
+      failure_details: 'unknown backend failure\n<script>alert("test")</script>\n/private/model.gguf' });
+    const markup = renderToStaticMarkup(createElement(RunIssues, { run: failed, issues: runIssues(failed) }));
+    assert.match(markup, /unknown backend failure\n&lt;script&gt;/);
+    assert.match(markup, /\/private\/model.gguf/);
+    assert.doesNotMatch(markup, /<script>/);
+    const missing = { ...failed, failure_details: undefined };
+    assert.match(renderToStaticMarkup(createElement(RunIssues, { run: missing, issues: runIssues(missing) })), /The full error was not saved for this run\./);
+    const completed = { ...failed, status: 'completed' };
+    assert.doesNotMatch(renderToStaticMarkup(createElement(RunIssues, { run: completed, issues: [] })), /unknown backend failure|Recorded error/);
+  }
 });
 
 test('adapter setup checks configuration for accepted and rejected runs and always explains restart', () => {

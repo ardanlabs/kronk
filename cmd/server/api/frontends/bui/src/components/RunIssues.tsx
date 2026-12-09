@@ -7,6 +7,7 @@ const failures: Record<NonNullable<TrainingRun['failure_reason']>, string> = {
   'dataset-document-exists': 'This document and page range are already in the dataset.',
   'dataset-questions-exist': 'Every record repeats a question already in the dataset.',
   'dataset-changed': 'The dataset changed before this run could save its records.',
+  duplicateQuestion: 'The model generated a question that already exists.',
   'preparation-no-examples': 'The model did not produce usable examples from the selected content.',
   'preparation-no-source-units': 'No supported source passages were available for this preparation goal.',
   'preparation-request-budget-exhausted': 'Preparation reached its generation request limit before resolving all source passages.',
@@ -24,6 +25,7 @@ export const failureText = (run: TrainingRun) => {
   const step = run.stages.flatMap((stage) => stage.steps).find((step) => step.status === 'failed')?.name ?? run.step;
   const label = run.preparation_only ? stepLabel(step) : trainingStepLabels[step ?? ''] ?? 'Training';
   const failure = run.failure_log?.at(-1);
+  if (run.failure_reason === 'duplicateQuestion' || failure?.code === 'duplicateQuestion') return failures.duplicateQuestion;
   return (failure && failure.code !== 'unclassified-failure' ? failure.message : '') || (run.failure_reason && failures[run.failure_reason]) || `${label} failed.`;
 };
 export const notAccepted = (run: TrainingRun) => run.status === 'needs_improvement' || (run.status === 'completed' && run.evaluation_result === 'needs_improvement');
@@ -50,10 +52,11 @@ export function runIssues(run: TrainingRun): RunIssue[] {
   const issues: RunIssue[] = [];
   if (run.status === 'failed') {
     const minimum = run.issues?.find((issue) => issue.code === 'training-records-insufficient' && issue.required && issue.required > issue.count);
+    const unchanged = run.preparation_only ? 'No records were saved; earlier versions are unchanged.' : 'Training did not finish; the dataset is unchanged.';
     issues.push({
       code: run.failure_reason ?? 'unclassified-failure',
       title: minimum ? `${minimum.required! - minimum.count} more training records are needed` : failureText(run),
-      detail: minimum ? `This run had ${minimum.count} training records; it required at least ${minimum.required}. Evaluation questions do not count toward this minimum.` : run.preparation_only ? 'No records were saved; earlier versions are unchanged.' : 'Training did not finish; the dataset is unchanged.',
+      detail: minimum ? `This run had ${minimum.count} training records; it required at least ${minimum.required}. Evaluation questions do not count toward this minimum.` : unchanged,
     });
   } else if (notAccepted(run)) {
     issues.push({ code: 'evaluation-not-accepted', title: 'The adapter did not meet the acceptance requirements.', detail: 'Training finished, but the adapter was not accepted.' });
@@ -101,7 +104,7 @@ export function RunIssues({ run, issues, evaluation }: { run: TrainingRun; issue
     ...run.stages.flatMap((stage) => stage.steps).flatMap<NonNullable<TrainingRun['failure_log']>[number]>((item) => item.status === 'completed'
       ? [{ step: item.name, code: 'step-completed', message: `${label(item.name)} completed.`, time: item.closed_at, attempt: item.attempt }]
       : item.status === 'failed' && item.started_at ? [{ step: item.name, code: 'step-started', message: `${label(item.name)} started.`, time: item.started_at }] : []),
-    { step: step ?? '', code: run.failure_reason ?? 'unclassified-failure', message: run.failure_reason ? failureText(run) : 'The saved run does not contain a recoverable failure cause.', time: failed?.closed_at ?? run.closed_at, attempt: failed?.attempt },
+    { step: step ?? '', code: run.failure_reason ?? 'unclassified-failure', message: run.failure_reason === 'duplicateQuestion' ? 'Generated record repeats an existing prompt.' : run.failure_reason ? failureText(run) : 'The saved run does not contain a recoverable failure cause.', time: failed?.closed_at ?? run.closed_at, attempt: failed?.attempt },
   ] : notAccepted(run) ? [
     { step: 'train', code: 'step-completed', message: 'Adapter training completed.', time: run.stages.flatMap((stage) => stage.steps).find((item) => item.name === 'train' && item.status === 'completed')?.closed_at },
     ...(evaluation?.report?.checks?.filter((check) => !check.passed).map((check) => ({ step: 'evaluate', code: check.code, time: run.closed_at,
@@ -131,6 +134,10 @@ export function RunIssues({ run, issues, evaluation }: { run: TrainingRun; issue
       <div><dt>Diagnostic codes</dt><dd>{[...new Set([...issues.map((issue) => issue.code), ...log.filter((entry) => !['step-started', 'step-completed'].includes(entry.code)).map((entry) => entry.code)])].map((code) => <code key={code}>{code}<br /></code>)}</dd></div>
       <div><dt>Run ID</dt><dd><code>{run.run_id}</code></dd></div><div><dt>Workflow ID</dt><dd><code>{run.workflow_id}</code></dd></div>
       <div><dt>Stopped / evaluated</dt><dd>{date(failed?.closed_at ?? run.closed_at)}</dd></div><div><dt>Attempts at failed step</dt><dd>{failed?.attempt ?? 'Not recorded'}</dd></div>
-    </dl></details>
+    </dl>
+      {run.status === 'failed' && <section aria-label="Recorded error"><h4>Recorded error</h4>{run.failure_details
+        ? <pre className="run-failure-details">{run.failure_details}</pre>
+        : <p className="prep-copy">The full error was not saved for this run.</p>}</section>}
+    </details>
   </div>;
 }

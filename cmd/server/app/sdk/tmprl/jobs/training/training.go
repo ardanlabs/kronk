@@ -86,6 +86,7 @@ type State struct {
 	RemainingSeconds    int64
 	FailureReason       string
 	FailureLog          []FailureEntry `json:"failure_log,omitempty"`
+	FailureDetails      string         `json:"failure_details,omitempty"`
 	Issues              []RunIssue     `json:"issues,omitempty"`
 }
 
@@ -105,6 +106,16 @@ func Describe(run tmprl.Run[Request, Artifacts]) State {
 			run.Artifacts.Training.Report != "" && run.Artifacts.Training.Adapter != "",
 		FailureReason: FailureReason(run.FailureTypes),
 		FailureLog:    failureLog(run),
+	}
+	if run.Status == tmprl.StatusFailed {
+		state.FailureDetails = run.Error
+		for _, stage := range run.Stages {
+			for _, step := range stage.Steps {
+				if state.FailureDetails == "" && step.Status == tmprl.StatusFailed {
+					state.FailureDetails = step.LastError
+				}
+			}
+		}
 	}
 	if run.Progress != nil && run.Status == tmprl.StatusRunning && !run.StateStale && run.Progress.Stage == run.Stage && run.Progress.Step == run.Step {
 		state.RemainingSeconds = int64(run.Progress.Remaining().Round(time.Second) / time.Second)
@@ -1151,13 +1162,14 @@ func invalidInput(message string) error {
 	return temporal.NewNonRetryableApplicationError(message, "invalid-training", nil)
 }
 
-// Failure types the application reports to users; any other failure is shown
-// generically because its message may include private source text.
+// Failure types with readable summaries. Other failures use a generic summary;
+// their recorded error remains available separately in FailureDetails.
 const (
-	failureDocumentExists = "dataset-document-exists"
-	failureQuestionsExist = "dataset-questions-exist"
-	failureDatasetChanged = "dataset-changed"
-	failureNoExamples     = "preparation-no-examples"
+	failureDocumentExists    = "dataset-document-exists"
+	failureQuestionsExist    = "dataset-questions-exist"
+	failureDatasetChanged    = "dataset-changed"
+	failureNoExamples        = "preparation-no-examples"
+	failureDuplicateQuestion = "duplicateQuestion"
 
 	// Types raised by the preparation steps and request validation.
 	failureNoSourceUnits     = "preparation-no-source-units"
@@ -1178,7 +1190,7 @@ func FailureReason(types []string) string {
 	for _, t := range types {
 		switch t {
 		case failureDocumentExists, failureQuestionsExist, failureDatasetChanged, failureNoExamples,
-			failureNoSourceUnits, failureRequestBudget, failureNoVerified, failureVerificationLimit, failureCheckpointVersion, failureInvalidRequest,
+			failureDuplicateQuestion, failureNoSourceUnits, failureRequestBudget, failureNoVerified, failureVerificationLimit, failureCheckpointVersion, failureInvalidRequest,
 			failureExtractorUnavailable, failurePageRange, failureExtractionFailed, "training-records-insufficient":
 			return t
 		}

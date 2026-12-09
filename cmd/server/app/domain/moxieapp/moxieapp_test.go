@@ -1274,7 +1274,7 @@ func TestRunIssueEvidence(t *testing.T) {
 			state.FailureTypes = []string{"wrapError", "SyntaxError"}
 			stamp := time.Date(2026, 11, 18, 15, 26, 6, 0, time.UTC)
 			state.Stages[0].Steps = []tmprl.StepState{{Name: "preview", Status: tmprl.StatusFailed, Attempt: 2, ClosedAt: stamp, LastError: state.Error}}
-			// Neither source text nor raw errors may cross the diagnostics boundary.
+			// Source evidence stays private; failed runs expose their recorded error separately.
 			data := `{"result":{"source_exclusions":[{"reference":"private-source","reason":"verification rejected example \"secret prompt\": grounding"},{"reference":"private-source","reason":"verification rejected example \"other secret\": task_quality"},{"reference":"private-source","reason":"verification rejected example \"third secret\": grounding"},{"reference":"private-source","reason":"unsupported table"}]}}`
 			if err := os.WriteFile(filepath.Join(filepath.Dir(path), "steps.json"), []byte(data), 0o600); err != nil {
 				t.Fatal(err)
@@ -1299,12 +1299,46 @@ func TestRunIssueEvidence(t *testing.T) {
 			} else if len(got.FailureLog) != 0 {
 				t.Fatalf("unexpected failure log for %s: %+v", status, got.FailureLog)
 			}
-			for _, private := range []string{"secret", "private", "unsupported table", "source_exclusions", "wrapError"} {
+			wantDetails := ""
+			if status == tmprl.StatusFailed {
+				wantDetails = state.Error
+			}
+			if got.FailureDetails != wantDetails {
+				t.Fatalf("recorded error: %q, want %q", got.FailureDetails, wantDetails)
+			}
+			for _, private := range []string{"secret prompt", "private-source", "unsupported table", "source_exclusions", "wrapError"} {
 				if strings.Contains(w.Body.String(), private) {
 					t.Fatalf("diagnostics exposed %q: %s", private, w.Body)
 				}
 			}
 		})
+	}
+}
+
+func TestDuplicateQuestionFailureExposure(t *testing.T) {
+	api, state, _ := readyTrainingAPI(t, new(mocks.Client))
+	state.Status = tmprl.StatusFailed
+	state.Error = "secret backend response at /private/model.gguf"
+	state.FailureTypes = []string{"wrapError", "duplicateQuestion"}
+	state.Stages[0].Steps = []tmprl.StepState{{Name: "generate", Status: tmprl.StatusFailed, Attempt: 3, LastError: state.Error}}
+	w := httptest.NewRecorder()
+	api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, statePath, nil))
+	var got moxieapp.Run
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("run diagnostics: %d %s (%v)", w.Code, w.Body, err)
+	}
+	if got.FailureReason != "duplicateQuestion" || len(got.FailureLog) != 1 || got.FailureLog[0].Code != "duplicateQuestion" || got.FailureLog[0].Message != "Generated record repeats an existing prompt." || got.FailureLog[0].Attempt != 3 {
+		t.Fatalf("duplicate-question cause was not exposed: %+v", got)
+	}
+	if got.FailureDetails != state.Error {
+		t.Fatalf("full error was not exposed: %q", got.FailureDetails)
+	}
+	state.FailureTypes = []string{"unknown-backend-error"}
+	state.Error = "backend failed: <unexpected response>\nsecond line"
+	w = httptest.NewRecorder()
+	api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, statePath, nil))
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK || got.FailureDetails != state.Error {
+		t.Fatalf("unknown error details: %d %s (%v)", w.Code, w.Body, err)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/preparation"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/preparation/extract"
@@ -99,8 +100,8 @@ func (Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl.S
 	if !state.Generated {
 		report(state.Next, len(state.Units), "Generating preview examples")
 		// Reuse the generation owner and the same durable batch-attempt protocol.
-		// Preview kind prevents held-out generation; verification remains below.
-		if _, err := (generate.Step{}).Execute(ctx, previewInput); err != nil {
+		// Verify candidates before they count toward the reviewable preview.
+		if _, err := (generate.Step{Verify: verify.Batch}).Execute(ctx, previewInput); err != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, err
 		}
 		state, _, err = checkpoint.Load(ctx, previewInput, false)
@@ -126,8 +127,14 @@ func (Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl.S
 			return tmprl.StepResult[preparation.Artifacts]{}, err
 		}
 	}
-	if len(state.Result.Exclusions) > 0 {
-		warning := preparation.ExclusionWarning(len(state.Result.Exclusions))
+	exclusions := 0
+	for _, exclusion := range state.Result.Exclusions {
+		if !strings.HasPrefix(exclusion.Reason, "verification rejected example ") {
+			exclusions++
+		}
+	}
+	if exclusions > 0 {
+		warning := preparation.ExclusionWarning(exclusions)
 		if !slices.Contains(state.Result.Warnings, warning) {
 			state.Result.Warnings = append(state.Result.Warnings, warning)
 		}

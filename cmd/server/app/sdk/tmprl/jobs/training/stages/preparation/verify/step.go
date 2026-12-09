@@ -178,9 +178,6 @@ func Batch(ctx context.Context, input preparation.StepContext, state *checkpoint
 		switch {
 		case outcome == "pass":
 			kept = append(kept, r)
-		case p.Input.Kind == preparation.PreparationPreview:
-			kept = append(kept, r)
-			state.Result.Warnings = append(state.Result.Warnings, fmt.Sprintf("record %d: %s", state.Verified+i+1, outcome))
 		default:
 			reference := r.FactID
 			for _, unit := range state.Units {
@@ -191,7 +188,9 @@ func Batch(ctx context.Context, input preparation.StepContext, state *checkpoint
 			}
 			reason := fmt.Sprintf("verification rejected example %q: %s", r.Prompt, outcome)
 			state.Result.Exclusions = append(state.Result.Exclusions, preparation.SourceExclusion{Reference: reference, Reason: reason})
-			state.Result.Warnings = append(state.Result.Warnings, reference+": "+reason)
+			if p.Input.Kind != preparation.PreparationPreview {
+				state.Result.Warnings = append(state.Result.Warnings, reference+": "+reason)
+			}
 		}
 	}
 	state.Result.PromptTokens += usage.PromptTokens
