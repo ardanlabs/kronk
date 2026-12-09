@@ -20,9 +20,8 @@ const maxRequestAttempts uint32 = 3
 
 // Step generates examples and held-out questions with durable batch checkpoints.
 type Step struct {
-	// Verify verifies the next batch of unverified records. Full preparation
-	// sets it so rejected records are replaced up to the record limit; Preview
-	// leaves it nil and the verify step checks every record afterwards.
+	// Verify checks pending records so full preparation and Preview replace
+	// rejected candidates before counting them toward their record limits.
 	Verify func(context.Context, preparation.StepContext, *checkpoint.State) error
 }
 
@@ -253,7 +252,7 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		if err := tmprl.WriteJSON(input.Workspace, checkpoint.File, state); err != nil {
 			return err
 		}
-		if limit > 0 && p.Input.Kind == preparation.PreparationFull {
+		if limit > 0 {
 			if err := verifyAll(); err != nil {
 				return err
 			}
@@ -285,7 +284,13 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 			if err := verifyAll(); err != nil {
 				return tmprl.StepResult[preparation.Artifacts]{}, err
 			}
-			if state.Replenishment != nil || target == 0 || p.Input.Kind != preparation.PreparationFull || count() >= target || len(state.Units) == 0 || state.EvaluationNext > 0 {
+			if state.Replenishment != nil || target == 0 || count() >= target || len(state.Units) == 0 || state.EvaluationNext > 0 {
+				break
+			}
+			// Preview retries verified rejections, not explicit source omissions.
+			if p.Input.Kind == preparation.PreparationPreview && !slices.ContainsFunc(state.Result.Exclusions, func(exclusion preparation.SourceExclusion) bool {
+				return strings.HasPrefix(exclusion.Reason, "verification rejected example ")
+			}) {
 				break
 			}
 			state.GenerationStalls++
@@ -506,6 +511,11 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 			return strings.HasPrefix(exclusion.Reason, "generation failed after ")
 		}) {
 			return tmprl.StepResult[preparation.Artifacts]{}, temporal.NewNonRetryableApplicationError("generation request budget exhausted without valid examples; rejected model replies are recorded in the preparation checkpoint", "preparation-request-budget-exhausted", nil)
+		}
+		if slices.ContainsFunc(state.Result.Exclusions, func(exclusion preparation.SourceExclusion) bool {
+			return strings.HasPrefix(exclusion.Reason, "verification rejected example ")
+		}) {
+			return tmprl.StepResult[preparation.Artifacts]{}, temporal.NewNonRetryableApplicationError("no generated records passed verification; rejections are saved in the preparation checkpoint", "preparation-no-verified-examples", nil)
 		}
 		return tmprl.StepResult[preparation.Artifacts]{}, temporal.NewNonRetryableApplicationError("no supported examples were generated; source exclusions are saved in the preparation checkpoint", "preparation-no-examples", nil)
 	}

@@ -34,12 +34,13 @@ func failureLog(run tmprl.Run[Request, Artifacts]) []FailureEntry {
 	if run.Error != "" {
 		message = "An internal error stopped this step. Its recorded error has no public diagnostic category."
 	}
-	// Only known type identities can supply a cause. Arbitrary exception names
-	// and messages are never echoed into the saved catalog or HTTP response.
+	// Only known type identities supply readable summaries. Full recorded errors
+	// are exposed separately in State.FailureDetails, without guessing their cause.
 	messages := map[string]string{
 		"dataset-document-exists":              "This document and page range are already in the dataset.",
 		"dataset-questions-exist":              "Every generated question already exists in the dataset.",
 		"dataset-changed":                      "The dataset changed before the records could be saved.",
+		"duplicateQuestion":                    "Generated record repeats an existing prompt.",
 		"preparation-no-examples":              "The model did not produce usable examples from the selected content.",
 		"preparation-no-source-units":          "No supported source passages were available for this preparation goal.",
 		"preparation-request-budget-exhausted": "Preparation reached its generation request limit before resolving all source passages.",
