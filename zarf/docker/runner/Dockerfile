@@ -61,9 +61,12 @@
 #                     /root/.kronk          models (~6.6 GB) and native libs
 #                     /root/go              GOMODCACHE and GOPATH/bin
 #                     /root/.cache/go-build GOCACHE, the compile cache
+#                     /opt/hostedtoolcache  actions tool cache: setup-go and
+#                                           setup-node install there, and
+#                                           without it re-download every job
 #                     /actions-runner/_diag runner logs, the only place
 #                                           llama.cpp stderr survives a job
-#                   All four are per-runner: nothing is shared between
+#                   All five are per-runner: nothing is shared between
 #                   runners or fleets. They still outlive a job, so a job
 #                   that runs unreviewed code can poison the next one — see
 #                   the dispatch note in linux.yml. /_work and the sidecar

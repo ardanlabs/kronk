@@ -248,7 +248,7 @@ jobs:
       - name: Persistent state
         continue-on-error: true
         run: |
-          du -sh "$HOME"/go "$HOME"/.cache/go-build "$HOME"/.kronk 2>/dev/null || echo "no Go or Kronk caches yet (cold runner)"
+          du -sh "$HOME"/go "$HOME"/.cache/go-build "$HOME"/.kronk /opt/hostedtoolcache 2>/dev/null || echo "no Go or Kronk caches yet (cold runner)"
 
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6

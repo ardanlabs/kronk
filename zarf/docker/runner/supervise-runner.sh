@@ -51,7 +51,10 @@
 #
 # The daemon's storage and /_work are per-job volumes, removed at job end with
 # both containers, so a job's containers, networks, images and build cache do
-# not reach the next job or any other runner. Images are pulled fresh per job.
+# not reach the next job or any other runner. Images are pulled fresh per job:
+# from DIND_MIRROR, a Docker Hub pull-through cache, when set (dockerd falls back
+# to Docker Hub when the mirror fails); an http:// mirror is also marked insecure,
+# which dockerd requires for plain HTTP.
 # Neither container mounts the host's Docker socket or any host path holding
 # the App key, so `docker ps` in a job lists only that job's containers.
 #
@@ -182,6 +185,12 @@ fi
 # for containers that mount it (container actions, testcontainers' reaper).
 daemon_args=(--host=unix:///var/run/docker.sock
     --host=tcp://127.0.0.1:2375 --tls=false --ip=127.0.0.1)
+if [[ -n "${DIND_MIRROR:-}" ]]; then
+    daemon_args+=(--registry-mirror="$DIND_MIRROR")
+    if [[ "$DIND_MIRROR" == http://* ]]; then
+        daemon_args+=(--insecure-registry="${DIND_MIRROR#http://}")
+    fi
+fi
 dind_args=()
 case "$DOCKER" in
     rootless)
@@ -295,6 +304,7 @@ run_runner() {
         -v "${NAME}-kronk:/root/.kronk" \
         -v "${NAME}-go:/root/go" \
         -v "${NAME}-gocache:/root/.cache/go-build" \
+        -v "${NAME}-toolcache:/opt/hostedtoolcache" \
         -v "${NAME}-diag:/actions-runner/_diag" \
         -e RUNNER_ALLOW_RUNASROOT=1 \
         --entrypoint "$entrypoint" \
