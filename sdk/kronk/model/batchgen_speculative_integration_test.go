@@ -2,7 +2,9 @@ package model_test
 
 import (
 	"context"
+	"fmt"
 	"maps"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +14,155 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
+
+func TestMTPIMCRollbackForks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("model inference skipped in short mode")
+	}
+	mdls, err := models.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{
+		"unsloth/Qwen4-35B-A3B-UD-Q2_K_XL",
+		"unsloth/Qwen3.8-Flash-Next-UD-Q2_K_XL",
+		"unsloth/gemma-4-E4B-it-Q4_K_M",
+		"unsloth/gemma-4-26B-A4B-it-UD-Q4_K_M",
+		"unsloth/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-UD-Q4_K_XL",
+	} {
+		for _, swaFull := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/swa-full=%t", id, swaFull), func(t *testing.T) {
+				path, err := mdls.FullPath(id)
+				if err != nil || len(path.ModelFiles) == 0 {
+					t.Skip("target model not downloaded")
+				}
+				if err := kronk.Init(); err != nil {
+					t.Fatal(err)
+				}
+				var mu sync.Mutex
+				var restored int
+				log := func(_ context.Context, msg string, args ...any) {
+					if msg != "imc" {
+						return
+					}
+					for i := 0; i+1 < len(args); i += 2 {
+						if args[i] == "status" && args[i+1] == "rollback-checkpoint" {
+							t.Logf("checkpoint: %v", args)
+						}
+						if args[i] == "status" && args[i+1] == "rollback-restored" {
+							mu.Lock()
+							restored++
+							mu.Unlock()
+						}
+					}
+				}
+				krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithDrafterFile(path.DraftFile),
+					model.WithSpeculationMode(model.SpeculationMTP), model.WithSWAFull(swaFull),
+					model.WithFlashAttention(model.FlashAttentionEnabled),
+					model.WithContextWindow(8192), model.WithNSeqMax(2), model.WithPrefillBatchSize(512),
+					model.WithIncrementalCache(true), model.WithCacheMinTokens(64), model.WithLog(log))
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := krn.Unload(context.Background()); err != nil {
+						t.Error(err)
+					}
+				})
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+				defer cancel()
+				document := strings.Repeat("Archive record: the orchard has seven rows of trees and three irrigation channels.\n", 160) +
+					"North code: COBALT-294\nSouth code: MAGENTA-731\n"
+				request := func(direction string) model.D {
+					return model.D{"messages": model.Messages(model.TextMessage(model.RoleUser,
+						document+"\nWhat is the "+direction+" code? Reply with only its value.")),
+						"temperature": 0, "top_k": 1, "seed": 73, "enable_thinking": false, "max_tokens": 64}
+				}
+				run := func(name string, d model.D, want string, cached bool) {
+					t.Helper()
+					response, err := krn.Chat(ctx, d)
+					if err != nil {
+						t.Errorf("%s: %v", name, err)
+						return
+					}
+					if len(response.Choices) != 1 || response.Choices[0].Message == nil || strings.TrimSpace(response.Choices[0].Message.Content) != want {
+						t.Errorf("%s: got %+v, want %s", name, response, want)
+					}
+					u := response.Usage
+					if u == nil || u.DraftTokens == 0 || u.DraftAcceptedTokens == 0 || u.DraftDisableReason != "" {
+						t.Errorf("%s: MTP did not stay active: %+v", name, u)
+						return
+					}
+					if (u.PromptTokensDetails.CachedTokens > 0) != cached {
+						t.Errorf("%s: got cached tokens %d, want cache reuse %t", name, u.PromptTokensDetails.CachedTokens, cached)
+					}
+					t.Logf("%s: cached=%d drafted=%d accepted=%d", name, u.PromptTokensDetails.CachedTokens, u.DraftTokens, u.DraftAcceptedTokens)
+				}
+				run("parent", request("north"), "COBALT-294", false)
+				parent := krn.IMCSessions()
+				for _, readonly := range []bool{false, true} {
+					d := request("south")
+					d["imc_readonly"] = readonly
+					run(fmt.Sprintf("fork-readonly=%t", readonly), d, "MAGENTA-731", true)
+				}
+				cold := request("south")
+				cold["imc_ignore"] = true
+				run("cold-control", cold, "MAGENTA-731", false)
+				miss := request("south")
+				miss["messages"] = model.Messages(model.TextMessage(model.RoleUser,
+					"An unrelated opening.\n"+document+"\nWhat is the south code? Reply with only its value."))
+				miss["imc_readonly"] = true
+				run("readonly-miss", miss, "MAGENTA-731", false)
+				var wg sync.WaitGroup
+				for _, readonly := range []bool{false, true} {
+					wg.Go(func() {
+						d := request("south")
+						d["imc_readonly"] = readonly
+						run(fmt.Sprintf("concurrent-readonly=%t", readonly), d, "MAGENTA-731", true)
+					})
+				}
+				wg.Wait()
+				if !reflect.DeepEqual(parent, krn.IMCSessions()) {
+					t.Error("forks changed the parent IMC session")
+				}
+				mu.Lock()
+				count := restored
+				mu.Unlock()
+				if count != 4 {
+					t.Errorf("got %d rollback restores, want 4", count)
+				}
+				run("parent-after-forks", request("north"), "COBALT-294", true)
+				appendRequest := request("north")
+				appendRequest["messages"] = model.Messages(appendRequest["messages"],
+					model.TextMessage(model.RoleAssistant, "COBALT-294"),
+					model.TextMessage(model.RoleUser, "Again, what is the north code? Reply with only its value."))
+				run("parent-append", appendRequest, "COBALT-294", true)
+				parent = krn.IMCSessions()
+				run("fork-after-append", request("south"), "MAGENTA-731", true)
+				if !reflect.DeepEqual(parent, krn.IMCSessions()) {
+					t.Error("fork after append changed the parent IMC session")
+				}
+				// A longer append moves the checkpoint past the original prompt.
+				// Fork the new question to exercise its newly paired MTP state.
+				for _, direction := range []string{"north", "south"} {
+					d := request("north")
+					d["messages"] = model.Messages(appendRequest["messages"], model.TextMessage(model.RoleAssistant, "COBALT-294"),
+						model.TextMessage(model.RoleUser, strings.Repeat("Additional archive entry: the river flows through the valley.\n", 96)+
+							"What is the "+direction+" code? Reply with only its value."))
+					want := "COBALT-294"
+					if direction == "south" {
+						parent = krn.IMCSessions()
+						want = "MAGENTA-731"
+					}
+					run("advanced-"+direction, d, want, true)
+				}
+				if !reflect.DeepEqual(parent, krn.IMCSessions()) {
+					t.Error("fork at the advanced checkpoint changed the parent IMC session")
+				}
+			})
+		}
+	}
+}
 
 func TestClassicDraftSamplingTransitions(t *testing.T) {
 	mdls, err := models.New()

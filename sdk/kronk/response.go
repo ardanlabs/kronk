@@ -157,7 +157,7 @@ type ResponseStreamEvent struct {
 // instances in a pool for concurrent request handling.
 func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, error) {
 	request := d.ShallowClone()
-	d, err := convertInputToMessages(d)
+	d, err := convertInputToMessages(d.ShallowClone())
 	if err != nil {
 		return ResponseResponse{}, fmt.Errorf("response: %w", err)
 	}
@@ -184,7 +184,7 @@ func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, er
 // instances in a pool for concurrent request handling.
 func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (<-chan ResponseStreamEvent, error) {
 	request := d.ShallowClone()
-	d, err := convertInputToMessages(d)
+	d, err := convertInputToMessages(d.ShallowClone())
 	if err != nil {
 		return nil, fmt.Errorf("responses-streaming: %w", err)
 	}

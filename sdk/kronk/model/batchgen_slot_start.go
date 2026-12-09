@@ -209,6 +209,10 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 
 	switch {
 	case job.imcReadTarget > 0:
+		// Explicit read-only and automatic rollback forks share the same
+		// nonpublishing execution path, including misses at slot startup.
+		job.params.IMCReadOnly = true
+
 		var err error
 		cacheIdx, err = e.restoreReadOnlyIMC(s, job)
 		if err != nil {
@@ -517,7 +521,13 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 // failure. The guard is released before the caller starts prefill or cleanup.
 func (e *batchEngine) restoreReadOnlyIMC(s *slot, job *chatJob) (llama.Pos, error) {
 	job.imcSessionID = -1
-	source := e.model.borrowIMCTextCheckpoint(job.samplerPromptTokens[:job.imcReadTarget], job.imcExpectedRenderHash)
+	target := job.samplerPromptTokens[:job.imcReadTarget]
+	source := e.model.borrowIMCTextCheckpoint(target, job.imcExpectedRenderHash)
+
+	var rollbackPosition int
+	if source == nil {
+		source, rollbackPosition = e.model.borrowIMCRollbackCheckpoint(target)
+	}
 	if source == nil {
 		return 0, nil
 	}
@@ -537,17 +547,43 @@ func (e *batchEngine) restoreReadOnlyIMC(s *slot, job *chatJob) (llama.Pos, erro
 	if n != uint64(len(data)) {
 		return 0, fmt.Errorf("start-slot: read-only IMC restore for seq %d consumed %d of %d bytes", s.seqID, n, len(data))
 	}
+	if rollbackPosition > 0 {
+		if err := e.restoreIMCRollback(job.ctx, s, source, rollbackPosition); err != nil {
+			return 0, err
+		}
+		pos = llama.Pos(rollbackPosition)
+	}
 	if ext, ok := e.model.draft.(draftKVExternalizer); ok {
 		var length int
 		if source.draftKVState != nil {
 			length = source.draftKVState.Len()
 		}
-		if err := e.restoreDraftCheckpoint(job.ctx, ext, s, source.draftKVState, length, source.pendingH, pos); err != nil {
+		if err := e.restoreDraftCheckpoint(job.ctx, ext, s, source.draftKVState, length, source.pendingH, llama.Pos(source.prefixLen)); err != nil {
 			return 0, err
+		}
+		if rollbackPosition > 0 {
+			if s.draftNPast != llama.Pos(source.prefixLen) {
+				return 0, fmt.Errorf("start-slot: rollback requires the paired MTP draft checkpoint")
+			}
+			if err := e.restoreIMCPartial(job.ctx, ext.draftKVCtx(), ext.core().mem, s.seqID, &source.rollbackDraftState, pos); err != nil {
+				return 0, fmt.Errorf("start-slot: restore draft rollback: %w", err)
+			}
+		}
+	}
+	if rollbackPosition > 0 {
+		if d, ok := e.model.draft.(mtpBackendDrafter); ok {
+			if !d.restoreDraftCheckpoint(s, pos, source.rollbackPendingH) {
+				return 0, fmt.Errorf("start-slot: restore MTP rollback hidden state at position %d", pos)
+			}
+			s.draftResumeSource = "rollback-checkpoint"
 		}
 	}
 	if err := job.ctx.Err(); err != nil {
 		return 0, err
+	}
+	if rollbackPosition > 0 {
+		e.model.log(job.ctx, "imc", "status", "rollback-restored", "read_only", true,
+			"imc_cache_entry", source.id, "slot", s.id, "position", pos)
 	}
 	job.imcSessionID = source.id
 	return pos, nil

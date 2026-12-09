@@ -105,6 +105,8 @@ type mtpBackendDrafter interface {
 	drafter
 	mtpBackend() mtpengine.Backend
 	mtpResources() *mtpengine.Resources
+	draftCheckpointState(*slot, llama.Pos) ([]float32, bool)
+	restoreDraftCheckpoint(*slot, llama.Pos, []float32) bool
 }
 
 func mtpResources(d drafter) *mtpengine.Resources {

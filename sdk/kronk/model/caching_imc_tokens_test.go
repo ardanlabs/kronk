@@ -9,8 +9,109 @@ import (
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/applog"
+	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
+
+func TestIMCRollbackForkPreservesParent(t *testing.T) {
+	for _, architecture := range []string{"qwen35", "qwen35moe", "qwen4exp", "gemma4", "nemotron_h_moe"} {
+		for _, draft := range []drafter{nil, &mtpDrafter{}, &separateMTPDrafter{}, &sharedMTPDrafter{}} {
+			name := "target-only"
+			if draft != nil {
+				name = draft.kind().String()
+			}
+			t.Run(architecture+"/"+name, func(t *testing.T) {
+				parent := &imcSession{
+					cache:   &imcPrefix{cachedTokens: []llama.Token{1, 2, 3, 4, 5}, totalTokensCached: 5},
+					kvState: populatedTestSessionStore(t), rollbackState: *populatedTestSessionStore(t), rollbackPosition: 3,
+					draftKVState: populatedTestSessionStore(t), rollbackDraftState: *populatedTestSessionStore(t),
+					pendingH: []float32{11, 13}, rollbackPendingH: []float32{3, 7},
+				}
+				m := Model{cfg: Config{PtrCacheMinTokens: new(1)}, log: applog.DiscardLogger, draft: draft,
+					modelInfo: ModelInfo{profile: modelprofile.Profile{Architecture: architecture}}, imcSessions: []*imcSession{parent}}
+				publishTestIMCPrefixes(&m)
+				d := D{"messages": []D{{"role": "user", "content": "forked question"}}}
+				plan := m.processIMCTokenPlan(t.Context(), d, []llama.Token{1, 2, 3, 8, 9, 10}, []llama.Token{1, 2, 3, 8, 9}, nil, time.Now())
+				if plan.err != nil || plan.imcReadTarget != 5 || plan.imcSession != nil || parent.reserved {
+					t.Fatalf("fork plan took writable ownership: %+v", plan)
+				}
+				if !slices.Equal(plan.imcTailTokens, []llama.Token{1, 2, 3, 8, 9, 10}) {
+					t.Fatal("fork miss did not retain the complete prompt for cold prefill")
+				}
+				for range 2 {
+					source, position := m.borrowIMCRollbackCheckpoint([]llama.Token{1, 2, 3, 8, 9})
+					if source != parent || position != 3 {
+						t.Fatalf("read-only source/position = %p/%d, want parent/3", source, position)
+					}
+					m.cacheMu.Lock()
+					victim := m.imcRebuildSession()
+					m.cacheMu.Unlock()
+					if victim != nil {
+						t.Fatal("replacement selected a borrowed parent")
+					}
+					m.releaseIMCTextCheckpoint(source)
+				}
+				if source, _ := m.borrowIMCRollbackCheckpoint([]llama.Token{1, 2, 9, 4, 5}); source != nil {
+					t.Fatal("fork reused a checkpoint after divergence before its boundary")
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				e := batchEngine{model: &m}
+				job := chatJob{ctx: ctx, samplerPromptTokens: []llama.Token{1, 2, 3, 8, 9, 10}, imcReadTarget: 5}
+				if _, err := e.restoreReadOnlyIMC(nil, &job); !errors.Is(err, context.Canceled) || parent.restoring || parent.rollbackState.Len() == 0 {
+					t.Fatalf("canceled fork changed parent or leaked its borrow: %v", err)
+				}
+				appendPlan := m.processIMCTokenPlan(t.Context(), d, []llama.Token{1, 2, 3, 4, 5, 6, 7}, []llama.Token{1, 2, 3, 4, 5, 6}, nil, time.Now())
+				if appendPlan.err != nil || appendPlan.imcSession != parent || appendPlan.cacheIdx != 5 || appendPlan.imcReadTarget != 0 {
+					t.Fatalf("parent continuation lost its writable prefix: %+v", appendPlan)
+				}
+				m.imcCommitSession(t.Context(), parent, "next", 6, 2, []llama.Token{1, 2, 3, 4, 5, 6}, false, nil, "next-render")
+				if source, _ := m.borrowIMCRollbackCheckpoint([]llama.Token{1, 2, 3, 8, 9}); source != nil {
+					t.Fatal("fork accepted unpublished metadata over the previous full snapshot")
+				}
+				m.imcReleaseReservation(parent.id)
+				if err := resetSessionStores(t.Context(), parent); err != nil {
+					t.Fatal(err)
+				}
+				resetSessionMetadata(parent)
+				if len(parent.rollbackPendingH) != 0 || parent.rollbackDraftState.Len() != 0 {
+					t.Fatal("reset retained a usable MTP rollback checkpoint")
+				}
+				if source, _ := m.borrowIMCRollbackCheckpoint([]llama.Token{1, 2, 3, 8, 9}); source != nil {
+					t.Fatal("reset left a reusable rollback checkpoint")
+				}
+			})
+		}
+	}
+}
+
+func TestIMCRollbackUnsupportedPaths(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		profile modelprofile.Profile
+		draft   drafter
+		media   bool
+	}{
+		{name: "unvalidated architecture", profile: modelprofile.Profile{Architecture: "gemma3"}},
+		{name: "no persistent cache", profile: modelprofile.Profile{Architecture: "qwen35", NoPersistentCache: true}},
+		{name: "classic draft", profile: modelprofile.Profile{Architecture: "qwen35"}, draft: &classicDrafter{}},
+		{name: "missing MTP pair", profile: modelprofile.Profile{Architecture: "qwen35"}, draft: &mtpDrafter{}},
+		{name: "media", profile: modelprofile.Profile{Architecture: "qwen35"}, media: true},
+		{name: "missing Gemma hidden state", profile: modelprofile.Profile{Architecture: "gemma4"}, draft: &sharedMTPDrafter{}},
+		{name: "gemma media", profile: modelprofile.Profile{Architecture: "gemma4"}, media: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &imcSession{cache: &imcPrefix{cachedTokens: []llama.Token{1, 2, 3}, totalTokensCached: 3, hasMedia: tt.media},
+				kvState: populatedTestSessionStore(t), rollbackState: *populatedTestSessionStore(t), rollbackPosition: 2}
+			m := Model{cfg: Config{PtrCacheMinTokens: new(1)}, draft: tt.draft,
+				modelInfo: ModelInfo{profile: tt.profile}, imcSessions: []*imcSession{s}}
+			publishTestIMCPrefixes(&m)
+			if source, _ := m.borrowIMCRollbackCheckpoint([]llama.Token{1, 2, 8}); source != nil {
+				t.Fatal("unsupported request reused rollback state")
+			}
+		})
+	}
+}
 
 func TestIMCReadOnlyCheckpointOwnership(t *testing.T) {
 	for _, writerFirst := range []bool{false, true} {

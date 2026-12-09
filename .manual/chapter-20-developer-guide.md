@@ -518,6 +518,27 @@ after the borrow returns, and must hide any mismatched metadata and bytes until
 publication. A future output-token checkpoint must follow the same rule; an
 off-loop publisher would need explicit ownership against outstanding borrows.
 
+Qwen hybrid, Gemma4, and Nemotron hybrid-MoE text sessions with MTP or without a drafter can also own
+one RAM-only `rollbackState` and `rollbackPosition`. Bounded preparation splits at the earlier boundary and
+captures native `PARTIAL_ONLY` state; publication pairs it with the complete
+snapshot and matching prefix tokens. The partial state omits ordinary attention
+KV. A fork borrows both stores synchronously, restores the full snapshot into its
+own sequence, restores the earlier recurrent state or sliding-window KV, and removes the suffix.
+MTP capture also pairs `rollbackPendingH` with that boundary. Own-KV MTP restores
+the latest full draft snapshot, overlays `rollbackDraftState` using `PARTIAL_ONLY`,
+and truncates to the same position before installing the earlier hidden vector.
+Shared-KV Gemma4 restores only the target memory and the earlier hidden vector;
+never serialize or restore the assistant's aliased KV. A missing MTP pair rejects
+rollback reuse, and a failed paired restore fails the request rather than silently
+running the fork with inconsistent or disabled MTP. No additional full historical
+draft snapshot is retained.
+Never truncate the parent's saved state or turn a rollback fork into a session
+writer. Automatic forks use the same nonpublishing path as `imc_readonly`, even
+if their source disappears before execution. Reset invalidates the boundary,
+snapshot accounting includes partial capacity, and persistence does not save it.
+The architecture eligibility check is deliberately limited to tested Qwen, Gemma4, and `nemotron_h_moe` families;
+new families require native recovery and request-level evidence before admission.
+
 Store slices are borrowed rather than transferred. Treat `Bytes` results as read-only,
 and do not retain a `Bytes` or `Prepare` result across the next prepare, commit, reset,
 or close operation. `Prepare` invalidates the committed length until `Commit` succeeds;

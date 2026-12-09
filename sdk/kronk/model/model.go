@@ -64,31 +64,35 @@ const imcSeqIDUnbound llama.SeqId = -1
 // is dynamic: it holds the bound slot's KV sequence id while a
 // request is in flight, and imcSeqIDUnbound otherwise.
 type imcSession struct {
-	id               int            // Resident pool index, used for reservation release and diagnostics.
-	cache            *imcPrefix     // Owned immutable prefix description and execution/recovery metadata.
-	prefixLen        int            // Logical units covered by prefixHash, not physical media KV cells.
-	prefixHash       [32]byte       // Reject-only lookup digest; exact resident verification is mandatory.
-	seqID            llama.SeqId    // KV sequence id the session is currently bound to, or imcSeqIDUnbound when its state is externalized.
-	kvState          *imcCheckpoint // Internal RAM checkpoint of the target sequence.
-	draftKVState     *imcCheckpoint // Independent draft KV paired with kvState; nil without the checkpoint capability.
-	pendingH         []float32      // Optional algorithm-owned checkpoint vector. Legacy name retained in persisted metadata; interpreted only by the drafter.
-	lastUsed         time.Time      // Last access time (for eviction)
-	reserved         bool           // True when a build/extend is in-flight on this session — protects kvState from concurrent writers.
-	replacing        bool           // Under cacheMu: a request goroutine may reset or replace the checkpoint outside the batch loop.
-	restoring        bool           // Under cacheMu: the batch loop is borrowing this checkpoint; planners must not recycle it.
-	allocatedContext int            // Largest physical KV-cell count allocated for this session.
-	snapshotBytes    int            // Reported target, compatible draft, and algorithm-state snapshot capacity in bytes.
-	highWaterContext int            // Largest current context published for this session across reuse and snapshot ownership changes.
-	peakContext      int            // Largest live slot context observed for this session, including generated output.
-	inputMessages    int            // Message count from the latest request completed by this session.
-	inputTokens      int            // Complete input token count from the latest request, including the generation-template tail.
-	outputTokens     int            // Generated reasoning and completion tokens from the latest request.
-	usageVersion     uint64         // Request generation used to prevent an older completion from replacing newer diagnostics.
-	completedHistory D              // Owned request document with the finalized assistant message appended; not part of the KV prefix.
-	samplingSeed     uint32         // Concrete master sampling seed retained for this conversation.
-	hasSamplingSeed  bool           // True once samplingSeed has been generated or explicitly supplied.
-	stored           imc.Summary    // Durable conversation identity; independent of the resident pool index.
-	storageConflict  bool           // Stop saving this identity after a conflicting external writer.
+	id                 int            // Resident pool index, used for reservation release and diagnostics.
+	cache              *imcPrefix     // Owned immutable prefix description and execution/recovery metadata.
+	prefixLen          int            // Logical units covered by prefixHash, not physical media KV cells.
+	prefixHash         [32]byte       // Reject-only lookup digest; exact resident verification is mandatory.
+	seqID              llama.SeqId    // KV sequence id the session is currently bound to, or imcSeqIDUnbound when its state is externalized.
+	kvState            *imcCheckpoint // Internal RAM checkpoint of the target sequence.
+	rollbackState      imcCheckpoint  // RAM-only recurrent state at an earlier text boundary; ordinary KV comes from kvState.
+	rollbackPosition   int            // Token boundary described by rollbackState within cache.cachedTokens.
+	rollbackDraftState imcCheckpoint  // Partial independent MTP state at rollbackPosition, without ordinary attention KV.
+	rollbackPendingH   []float32      // MTP hidden vector paired with the earlier boundary, never the latest pendingH.
+	draftKVState       *imcCheckpoint // Independent draft KV paired with kvState; nil without the checkpoint capability.
+	pendingH           []float32      // Optional algorithm-owned checkpoint vector. Legacy name retained in persisted metadata; interpreted only by the drafter.
+	lastUsed           time.Time      // Last access time (for eviction)
+	reserved           bool           // True when a build/extend is in-flight on this session — protects kvState from concurrent writers.
+	replacing          bool           // Under cacheMu: a request goroutine may reset or replace the checkpoint outside the batch loop.
+	restoring          bool           // Under cacheMu: the batch loop is borrowing this checkpoint; planners must not recycle it.
+	allocatedContext   int            // Largest physical KV-cell count allocated for this session.
+	snapshotBytes      int            // Reported target, compatible draft, and algorithm-state snapshot capacity in bytes.
+	highWaterContext   int            // Largest current context published for this session across reuse and snapshot ownership changes.
+	peakContext        int            // Largest live slot context observed for this session, including generated output.
+	inputMessages      int            // Message count from the latest request completed by this session.
+	inputTokens        int            // Complete input token count from the latest request, including the generation-template tail.
+	outputTokens       int            // Generated reasoning and completion tokens from the latest request.
+	usageVersion       uint64         // Request generation used to prevent an older completion from replacing newer diagnostics.
+	completedHistory   D              // Owned request document with the finalized assistant message appended; not part of the KV prefix.
+	samplingSeed       uint32         // Concrete master sampling seed retained for this conversation.
+	hasSamplingSeed    bool           // True once samplingSeed has been generated or explicitly supplied.
+	stored             imc.Summary    // Durable conversation identity; independent of the resident pool index.
+	storageConflict    bool           // Stop saving this identity after a conflicting external writer.
 }
 
 // imcPrefix belongs to a resident session. Exact prefix
@@ -1000,6 +1004,12 @@ func (m *Model) cleanupGenerationRuntime(ctx context.Context, cause error) error
 		if sess == nil {
 			continue
 		}
+		if err := sess.rollbackState.Close(); err != nil {
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("cleanup-generation-runtime: session[%d] rollback store: %w", i, err))
+		}
+		if err := sess.rollbackDraftState.Close(); err != nil {
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("cleanup-generation-runtime: session[%d] draft rollback store: %w", i, err))
+		}
 		if sess.kvState != nil {
 			if err := sess.kvState.Close(); err != nil {
 				cleanupErrs = append(cleanupErrs, fmt.Errorf("cleanup-generation-runtime: session[%d] store: %w", i, err))
@@ -1446,6 +1456,12 @@ func (m *Model) Unload(ctx context.Context) error {
 	for i, sess := range m.imcSessions {
 		if sess == nil {
 			continue
+		}
+		if err := sess.rollbackState.Close(); err != nil {
+			m.log(ctx, "unload", "status", "rollback-session-store-close-failed", "session", i, "err", err.Error())
+		}
+		if err := sess.rollbackDraftState.Close(); err != nil {
+			m.log(ctx, "unload", "status", "draft-rollback-session-store-close-failed", "session", i, "err", err.Error())
 		}
 		if sess.kvState != nil {
 			if err := sess.kvState.Close(); err != nil {
