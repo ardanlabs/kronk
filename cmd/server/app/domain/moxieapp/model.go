@@ -19,6 +19,17 @@ import (
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl"
 )
 
+// AdapterConfiguration describes saved configuration, never runtime activation.
+type AdapterConfiguration struct {
+	Configured bool `json:"configured"`
+}
+
+// Encode implements web.Encoder.
+func (app AdapterConfiguration) Encode() ([]byte, string, error) {
+	data, err := json.Marshal(app)
+	return data, "application/json", err
+}
+
 // RunDeletion describes the confirmed scope without exposing server paths or records.
 type RunDeletion struct{ training.DeletionPreview }
 
