@@ -226,6 +226,9 @@ func validateConcurrentExecution(r *report) {
 	system := byPhase["cold"].Execution.SystemPublished
 	for _, res := range r.Results {
 		e := res.Execution
+		if strings.HasPrefix(res.CacheMatch, "read-only-") || e.ReadOnly || e.RollbackRestored > 0 {
+			continue // Common validation checks the fork's restore, accounting and nonpublication.
+		}
 		kind, reason := "append", "complete-prefix-append"
 		media := r.Images && res.Phase != "cold" && res.Phase != "replay" && res.Phase != "recovery"
 		parent := ""
@@ -260,6 +263,14 @@ func validateConcurrentExecution(r *report) {
 			}
 			if media {
 				kind, reason = "anchor", "media-prefix-text-replay"
+			}
+		}
+		if parent != "" && byPhase[parent].Execution.ReadOnly {
+			// A fork did not publish the history this request extends. When
+			// its source is reserved, the writable child restores System.
+			parent, reason = "", "system-cache-prefix"
+			if system <= 0 || res.ReusableTokens != system {
+				fail(res.Phase, "unpublished fork continuation must reuse System prefix")
 			}
 		}
 		if res.CacheMatch != kind || (reason != "" && res.CacheReason != reason) || e.ReusedTokens != res.actualReusedTokens() {

@@ -18,7 +18,7 @@ import (
 // evidence. This validates the harness, not model quality or Kronk inference.
 func TestQuickCheckTwoSlots(t *testing.T) {
 	releaseTestRepo(t)
-	for _, defect := range []string{"", "serialized", "wrong-recovery-slot", "no-survivor-progress", "missing-cancel-ack", "foreign-session", "arbitrary-output", "arbitrary-output-bad-evidence", "dspark", "dflash2", "resident", "dflash2-resident", "resident-wrong-owner"} {
+	for _, defect := range []string{"", "serialized", "wrong-recovery-slot", "no-survivor-progress", "missing-cancel-ack", "foreign-session", "arbitrary-output", "arbitrary-output-bad-evidence", "dspark", "dflash2", "resident", "dflash2-resident", "resident-wrong-owner", "rollback-system-peer", "rollback-system-cancel", "rollback-bad-system"} {
 		t.Run(defect, func(t *testing.T) { checkTwoSlotFixture(t, defect) })
 	}
 }
@@ -32,7 +32,8 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		backend, alias = "dspark", "QUICK-CHECK-DSPARK-2S"
 	}
 	resident := strings.Contains(defect, "resident")
-	if resident {
+	rollback := !inkling && (resident || strings.HasPrefix(defect, "rollback"))
+	if resident || rollback {
 		selector = "MoE/2s/IMC+/MTP+/img-"
 	}
 	if inkling {
@@ -42,6 +43,7 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		}
 	}
 	passing := defect == "" || defect == "arbitrary-output" || defect == "foreign-session" || inkling || defect == "resident"
+	passing = passing || defect == "rollback-system-peer" || defect == "rollback-system-cancel"
 	root := t.TempDir()
 	logPath := filepath.Join(root, "server.log")
 	serverLog, err := os.Create(logPath)
@@ -182,9 +184,19 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		emit("request-lifecycle", "started", map[string]any{"stage": 4})
 		stable := map[string]int{"cold": 10050, "replay": 10050, "fresh-session": 10070, "append": 10300, "peer-append": 10320, "survivor": 10600, "cancel": 10620, "recovery": 10050}[phase]
 		reused := map[string]int{"replay": 10050, "fresh-session": 10000, "append": 10050, "peer-append": 10070, "survivor": 10300, "cancel": 10320, "recovery": 10000}[phase]
-		media := !inkling && !resident && phase != "warmup" && phase != "cold" && phase != "replay" && phase != "recovery"
+		media := !inkling && !resident && !rollback && phase != "warmup" && phase != "cold" && phase != "replay" && phase != "recovery"
+		fork := rollback && (phase == "fresh-session" || phase == "recovery" || phase == "peer-append" && defect == "rollback-system-cancel")
+		if fork {
+			reused = 9538
+		}
+		if rollback && (phase == "peer-append" && !fork || phase == "cancel" && defect == "rollback-system-cancel") {
+			reused = 10000
+		}
+		if phase == "peer-append" && defect == "rollback-bad-system" {
+			reused = 10001
+		}
 		actualReused := reused
-		residentHit := resident && (phase == "append" || phase == "peer-append")
+		residentHit := resident && (phase == "append" || phase == "peer-append" && !rollback)
 		if residentHit {
 			actualReused += 69 // Prior same-slot input (stable + 50) plus 19 decoded output tokens.
 		}
@@ -209,6 +221,12 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 				kind, reason = "anchor", "media-prefix-text-replay"
 			}
 		}
+		if fork {
+			kind, reason = "read-only-hit", ""
+		}
+		if rollback && (phase == "peer-append" && !fork || phase == "cancel" && defect == "rollback-system-cancel") {
+			reason = "system-cache-prefix"
+		}
 		if defect == "arbitrary-output-bad-evidence" && phase == "append" {
 			kind, reason, reused = "append", "system-cache-prefix", 10000
 		}
@@ -223,6 +241,9 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		if phase != "warmup" {
 			if phase == "cold" {
 				emit("imc", "system-cache-published", map[string]any{"tokens": 10000})
+				if rollback {
+					emit("imc", "rollback-checkpoint", map[string]any{"position": 9538, "imc_cache_entry": 0})
+				}
 			}
 			if media {
 				count := 1
@@ -235,10 +256,17 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 					emit("imc-media-cache", "encoded-media-chunk", map[string]any{"tokens": 256})
 					emit("imc-media-cache", "decoded-media-chunk", map[string]any{"decoded_tokens": 256})
 				}
+			} else if fork {
+				emit("imc", "rollback-restored", map[string]any{"read_only": true, "position": 9538, "imc_cache_entry": 0})
+				emit("imc", "plan-ready", map[string]any{"read_only": true, "match_kind": kind, "reusable_tokens": reused})
+				emit("start-slot", "tokenized", map[string]any{"suffix_tokens": stable + 50 - reused})
 			} else {
 				emit("imc", "plan-ready", map[string]any{"match_kind": kind, "match_reason": reason, "stable_tokens": stable, "tail_tokens": 50, "reusable_tokens": reused, "extension_tokens": stable - reused})
 			}
 			for _, status := range []string{"imc-restore-done", "imc-snapshot-done", "imc-draft-restore-done", "imc-draft-snapshot-done"} {
+				if fork && status != "imc-draft-restore-done" {
+					continue
+				}
 				if residentHit && strings.Contains(status, "restore") {
 					continue
 				}
@@ -323,8 +351,11 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		if residentHit {
 			resume = "resident-sequence"
 		}
+		if fork {
+			resume = "rollback-checkpoint"
+		}
 		emit("batch-engine", "slot-finished", map[string]any{"elapsed": "2ms", "imc_actual_reused_tokens": actualReused, "total_prompt": stable + 50, "output_tokens": 20, "draft_tokens": drafts, "draft_accepted_tokens": accepted, "draft_resume_source": resume})
-		if resident && phase != "warmup" && phase != "cancel" && !(defect == "resident-wrong-owner" && phase == "replay") {
+		if resident && phase != "warmup" && phase != "cancel" && !fork && !(defect == "resident-wrong-owner" && phase == "replay") {
 			hidden := 2048
 			if inkling {
 				hidden = 0
@@ -365,6 +396,7 @@ func checkTwoSlotFixture(t *testing.T, defect string) {
 		t.Fatal(err)
 	}
 	wantFinding := map[string]string{
+		"rollback-bad-system":  "unpublished fork continuation must reuse System prefix",
 		"serialized":           "generation overlap on distinct slots",
 		"wrong-recovery-slot":  "must start on cancelled slot",
 		"no-survivor-progress": "continued content after peer cancellation",
