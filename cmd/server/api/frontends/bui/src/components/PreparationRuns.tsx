@@ -360,7 +360,7 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
     ...(datasetID ? [['trainings', `Training runs${trainings.runs.length ? ` (${trainings.runs.length})` : ''}`] as [string, string]] : []),
   ];
   const shownTab = tabs.some(([key]) => key === detailTab) ? detailTab : state === 'failed' ? 'issues' : finishedRun ? 'steps' : 'dataset';
-  const reviewButton = (primary: boolean) => <button ref={reviewTrigger} className={`btn ${primary ? 'btn-primary hero-action' : 'btn-secondary'}`} disabled={!run.preview} onClick={() => { setViewedCheckpoint(run.checkpoint?.id ?? ''); setReview(true); }}>Review preview</button>;
+  const reviewButton = (primary: boolean) => <button ref={reviewTrigger} className={`btn ${primary ? 'btn-primary hero-action' : 'btn-secondary'}${state === 'review' && !reviewOpen && viewedCheckpoint !== run.checkpoint?.id ? ' prep-review-pending' : ''}`} disabled={!run.preview} onClick={() => { setViewedCheckpoint(run.checkpoint?.id ?? ''); setReview(true); }}>Review preview</button>;
   // A run that saved nothing can still lead to training when its dataset's saved versions are trainable.
   const trainable = finishedRun && !!dataset?.version && dataset.training_ready;
   // The run's own flag was saved when it finished; the dataset reports the current rule for the same version.
@@ -405,9 +405,10 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
           {trainable && <p className="prep-copy"><strong>{dataset.name} version {dataset.version} has {records(dataset.record_count)} and can still be used for training.</strong></p>}
           {stepProgress && <p className="live-count"><strong>{stepProgress.completed} of {stepProgress.total}</strong> {progressUnit(run)}</p>}
           {reviewable(run) && draft && <p className="prep-copy">You have unsent edits.</p>}
-          {(reviewable(run) || (finishedRun && trainable)) && <div className="prep-actions">
+          {(active(run) || reviewable(run) || (finishedRun && trainable)) && <div role="group" aria-label="Preparation actions" className={`prep-actions prep-run-actions${reviewable(run) || trainable ? ' prep-run-actions-with-primary' : ''}`}>
             {reviewable(run) ? <>{reviewButton(false)}{!!viewedCheckpoint && viewedCheckpoint === run.checkpoint?.id && <button className="btn btn-primary hero-action" disabled={!validReview || !!busy} onClick={() => void acceptReview()}>{busy === 'review' ? 'Sending…' : 'Accept and continue'}</button>}</>
-              : <Link className="btn btn-primary run-train" to={trainPath}>Continue to training →</Link>}
+              : finishedRun && trainable ? <Link className="btn btn-primary run-train" to={trainPath}>Continue to training →</Link> : null}
+            {active(run) && <button className={`btn btn-secondary btn-compact prep-run-stop${!paused && !busy && !stopping ? ' btn-quiet-danger' : ''}`} disabled={!!busy || stopping} title={paused ? 'Resume this run from its saved progress' : 'Stop after saving progress; this run can be resumed'} onClick={() => void control(run, paused ? 'resume' : 'pause')}>{!paused && <span aria-hidden="true">■</span>}{stopping ? 'Stopping…' : busy === 'resume' ? 'Sending…' : paused ? 'Resume' : 'Stop'}</button>}
           </div>}
           {reviewable(run) && reviewError && <p className="prep-field-error" role="alert">{reviewError}</p>}
           {reviewable(run) && !validReview && <p className="prep-copy">Complete each {fieldLabel('prompt').toLowerCase()} and {fieldLabel('target').toLowerCase()} in the preview to continue.</p>}
@@ -415,9 +416,6 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
         <div className="live-steps"><ol className="step-chips" aria-label="Steps">{tl.map((item) => <li key={item.name} className={`step-chip step-chip-${item.state === 'pausing' ? 'running' : item.state}`} aria-current={['running', 'review', 'pausing', 'paused'].includes(item.state) ? 'step' : undefined}><span aria-hidden="true">{stepGlyphs[item.state]}</span>{item.label}<span className="prep-sr-only">: {stepStateLabels[item.state].toLowerCase()}</span></li>)}</ol></div>
         <div className="live-foot">
           <p>{facts.join(' · ')}</p>
-          {active(run) && <div className="live-controls">
-            <button className={`btn btn-secondary btn-compact${!paused && !busy && !stopping ? ' btn-quiet-danger' : ''}`} disabled={!!busy || stopping} title={paused ? 'Resume this run from its saved progress' : 'Stop after saving progress; this run can be resumed'} onClick={() => void control(run, paused ? 'resume' : 'pause')}>{!paused && <span aria-hidden="true">■</span>}{stopping ? 'Stopping…' : busy === 'resume' ? 'Sending…' : paused ? 'Resume' : 'Stop'}</button>
-          </div>}
         </div>
       </section>}
       <RunActivity key={runKey(run)} run={run} now={now} />
