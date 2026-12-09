@@ -567,16 +567,25 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 			return tmprl.StepResult[preparation.Artifacts]{}, canceled
 		}
 		if err != nil {
-			if duplicate, ok := errors.AsType[*duplicateQuestion](err); ok {
-				state.EvaluationRejections++
-				state.EvaluationRejectedPrompt = duplicate.prompt
-				state.Result.PromptTokens += usage.PromptTokens
-				state.Result.CompletionTokens += usage.CompletionTokens
-				if saveErr := tmprl.WriteJSON(input.Workspace, checkpoint.File, state); saveErr != nil {
-					return tmprl.StepResult[preparation.Artifacts]{}, saveErr
-				}
+			duplicate, ok := errors.AsType[*duplicateQuestion](err)
+			if !ok {
+				return tmprl.StepResult[preparation.Artifacts]{}, err
 			}
-			return tmprl.StepResult[preparation.Artifacts]{}, err
+			state.EvaluationRejections++
+			state.EvaluationRejectedPrompt = duplicate.prompt
+			state.Result.PromptTokens += usage.PromptTokens
+			state.Result.CompletionTokens += usage.CompletionTokens
+			// Try a different wording up to three times for this record.
+			// If every attempt repeats an existing question, move on.
+			if state.EvaluationRejections >= 3 {
+				state.EvaluationNext++
+				state.EvaluationRejections = 0
+				state.EvaluationRejectedPrompt = ""
+			}
+			if saveErr := tmprl.WriteJSON(input.Workspace, checkpoint.File, state); saveErr != nil {
+				return tmprl.StepResult[preparation.Artifacts]{}, saveErr
+			}
+			continue
 		}
 		r.SourceDocument = p.Source.ID
 		r.UserApproved = false
