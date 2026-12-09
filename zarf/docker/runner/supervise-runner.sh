@@ -295,6 +295,7 @@ run_runner() {
         -v "${NAME}-kronk:/root/.kronk" \
         -v "${NAME}-go:/root/go" \
         -v "${NAME}-gocache:/root/.cache/go-build" \
+        -v "${NAME}-toolcache:/opt/hostedtoolcache" \
         -v "${NAME}-diag:/actions-runner/_diag" \
         -e RUNNER_ALLOW_RUNASROOT=1 \
         --entrypoint "$entrypoint" \

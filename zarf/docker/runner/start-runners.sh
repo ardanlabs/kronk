@@ -374,9 +374,9 @@ if [[ "$GPU" == on ]]; then
     fi
 fi
 
-# Every cache is per-runner: ~/.kronk, the Go module cache, the Go build cache
-# and _diag. Named after the runner ("<prefix>-<n>-...") rather than the index,
-# because two fleets both start at index 1 and would collide.
+# Every cache is per-runner: ~/.kronk, the Go module cache, the Go build cache,
+# the actions tool cache (setup-go/setup-node downloads) and _diag. Named after
+# the runner ("<prefix>-<n>-...") rather than the index, because two fleets both start at index 1 and would collide.
 #
 # _diag is a volume because the containers are --rm: those logs are the only
 # place llama.cpp's stderr survives a job.
@@ -403,10 +403,11 @@ for (( i = 1; i <= COUNT; i++ )); do
         fi
     fi
 
-    docker volume create "${name}-kronk"   >/dev/null
-    docker volume create "${name}-go"      >/dev/null
-    docker volume create "${name}-gocache" >/dev/null
-    docker volume create "${name}-diag"    >/dev/null
+    docker volume create "${name}-kronk"     >/dev/null
+    docker volume create "${name}-go"        >/dev/null
+    docker volume create "${name}-gocache"   >/dev/null
+    docker volume create "${name}-toolcache" >/dev/null
+    docker volume create "${name}-diag"      >/dev/null
 
     slice=""
     if [[ "$MEMORY_SCOPE" == slice ]]; then
