@@ -389,7 +389,8 @@ func (j *Job) resumeDeletion(ctx context.Context, operation moxiedb.Deletion) (r
 }
 
 // CatalogObservation is a bounded projection, not a checkpoint or an execution
-// input. Preview text, decisions, source contents and private paths stay out of SQL.
+// input. Preview text, decisions and source contents stay out of SQL except when
+// present in a failed run's recorded error, retained for Technical details.
 type CatalogObservation struct {
 	State           State `json:"state"`
 	Prepared        bool  `json:"prepared"`
@@ -588,7 +589,8 @@ func (j *Job) observe(ctx context.Context, a moxiedb.Attempt, run tmprl.Run[Requ
 		projection.SkippedRecords = output.SavedSkippedRecords
 	}
 	projection.State.Definition, projection.State.Decisions = nil, nil
-	// Keep only the allowlisted failure reason and log, never raw errors or types.
+	// Retain the terminal error only in FailureDetails for failed-run diagnostics.
+	// Other execution internals and intermediate retry errors are not retained.
 	projection.State.Error, projection.State.WorkerHost, projection.State.FailureTypes = "", "", nil
 	// Retain the approved model ID for saved adapter setup, never its file path.
 	projection.State.Request = Request{Model: run.Request.Model, PreparationOnly: run.Request.PreparationOnly, Training: run.Request.Training, SavedDataset: run.Request.SavedDataset}
@@ -607,6 +609,15 @@ func (j *Job) observe(ctx context.Context, a moxiedb.Attempt, run tmprl.Run[Requ
 		projection.State.Progress.Message = ""
 	}
 	payload, err := commandPayload(projection)
+	if errors.Is(err, tmprl.ErrInvalidArgument) && projection.State.FailureDetails != "" {
+		// An oversized recorded error must not prevent observing the run. The
+		// live response still carries it in full while execution history exists.
+		projection.State.FailureDetails = ""
+		payload, err = commandPayload(projection)
+		if err == nil {
+			j.cfg.Log(ctx, "failed-run error exceeds catalog observation limit; full error remains in execution history", "workflow_id", run.WorkflowID, "run_id", run.RunID)
+		}
+	}
 	if err != nil {
 		return err
 	}

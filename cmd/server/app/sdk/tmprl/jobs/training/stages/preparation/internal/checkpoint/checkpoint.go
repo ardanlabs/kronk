@@ -172,16 +172,15 @@ func Load(ctx context.Context, input preparation.StepContext, initialize bool) (
 	if state.GenerationRound < 0 || state.GenerationRoundStart < 0 || state.GenerationStalls < 0 || state.GenerationStalls > 3 || state.GenerationAttempts > 3 || state.GenerationRejections > state.GenerationAttempts {
 		return State{}, false, fmt.Errorf("invalid request reservation bounds")
 	}
-	// Full preparation verifies records while it generates, so only Preview
-	// requires generation to precede verification.
-	verifiedEarly := p.Input.Kind == preparation.PreparationPreview && state.Verified != 0
-	if state.GenerationAttempts > 0 && (state.Next >= len(state.Units) || state.Generated || state.EvaluationNext != 0 || verifiedEarly) {
+	// Both full preparation and Preview may retain verified records while
+	// generating replacements for rejected candidates.
+	if state.GenerationAttempts > 0 && (state.Next >= len(state.Units) || state.Generated || state.EvaluationNext != 0) {
 		return State{}, false, fmt.Errorf("request reservation does not match pending source batch")
 	}
 	if state.GenerationRejections == 0 && (state.GenerationRejectedPrompt != "" || state.GenerationRejectionReason != "") || state.GenerationRejections > 0 && strings.TrimSpace(state.GenerationRejectedPrompt+state.GenerationRejectionReason) == "" || state.GenerationLastRejected && strings.TrimSpace(state.GenerationRejectionReason) == "" {
 		return State{}, false, fmt.Errorf("inconsistent generation rejection checkpoint")
 	}
-	if state.GenerationRejections > 0 && (state.Generated || state.Next >= len(state.Units) || state.EvaluationNext != 0 || verifiedEarly) {
+	if state.GenerationRejections > 0 && (state.Generated || state.Next >= len(state.Units) || state.EvaluationNext != 0) {
 		return State{}, false, fmt.Errorf("generation rejection checkpoint has no pending training batch")
 	}
 	if len(state.GenerationDecisions) > 0 {
@@ -191,7 +190,7 @@ func Load(ctx context.Context, input preparation.StepContext, initialize bool) (
 		if p.Input.Request.MaxQuestions > 0 || p.Input.Kind == preparation.PreparationPreview {
 			validSize = len(state.GenerationDecisions) <= end-state.Next
 		}
-		if state.GenerationAttempts == 0 || state.Generated || state.EvaluationNext != 0 || verifiedEarly || !validSize {
+		if state.GenerationAttempts == 0 || state.Generated || state.EvaluationNext != 0 || !validSize {
 			return State{}, false, fmt.Errorf("pending generation decisions do not match the reserved batch")
 		}
 		candidates := slices.Clone(state.Records)

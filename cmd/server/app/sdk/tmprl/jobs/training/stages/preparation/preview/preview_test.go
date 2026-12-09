@@ -21,6 +21,7 @@ import (
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl/providers"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl/uploads"
+	"go.temporal.io/sdk/temporal"
 )
 
 type completer func(context.Context, providers.CompletionRequest) (providers.Completion, error)
@@ -79,6 +80,171 @@ func inputFor(t *testing.T, count int, source []string) preparation.StepContext 
 	}
 }
 
+func TestPreviewReplacesRejectedQuestions(t *testing.T) {
+	for _, category := range []string{"grounding", "task_quality", "user_requirements"} {
+		for _, interrupt := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/interrupted=%t", category, interrupt), func(t *testing.T) {
+				input := inputFor(t, 3, passages[:4])
+				generated, checked := 0, 0
+				var passing []training.Record
+				var rejected string
+				input.Preparation.Completer = completer(func(ctx context.Context, request providers.CompletionRequest) (providers.Completion, error) {
+					if !request.EnableThinking {
+						generated++
+						if generated > 2 {
+							t.Fatal("preview regenerated passing questions instead of filling one missing record")
+						}
+						return responses(3, fmt.Sprintf("Candidate batch %d question", generated))(ctx, request)
+					}
+					checked++
+					data, err := input.Workspace.ReadFile("preview/steps.json")
+					var state checkpoint.State
+					if err != nil || json.Unmarshal(data, &state) != nil {
+						t.Fatalf("missing durable candidates: %v", err)
+					}
+					if checked == 1 {
+						passing = append(passing, state.Records[0], state.Records[2])
+						rejected = state.Records[1].Prompt
+						return providers.Completion{Content: fmt.Sprintf(`{"record_1":"pass","record_2":%q,"record_3":"pass"}`, category)}, nil
+					}
+					if strings.Count(request.Messages[1].Content, "[RECORD ") != 1 || strings.Contains(request.Messages[1].Content, "PROMPT: "+rejected) {
+						t.Fatal("replacement verification repeated old candidates")
+					}
+					return providers.Completion{Content: `{"record_1":"pass"}`}, nil
+				})
+				paused := errors.New("pause after rejected preview candidate")
+				if interrupt {
+					input.SafePoint = func(_ context.Context, path string) error {
+						data, err := input.Workspace.ReadFile(path)
+						var state checkpoint.State
+						if err != nil || json.Unmarshal(data, &state) != nil {
+							return err
+						}
+						if state.Verified == 2 {
+							return paused
+						}
+						return nil
+					}
+					result, err := (preview.Step{}).Execute(t.Context(), input)
+					if !errors.Is(err, paused) || result.Artifacts.Preview != nil {
+						t.Fatalf("incomplete preview escaped before resume: %+v, %v", result, err)
+					}
+					reopened, err := os.OpenRoot(input.Workspace.Name())
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { reopened.Close() })
+					input.Workspace, input.SafePoint = reopened, nil
+				}
+				result, err := (preview.Step{}).Execute(t.Context(), input)
+				if err != nil || result.Artifacts.Preview == nil {
+					t.Fatalf("replacement failed: %+v, %v", result, err)
+				}
+				records := result.Artifacts.Preview.Preview
+				if len(records) != 3 || !reflect.DeepEqual(records[:2], passing) || records[2].Prompt == rejected || generated != 2 || checked != 2 {
+					t.Fatalf("preview lost passing records or exposed a rejection: %+v; generated=%d checked=%d", records, generated, checked)
+				}
+				if result.Artifacts.Preparation != nil || result.Artifacts.Preview.TrainingReady {
+					t.Fatal("preview published training data")
+				}
+				if len(result.Artifacts.Preview.Warnings) != 0 {
+					t.Fatalf("successful replacement produced a user-facing notice: %v", result.Artifacts.Preview.Warnings)
+				}
+			})
+		}
+	}
+}
+
+func TestPreviewReplacementFailureResumes(t *testing.T) {
+	input := inputFor(t, 2, passages[:3])
+	unavailable := errors.New("model unavailable during replacement")
+	generated, checked := 0, 0
+	input.Preparation.Completer = completer(func(ctx context.Context, request providers.CompletionRequest) (providers.Completion, error) {
+		if !request.EnableThinking {
+			generated++
+			if generated == 2 {
+				return providers.Completion{}, unavailable
+			}
+			return responses(2, fmt.Sprintf("Candidate batch %d question", generated))(ctx, request)
+		}
+		checked++
+		if checked == 1 {
+			return providers.Completion{Content: `{"record_1":"pass","record_2":"task_quality"}`}, nil
+		}
+		return providers.Completion{Content: `{"record_1":"pass"}`}, nil
+	})
+	result, err := (preview.Step{}).Execute(t.Context(), input)
+	if !errors.Is(err, unavailable) || result.Artifacts.Preview != nil {
+		t.Fatalf("failed replacement exposed an incomplete preview: %+v, %v", result, err)
+	}
+	reopened, err := os.OpenRoot(input.Workspace.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reopened.Close() })
+	input.Workspace = reopened
+	result, err = (preview.Step{}).Execute(t.Context(), input)
+	if err != nil || result.Artifacts.Preview == nil || result.Artifacts.Preview.RecordCount != 2 || generated != 3 || checked != 2 {
+		t.Fatalf("replacement did not recover: %+v, %v; generated=%d checked=%d", result, err, generated, checked)
+	}
+	if result.Artifacts.Preview.Preview[0].Prompt != "Candidate batch 1 question 1?" || len(result.Artifacts.Preview.Warnings) != 0 {
+		t.Fatalf("recovery changed the passing question or announced replacement: %+v", result.Artifacts.Preview)
+	}
+}
+
+func TestPreviewPartialVerificationShortfall(t *testing.T) {
+	input := inputFor(t, 2, passages[:2])
+	// One initial batch, then three no-progress passes over two passages.
+	const attempts = 7
+	generated, checked := 0, 0
+	input.Preparation.Completer = completer(func(ctx context.Context, request providers.CompletionRequest) (providers.Completion, error) {
+		if !request.EnableThinking {
+			generated++
+			if generated > attempts {
+				data, _ := input.Workspace.ReadFile("preview/steps.json")
+				t.Fatalf("partial preview retried without a bound: %s", data)
+			}
+			if strings.Contains(request.Messages[1].Content, "[SAVED EXAMPLE]") {
+				return providers.Completion{Content: `{"decisions":[{"evidence_id":1,"examples":[],"reason":"none"}]}`}, nil
+			}
+			return responses(2, fmt.Sprintf("Candidate batch %d question", generated))(ctx, request)
+		}
+		checked++
+		if checked == 1 {
+			return providers.Completion{Content: `{"record_1":"pass","record_2":"grounding"}`}, nil
+		}
+		return providers.Completion{Content: `{"record_1":"grounding"}`}, nil
+	})
+	result, err := (preview.Step{}).Execute(t.Context(), input)
+	if err != nil || result.Artifacts.Preview == nil || result.Artifacts.Preview.RecordCount != 1 || generated != attempts || checked != 4 {
+		t.Fatalf("partial preview did not stop safely: %+v, %v; generated=%d checked=%d", result, err, generated, checked)
+	}
+	if result.Artifacts.Preview.Preview[0].Prompt != "Candidate batch 1 question 1?" || !strings.Contains(strings.Join(result.Artifacts.Preview.Warnings, "\n"), "Requested 2 records") {
+		t.Fatalf("partial preview lost passing question or shortfall notice: %+v", result.Artifacts.Preview)
+	}
+}
+
+func TestPreviewPersistentVerificationRejections(t *testing.T) {
+	input := inputFor(t, 1, passages[:1])
+	generated, checked := 0, 0
+	input.Preparation.Completer = completer(func(ctx context.Context, request providers.CompletionRequest) (providers.Completion, error) {
+		if !request.EnableThinking {
+			generated++
+			if generated > 3 {
+				t.Fatal("preview exceeded three passes without a passing record")
+			}
+			return responses(1, fmt.Sprintf("Rejected attempt %d question", generated))(ctx, request)
+		}
+		checked++
+		return providers.Completion{Content: `{"record_1":"task_quality"}`}, nil
+	})
+	result, err := (preview.Step{}).Execute(t.Context(), input)
+	application, ok := errors.AsType[*temporal.ApplicationError](err)
+	if !ok || application.Type() != "preparation-no-verified-examples" || !application.NonRetryable() || result.Artifacts.Preview != nil || generated != 3 || checked != 3 {
+		t.Fatalf("persistent rejection did not stop safely: generated=%d checked=%d result=%+v err=%v", generated, checked, result, err)
+	}
+}
+
 func TestPreviewVerificationResumesAfterTruncation(t *testing.T) {
 	input := inputFor(t, 5, passages)
 	generator := input.Preparation.Completer
@@ -123,7 +289,7 @@ func TestPreviewVerificationResumesAfterTruncation(t *testing.T) {
 			}, nil
 		case 3:
 			return providers.Completion{
-				Content:      `{"record_1":"grounding","record_2":"pass","record_3":"pass"}`,
+				Content:      `{"record_1":"pass","record_2":"pass","record_3":"pass"}`,
 				PromptTokens: 12, CompletionTokens: 3808,
 			}, nil
 		default:
@@ -172,8 +338,8 @@ func TestPreviewVerificationResumesAfterTruncation(t *testing.T) {
 	if got == nil || !reflect.DeepEqual(batches, []int{5, 2, 3}) || !reflect.DeepEqual(got.Preview, before.Records) {
 		t.Fatalf("resume repeated or lost work: batches=%v result=%+v", batches, got)
 	}
-	if !strings.Contains(strings.Join(got.Warnings, "\n"), "record 3: grounding") {
-		t.Fatalf("warning points at the wrong preview record: %v", got.Warnings)
+	if len(got.Warnings) != 0 {
+		t.Fatalf("passing records produced warnings: %v", got.Warnings)
 	}
 	if got.PromptTokens != before.Result.PromptTokens+33 || got.CompletionTokens != before.Result.CompletionTokens+8382 {
 		t.Fatalf("recovery lost completion usage: %+v", got)
@@ -213,7 +379,6 @@ func responses(count int, prompt string) completer {
 		for i := range count {
 			outcomes[fmt.Sprintf("record_%d", i+1)] = "pass"
 		}
-		outcomes["record_1"] = "grounding"
 		data, err := json.Marshal(outcomes)
 		return providers.Completion{Content: string(data), PromptTokens: 7, CompletionTokens: 2}, err
 	}
@@ -325,7 +490,7 @@ func TestPreview(t *testing.T) {
 			if result == nil || result.DatasetID != input.Preparation.Source.ID || result.RecordCount != len(tc.want) || result.TrainingReady || got.Status != "" {
 				t.Fatalf("incorrect preview result: %+v", got)
 			}
-			if result.PromptTokens != 18 || result.CompletionTokens != 5 || !reflect.DeepEqual(result.Warnings, []string{"record 1: grounding"}) {
+			if result.PromptTokens != 18 || result.CompletionTokens != 5 || len(result.Warnings) != 0 {
 				t.Fatalf("incorrect usage or review findings: %+v", result)
 			}
 			for i, index := range tc.want {
@@ -497,7 +662,7 @@ func TestPreviewSafePointContinuation(t *testing.T) {
 				if err := json.Unmarshal(data, &saved); err != nil {
 					return err
 				}
-				if saved.Generated && (saved.Verified > 0) == afterVerification {
+				if len(saved.Records) == 3 && (saved.Verified > 0) == afterVerification {
 					return paused
 				}
 				return nil

@@ -24,12 +24,77 @@ import (
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl/providers"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl/uploads"
 	"github.com/ardanlabs/kronk/sdk/tools/modelconfig"
+	"github.com/stretchr/testify/mock"
+	commonpb "go.temporal.io/api/common/v1"
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
+	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/mocks"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/types/known/durationpb"
 )
+
+func TestFailedRunDetailsSurviveHistoryExpiry(t *testing.T) {
+	db, _ := newCatalogDatabase(t)
+	ctx := t.Context()
+	c := new(mocks.Client)
+	root := t.TempDir()
+	files, err := uploads.New(uploads.Config{Root: filepath.Join(root, "uploads")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := job.New(c, job.Config{Uploads: files, MoxieDB: db, StorageRoot: root, Trainer: &trainer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := tmprl.Run[job.Request, job.Artifacts]{Status: tmprl.StatusFailed,
+		Error:  "activity error: unknown optimizer failure\nbackend detail /worker/model.gguf",
+		Stages: []tmprl.StageState{{Name: "training", Steps: []tmprl.StepState{{Name: "train", Status: tmprl.StatusFailed, Attempt: 3, LastError: "intermediate error"}}}},
+	}
+	payload, err := converter.GetDefaultDataConverter().ToPayload(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := tmprl.Execution{WorkflowID: "failed-details", RunID: "failed-details-run"}
+	c.On("DescribeWorkflowExecution", mock.Anything, e.WorkflowID, e.RunID).Return(&workflowservice.DescribeWorkflowExecutionResponse{WorkflowExecutionInfo: &workflowpb.WorkflowExecutionInfo{
+		Execution: &commonpb.WorkflowExecution{WorkflowId: e.WorkflowID, RunId: e.RunID},
+		Type:      &commonpb.WorkflowType{Name: "moxie.training.Job"}, Status: enumspb.WORKFLOW_EXECUTION_STATUS_FAILED,
+		Memo: &commonpb.Memo{Fields: map[string]*commonpb.Payload{"moxie.training.job": payload}},
+	}}, nil)
+	history := new(mocks.HistoryEventIterator)
+	history.On("HasNext").Return(false)
+	c.On("GetWorkflowHistory", mock.Anything, e.WorkflowID, e.RunID, false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT).Return(history)
+	live, err := j.Get(ctx, e)
+	if err != nil || live.FailureDetails != run.Error {
+		t.Fatalf("live error: %q, %v", live.FailureDetails, err)
+	}
+	// No Temporal client: this read must use only the persisted catalog.
+	saved, err := datasets.New(datasets.Config{DB: db, Files: j.Datasets()}).GetRun(ctx, e)
+	if err != nil || saved.FailureDetails != run.Error || saved.Status != tmprl.StatusFailed {
+		t.Fatalf("catalog error: %q, status %s, %v", saved.FailureDetails, saved.Status, err)
+	}
+	if saved.Error != "" || saved.Stages[0].Steps[0].LastError != "" {
+		t.Fatal("execution internals should not be retained alongside failure details")
+	}
+	// A large recorded error must remain readable live without breaking catalog reads.
+	run.Error = strings.Repeat("large backend error\n", moxiedb.MaxPayloadBytes/10)
+	large, err := converter.GetDefaultDataConverter().ToPayload(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload.Data, payload.Metadata = large.Data, large.Metadata
+	live, err = j.Get(ctx, e)
+	if err != nil || live.FailureDetails != run.Error {
+		t.Fatalf("oversized live error was lost: %v", err)
+	}
+	saved, err = datasets.New(datasets.Config{DB: db, Files: j.Datasets()}).GetRun(ctx, e)
+	if err != nil || saved.Status != tmprl.StatusFailed || saved.FailureDetails != "" {
+		t.Fatalf("oversized error broke saved observation: %v", err)
+	}
+}
 
 type deletionService struct {
 	workflowservice.WorkflowServiceClient
