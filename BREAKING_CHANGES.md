@@ -154,6 +154,20 @@ import-only starts. `GGML_OPENVINO_DISABLE_FUSED_RECURRENCE=1` now disables
 OpenVINO replay translation and requires another eligible backend for replay
 operations. See the [b12972 migration instructions](.manual/chapter-02-installation.md#migrating-openvino-to-b12972).
 
+With b13098, `GGML_OPENVINO_SPILL_DIR` and `GGML_OPENVINO_ROPE_F32_ANGLE` are
+removed and ignored with a warning. Replace the former with
+`GGML_OPENVINO_COMPILE_MEM_SPILL=1` plus `GGML_OPENVINO_COMPILE_MEM_SPILL_DIR`;
+replace `GGML_OPENVINO_ROPE_F32_ANGLE=1` with
+`GGML_OPENVINO_ROPE_SINCOS=device_f32`. On eligible Linux CPU/GPU paths,
+`GGML_OPENVINO_MEMORY_OPTIMIZE=1` now enables disk spilling by default. Set
+`GGML_OPENVINO_COMPILE_MEM_SPILL=0` to opt out of those disk writes.
+NPU host embedding gather now defaults on, and the default RoPE mode can use
+host-generated sin/cos tables on NPU. Set `GGML_OPENVINO_NPU_HOST_GATHER=0` and
+`GGML_OPENVINO_ROPE_SINCOS=device` to request the previous paths without f32
+angles. Compiled-cache revision 14 requires rebuilding variants before
+import-only starts. See the [b13098 migration instructions](.manual/chapter-02-installation.md#migrating-openvino-to-b13098)
+for settings, disk requirements and cache migration.
+
 ### v1.33.4: Remote GPU RPC Protocol
 
 The b12972 llama.cpp runtime uses RPC protocol 11.0.0 instead of 10.0.2.
