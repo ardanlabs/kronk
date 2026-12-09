@@ -986,6 +986,37 @@ malina-models:
           <p>Image capacity and an explicit image token budget can increase the required compute capacity without increasing text prefill per iteration.</p>
           <p>There are no model-family image-capacity defaults. Supply a non-negative <code>image-batch-token-capacity</code> when complete non-causal image chunks need more room than text prefill provides. For example, <code>prefill-batch-size: 512</code> and <code>image-batch-token-capacity: 1120</code> reserve room for a complete 1120-token image chunk while keeping text prefill at 512 tokens per iteration. This does not change image preprocessing or detail.</p>
           <p>Only an explicit positive <code>image-token-budget</code> changes the projector's preprocessing budget; neither text prefill nor image capacity silently sets it. Lowering this budget can reduce image resolution and detail. When omitted, Kronk preserves the projector's default. Not all projectors support the option (for example, Gemma 3's fixed-resolution path does not), and resizing alignment can make the final chunk count differ from the budget. Very small budgets may also conflict with a projector's minimum and fail initialization. An explicit budget also contributes to native capacity, so a separate capacity setting is unnecessary unless more room is needed. Increasing capacity does not undo a smaller preprocessing budget.</p>
+          <h4 id="image-preprocessing-with-llamacpp-b13098">Image preprocessing with llama.cpp b13098</h4>
+          <p>With llama.cpp <strong>b13098</strong>, an unset <code>image-token-budget</code> can produce fewer image tokens than earlier native builds. Several dynamic-resolution projectors now cap preprocessing at the budget used to reserve their startup workspace:</p>
+          <table className="flags-table">
+            <thead>
+              <tr>
+                <th>Projector family</th>
+                <th>Default maximum image tokens in b13098</th>
+                <th>Earlier behavior</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Gemma 4</td>
+                <td>280</td>
+                <td>Up to 1120</td>
+              </tr>
+              <tr>
+                <td>Qwen2-VL, Qwen2.5-VL, Qwen3-VL</td>
+                <td>2116, or a lower limit in the projector</td>
+                <td>Up to 4096 by default, or the projector's configured limit</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>These are preprocessing budgets, not guaranteed final chunk lengths. Image dimensions, resizing alignment and projector-specific layout affect the actual count. Other dynamic-resolution projectors also receive native default caps; do not assume that all models use either value in this table. Fixed-resolution projectors such as Gemma 3 keep their own behavior.</p>
+          <p>A lower default can reduce detail in large images, documents and grounding tasks. To request the earlier Qwen-VL budget, set it explicitly in <code>model_config.yaml</code> and reload the model:</p>
+          <pre className="code-block"><code className="language-yaml">{`models:
+  ggml-org/Qwen2.5-VL-3B-Instruct-Q8_0:
+    context-window: 8192
+    prefill-batch-size: 512
+    image-token-budget: 4096`}</code></pre>
+          <p>For Gemma 4, use <code>image-token-budget: 1120</code> to request its earlier maximum. Go SDK callers can use <code>model.WithImageTokenBudget(4096)</code> or <code>model.WithImageTokenBudget(1120)</code>, respectively. Larger budgets can increase projector startup memory, encoding time and prompt token use. Keep enough context space for the image, text and generated response, and check resource use after reloading. An explicit budget already raises native batch capacity; setting only <code>image-batch-token-capacity</code> preserves the lower preprocessing default and does not restore detail.</p>
           <p>Non-causal media chunks must fit completely in one physical decode. Kronk checks actual chunk sizes before native decoding in both cached and uncached paths. An oversized chunk returns an error with the required capacity instead of being split or aborting the process. Increase <code>image-batch-token-capacity</code> and reload the model to process that chunk.</p>
           <p>After loading, inspect the <code>batch-sizing</code> debug logs and Slots diagnostics to compare requested settings with effective runtime capacities. Image requirements and logical/native context limits can change an explicitly requested physical capacity; MTP does not add its generation reserve to that request.</p>
           <p><img src="https://raw.githubusercontent.com/ardanlabs/kronk/main/.manual/images/talk/08-wait-for-execution-slot.svg" alt="How two requests move from prefill to generation and how non-MTP and MTP batch sizing supports them" /></p>
@@ -4301,6 +4332,7 @@ EOF`}</code></pre>
           <h2 id="116-configuration-and-resources">11.6 Configuration and Resources</h2>
           <p>Multimodal requests use the same batch engine and concurrency controls as text requests. The projector adds weights and runtime buffers, while image resolution, audio duration, context length, and <code>nseq-max</code> affect resource use. Use the BUI VRAM Calculator rather than adding model, projector, and KV file sizes as a complete memory estimate. See <a href="https://www.kronkai.com/manual#36-memory-planning-and-quantization">Chapter 3 §3.6</a> for memory planning and <a href="https://www.kronkai.com/manual#chapter-4-batch-processing">Chapter 4</a> for concurrency.</p>
           <p>Most deployments should leave <code>prefill-batch-size</code> at its 2048-token default. A multimodal encoder may require an entire media-token chunk to fit in one batch, so lowering <code>prefill-batch-size</code> below that capacity can break media input. <code>proj-on-cpu: true</code> can keep the projector on the CPU when accelerator memory is constrained, at a performance cost. This relieves discrete VRAM but does not remove the projector's memory cost on unified-memory systems.</p>
+          <p>Image preprocessing has its own budget, separate from batch capacity. With llama.cpp b13098, native defaults cap Gemma 4 at 280 image tokens and the Qwen-VL families listed in Chapter 3 at no more than 2116; these lower defaults can reduce detail compared with earlier builds. Set <code>image-token-budget</code> explicitly and reload to request a larger supported budget. Increasing only batch capacity does not restore detail. See <a href="https://www.kronkai.com/manual#image-preprocessing-with-llamacpp-b13098">Chapter 3's image preprocessing guidance</a> for the affected Qwen-VL families, configuration examples and memory tradeoffs.</p>
           <p>Media preparation is scheduled alongside other requests, but an individual image or audio chunk can still monopolize computation while it is encoded or decoded. Do not assume that a text-prefill chunk limit bounds every media operation's latency.</p>
           <h2 id="117-message-caching">11.7 Message Caching</h2>
           <p>Incremental Message Caching can reuse unchanged media state for text-only follow-up turns without repeating model media encoding/prefill for the cached portion. Continue sending the complete conversation, including original media; IMC does not reconstruct omitted inputs. Appending media can also reuse a compatible prefix when native-stream and attention-mode checks permit. Changing, reordering, or removing cached inputs requires another compatible session or rebuilding the prefix. See <a href="https://www.kronkai.com/manual#54-media-requests">Chapter 5 §5.4</a> for the cache behavior and limitations.</p>

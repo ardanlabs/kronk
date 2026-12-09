@@ -5,6 +5,7 @@
 - [v1.33.4](#v1334)
   - [IMC Rollback Forks](#v1334-imc-rollback-forks)
   - [Dedicated GPU Memory Budget](#v1334-dedicated-gpu-memory-budget)
+  - [Image Preprocessing Defaults](#v1334-image-preprocessing-defaults)
   - [OpenVINO Configuration and Compiled Cache](#v1334-openvino-configuration-and-compiled-cache)
   - [Remote GPU RPC Protocol](#v1334-remote-gpu-rpc-protocol)
   - [Companion Drafter Configuration](#v1334-companion-drafter-configuration)
@@ -97,6 +98,25 @@ VRAM for the model-pool budget with no fixed reserve. Set `--budget-percent=90`,
 previous default of 90% minus 256 MiB per card. System RAM, unified memory,
 and explicit settings from `1` to `100` keep their existing behavior. SDK pool
 callers can set `BudgetPercent: 90` to retain the previous default.
+
+### v1.33.4: Image Preprocessing Defaults
+
+When moving from llama.cpp b12972 to b13098, leaving `image-token-budget`
+unset can reduce image resolution and detail. Gemma 4 now defaults to a
+280-token preprocessing maximum instead of 1120. Qwen2-VL, Qwen2.5-VL and
+Qwen3-VL default to at most 2116 tokens instead of the previous 4096-token
+fallback or projector-configured maximum; a lower projector limit is retained.
+Other dynamic-resolution projectors also receive native default caps.
+
+To request the earlier budgets, set `image-token-budget: 1120` for Gemma 4 or
+`image-token-budget: 4096` for Qwen-VL in the model's configuration and reload
+it. Go SDK callers can use `model.WithImageTokenBudget` with the same values.
+For projectors with a different earlier maximum, choose the supported budget
+needed by your workload explicitly. Larger budgets can increase startup memory,
+encoding time and prompt token use. Increasing only
+`image-batch-token-capacity` does not change preprocessing or restore detail.
+See [image preprocessing configuration](.manual/chapter-03-model-configuration.md#image-preprocessing-with-llamacpp-b13098)
+for an example and capacity constraints.
 
 ### v1.33.4: OpenVINO Configuration and Compiled Cache
 

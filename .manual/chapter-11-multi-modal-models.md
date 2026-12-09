@@ -166,6 +166,15 @@ batch, so lowering
 is constrained, at a performance cost. This relieves discrete VRAM but does not
 remove the projector's memory cost on unified-memory systems.
 
+Image preprocessing has its own budget, separate from batch capacity. With
+llama.cpp b13098, native defaults cap Gemma 4 at 280 image tokens and the
+Qwen-VL families listed in Chapter 3 at no more than 2116; these lower defaults
+can reduce detail compared with earlier builds. Set `image-token-budget`
+explicitly and reload to request a larger
+supported budget. Increasing only batch capacity does not restore detail.
+See [Chapter 3's image preprocessing guidance](https://www.kronkai.com/manual#image-preprocessing-with-llamacpp-b13098)
+for the affected Qwen-VL families, configuration examples and memory tradeoffs.
+
 Media preparation is scheduled alongside other requests, but an individual
 image or audio chunk can still monopolize computation while it is encoded or
 decoded. Do not assume that a text-prefill chunk limit bounds every media
