@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.4](#v1334)
+  - [Moxie Compose Password Settings](#v1334-moxie-compose-password-settings)
   - [IMC Rollback Forks](#v1334-imc-rollback-forks)
   - [Dedicated GPU Memory Budget](#v1334-dedicated-gpu-memory-budget)
   - [Image Preprocessing Defaults](#v1334-image-preprocessing-defaults)
@@ -78,6 +79,16 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.4
+
+### v1.33.4: Moxie Compose Password Settings
+
+The local Docker Compose stack now reads `KRONK_MOXIE_DATABASE_PASSWORD` instead
+of `MOXIE_POSTGRES_PASSWORD`, and `KRONK_MOXIE_TEMPORAL_DATABASE_PASSWORD` instead of
+`TEMPORAL_DB_PASSWORD`. Rename these settings in your `.env` or exported environment,
+preserving their existing values. Remove any assignment that aliases
+`KRONK_MOXIE_DATABASE_PASSWORD` to the old variable. Kronk and Docker Compose now
+share one Moxie database password setting. These renames do not change database
+passwords or require deleting stored data.
 
 ### v1.33.4: Malina Progress Callbacks
 

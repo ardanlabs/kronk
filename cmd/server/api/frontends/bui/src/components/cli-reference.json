@@ -2312,11 +2312,19 @@
         "inherited": false
       },
       {
+        "name": "moxie-database-password",
+        "shorthand": "",
+        "type": "string",
+        "default": "",
+        "usage": "PostgreSQL password for Moxie host:port shorthand (prefer KRONK_MOXIE_DATABASE_PASSWORD)",
+        "inherited": false
+      },
+      {
         "name": "moxie-database-url",
         "shorthand": "",
         "type": "string",
         "default": "",
-        "usage": "PostgreSQL connection URL for Moxie (empty uses file storage)",
+        "usage": "PostgreSQL URL or host:port[?options] for Moxie (empty uses file storage)",
         "inherited": false
       },
       {

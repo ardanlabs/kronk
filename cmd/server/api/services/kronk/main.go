@@ -610,14 +610,15 @@ func run(ctx context.Context, log *logger.Logger, showHelp bool, ready func()) e
 
 	if cfg.Moxie.Enabled {
 		moxie := moxierun.New(ctx, log, moxierun.Config{
-			Address:         cfg.Moxie.Address,
-			Namespace:       cfg.Moxie.Namespace,
-			Models:          cfg.Moxie.Models,
-			Root:            cfg.Moxie.Root,
-			DatabaseURL:     cfg.Moxie.DatabaseURL,
-			ModelConfigFile: modelConfigFile,
-			ModelCatalog:    models,
-			ModelPool:       p.Kronk,
+			Address:          cfg.Moxie.Address,
+			Namespace:        cfg.Moxie.Namespace,
+			Models:           cfg.Moxie.Models,
+			Root:             cfg.Moxie.Root,
+			DatabaseURL:      cfg.Moxie.DatabaseURL,
+			DatabasePassword: cfg.Moxie.DatabasePassword,
+			ModelConfigFile:  modelConfigFile,
+			ModelCatalog:     models,
+			ModelPool:        p.Kronk,
 		})
 		defer moxie.Close()
 		cfgMux.MoxieResolve = moxie.Resolve

@@ -120,6 +120,7 @@ kms:
 	t.Setenv("KRONK_LIB_VERIFY_ENABLED", "true")
 	t.Setenv("KRONK_MOXIE_ADDRESS", "env-temporal.example:7233")
 	t.Setenv("KRONK_MOXIE_DATABASE_URL", "postgres://env:private-test-password@localhost/moxiedb")
+	t.Setenv("KRONK_MOXIE_DATABASE_PASSWORD", "separate-private-password")
 
 	cfg, err := loadConfig(false)
 	if err != nil {
@@ -141,12 +142,15 @@ kms:
 	if !cfg.Moxie.Enabled || cfg.Moxie.Root != "/yaml/moxie" || !strings.Contains(cfg.Moxie.DatabaseURL, "private-test-password") {
 		t.Fatal("Moxie YAML defaults or environment precedence changed")
 	}
+	if cfg.Moxie.DatabasePassword != "separate-private-password" {
+		t.Fatal("Moxie database password was not loaded from central configuration")
+	}
 	t.Setenv("KRONK_MOXIE_ENABLED", "false")
 	if overridden, err := loadConfig(false); err != nil || overridden.Moxie.Enabled {
 		t.Fatalf("Moxie environment override: got enabled=%t error=%v, want false and nil", overridden.Moxie.Enabled, err)
 	}
 	printed, err := conf.String(&cfg)
-	if err != nil || strings.Contains(printed, "private-test-password") || strings.Contains(printed, "yaml-secret") {
+	if err != nil || strings.Contains(printed, "private-test-password") || strings.Contains(printed, "yaml-secret") || strings.Contains(printed, "separate-private-password") {
 		t.Fatal("database credentials are not masked")
 	}
 	if got := cfg.Pool.BudgetPercent; got != 75 {

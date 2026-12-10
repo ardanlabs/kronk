@@ -2428,7 +2428,13 @@ kronk libs --local`}</code></pre>
                 <td><code>--moxie-database-url</code></td>
                 <td><code>KRONK_MOXIE_DATABASE_URL</code></td>
                 <td>unset</td>
-                <td>Optional PostgreSQL connection URL; empty uses file storage</td>
+                <td>PostgreSQL URL or <code>host:port[?options]</code>; empty uses file storage</td>
+              </tr>
+              <tr>
+                <td><code>--moxie-database-password</code></td>
+                <td><code>KRONK_MOXIE_DATABASE_PASSWORD</code></td>
+                <td>unset</td>
+                <td>Password for address shorthand; ignored with full URLs or DSNs</td>
               </tr>
             </tbody>
           </table>
@@ -2456,8 +2462,15 @@ kronk libs --local`}</code></pre>
     models:
       - ggml-org/gemma-3-1b-it-Q8_0
     root: ""
-    database-url: ""`}</code></pre>
+    database-url: ""
+    database-password: ""`}</code></pre>
           <p>An empty <code>root</code> uses <code>~/.moxie</code>. To use PostgreSQL, provide the connection URL through <code>KRONK_MOXIE_DATABASE_URL</code> and initialize its schema with <code>make moxie-up</code> from the repository before using fine-tuning. Keep database credentials out of shared command lines and configuration files.</p>
+          <p>For the local Compose services, set these variables in your project's <code>.env</code>:</p>
+          <pre className="code-block"><code className="language-shell">{`export KRONK_MOXIE_DATABASE_URL='localhost:5432'
+export KRONK_MOXIE_DATABASE_PASSWORD='your-postgres-password'
+export KRONK_MOXIE_TEMPORAL_DATABASE_PASSWORD='your-temporal-password'`}</code></pre>
+          <p>Docker Compose reads the same <code>KRONK_MOXIE_DATABASE_PASSWORD</code> as Kronk and uses <code>KRONK_MOXIE_TEMPORAL_DATABASE_PASSWORD</code> for Temporal's database roles. This Temporal password is only used by Docker Compose; Kronk connects to Temporal's API and does not connect to its database. The API connection uses <code>KRONK_MOXIE_ADDRESS</code> (default <code>127.0.0.1:7233</code>) and <code>KRONK_MOXIE_NAMESPACE</code> (default <code>default</code>). For existing databases, keep the original password values; changing these variables does not reset stored database credentials. Run <code>make moxie-up</code> to start the dependencies.</p>
+          <p>Kronk constructs the URL with user <code>postgres</code>, database <code>moxiedb</code>, and the password from <code>KRONK_MOXIE_DATABASE_PASSWORD</code>, safely encoding special characters. This shorthand requires a nonempty password and defaults to <code>sslmode=disable</code> for local Compose. It also accepts PostgreSQL query options, for example <code>localhost:5432?sslmode=require&connect_timeout=10</code>. An explicit <code>sslmode</code> overrides the local default, and other options are passed through to PostgreSQL. Use a full PostgreSQL URL to select a different user or database; full URLs remain unchanged and do not use <code>KRONK_MOXIE_DATABASE_PASSWORD</code>. Restart <code>make kronk-server-moxie</code> after changing <code>.env</code>.</p>
           <p>There is no separate <code>kms.training</code> configuration block or training enable switch. Move older <code>kms.training</code> settings into <code>kms.moxie</code>, and change the environment-variable prefix from <code>KRONK_TRAINING_</code> to <code>KRONK_MOXIE_</code>.</p>
           <h3 id="runtime-selection-and-overrides">Runtime selection and overrides</h3>
           <p>With no processor or library-path override, server startup detects a preferred llama.cpp backend and verifies it before native libraries are loaded. CUDA 13 requires compute capability 7.5 or newer on every visible NVIDIA GPU. Older or hidden CUDA devices cause host detection to prefer an available ROCm or Vulkan runtime and then CPU. If compatibility cannot be determined conclusively, Kronk retains the preferred backend.</p>

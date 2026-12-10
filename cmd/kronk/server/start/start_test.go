@@ -103,6 +103,7 @@ func TestBuildEnvVarsMoxie(t *testing.T) {
 		"moxie-enabled": "true", "moxie-address": "temporal.example:7233",
 		"moxie-namespace": "fine-tuning", "moxie-models": "owner/model-a,owner/model-b",
 		"moxie-root": "/data/moxie", "moxie-database-url": "postgres://localhost/moxie",
+		"moxie-database-password": "test-password",
 	} {
 		if err := cmd.Flags().Set(name, value); err != nil {
 			t.Fatal(err)
@@ -112,6 +113,7 @@ func TestBuildEnvVarsMoxie(t *testing.T) {
 		"KRONK_MOXIE_ENABLED=true", "KRONK_MOXIE_ADDRESS=temporal.example:7233",
 		"KRONK_MOXIE_NAMESPACE=fine-tuning", "KRONK_MOXIE_MODELS=owner/model-a,owner/model-b",
 		"KRONK_MOXIE_ROOT=/data/moxie", "KRONK_MOXIE_DATABASE_URL=postgres://localhost/moxie",
+		"KRONK_MOXIE_DATABASE_PASSWORD=test-password",
 	} {
 		if got := buildEnvVars(cmd); !slices.Contains(got, want) {
 			t.Errorf("Moxie flags: got %v, want entry %q", got, want)

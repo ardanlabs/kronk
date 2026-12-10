@@ -192,6 +192,7 @@ func buildEnvVars(cmd *cobra.Command) []string {
 	addStringSlice("moxie-models", "KRONK_MOXIE_MODELS")
 	addString("moxie-root", "KRONK_MOXIE_ROOT")
 	addString("moxie-database-url", "KRONK_MOXIE_DATABASE_URL")
+	addString("moxie-database-password", "KRONK_MOXIE_DATABASE_PASSWORD")
 
 	// Pool settings
 	addString("model-config-file", "KRONK_POOL_MODEL_CONFIG_FILE")

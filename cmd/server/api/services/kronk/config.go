@@ -64,12 +64,13 @@ type config struct {
 		Probability float64 `conf:"help:Share of requests traced (0 to 1)" yaml:"probability"`
 	} `yaml:"tempo"`
 	Moxie struct {
-		Enabled     bool     `conf:"help:Enable Moxie fine-tuning storage and services" yaml:"enabled"`
-		Address     string   `conf:"help:Temporal server address for training (host:port)" yaml:"address"`
-		Namespace   string   `conf:"help:Temporal namespace for training" yaml:"namespace"`
-		Models      []string `conf:"help:Approved model IDs for training" yaml:"models"`
-		Root        string   `conf:"help:Moxie data directory. Empty uses ~/.moxie" yaml:"root"`
-		DatabaseURL string   `conf:"mask,help:PostgreSQL connection URL for Moxie. Empty uses file storage" yaml:"database-url"`
+		Enabled          bool     `conf:"help:Enable Moxie fine-tuning storage and services" yaml:"enabled"`
+		Address          string   `conf:"help:Temporal server address for training (host:port)" yaml:"address"`
+		Namespace        string   `conf:"help:Temporal namespace for training" yaml:"namespace"`
+		Models           []string `conf:"help:Approved model IDs for training" yaml:"models"`
+		Root             string   `conf:"help:Moxie data directory. Empty uses ~/.moxie" yaml:"root"`
+		DatabaseURL      string   `conf:"mask,help:PostgreSQL URL or host:port with optional query options for Moxie. Empty uses file storage" yaml:"database-url"`
+		DatabasePassword string   `conf:"mask,help:PostgreSQL password for Moxie host:port shorthand. Full URLs and DSNs supply their own credentials" yaml:"database-password"`
 	} `yaml:"moxie"`
 	Pool struct {
 		ModelConfigFile string        `yaml:"-"`

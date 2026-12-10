@@ -136,7 +136,8 @@ Common settings can be supplied as flags or environment variables:
 | `--moxie-namespace` | `KRONK_MOXIE_NAMESPACE` | `default` | Temporal namespace |
 | `--moxie-models` | `KRONK_MOXIE_MODELS` | unset | Comma-separated approved training model IDs |
 | `--moxie-root` | `KRONK_MOXIE_ROOT` | `~/.moxie` | Moxie storage directory |
-| `--moxie-database-url` | `KRONK_MOXIE_DATABASE_URL` | unset | Optional PostgreSQL connection URL; empty uses file storage |
+| `--moxie-database-url` | `KRONK_MOXIE_DATABASE_URL` | unset | PostgreSQL URL or `host:port[?options]`; empty uses file storage |
+| `--moxie-database-password` | `KRONK_MOXIE_DATABASE_PASSWORD` | unset | Password for address shorthand; ignored with full URLs or DSNs |
 
 Most server configuration flags map to environment variables, but names follow
 the server's configuration hierarchy rather than a universal text conversion.
@@ -228,12 +229,39 @@ kms:
       - ggml-org/gemma-3-1b-it-Q8_0
     root: ""
     database-url: ""
+    database-password: ""
 ```
 
 An empty `root` uses `~/.moxie`. To use PostgreSQL, provide the connection URL
 through `KRONK_MOXIE_DATABASE_URL` and initialize its schema with
 `make moxie-up` from the repository before using fine-tuning. Keep database
 credentials out of shared command lines and configuration files.
+
+For the local Compose services, set these variables in your project's `.env`:
+
+```shell
+export KRONK_MOXIE_DATABASE_URL='localhost:5432'
+export KRONK_MOXIE_DATABASE_PASSWORD='your-postgres-password'
+export KRONK_MOXIE_TEMPORAL_DATABASE_PASSWORD='your-temporal-password'
+```
+
+Docker Compose reads the same `KRONK_MOXIE_DATABASE_PASSWORD` as Kronk and uses
+`KRONK_MOXIE_TEMPORAL_DATABASE_PASSWORD` for Temporal's database roles. This Temporal
+password is only used by Docker Compose; Kronk connects to Temporal's API and does
+not connect to its database. The API connection uses `KRONK_MOXIE_ADDRESS`
+(default `127.0.0.1:7233`) and `KRONK_MOXIE_NAMESPACE` (default `default`).
+For existing databases, keep the original password values; changing these variables does not reset stored
+database credentials. Run `make moxie-up` to start the dependencies.
+
+Kronk constructs the URL with user `postgres`, database `moxiedb`, and the password
+from `KRONK_MOXIE_DATABASE_PASSWORD`, safely encoding special characters. This shorthand
+requires a nonempty password and defaults to `sslmode=disable` for local Compose.
+It also accepts PostgreSQL query options, for example
+`localhost:5432?sslmode=require&connect_timeout=10`. An explicit `sslmode` overrides
+the local default, and other options are passed through to PostgreSQL. Use a full
+PostgreSQL URL to select a different user or database; full URLs remain unchanged
+and do not use `KRONK_MOXIE_DATABASE_PASSWORD`. Restart `make kronk-server-moxie` after
+changing `.env`.
 
 There is no separate `kms.training` configuration block or training enable
 switch. Move older `kms.training` settings into `kms.moxie`, and change the
