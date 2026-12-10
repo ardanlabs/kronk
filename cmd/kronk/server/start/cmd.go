@@ -71,7 +71,8 @@ func configure(cmd *cobra.Command) {
 	cmd.Flags().String("moxie-namespace", "", "Temporal namespace for Moxie (default: default)")
 	cmd.Flags().StringSlice("moxie-models", nil, "Approved model IDs for training (comma separated)")
 	cmd.Flags().String("moxie-root", "", "Moxie data directory (default: ~/.moxie)")
-	cmd.Flags().String("moxie-database-url", "", "PostgreSQL connection URL for Moxie (empty uses file storage)")
+	cmd.Flags().String("moxie-database-url", "", "PostgreSQL URL or host:port[?options] for Moxie (empty uses file storage)")
+	cmd.Flags().String("moxie-database-password", "", "PostgreSQL password for Moxie host:port shorthand (prefer KRONK_MOXIE_DATABASE_PASSWORD)")
 
 	// Catalog settings
 	cmd.Flags().String("model-config-file", "", "Special config file for model specific config")

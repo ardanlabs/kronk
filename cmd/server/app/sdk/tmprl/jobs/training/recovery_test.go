@@ -46,7 +46,7 @@ func TestRecoveryWorkerProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	db, err := moxiedb.Open(ctx, cfg.Database)
+	db, err := moxiedb.Open(ctx, cfg.Database, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +274,7 @@ func (h *recoveryHarness) hold(name string, from int) {
 		_ = os.Remove(path)
 		return
 	}
-	if err := os.WriteFile(path, []byte(fmt.Sprint(from)), 0o600); err != nil {
+	if err := os.WriteFile(path, fmt.Append(nil, from), 0o600); err != nil {
 		h.t.Fatal(err)
 	}
 }

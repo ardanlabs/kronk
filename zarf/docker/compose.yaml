@@ -48,7 +48,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${MOXIE_POSTGRES_PASSWORD:-}
+      POSTGRES_PASSWORD: ${KRONK_MOXIE_DATABASE_PASSWORD:-}
     ports:
       - "127.0.0.1:5432:5432"
     volumes:
@@ -70,15 +70,15 @@ services:
     environment:
       PGHOST: postgres
       PGUSER: postgres
-      PGPASSWORD: ${MOXIE_POSTGRES_PASSWORD:-}
-      TEMPORAL_DB_PASSWORD: ${TEMPORAL_DB_PASSWORD:-}
+      PGPASSWORD: ${KRONK_MOXIE_DATABASE_PASSWORD:-}
+      KRONK_MOXIE_TEMPORAL_DATABASE_PASSWORD: ${KRONK_MOXIE_TEMPORAL_DATABASE_PASSWORD:-}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        : "$${PGPASSWORD:?Export MOXIE_POSTGRES_PASSWORD first}"
-        : "$${TEMPORAL_DB_PASSWORD:?Export TEMPORAL_DB_PASSWORD first}"
+        : "$${PGPASSWORD:?Export KRONK_MOXIE_DATABASE_PASSWORD first}"
+        : "$${KRONK_MOXIE_TEMPORAL_DATABASE_PASSWORD:?Export KRONK_MOXIE_TEMPORAL_DATABASE_PASSWORD first}"
         psql -d postgres -v ON_ERROR_STOP=1 <<'SQL'
-        \getenv temporal_password TEMPORAL_DB_PASSWORD
+        \getenv temporal_password KRONK_MOXIE_TEMPORAL_DATABASE_PASSWORD
         SELECT format(
           'CREATE ROLE %I LOGIN PASSWORD %L', name, :'temporal_password'
         )
@@ -127,7 +127,7 @@ services:
     image: temporalio/admin-tools:1.32.2
     restart: "no"
     environment:
-      SQL_PASSWORD: ${TEMPORAL_DB_PASSWORD:-}
+      SQL_PASSWORD: ${KRONK_MOXIE_TEMPORAL_DATABASE_PASSWORD:-}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -161,7 +161,7 @@ services:
       DB_PORT: "5432"
       POSTGRES_SEEDS: postgres
       POSTGRES_USER: temporal
-      POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:-}
+      POSTGRES_PWD: ${KRONK_MOXIE_TEMPORAL_DATABASE_PASSWORD:-}
       DBNAME: temporal
       # Workflow search uses a separate schema in the same temporal database.
       VISIBILITY_DBNAME: temporal
@@ -190,11 +190,11 @@ services:
     environment:
       PGHOST: postgres
       PGUSER: postgres
-      PGPASSWORD: ${MOXIE_POSTGRES_PASSWORD:-}
+      PGPASSWORD: ${KRONK_MOXIE_DATABASE_PASSWORD:-}
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
-        : "$${PGPASSWORD:?Export MOXIE_POSTGRES_PASSWORD first}"
+        : "$${PGPASSWORD:?Export KRONK_MOXIE_DATABASE_PASSWORD first}"
         checksum=$$(sha256sum /schema/001_init.sql)
         export MOXIE_SCHEMA_CHECKSUM=$${checksum%% *}
         checksum=$$(sha256sum /schema/002_deletions.sql)

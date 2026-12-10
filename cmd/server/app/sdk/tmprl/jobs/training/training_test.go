@@ -350,7 +350,7 @@ func TestPreparationOnlySavedDatasetSQL(t *testing.T) {
 	if connection == "" {
 		t.Skip("set MOXIEDB_JOB_TEST_URL to a fresh isolated catalog")
 	}
-	db, err := moxiedb.Open(t.Context(), connection)
+	db, err := moxiedb.Open(t.Context(), connection, "")
 	if err != nil {
 		t.Fatal(err)
 	}

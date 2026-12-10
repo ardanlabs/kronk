@@ -180,7 +180,7 @@ func newCatalogDatabase(t *testing.T) (*moxiedb.DB, *sql.DB) {
 	if _, err := setup.ExecContext(t.Context(), "INSERT INTO schema_migrations(version,checksum) VALUES (3,$1)", fmt.Sprintf("%x", sha256.Sum256(migration))); err != nil {
 		t.Fatal(err)
 	}
-	db, err := moxiedb.Open(t.Context(), u.String())
+	db, err := moxiedb.Open(t.Context(), u.String(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

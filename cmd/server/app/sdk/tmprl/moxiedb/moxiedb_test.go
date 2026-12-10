@@ -61,8 +61,8 @@ func TestIsUnavailable(t *testing.T) {
 
 func TestOpenInvalidConfiguration(t *testing.T) {
 	const marker = "password-marker-must-not-leak"
-	for _, input := range []string{"", " ", "postgres://user:" + marker + "@localhost:invalid-port/database"} {
-		db, err := moxiedb.Open(t.Context(), input)
+	for _, input := range []string{"", " ", "postgres://user:" + marker + "@localhost:invalid-port/database", "localhost:5432?application_name=%zz", "[::1]:5432?sslmode=invalid"} {
+		db, err := moxiedb.Open(t.Context(), input, marker)
 		if err == nil {
 			db.Close()
 			t.Fatal("expected invalid configuration error")
@@ -74,6 +74,9 @@ func TestOpenInvalidConfiguration(t *testing.T) {
 			t.Fatalf("unexpected safe error: %v", err)
 		}
 	}
+	if _, err := moxiedb.Open(t.Context(), "localhost:5432", ""); err == nil || err.Error() != "moxiedb: host:port requires a database password" {
+		t.Fatalf("missing password: got %v, want explicit configuration error", err)
+	}
 }
 
 // Tests opt in explicitly: either create a disposable container or use an explicitly
@@ -84,8 +87,10 @@ func testDB(t *testing.T) (*moxiedb.DB, *sql.DB) {
 	if u == "" && os.Getenv("MOXIEDB_TEST_DOCKER") != "1" {
 		t.Skip("set MOXIEDB_TEST_DOCKER=1 or MOXIEDB_TEST_URL to an isolated test database")
 	}
+	disposable := u == ""
+	const password = "p@ss:/?#%&= +'秘密"
 	if u == "" {
-		out, err := exec.Command("docker", "run", "--rm", "-d", "-e", "POSTGRES_PASSWORD=test", "-p", "127.0.0.1::5432", "postgres:16-alpine").Output()
+		out, err := exec.Command("docker", "run", "--rm", "-d", "-e", "POSTGRES_PASSWORD="+password, "-e", "POSTGRES_DB=moxiedb", "-p", "127.0.0.1::5432", "postgres:16-alpine").Output()
 		if err != nil {
 			t.Fatalf("start disposable postgres: %v: %s", err, out)
 		}
@@ -99,7 +104,8 @@ func testDB(t *testing.T) (*moxiedb.DB, *sql.DB) {
 		if err != nil {
 			t.Fatalf("disposable postgres port: %v: %s", err, out)
 		}
-		u = "postgres://postgres:test@" + strings.TrimSpace(string(out)) + "/postgres?sslmode=disable"
+		connection := url.URL{Scheme: "postgres", User: url.UserPassword("postgres", password), Host: strings.TrimSpace(string(out)), Path: "/moxiedb", RawQuery: "sslmode=disable"}
+		u = connection.String()
 	}
 	admin, err := sql.Open("pgx", u)
 	if err != nil {
@@ -151,7 +157,14 @@ func testDB(t *testing.T) (*moxiedb.DB, *sql.DB) {
 	if err := install.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	db, err := moxiedb.Open(ctx, parsed.String())
+	connection := parsed.String()
+	if disposable {
+		// Exercise address shorthand, password encoding, and query options against
+		// a real database. Omitting sslmode verifies the local default too.
+		q.Del("sslmode")
+		connection = parsed.Host + "?" + q.Encode()
+	}
+	db, err := moxiedb.Open(ctx, connection, password)
 	if err != nil {
 		t.Fatal(err)
 	}

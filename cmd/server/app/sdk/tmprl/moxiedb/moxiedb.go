@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -23,11 +24,32 @@ var (
 // DB owns a concurrency-safe connection pool. Open does not install or migrate schema.
 type DB struct{ sql *sql.DB }
 
-func Open(ctx context.Context, url string) (*DB, error) {
-	if strings.TrimSpace(url) == "" {
+// Open connects using a PostgreSQL URL, DSN, or host:port with query options.
+// Address shorthand uses postgres/moxiedb, the supplied password, and disabled
+// TLS unless sslmode is explicitly supplied. Full URLs and DSNs ignore password.
+func Open(ctx context.Context, connection, password string) (*DB, error) {
+	if strings.TrimSpace(connection) == "" {
 		return nil, errors.New("moxiedb: invalid connection configuration")
 	}
-	config, err := pgx.ParseConfig(url)
+	address, query, _ := strings.Cut(connection, "?")
+	if _, _, err := net.SplitHostPort(address); err == nil {
+		if password == "" {
+			return nil, errors.New("moxiedb: host:port requires a database password")
+		}
+		options, err := url.ParseQuery(query)
+		if err != nil {
+			return nil, errors.New("moxiedb: invalid connection configuration")
+		}
+		if !options.Has("sslmode") {
+			options.Set("sslmode", "disable")
+		}
+		databaseURL := url.URL{
+			Scheme: "postgres", User: url.UserPassword("postgres", password),
+			Host: address, Path: "/moxiedb", RawQuery: options.Encode(),
+		}
+		connection = databaseURL.String()
+	}
+	config, err := pgx.ParseConfig(connection)
 	if err != nil {
 		// Parse errors can quote the original DSN, including its credentials.
 		return nil, errors.New("moxiedb: invalid connection configuration")

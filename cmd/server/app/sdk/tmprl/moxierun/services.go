@@ -25,14 +25,15 @@ import (
 // Config supplies Moxie settings and borrowed model resources. Root defaults to
 // ~/.moxie. An empty DatabaseURL retains file-only storage.
 type Config struct {
-	Address         string
-	Namespace       string
-	Models          []string
-	Root            string
-	DatabaseURL     string
-	ModelConfigFile string
-	ModelCatalog    *models.Models
-	ModelPool       *pool.Pool
+	Address          string
+	Namespace        string
+	Models           []string
+	Root             string
+	DatabaseURL      string
+	DatabasePassword string
+	ModelConfigFile  string
+	ModelCatalog     *models.Models
+	ModelPool        *pool.Pool
 }
 
 // Services contains the services owned by a Runtime and borrowed by its callers.
@@ -71,7 +72,7 @@ func start(ctx, serviceCtx context.Context, log *logger.Logger, cfg Config) (_ S
 
 	var database *moxiedb.DB
 	if cfg.DatabaseURL != "" {
-		database, err = moxiedb.Open(ctx, cfg.DatabaseURL)
+		database, err = moxiedb.Open(ctx, cfg.DatabaseURL, cfg.DatabasePassword)
 		if err != nil {
 			return Services{}, stop, fmt.Errorf("opening Moxie database: %w", err)
 		}
