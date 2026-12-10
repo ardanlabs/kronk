@@ -26,11 +26,16 @@ var ErrInvalidArgument = errors.New("invalid upload argument")
 type Config struct {
 	Root         string
 	MaximumBytes int64
+	// DatasetRoot and Directory enable grouped storage. Directory returns a
+	// single relative directory, or empty to preserve a legacy dataset's layout.
+	DatasetRoot string
+	Directory   func(context.Context, string) (string, error)
 }
 
 // Input identifies the filename of an uploaded source.
 type Input struct {
-	Name string `json:"name"`
+	Name      string `json:"name"`
+	DatasetID string `json:"dataset_id,omitzero"`
 }
 
 // File identifies an immutable upload whose contents remain in managed storage.
@@ -89,7 +94,7 @@ func (s *Store) Put(ctx context.Context, input Input, reader io.Reader) (result 
 	if err := os.MkdirAll(s.cfg.Root, 0o700); err != nil {
 		return File{}, fmt.Errorf("creating upload root: %w", err)
 	}
-	root, err := os.OpenRoot(s.cfg.Root)
+	root, err := s.writeRoot(ctx, input.DatasetID)
 	if err != nil {
 		return File{}, fmt.Errorf("opening upload root: %w", err)
 	}
@@ -157,6 +162,69 @@ func (s *Store) Open(ctx context.Context, id string) (io.ReadCloser, error) {
 	return source, nil
 }
 
+// Associate retains an immutable copy when a staged upload gains a destination.
+// IDs, metadata, original files and checkpoint inputs are never changed. A store
+// without grouped storage configured retains its legacy behavior.
+func (s *Store) Associate(ctx context.Context, id, datasetID string) (err error) {
+	if datasetID == "" || s.cfg.Directory == nil {
+		return nil
+	}
+	file, source, err := s.open(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	root, err := s.writeRoot(ctx, datasetID)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	path := filepath.Join("uploads", id)
+	if _, err := root.Lstat(path); err == nil {
+		// Verify this exact copy, not whichever layout discovery chooses.
+		stored, existing, err := s.openRoot(ctx, id, root)
+		if existing != nil {
+			err = errors.Join(err, existing.Close())
+		}
+		if err != nil || stored != file {
+			return errors.Join(fmt.Errorf("%w: associated upload changed", ErrInvalidArgument), err)
+		}
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := root.MkdirAll("uploads", 0o700); err != nil {
+		return err
+	}
+	staging := filepath.Join("uploads", ".associate-"+rand.Text())
+	if err := root.Mkdir(staging, 0o700); err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, root.RemoveAll(staging)) }()
+	target, err := root.OpenFile(filepath.Join(staging, "source"+file.Format), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(target, contextReader{ctx: ctx, reader: source})
+	if err := errors.Join(copyErr, target.Sync(), target.Close()); err != nil {
+		return err
+	}
+	metadata, err := json.Marshal(file)
+	if err != nil {
+		return err
+	}
+	if err := root.WriteFile(filepath.Join(staging, "metadata.json"), metadata, 0o600); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := root.Rename(staging, path); err != nil {
+		return err
+	}
+	return nil
+}
+
 // =============================================================================
 
 func (s *Store) open(ctx context.Context, id string) (file File, source *os.File, err error) {
@@ -166,11 +234,15 @@ func (s *Store) open(ctx context.Context, id string) (file File, source *os.File
 	if err := ctx.Err(); err != nil {
 		return File{}, nil, err
 	}
-	root, err := os.OpenRoot(s.cfg.Root)
+	root, err := s.readRoot(id)
 	if err != nil {
 		return File{}, nil, storageError(err)
 	}
 	defer root.Close()
+	return s.openRoot(ctx, id, root)
+}
+
+func (s *Store) openRoot(ctx context.Context, id string, root *os.Root) (file File, source *os.File, err error) {
 	metadata, err := root.Open(filepath.Join("uploads", id, "metadata.json"))
 	if err != nil {
 		return File{}, nil, storageError(err)
@@ -221,10 +293,133 @@ func (s *Store) open(ctx context.Context, id string) (file File, source *os.File
 }
 
 func storageError(err error) error {
+	if errors.Is(err, ErrInvalidArgument) {
+		return err
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return ErrNotFound
 	}
 	return fmt.Errorf("opening upload storage: %w", err)
+}
+
+func (s *Store) writeRoot(ctx context.Context, datasetID string) (*os.Root, error) {
+	if datasetID == "" {
+		return os.OpenRoot(s.cfg.Root)
+	}
+	if s.cfg.Directory == nil || s.cfg.DatasetRoot == "" {
+		return nil, fmt.Errorf("%w: dataset uploads are unavailable", ErrInvalidArgument)
+	}
+	directory, err := s.cfg.Directory(ctx, datasetID)
+	if err != nil {
+		return nil, err
+	}
+	if directory == "" {
+		return os.OpenRoot(s.cfg.Root)
+	}
+	if !validName(directory) || !filepath.IsLocal(directory) {
+		return nil, fmt.Errorf("%w: invalid dataset directory", ErrInvalidArgument)
+	}
+	root, err := os.OpenRoot(s.cfg.DatasetRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	stat, err := root.Lstat(directory)
+	if err != nil {
+		return nil, err
+	}
+	if !stat.IsDir() || stat.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: invalid dataset directory", ErrInvalidArgument)
+	}
+	return root.OpenRoot(directory)
+}
+
+// readRoot discovers immutable upload IDs without trusting persisted paths or
+// changing old upload locations. Associated copies must retain identical metadata;
+// a conflicting identity is corruption, not a fallback to a different source.
+func (s *Store) readRoot(id string) (_ *os.Root, err error) {
+	var found *os.Root
+	defer func() {
+		if err != nil && found != nil {
+			found.Close()
+		}
+	}()
+	legacy, err := os.OpenRoot(s.cfg.Root)
+	if err == nil {
+		if _, err = legacy.Lstat(filepath.Join("uploads", id)); err == nil {
+			found = legacy
+		} else {
+			legacy.Close()
+		}
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if s.cfg.DatasetRoot == "" {
+		if found == nil {
+			return nil, os.ErrNotExist
+		}
+		return found, nil
+	}
+	root, err := os.OpenRoot(s.cfg.DatasetRoot)
+	if errors.Is(err, os.ErrNotExist) && found != nil {
+		return found, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	dir, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		candidate, err := root.OpenRoot(entry.Name())
+		if err != nil {
+			return nil, err
+		}
+		stat, err := candidate.Lstat(filepath.Join("uploads", id))
+		if errors.Is(err, os.ErrNotExist) {
+			candidate.Close()
+			continue
+		}
+		if err != nil || !stat.IsDir() || stat.Mode()&os.ModeSymlink != 0 {
+			candidate.Close()
+			return nil, errors.Join(fmt.Errorf("%w: conflicting or invalid upload directory", ErrInvalidArgument), err)
+		}
+		if found != nil {
+			read := func(root *os.Root) (File, error) {
+				metadata, err := root.Open(filepath.Join("uploads", id, "metadata.json"))
+				if err != nil {
+					return File{}, err
+				}
+				defer metadata.Close()
+				var file File
+				err = json.NewDecoder(io.LimitReader(metadata, 4096)).Decode(&file)
+				return file, err
+			}
+			previous, previousErr := read(found)
+			current, currentErr := read(candidate)
+			candidate.Close()
+			if previousErr != nil || currentErr != nil || previous != current || previous.ID != id {
+				return nil, errors.Join(fmt.Errorf("%w: conflicting upload identities", ErrInvalidArgument), previousErr, currentErr)
+			}
+			continue
+		}
+		found = candidate
+	}
+	if found == nil {
+		return nil, os.ErrNotExist
+	}
+	return found, nil
 }
 
 func validName(name string) bool {

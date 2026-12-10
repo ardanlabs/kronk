@@ -6,7 +6,7 @@
 .prep-heading h2:focus { outline: none; }
 .prep-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .prep-back, .prep-inline-link { border: 0; padding: 0; background: none; color: var(--color-link); cursor: pointer; font: inherit; }
-.prep-back { display: inline-flex; align-items: center; padding: 8px 0; margin-bottom: 6px; font-size: 16px; font-weight: 600; }
+.prep-back { display: inline-flex; align-items: center; padding: 6px 0; margin-bottom: 4px; font-size: 16px; font-weight: 600; }
 .prep-inline-link:hover, .prep-back:hover { text-decoration: underline; }
 .prep-workspace .prep-table-wrap { max-height: none; }
 .prep-workspace .prep-table td { white-space: normal; vertical-align: top; padding: 12px 10px; }
@@ -136,7 +136,6 @@
 .live-main > .prep-copy { max-width: 68ch; margin-bottom: 0; }
 .live-main .prep-actions { margin-top: 14px; }
 .prep-run-detail .live-hero { row-gap: 14px; }
-.prep-run-actions-with-primary .prep-run-stop { margin-inline-start: auto; }
 .prep-review-pending { border: 1px solid var(--color-orange); animation: prep-review-flash 2s ease-in-out infinite; }
 @keyframes prep-review-flash {
   0%, 100% { border-color: var(--color-orange); background: var(--color-white); }

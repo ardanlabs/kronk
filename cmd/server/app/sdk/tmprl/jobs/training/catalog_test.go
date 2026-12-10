@@ -116,6 +116,11 @@ type deletionClient struct {
 func (c deletionClient) WorkflowService() workflowservice.WorkflowServiceClient { return c.service }
 
 func TestRunDeletionSharedVersionsAndRecovery(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testRunDeletionSharedVersionsAndRecovery(t, false) })
+	t.Run("grouped", func(t *testing.T) { testRunDeletionSharedVersionsAndRecovery(t, true) })
+}
+
+func testRunDeletionSharedVersionsAndRecovery(t *testing.T, grouped bool) {
 	db, _ := newCatalogDatabase(t)
 	ctx := t.Context()
 	root := t.TempDir()
@@ -123,7 +128,7 @@ func TestRunDeletionSharedVersionsAndRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := datasetstore.New(datasetstore.Config{Root: filepath.Join(root, "preparation-datasets")})
+	files, err := datasetstore.New(datasetstore.Config{Root: filepath.Join(root, "preparation-datasets"), GroupedDirectories: grouped})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,6 +141,10 @@ func TestRunDeletionSharedVersionsAndRecovery(t *testing.T) {
 	d, err := datasetsService.Create(ctx, "Shared harbor")
 	if err != nil {
 		t.Fatal(err)
+	}
+	directory := d.ID
+	if grouped {
+		directory = d.StorageDirectory
 	}
 	add := func(id, hash, prompt string, base int) {
 		t.Helper()
@@ -170,6 +179,15 @@ func TestRunDeletionSharedVersionsAndRecovery(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(path, "adapter.bin"), []byte(id), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		if grouped {
+			path := filepath.Join(files.Path(), directory, "runs", id, "training")
+			if err := os.MkdirAll(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(path, "adapter.gguf"), []byte(id), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		return e
 	}
 	// The publication survived, but its preparation-result receipt did not.
@@ -178,7 +196,7 @@ func TestRunDeletionSharedVersionsAndRecovery(t *testing.T) {
 	selectedTraining := seed("training-a", "training", "completed", 2)
 	preservedTraining := seed("training-b", "training", "running", 3)
 	seed("prep-current", "preparation", "running", 3)
-	before, err := os.ReadFile(filepath.Join(files.Path(), d.ID, "3.json"))
+	before, err := os.ReadFile(filepath.Join(files.Path(), directory, "3.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +239,11 @@ func TestRunDeletionSharedVersionsAndRecovery(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(root, "training-jobs", e.RunID)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("deleted workspace remains: %+v %v", e, err)
 		}
+		if grouped {
+			if _, err := os.Stat(filepath.Join(files.Path(), directory, "runs", e.RunID, "training", "adapter.gguf")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("deleted grouped adapter remains: %v", err)
+			}
+		}
 		if _, err := j.Get(ctx, e); !errors.Is(err, job.ErrNotFound) {
 			t.Fatalf("deleted execution readable: %v", err)
 		}
@@ -244,7 +267,7 @@ func TestRunDeletionSharedVersionsAndRecovery(t *testing.T) {
 	if err != nil || len(records) != 2 || records[0].SourceDocument != "source-prep-a" || records[1].SourceDocument != "source-prep-b" {
 		t.Fatalf("shared snapshot: %+v %v", records, err)
 	}
-	if after, err := os.ReadFile(filepath.Join(files.Path(), d.ID, "3.json")); err != nil || string(after) != string(before) {
+	if after, err := os.ReadFile(filepath.Join(files.Path(), directory, "3.json")); err != nil || string(after) != string(before) {
 		t.Fatalf("other version changed: %v", err)
 	}
 	if _, err := datasetsService.Get(ctx, d.ID, 2); !errors.Is(err, datasetstore.ErrDatasetNotFound) {
@@ -629,10 +652,24 @@ func TestCatalogAdapterAfterHistoryExpiry(t *testing.T) {
 }
 
 func TestCatalogHistoricalEvaluation(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) { testCatalogHistoricalEvaluation(t, false) })
+	t.Run("grouped", func(t *testing.T) { testCatalogHistoricalEvaluation(t, true) })
+}
+
+func testCatalogHistoricalEvaluation(t *testing.T, grouped bool) {
 	db, _ := newCatalogDatabase(t)
 	ctx := t.Context()
+	root := t.TempDir()
+	datasetsStore, err := datasetstore.New(datasetstore.Config{Root: filepath.Join(root, "preparation-datasets"), GroupedDirectories: grouped})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataset, err := datasets.New(datasets.Config{Files: datasetsStore, DB: db}).Create(ctx, "Historical harbor")
+	if err != nil {
+		t.Fatal(err)
+	}
 	e := tmprl.Execution{WorkflowID: "historical-training", RunID: "historical-run"}
-	if err := db.CreateJob(ctx, moxiedb.Job{JobID: "historical-job", Mode: "training"}); err != nil {
+	if err := db.CreateJob(ctx, moxiedb.Job{JobID: "historical-job", Mode: "training", TargetDatasetID: sql.NullString{String: dataset.ID, Valid: grouped}, BaseDatasetVersion: sql.NullInt64{Int64: 1, Valid: grouped}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.CreateAttempt(ctx, moxiedb.Attempt{
@@ -651,19 +688,21 @@ func TestCatalogHistoricalEvaluation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
 	files, err := uploads.New(uploads.Config{Root: filepath.Join(root, "uploads")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	reportPath := filepath.Join(root, "training-jobs", e.RunID, "steps", "training")
+	if grouped {
+		reportPath = filepath.Join(datasetsStore.Path(), dataset.StorageDirectory, "runs", e.RunID, "training")
+	}
 	if err := os.MkdirAll(reportPath, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(reportPath, "evaluation.json"), []byte(`{"base_correct":1,"adapter_correct":2,"total":5,"accepted":false,"answers":[{"prompt":"question","expected":"answer","base_answer":"wrong","adapter_answer":"answer"}]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cfg := job.Config{Uploads: files, StorageRoot: root, MoxieDB: db, Trainer: &trainer{}}
+	cfg := job.Config{Uploads: files, Datasets: datasetsStore, StorageRoot: root, MoxieDB: db, Trainer: &trainer{}}
 	j, err := job.New(expiredCatalogClient{}, cfg)
 	if err != nil {
 		t.Fatal(err)

@@ -43,6 +43,40 @@ type Publication struct {
 const publicationColumns = `publication_id,dataset_id,kind,input_digest,base_version,target_version,snapshot_path,snapshot_sha256,state,error_code,created_at,updated_at`
 const versionColumns = `dataset_id,version,snapshot_path,snapshot_sha256,snapshot_bytes,record_count,training_ready,created_at,publication_id`
 
+// DatasetInstructions returns saved guidance, or an empty string for the default.
+func (db *DB) DatasetInstructions(ctx context.Context, id string) (string, error) {
+	var instructions string
+	err := db.sql.QueryRowContext(ctx, `SELECT COALESCE(instructions,'') FROM datasets WHERE dataset_id=$1 AND deleted_at IS NULL`, id).Scan(&instructions)
+	return instructions, dbError(err)
+}
+
+// SaveDatasetInstructions changes editable guidance without creating a version.
+func (db *DB) SaveDatasetInstructions(ctx context.Context, id, instructions string) error {
+	var savedID string
+	err := db.sql.QueryRowContext(ctx, `UPDATE datasets SET instructions=$2,updated_at=now() WHERE dataset_id=$1 AND deleted_at IS NULL RETURNING dataset_id`, id, instructions).Scan(&savedID)
+	return dbError(err)
+}
+
+// DatasetStorageDirectory returns the root-relative directory, or empty for legacy storage.
+func (db *DB) DatasetStorageDirectory(ctx context.Context, id string) (string, error) {
+	var directory string
+	err := db.sql.QueryRowContext(ctx, `SELECT COALESCE(storage_directory,'') FROM datasets WHERE dataset_id=$1 AND deleted_at IS NULL`, id).Scan(&directory)
+	return directory, dbError(err)
+}
+
+// SetDatasetStorageDirectory assigns a location once; renaming never moves files.
+func (db *DB) SetDatasetStorageDirectory(ctx context.Context, id, directory string) error {
+	var saved string
+	err := db.sql.QueryRowContext(ctx, `UPDATE datasets SET storage_directory=COALESCE(storage_directory,$2) WHERE dataset_id=$1 AND deleted_at IS NULL RETURNING storage_directory`, id, directory).Scan(&saved)
+	if err != nil {
+		return dbError(err)
+	}
+	if saved != directory {
+		return ErrConflict
+	}
+	return nil
+}
+
 func scanPublication(s scanner) (Publication, error) {
 	var p Publication
 	var base, target sql.NullInt64

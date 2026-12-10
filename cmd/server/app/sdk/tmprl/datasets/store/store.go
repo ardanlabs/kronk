@@ -41,15 +41,16 @@ func (datasetConflict) Is(target error) bool { return target == ErrDatasetConfli
 
 // Dataset describes one immutable version of a reusable preparation dataset.
 type Dataset struct {
-	ID            string     `json:"id"`
-	Name          string     `json:"name"`
-	Version       int        `json:"version"`
-	RecordCount   int        `json:"record_count"`
-	TrainingReady bool       `json:"training_ready"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	Versions      []int      `json:"versions"`
-	Documents     []Document `json:"documents"`
+	ID               string     `json:"id"`
+	StorageDirectory string     `json:"storage_directory,omitzero"`
+	Name             string     `json:"name"`
+	Version          int        `json:"version"`
+	RecordCount      int        `json:"record_count"`
+	TrainingReady    bool       `json:"training_ready"`
+	CreatedAt        time.Time  `json:"created_at"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+	Versions         []int      `json:"versions"`
+	Documents        []Document `json:"documents"`
 	// Counts derived from the records on read; snapshots do not store them.
 	TrainingRecords     int `json:"-"`
 	ValidationQuestions int `json:"-"`
@@ -122,12 +123,19 @@ func (s *Store) DeleteVersions(ctx context.Context, id string, versions []int) e
 		return fmt.Errorf("%w: invalid deletion identity", tmprl.ErrInvalidArgument)
 	}
 	return s.WithLock(ctx, func(ctx context.Context) error {
+		directory, err := s.directory(ctx, id)
+		if errors.Is(err, ErrDatasetNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 		root, err := os.OpenRoot(s.root)
 		if err != nil {
 			return err
 		}
 		defer root.Close()
-		dir, err := root.Open(id)
+		dir, err := root.Open(directory)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
@@ -144,11 +152,11 @@ func (s *Store) DeleteVersions(ctx context.Context, id string, versions []int) e
 				return err
 			}
 			// Persist only identity/name/timestamps, never the deleted records.
-			base := datasetSnapshot{Dataset: Dataset{ID: id, Name: snapshot.Dataset.Name, Version: version, CreatedAt: snapshot.Dataset.CreatedAt, UpdatedAt: snapshot.Dataset.UpdatedAt}}
-			if err := tmprl.WriteJSON(root, filepath.Join(id, ".base.json"), base); err != nil {
+			base := datasetSnapshot{Dataset: Dataset{ID: id, StorageDirectory: snapshot.Dataset.StorageDirectory, Name: snapshot.Dataset.Name, Version: version, CreatedAt: snapshot.Dataset.CreatedAt, UpdatedAt: snapshot.Dataset.UpdatedAt}}
+			if err := tmprl.WriteJSON(root, filepath.Join(directory, ".base.json"), base); err != nil {
 				return err
 			}
-			if err := root.Remove(filepath.Join(id, strconv.Itoa(version)+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := root.Remove(filepath.Join(directory, strconv.Itoa(version)+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
 			}
 		}
@@ -158,11 +166,17 @@ func (s *Store) DeleteVersions(ctx context.Context, id string, versions []int) e
 
 // Store persists immutable snapshots outside individual job workspaces.
 // Atomic exclusive links serialize publishers, including different processes.
-type Store struct{ root string }
+type Store struct {
+	root    string
+	grouped bool
+}
 
 // Config supplies the directory that holds dataset snapshots.
 type Config struct {
 	Root string
+	// GroupedDirectories allocates name-and-UTC-time directories for new datasets.
+	// Existing datasets always retain their original paths.
+	GroupedDirectories bool
 }
 
 // New creates the dataset directory when it does not exist.
@@ -177,7 +191,7 @@ func New(cfg Config) (*Store, error) {
 	if err := os.MkdirAll(absolute, 0o700); err != nil {
 		return nil, err
 	}
-	return &Store{root: absolute}, nil
+	return &Store{root: absolute, grouped: cfg.GroupedDirectories}, nil
 }
 
 func (s *Store) Create(ctx context.Context, name string) (Dataset, error) {
@@ -225,7 +239,57 @@ func (s *Store) create(ctx context.Context, id, name, operation, digest string) 
 		return Dataset{}, err
 	}
 	defer root.Close()
-	if err := root.Mkdir(dataset.ID, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+	directory := dataset.ID
+	if s.grouped {
+		previousDirectory, err := s.StorageDirectory(ctx, id)
+		switch {
+		case err == nil:
+			if previousDirectory == "" {
+				return Dataset{}, ErrDatasetConflict
+			}
+			data, err := root.ReadFile(filepath.Join(previousDirectory, ".base.json"))
+			if err != nil {
+				return Dataset{}, err
+			}
+			var base datasetSnapshot
+			if err := json.Unmarshal(data, &base); err != nil {
+				return Dataset{}, err
+			}
+			if operation == "" || base.Operation != operation || base.Digest != digest {
+				return Dataset{}, ErrDatasetConflict
+			}
+			return base.Dataset, s.publish(ctx, base)
+		case !errors.Is(err, ErrDatasetNotFound):
+			return Dataset{}, err
+		}
+		stem := strings.Trim(strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' {
+				return r
+			}
+			return '-'
+		}, name), "-")
+		if stem == "" {
+			stem = "Dataset"
+		}
+		stem += "-" + now.Format("2006-01-02-15:04:05")
+		for suffix := 1; ; suffix++ {
+			directory = stem
+			if suffix > 1 {
+				directory += "-" + strconv.Itoa(suffix)
+			}
+			if err := root.Mkdir(directory, 0o700); errors.Is(err, os.ErrExist) {
+				continue
+			} else if err != nil {
+				return Dataset{}, err
+			}
+			break
+		}
+		dataset.StorageDirectory = directory
+		if err := tmprl.WriteJSON(root, filepath.Join(directory, ".base.json"), datasetSnapshot{Dataset: dataset, Operation: operation, Digest: digest}); err != nil {
+			return Dataset{}, err
+		}
+	}
+	if err := root.Mkdir(directory, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return Dataset{}, err
 	}
 	return dataset, s.publish(ctx, datasetSnapshot{Dataset: dataset, Operation: operation, Digest: digest})
@@ -251,10 +315,25 @@ func (s *Store) List(ctx context.Context) ([]Dataset, error) {
 		if ValidID(entry.Name()) && entry.Type()&os.ModeSymlink != 0 {
 			return nil, fmt.Errorf("dataset directory must not be a symbolic link: %s", entry.Name())
 		}
-		if !entry.IsDir() || !ValidID(entry.Name()) {
+		if !entry.IsDir() {
 			continue
 		}
-		dataset, err := s.Get(ctx, entry.Name(), 0)
+		id := entry.Name()
+		if !ValidID(id) {
+			data, err := root.ReadFile(filepath.Join(id, ".base.json"))
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			var base datasetSnapshot
+			if err := json.Unmarshal(data, &base); err != nil || !ValidID(base.Dataset.ID) || base.Dataset.StorageDirectory != id {
+				return nil, fmt.Errorf("invalid dataset directory identity: %s", id)
+			}
+			id = base.Dataset.ID
+		}
+		dataset, err := s.Get(ctx, id, 0)
 		if errors.Is(err, ErrDatasetNotFound) {
 			continue // A creator has not published its first snapshot yet.
 		}
@@ -318,11 +397,15 @@ func (s *Store) add(ctx context.Context, id string, baseVersion int, addition Ad
 	for range 10 {
 		snapshot, err := s.read(ctx, id, 0)
 		if errors.Is(err, ErrDatasetNotFound) && nextVersion > baseVersion {
+			directory, readErr := s.directory(ctx, id)
+			if readErr != nil {
+				return Dataset{}, readErr
+			}
 			root, readErr := os.OpenRoot(s.root)
 			if readErr != nil {
 				return Dataset{}, readErr
 			}
-			file, readErr := root.Open(filepath.Join(id, ".base.json"))
+			file, readErr := root.Open(filepath.Join(directory, ".base.json"))
 			if readErr == nil {
 				readErr = json.NewDecoder(io.LimitReader(file, 1<<20)).Decode(&snapshot)
 				file.Close()
@@ -470,12 +553,16 @@ func (s *Store) read(ctx context.Context, id string, version int) (datasetSnapsh
 	if !ValidID(id) || version < 0 {
 		return datasetSnapshot{}, fmt.Errorf("%w: invalid dataset identity or version", tmprl.ErrInvalidArgument)
 	}
+	directory, err := s.directory(ctx, id)
+	if err != nil {
+		return datasetSnapshot{}, err
+	}
 	root, err := os.OpenRoot(s.root)
 	if err != nil {
 		return datasetSnapshot{}, err
 	}
 	defer root.Close()
-	dir, err := root.Open(id)
+	dir, err := root.Open(directory)
 	if errors.Is(err, os.ErrNotExist) {
 		return datasetSnapshot{}, ErrDatasetNotFound
 	}
@@ -500,7 +587,7 @@ func (s *Store) read(ctx context.Context, id string, version int) (datasetSnapsh
 	if version == 0 {
 		version = versions[len(versions)-1]
 	}
-	file, err := root.Open(filepath.Join(id, strconv.Itoa(version)+".json"))
+	file, err := root.Open(filepath.Join(directory, strconv.Itoa(version)+".json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return datasetSnapshot{}, ErrDatasetNotFound
 	}
@@ -523,7 +610,9 @@ func (s *Store) read(ctx context.Context, id string, version int) (datasetSnapsh
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return datasetSnapshot{}, fmt.Errorf("dataset snapshot has trailing or oversized content")
 	}
-	if snapshot.Dataset.ID != id || snapshot.Dataset.Version != version {
+	if snapshot.Dataset.ID != id || snapshot.Dataset.Version != version ||
+		snapshot.Dataset.StorageDirectory == "" && directory != id ||
+		snapshot.Dataset.StorageDirectory != "" && snapshot.Dataset.StorageDirectory != directory {
 		return datasetSnapshot{}, fmt.Errorf("dataset snapshot identity mismatch")
 	}
 	snapshot.Dataset.Versions = versions
@@ -547,6 +636,13 @@ func (s *Store) publish(ctx context.Context, snapshot datasetSnapshot) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	path := snapshot.Dataset.StorageDirectory
+	if path == "" {
+		path = snapshot.Dataset.ID
+	}
+	if !filepath.IsLocal(path) || filepath.Base(path) != path || strings.ContainsAny(path, "\\\x00") {
+		return fmt.Errorf("%w: invalid dataset storage directory", tmprl.ErrInvalidArgument)
+	}
 	data, err := json.Marshal(snapshot)
 	if err != nil {
 		return err
@@ -559,7 +655,7 @@ func (s *Store) publish(ctx context.Context, snapshot datasetSnapshot) error {
 		return err
 	}
 	defer root.Close()
-	staging := filepath.Join(snapshot.Dataset.ID, ".pending-"+rand.Text())
+	staging := filepath.Join(path, ".pending-"+rand.Text())
 	file, err := root.OpenFile(staging, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
@@ -573,14 +669,14 @@ func (s *Store) publish(ctx context.Context, snapshot datasetSnapshot) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err = root.Link(staging, filepath.Join(snapshot.Dataset.ID, strconv.Itoa(snapshot.Dataset.Version)+".json"))
+	err = root.Link(staging, filepath.Join(path, strconv.Itoa(snapshot.Dataset.Version)+".json"))
 	if errors.Is(err, os.ErrExist) {
 		return ErrDatasetConflict
 	}
 	if err != nil {
 		return err
 	}
-	dir, err := root.Open(snapshot.Dataset.ID)
+	dir, err := root.Open(path)
 	if err != nil {
 		return err
 	}
@@ -607,4 +703,75 @@ func ValidID(id string) bool {
 		}
 	}
 	return true
+}
+
+// StorageDirectory returns the grouped directory relative to Path, or empty for
+// legacy datasets. It never infers a path from an untrusted display name.
+func (s *Store) StorageDirectory(ctx context.Context, id string) (string, error) {
+	if !ValidID(id) {
+		return "", fmt.Errorf("%w: invalid dataset identity", tmprl.ErrInvalidArgument)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	root, err := os.OpenRoot(s.root)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	legacy, err := root.Lstat(id)
+	if err == nil {
+		if !legacy.IsDir() || legacy.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("invalid legacy dataset directory")
+		}
+		return "", nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	dir, err := root.Open(".")
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return "", err
+	}
+	found := ""
+	for _, entry := range entries {
+		if !entry.IsDir() || ValidID(entry.Name()) {
+			continue
+		}
+		data, err := root.ReadFile(filepath.Join(entry.Name(), ".base.json"))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		var base datasetSnapshot
+		if err := json.Unmarshal(data, &base); err != nil {
+			return "", err
+		}
+		if base.Dataset.ID != id {
+			continue
+		}
+		if base.Dataset.StorageDirectory != entry.Name() || found != "" {
+			return "", fmt.Errorf("%w: dataset directory identity mismatch", ErrDatasetConflict)
+		}
+		found = entry.Name()
+	}
+	if found == "" {
+		return "", ErrDatasetNotFound
+	}
+	return found, nil
+}
+
+func (s *Store) directory(ctx context.Context, id string) (string, error) {
+	directory, err := s.StorageDirectory(ctx, id)
+	if directory == "" {
+		directory = id
+	}
+	return directory, err
 }
