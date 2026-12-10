@@ -2480,7 +2480,7 @@ func TestPreparationControlBodies(t *testing.T) {
 			body string
 			code int
 		}{
-			{`{"request_id":"control-1","expected_revision":0}`, http.StatusServiceUnavailable}, // No SQL catalog: never deliver an untracked control.
+			{`{"request_id":"control-1","expected_revision":0}`, http.StatusNotFound},
 			{`{}`, http.StatusBadRequest},
 			{`null`, http.StatusBadRequest},
 			{`{"request_id":" "}`, http.StatusBadRequest},
@@ -2493,7 +2493,11 @@ func TestPreparationControlBodies(t *testing.T) {
 			{strings.Repeat(" ", 4096) + `{}`, http.StatusBadRequest},
 		} {
 			t.Run(action+"/"+test.body[:min(len(test.body), 50)], func(t *testing.T) {
-				api, _ := testAPI(t, mocks.NewClient(t))
+				c := mocks.NewClient(t)
+				if test.code == http.StatusNotFound {
+					c.On("DescribeWorkflowExecution", mock.Anything, "training-example", "run-2").Return(nil, serviceerror.NewNotFound("missing run")).Once()
+				}
+				api, _ := testAPI(t, c)
 				w := httptest.NewRecorder()
 				api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, statePath+"/"+action, strings.NewReader(test.body)))
 				if w.Code != test.code {
@@ -2505,9 +2509,19 @@ func TestPreparationControlBodies(t *testing.T) {
 }
 
 func TestRunControlsHTTP(t *testing.T) {
-	for _, stage := range []string{"preparation", "training"} {
-		t.Run(stage, func(t *testing.T) {
-			db := httpCatalog(t)
+	for _, mode := range []struct {
+		stage    string
+		database bool
+	}{
+		{"preparation", true}, {"training", true},
+		{"preparation", false}, {"training", false},
+	} {
+		t.Run(fmt.Sprintf("%s/database=%t", mode.stage, mode.database), func(t *testing.T) {
+			stage := mode.stage
+			var db *moxiedb.DB
+			if mode.database {
+				db = httpCatalog(t)
+			}
 			files, err := uploads.New(uploads.Config{Root: t.TempDir()})
 			if err != nil {
 				t.Fatal(err)
@@ -2518,12 +2532,14 @@ func TestRunControlsHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := db.CreateJob(t.Context(), moxiedb.Job{JobID: "http-control", Mode: stage}); err != nil {
-				t.Fatal(err)
-			}
-			if err := db.CreateAttempt(t.Context(), moxiedb.Attempt{JobID: "http-control", AttemptID: "http-control/1", AttemptNumber: 1,
-				TemporalNamespace: "default", WorkflowID: "training-example", RunID: sql.NullString{String: "run-2", Valid: true}}); err != nil {
-				t.Fatal(err)
+			if db != nil {
+				if err := db.CreateJob(t.Context(), moxiedb.Job{JobID: "http-control", Mode: stage}); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.CreateAttempt(t.Context(), moxiedb.Attempt{JobID: "http-control", AttemptID: "http-control/1", AttemptNumber: 1,
+					TemporalNamespace: "default", WorkflowID: "training-example", RunID: sql.NullString{String: "run-2", Valid: true}}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			state := tmprl.Run[training.Request, training.Artifacts]{Status: tmprl.StatusRunning, Stage: tmprl.StageName(stage), ControlStage: stage, PauseInPlace: stage == "training", Request: training.Request{PreparationOnly: stage == "preparation"}}
 			payload, err := converter.GetDefaultDataConverter().ToPayload(state)
@@ -2552,13 +2568,17 @@ func TestRunControlsHTTP(t *testing.T) {
 				t.Run(test.id, func(t *testing.T) {
 					request := tmprl.ControlRequest{RequestID: test.id, Action: test.command, ExpectedRevision: test.revision}
 					handle := new(mocks.WorkflowUpdateHandle)
+					deliveries := 2
+					if db != nil || test.code == http.StatusServiceUnavailable || test.code == http.StatusGatewayTimeout {
+						deliveries = 1
+					}
 					c.On("UpdateWorkflow", mock.Anything, mock.MatchedBy(func(options client.UpdateWorkflowOptions) bool {
 						return options.WorkflowID == "training-example" && options.RunID == "run-2" && options.UpdateID == "ordered-control/"+test.id &&
 							options.UpdateName == "training-control.ordered" && len(options.Args) == 1 && options.Args[0] == request
-					})).Return(handle, nil).Once()
+					})).Return(handle, nil).Times(deliveries)
 					handle.On("Get", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
 						*args.Get(1).(*tmprl.ControlReceipt) = tmprl.ControlReceipt{ControlRequest: request, Revision: test.revision + 1}
-					}).Return(test.failure).Once()
+					}).Return(test.failure).Times(deliveries)
 					body := fmt.Sprintf(`{"request_id":%q,"expected_revision":%d}`, test.id, test.revision)
 					action := test.action
 					if stage == "training" && action == "continue" {
@@ -2582,8 +2602,10 @@ func TestRunControlsHTTP(t *testing.T) {
 					}
 				})
 			}
-			if pending, err := db.PendingIntents(t.Context()); err != nil || len(pending) != 2 {
-				t.Fatalf("ambiguous controls must remain durable: %+v %v", pending, err)
+			if db != nil {
+				if pending, err := db.PendingIntents(t.Context()); err != nil || len(pending) != 2 {
+					t.Fatalf("ambiguous controls must remain durable: %+v %v", pending, err)
+				}
 			}
 		})
 	}
