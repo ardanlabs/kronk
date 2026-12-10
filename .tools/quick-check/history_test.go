@@ -12,19 +12,20 @@ import (
 
 func TestHistoryComparison(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		modify     func(string) string
-		status     string
-		workload   bool
-		normalized bool
+		name                  string
+		modify                func(string) string
+		status                string
+		workload              bool
+		normalized            bool
+		wantNormalizedPercent float64
 	}{
 		{name: "matching history", status: "PASS", workload: true, normalized: true},
 		{name: "other machine", modify: func(s string) string { return strings.ReplaceAll(s, "test-machine", "other-machine") }, status: "NOT_COMPARABLE"},
 		{name: "other reference", modify: func(s string) string {
 			lines := strings.Split(s, "\n")
 			lines[2] = "References updated: yes; reference ID: 0000000000000000"
-			return strings.Join(lines, "\n")
-		}, status: "PARTIAL", workload: true},
+			return strings.ReplaceAll(strings.Join(lines, "\n"), "2.24 [0.00]", "1.12 [0.00]")
+		}, status: "PASS", workload: true, normalized: true, wantNormalizedPercent: 100},
 		{name: "zero placeholder", modify: func(s string) string {
 			return strings.NewReplacer("4.00 [2.83]", "0.00 [0.00]", "2.24 [0.00]", "0.00 [0.00]").Replace(s)
 		}, status: "NO_BASELINE"},
@@ -63,8 +64,8 @@ func TestHistoryComparison(t *testing.T) {
 			if tc.workload && (workload.Baseline.Median != 4 || workload.Candidate.Median != 6 || *workload.Percent != 50) {
 				t.Fatalf("want independently calculated 4 → 6 (+50%%), got %s", data)
 			}
-			if tc.normalized && *normalized.Percent != 0 {
-				t.Fatalf("unchanged normalized workload should have zero delta: %s", data)
+			if tc.normalized && *normalized.Percent != tc.wantNormalizedPercent {
+				t.Fatalf("normalized percent: got %v, want %v", *normalized.Percent, tc.wantNormalizedPercent)
 			}
 			for _, name := range []string{"comparison.log", "comparison.md"} {
 				data, err := os.ReadFile(filepath.Join(parent, name))
@@ -118,7 +119,8 @@ func TestHistoryLinuxPlaceholder(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Exercise the original placeholder, not later measured release entries.
-	data, _, _ = bytes.Cut(data, []byte("\n\nRelease comparison: "))
+	sections := strings.Split(strings.TrimPrefix(string(data), "Release comparison: "), "\n\nRelease comparison: ")
+	data = []byte("Release comparison: " + sections[len(sections)-1])
 	if err := os.WriteFile(history, data, 0600); err != nil {
 		t.Fatal(err)
 	}

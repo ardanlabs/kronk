@@ -237,7 +237,7 @@ func TestCompareNormalizedTime(t *testing.T) {
 	if rate == nil || rate.Samples != 3 || math.Abs(rate.Median-60.07) > 1e-10 || math.Abs(rate.Min-53.41) > 1e-10 || math.Abs(rate.Max-69.472) > 1e-10 || rate.SampleStdDev == nil || math.Abs(*rate.SampleStdDev-math.Sqrt(65.123508)) > 1e-10 {
 		t.Fatalf("incorrect Normalized time: %+v", rate)
 	}
-	// A reference change preserves each saved value but cannot receive a delta.
+	// A reference change preserves each saved value and still reports its delta.
 	r.ReferenceTokens.InputTokens *= 2
 	for i := range r.Repetitions {
 		r.Repetitions[i].ReferenceTokens = r.ReferenceTokens
@@ -248,8 +248,8 @@ func TestCompareNormalizedTime(t *testing.T) {
 	}
 	rows := comparisonMetricsFixture(got.Cells[0])
 	normalized := rows["workload.reference_seconds"]
-	if normalized.Baseline == nil || normalized.Candidate == nil || normalized.Delta != nil || normalized.Percent != nil || math.Abs(normalized.Baseline.Median-60.07) > 1e-10 || math.Abs(normalized.Candidate.Median-86.84) > 1e-10 {
-		t.Fatalf("reference mismatch reinterpreted values or received a delta: %+v", normalized)
+	if normalized.Baseline == nil || normalized.Candidate == nil || normalized.Delta == nil || normalized.Percent == nil || math.Abs(normalized.Baseline.Median-60.07) > 1e-10 || math.Abs(normalized.Candidate.Median-86.84) > 1e-10 || math.Abs(*normalized.Delta-26.77) > 1e-10 || math.Abs(*normalized.Percent-44.56467454636258) > 1e-10 {
+		t.Fatalf("reference mismatch changed saved values or suppressed their difference: %+v", normalized)
 	}
 	if rows["workload.elapsed_seconds"].Delta == nil {
 		t.Fatal("reference mismatch suppressed measured workload comparison")

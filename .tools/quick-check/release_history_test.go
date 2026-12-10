@@ -199,6 +199,9 @@ esac
 				t.Fatal(err)
 			}
 			text := string(data)
+			if !strings.HasPrefix(text, "Release comparison: v0.1.0 → v0.2.0\n") {
+				t.Fatalf("newest %s release is not at the top:\n%s", platform, text)
+			}
 			if strings.Count(text, "Release comparison: v0.1.0 → v0.2.0") != 1 || !strings.Contains(text, "4.00 [2.83]") || !strings.Contains(text, "6.00 [2.83]") || !strings.Contains(text, "+50.00%") {
 				t.Fatalf("incorrect %s history or duplicated entry:\n%s", platform, text)
 			}
