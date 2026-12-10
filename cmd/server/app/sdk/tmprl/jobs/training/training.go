@@ -350,7 +350,14 @@ func (j *Job) Start(ctx context.Context, input Request) (tmprl.Run[Request, Arti
 	if err != nil {
 		return tmprl.Run[Request, Artifacts]{}, err
 	}
-	run, err := j.jobs.Submit(ctx, input.ID, tmprl.JobInput[Request]{Job: &plan, Request: input})
+	submission := tmprl.JobInput[Request]{Job: &plan, Request: input}
+	switch {
+	case input.PreparationOnly:
+		submission.ControlStage = "preparation"
+	case input.Prepare == nil:
+		submission.ControlStage = "training"
+	}
+	run, err := j.jobs.Submit(ctx, input.ID, submission)
 	return run, executionError(err)
 }
 

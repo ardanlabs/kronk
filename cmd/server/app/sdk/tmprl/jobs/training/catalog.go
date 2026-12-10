@@ -740,9 +740,10 @@ func (j *Job) decide(ctx context.Context, e tmprl.Execution, kind string, decisi
 	return receipt, j.settleControl(ctx, intent, executionError(err))
 }
 
-// PreparationControl persists an immutable request before Temporal delivery.
+// PreparationControl submits an immutable request through Temporal. SQL-backed
+// runs also journal the request before delivery for background reconciliation.
 // Accepted receipts are distinct from execution status and safe-point progress.
-// Only new preparation-only executions opt in; training/legacy runs are unchanged.
+// Only preparation-only executions accept this endpoint.
 func (j *Job) PreparationControl(ctx context.Context, e tmprl.Execution, request tmprl.ControlRequest) (tmprl.ControlReceipt, error) {
 	return j.runControl(ctx, e, request, "preparation")
 }
@@ -755,7 +756,21 @@ func (j *Job) TrainingControl(ctx context.Context, e tmprl.Execution, request tm
 
 func (j *Job) runControl(ctx context.Context, e tmprl.Execution, request tmprl.ControlRequest, stage string) (tmprl.ControlReceipt, error) {
 	if j.cfg.MoxieDB == nil {
-		return tmprl.ControlReceipt{}, ErrUnavailable
+		if err := e.Validate(); err != nil {
+			return tmprl.ControlReceipt{}, err
+		}
+		if err := request.Validate(); err != nil {
+			return tmprl.ControlReceipt{}, err
+		}
+		run, err := j.jobs.Get(ctx, e)
+		if err != nil {
+			return tmprl.ControlReceipt{}, executionError(err)
+		}
+		if run.ControlStage != stage || stage == "preparation" && !run.Request.PreparationOnly {
+			return tmprl.ControlReceipt{}, tmprl.ErrControlConflict
+		}
+		receipt, err := j.jobs.Control(ctx, e, request)
+		return receipt, executionError(err)
 	}
 	var receipt tmprl.ControlReceipt
 	err := j.cfg.Datasets.WithLock(ctx, func(ctx context.Context) error {

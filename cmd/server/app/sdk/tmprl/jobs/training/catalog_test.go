@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -380,13 +381,16 @@ func (t *pausedTrainer) Train(ctx context.Context, input optimization.TrainingJo
 }
 
 func TestCatalogTrainingControlsRecoverLostReceipt(t *testing.T) {
-	for _, action := range []string{"resume", "delete"} {
+	for _, action := range []string{"resume", "delete", "file-only"} {
 		t.Run(action, func(t *testing.T) { testCatalogTrainingControls(t, action) })
 	}
 }
 
 func testCatalogTrainingControls(t *testing.T, action string) {
-	db, _ := newCatalogDatabase(t)
+	var db *moxiedb.DB
+	if action != "file-only" {
+		db, _ = newCatalogDatabase(t)
+	}
 	env := newTestEnvironment(t)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -460,8 +464,10 @@ func testCatalogTrainingControls(t *testing.T, action string) {
 	if err := restarted.Reconcile(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if pending, err := db.PendingIntents(ctx); err != nil || len(pending) != 0 {
-		t.Fatalf("training receipt not reconciled: %+v %v", pending, err)
+	if db != nil {
+		if pending, err := db.PendingIntents(ctx); err != nil || len(pending) != 0 {
+			t.Fatalf("training receipt not reconciled: %+v %v", pending, err)
+		}
 	}
 	if receipt, err := restarted.TrainingControl(ctx, run.Execution, pause); err != nil || receipt.Revision != 1 {
 		t.Fatalf("pause receipt could not be replayed: %+v %v", receipt, err)
@@ -899,7 +905,16 @@ WHEN (NEW.kind IN ('pause','resume') AND NEW.state='accepted') EXECUTE FUNCTION 
 }
 
 func TestCatalogPreparationSafePoint(t *testing.T) {
-	db, _ := newCatalogDatabase(t)
+	for _, mode := range []string{"database", "file-only"} {
+		t.Run(mode, func(t *testing.T) { testPreparationSafePoint(t, mode) })
+	}
+}
+
+func testPreparationSafePoint(t *testing.T, mode string) {
+	var db *moxiedb.DB
+	if mode == "database" {
+		db, _ = newCatalogDatabase(t)
+	}
 	env := newTestEnvironment(t)
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
@@ -946,6 +961,32 @@ func TestCatalogPreparationSafePoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	waiting := waitForCheckpoint(t, ctx, j, run.Execution, "preview-review")
+	for cycle := range 2 {
+		pause := tmprl.ControlRequest{RequestID: fmt.Sprintf("preview-pause-%d", cycle), Action: "pause", ExpectedRevision: int64(cycle * 2)}
+		receipt, err := service.PreparationControl(ctx, run.Execution, pause)
+		if err != nil || receipt.Revision != pause.ExpectedRevision+1 {
+			t.Fatalf("preview pause: %+v %v", receipt, err)
+		}
+		resume := tmprl.ControlRequest{RequestID: fmt.Sprintf("preview-resume-%d", cycle), Action: "resume", ExpectedRevision: receipt.Revision}
+		if _, err := service.PreparationControl(ctx, run.Execution, resume); err != nil {
+			t.Fatal(err)
+		}
+		if replay, err := service.PreparationControl(ctx, run.Execution, pause); err != nil || replay != receipt {
+			t.Fatalf("retry reapplied pause: %+v %v", replay, err)
+		}
+		state, err := service.GetRun(ctx, run.Execution)
+		if err != nil || state.ControlAction != "resume" || state.ControlRevision != resume.ExpectedRevision+1 || state.Checkpoint == nil || state.Checkpoint.ID != waiting.Checkpoint.ID || state.Status != tmprl.StatusWaiting {
+			t.Fatalf("control cycle bypassed review or replay changed state: %+v %v", state, err)
+		}
+	}
+	for _, request := range []tmprl.ControlRequest{
+		{RequestID: "stale-pause", Action: "pause"},
+		{RequestID: "preview-pause-0", Action: "resume", ExpectedRevision: 4},
+	} {
+		if _, err := service.PreparationControl(ctx, run.Execution, request); !errors.Is(err, tmprl.ErrControlConflict) {
+			t.Fatalf("conflicting control accepted: %+v %v", request, err)
+		}
+	}
 	payload, err := json.Marshal(preparation.Review{Records: waiting.Artifacts.Preview.Preview})
 	if err != nil {
 		t.Fatal(err)
@@ -958,7 +999,7 @@ func TestCatalogPreparationSafePoint(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if _, err := service.PreparationControl(ctx, run.Execution, tmprl.ControlRequest{RequestID: "pause-in-generation", Action: "pause"}); err != nil {
+	if _, err := service.PreparationControl(ctx, run.Execution, tmprl.ControlRequest{RequestID: "pause-in-generation", Action: "pause", ExpectedRevision: 4}); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -968,7 +1009,7 @@ func TestCatalogPreparationSafePoint(t *testing.T) {
 			t.Fatal(err)
 		}
 		if state.Status == tmprl.StatusPaused {
-			if state.Step != "generate" || state.ControlAcknowledgedRevision != 1 || !strings.HasPrefix(state.ControlCheckpoint, "preparation/generate/steps.json:") {
+			if state.Step != "generate" || state.ControlAcknowledgedRevision != 5 || !strings.HasPrefix(state.ControlCheckpoint, "preparation/generate/steps.json:") {
 				t.Fatalf("catalog claimed pause without a saved generation checkpoint: %+v", state)
 			}
 			break
@@ -989,10 +1030,12 @@ func TestCatalogPreparationSafePoint(t *testing.T) {
 	w.Stop()
 	// A catalog-only reader must retain the confirmed checkpoint while the
 	// worker/command facade is unavailable. It does not reconstruct the records.
-	reader := datasets.New(datasets.Config{Files: j.Datasets(), DB: db, Namespace: env.Namespace})
-	state, err := reader.GetRun(ctx, run.Execution)
-	if err != nil || state.Status != tmprl.StatusPaused || state.ControlAcknowledgedRevision != 1 || state.ControlCheckpoint == "" {
-		t.Fatalf("SQL lost safe-point observation: %+v, %v", state, err)
+	if db != nil {
+		reader := datasets.New(datasets.Config{Files: j.Datasets(), DB: db, Namespace: env.Namespace})
+		state, err := reader.GetRun(ctx, run.Execution)
+		if err != nil || state.Status != tmprl.StatusPaused || state.ControlAcknowledgedRevision != 5 || state.ControlCheckpoint == "" {
+			t.Fatalf("SQL lost safe-point observation: %+v, %v", state, err)
+		}
 	}
 	// Restarted process: the run stays paused until Continue.
 	if j, err = job.New(env.Client, config); err != nil {
@@ -1004,7 +1047,7 @@ func TestCatalogPreparationSafePoint(t *testing.T) {
 	}
 	t.Cleanup(w.Stop)
 	service = datasets.New(datasets.Config{Files: j.Datasets(), Job: j, DB: db})
-	if _, err := service.PreparationControl(ctx, run.Execution, tmprl.ControlRequest{RequestID: "continue-generation", Action: "resume", ExpectedRevision: 1}); err != nil {
+	if _, err := service.PreparationControl(ctx, run.Execution, tmprl.ControlRequest{RequestID: "continue-generation", Action: "resume", ExpectedRevision: 5}); err != nil {
 		t.Fatal(err)
 	}
 	completed, err := j.Jobs().Wait(ctx, run.Execution)
