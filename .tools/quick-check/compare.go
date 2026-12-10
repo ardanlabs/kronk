@@ -467,7 +467,7 @@ func compareRuns(aDir, bDir string, a, b comparisonInput) comparison {
 	check("matrix cell", a.summary.Cell, b.summary.Cell)
 	check("normalization reference", a.summary.ReferenceTokens, b.summary.ReferenceTokens)
 	if a.summary.ReferenceTokens != b.summary.ReferenceTokens {
-		c.Warnings = append(c.Warnings, "Normalized delta omitted: reference token amounts differ")
+		c.Warnings = append(c.Warnings, "Normalization reference token amounts differ; normalized deltas compare the recorded values")
 	}
 	check("model", a.summary.Model, b.summary.Model)
 	check("installed library", a.summary.InstalledLibrary, b.summary.InstalledLibrary)
@@ -553,7 +553,7 @@ func compareRuns(aDir, bDir string, a, b comparisonInput) comparison {
 			if c.Status == "PASS" {
 				c.Warnings = append(c.Warnings, key+": unavailable in one run; no delta")
 			}
-		} else if key != "workload.reference_seconds" || a.summary.ReferenceTokens == b.summary.ReferenceTokens {
+		} else {
 			row.Delta = new(row.Candidate.Median - row.Baseline.Median)
 			if row.Baseline.Median != 0 {
 				row.Percent = new(*row.Delta / row.Baseline.Median * 100)

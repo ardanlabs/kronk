@@ -196,6 +196,7 @@ func recordReleaseComparison(path, baselineTag, candidateTag string, a, b matrix
 		lines := strings.Split(section, "\n")
 		if lines[1] == machine {
 			_, previousID, _ = strings.Cut(lines[2], referenceIDLabel)
+			break
 		}
 	}
 	updated := "unknown"
@@ -219,9 +220,9 @@ func recordReleaseComparison(path, baselineTag, candidateTag string, a, b matrix
 		fmt.Fprintf(&entry, "\nSaved-run checks: baseline %s / candidate %s\n", a.summary.Status, b.summary.Status)
 	}
 	// One complete table per ordered release pair and machine. Move updated
-	// entries to the end so the next comparison sees the latest reference ID.
+	// entries to the top so the next comparison sees the latest reference ID.
 	sections = slices.DeleteFunc(sections, func(section string) bool { return strings.HasPrefix(section, key) })
-	sections = append(sections, strings.TrimSpace(entry.String()))
+	sections = slices.Insert(sections, 0, strings.TrimSpace(entry.String()))
 	data = []byte(title + strings.Join(sections, "\n\n"+title))
 	f, err := os.CreateTemp(filepath.Dir(path), ".release-history-*")
 	if err != nil {

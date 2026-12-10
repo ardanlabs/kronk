@@ -14,7 +14,7 @@ import (
 )
 
 // History tables retain rounded release timings, not raw evidence. The candidate
-// column of the last entry is the baseline for the next run.
+// column of the first (newest) entry is the baseline for the next run.
 type historyBaseline struct {
 	release   string
 	machine   string
@@ -37,16 +37,16 @@ func readHistoryBaseline(path, recordingRelease string) (historyBaseline, error)
 	sections := strings.Split(strings.TrimSpace(strings.TrimPrefix(string(data), title)), "\n\n"+title)
 	// When updating an already-recorded release, compare to its predecessor,
 	// not to the earlier measurement of that same release.
-	selected := len(sections) - 1
-	for recordingRelease != "" && selected >= 0 {
+	selected := 0
+	for recordingRelease != "" && selected < len(sections) {
 		label, _, _ := strings.Cut(sections[selected], "\n")
 		_, candidate, ok := strings.Cut(label, " → ")
 		if !ok || candidate != recordingRelease {
 			break
 		}
-		selected--
+		selected++
 	}
-	if selected < 0 {
+	if selected == len(sections) {
 		return b, fmt.Errorf("history: no predecessor for release %s", recordingRelease)
 	}
 	lines := strings.Split(sections[selected], "\n")
@@ -222,7 +222,7 @@ func historyCommand(args []string, out io.Writer) error {
 			cell.Warnings = append(cell.Warnings, "machine.metadata differs or is missing; timing deltas omitted")
 		}
 		if reference != b.reference {
-			cell.Warnings = append(cell.Warnings, "Normalized delta omitted: reference token amounts or cell set differ")
+			cell.Warnings = append(cell.Warnings, "Normalization reference token amounts or cell set differ; normalized deltas compare the recorded values")
 		}
 		samples := ci.metricSamples()
 		for _, key := range []string{"workload.elapsed_seconds", "workload.reference_seconds"} {
@@ -231,7 +231,7 @@ func historyCommand(args []string, out io.Writer) error {
 			if ran && len(cell.Candidate.Problems) == 0 && len(input.problems) == 0 && len(samples[key]) > 0 {
 				row.Candidate = new(summarize(samples[key]))
 			}
-			if row.Baseline != nil && row.Candidate != nil && machine != "" && machine == b.machine && (key != "workload.reference_seconds" || reference == b.reference) {
+			if row.Baseline != nil && row.Candidate != nil && machine != "" && machine == b.machine {
 				// Use the same decimal rounding as the history table writer.
 				rounded, err := strconv.ParseFloat(fmt.Sprintf("%.2f", row.Candidate.Median), 64)
 				if err != nil {
