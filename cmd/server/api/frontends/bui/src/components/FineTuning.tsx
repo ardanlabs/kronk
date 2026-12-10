@@ -58,7 +58,6 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   // Add documents opens this form for one existing dataset; otherwise it creates a new one.
   const [selectedDataset, setSelectedDataset] = useState<PreparationDataset | null>(null);
   const [datasetName, setDatasetName] = useState('');
-  const [passedSections, setPassedSections] = useState<string[]>([]);
   const [datasetLoading, setDatasetLoading] = useState(false);
   const [datasetBusy, setDatasetBusy] = useState(false);
   const [datasetError, setDatasetError] = useState('');
@@ -68,7 +67,6 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   const datasetPending = useRef(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const preparedInput = useRef<HTMLInputElement>(null);
-  const preparationFields = useRef<HTMLDivElement>(null);
   const datasetID = searchParams.get('dataset') || '';
   // Document uploads run on their own, so more documents can be chosen meanwhile.
   const busy = submitting || datasetBusy;
@@ -115,23 +113,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   // The workspace stays mounted on the dashboard; each new dataset starts unnamed.
   useEffect(() => {
     if (visible && !datasetID) setDatasetName('');
-    setPassedSections([]);
   }, [visible, datasetID]);
-
-  useEffect(() => {
-    const fields = preparationFields.current;
-    const page = fields?.closest('.main-content');
-    if (!visible || !fields || !page) return;
-    const markPassedSections = () => {
-      const top = page.getBoundingClientRect().top;
-      const sections = [...fields.querySelectorAll<HTMLElement>(':scope > section')];
-      const passed = sections.filter((section) => section.getBoundingClientRect().bottom <= top).map((section) => section.id);
-      if (page.scrollTop > 0 && page.scrollTop + page.clientHeight >= page.scrollHeight - 1) passed.push(...sections.map((section) => section.id));
-      setPassedSections((current) => passed.every((id) => current.includes(id)) ? current : [...new Set([...current, ...passed])]);
-    };
-    page.addEventListener('scroll', markPassedSections, { passive: true });
-    return () => page.removeEventListener('scroll', markPassedSections);
-  }, [visible]);
 
   useEffect(() => {
     setSelectedDataset(null);
@@ -180,6 +162,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   else if (!uploaded.length) readinessIssues.push({ message: 'Choose at least one source document.', field: 'fine-source' });
   if (uploadFailed.length) readinessIssues.push({ message: 'Remove documents that could not upload.', field: 'fine-source' });
   if (duplicates.size) readinessIssues.push({ message: 'Remove the duplicate document.', field: 'fine-source' });
+  readinessIssues.push(...pageIssues);
   if (datasetLoading) readinessIssues.push({ message: 'Wait for the dataset to load.' });
   else if (datasetError || creationUncertain || (datasetID && !selectedDataset)) readinessIssues.push({ message: 'Review the dataset.', field: 'fine-destination-section' });
   else if (!datasetID && !datasetName.trim()) readinessIssues.push({ message: 'Name the new dataset.', field: 'fine-dataset-name' });
@@ -189,12 +172,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   if (instructionsLoading) readinessIssues.push({ message: 'Wait for preparation instructions to finish loading.' });
   else if (originalInstructions === null || instructionsDatasetID !== datasetID) readinessIssues.push({ message: 'Retry loading preparation instructions.', field: 'fine-preparation-instructions' });
   if (instructionsTooLong) readinessIssues.push({ message: 'Keep preparation instructions within 2000 characters.', field: 'fine-preparation-instructions' });
-  readinessIssues.push(...pageIssues);
   if (busy) readinessIssues.push({ message: 'Wait for the current operation to finish.' });
-  const visibleIssues = readinessIssues.filter(({ field }) => field && passedSections.includes(
-    field === 'fine-source' || field.startsWith('fine-page-') ? 'fine-source'
-      : field === 'fine-dataset-name' || field === 'fine-destination-section' ? 'fine-destination-section' : 'fine-settings',
-  ));
   const previews = uploaded.length > 1 ? `${uploaded.length} previews` : 'preview';
   const goToField = (id: string) => {
     const field = document.getElementById(id);
@@ -303,12 +281,18 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
       </div>
       <div className="fine-setup-wrapper">
         <form className="fine-configure-view" onSubmit={start}>
-          <div ref={preparationFields} className="fine-preparation-fields" onBlurCapture={(event) => {
-            const section = event.target.closest('section');
-            if (section && event.relatedTarget instanceof HTMLElement && !section.contains(event.relatedTarget)) {
-              setPassedSections((current) => current.includes(section.id) ? current : [...current, section.id]);
-            }
-          }}>
+          <div className="fine-preview-action-bar" aria-label="Generate preview">
+            <div id="fine-preview-requirements" className={readinessIssues.length ? 'fine-preview-requirements' : undefined} aria-live="polite">
+              <strong>{ready && !busy ? `Ready to generate ${previews}` : readinessIssues.length ? `${readinessIssues.length} ${readinessIssues.length === 1 ? 'requirement' : 'requirements'} remaining` : 'Complete the steps to generate a preview.'}</strong>
+              {readinessIssues.length > 0 && <div className="fine-preview-remaining">
+                {readinessIssues.map((issue) => issue.field
+                  ? <button key={issue.message} className="fine-readiness-link" type="button" onClick={() => goToField(issue.field!)}>{issue.message}</button>
+                  : <span key={issue.message}>{issue.message}</span>)}
+              </div>}
+            </div>
+            <button className="btn btn-primary" type="submit" aria-describedby="fine-preview-requirements" disabled={!ready || busy}>{submitting ? 'Submitting…' : `Generate ${previews}`}</button>
+          </div>
+          <div className="fine-preparation-fields">
           <section className="fine-panel fine-configure-intro" id="fine-source" tabIndex={-1}>
             <div className="fine-panel-heading">
               <div><span>Step 1</span><h3><FieldLabel htmlFor="fine-prepared-dataset" tooltipKey="fineTuningSource">Source documents</FieldLabel><span className={`fine-status ${uploaded.length && !documentsUploading ? 'fine-status-completed' : 'fine-status-stopped'}`}>{documentsUploading ? 'Uploading…' : uploaded.length ? count(uploaded.length, 'document') : 'Document needed'}</span></h3></div>
@@ -458,12 +442,6 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
 
             {startNotice && <p className="fine-action-note" role="status">{startNotice}</p>}
           </div>
-          <div className="fine-preview-action-bar" aria-label="Generate preview">
-              <div id="fine-preview-requirements" className={visibleIssues.length ? 'fine-preview-requirements' : undefined} aria-live="polite"><strong>{ready && !busy ? `Ready to generate ${previews}` : visibleIssues.length ? `${visibleIssues.length} ${visibleIssues.length === 1 ? 'requirement' : 'requirements'} remaining` : 'Complete the steps to generate a preview.'}</strong>
-                {visibleIssues.map((issue) => <button key={issue.message} className="fine-readiness-link" type="button" onClick={() => goToField(issue.field!)}>{issue.message}</button>)}
-              </div>
-              <button className="btn btn-primary" type="submit" aria-describedby="fine-preview-requirements" disabled={!ready || busy}>{submitting ? 'Submitting…' : `Generate ${previews}`}</button>
-            </div>
         </form>
       </div>
     </div>

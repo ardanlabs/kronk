@@ -137,7 +137,8 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		if !evaluationPhase && state.EvaluationNext > 0 {
 			return
 		}
-		if !evaluationPhase && limit > 0 && p.Input.Kind == preparation.PreparationFull {
+		if !evaluationPhase && limit > 0 {
+			// Preview and capped training count verified records, not passages.
 			// Accepted previews count toward training; evaluation is separate.
 			records := state.Records
 			if s.Verify != nil {
