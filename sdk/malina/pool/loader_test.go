@@ -157,25 +157,33 @@ func TestResolveConfigRejectsUpscaler(t *testing.T) {
 	}
 }
 
-func TestAcquireRejectsDiffusionUpscaler(t *testing.T) {
-	models, _ := testModels(t, malinamodels.BundleKandinskyImageSR20, 1)
-	rm, err := resman.New(resman.Config{
-		Snapshot:      resman.Snapshot{UnifiedMemory: true, RAMBytes: 32 << 30},
-		BudgetPercent: 100,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := New(Config{Log: discardLog, Models: models, Resman: rm})
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestAcquireRejectsDownloadOnlyBundles(t *testing.T) {
+	for _, bundle := range []malinamodels.BundleName{
+		malinamodels.BundleKandinskyImageSR20,
+		malinamodels.BundleNucleusImage,
+		malinamodels.BundleFastWan22TI2V5B,
+	} {
+		t.Run(bundle.String(), func(t *testing.T) {
+			models, _ := testModels(t, bundle, 1)
+			rm, err := resman.New(resman.Config{
+				Snapshot:      resman.Snapshot{UnifiedMemory: true, RAMBytes: 32 << 30},
+				BudgetPercent: 100,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := New(Config{Log: discardLog, Models: models, Resman: rm})
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	if _, err := p.AcquireModel(t.Context(), malinamodels.BundleKandinskyImageSR20.String()); !errors.Is(err, model.ErrInvalidRequest) {
-		t.Errorf("AcquireModel() error = %v, want ErrInvalidRequest", err)
-	}
-	if len(rm.Usage().Reservations) != 0 {
-		t.Errorf("Reservations: got %d, want 0", len(rm.Usage().Reservations))
+			if _, err := p.AcquireModel(t.Context(), bundle.String()); !errors.Is(err, model.ErrInvalidRequest) {
+				t.Errorf("AcquireModel() error = %v, want ErrInvalidRequest", err)
+			}
+			if len(rm.Usage().Reservations) != 0 {
+				t.Errorf("Reservations: got %d, want 0", len(rm.Usage().Reservations))
+			}
+		})
 	}
 }
 

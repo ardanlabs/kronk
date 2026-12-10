@@ -63,9 +63,11 @@ Use `--list-combinations` for the installed release's current list. The macOS
 directory alone does not force CPU execution. This pin has no Linux CUDA or
 Linux/Windows arm64 bundle.
 
-The Linux CPU and Vulkan bundles require Ubuntu 26.04 or a compatible system
-with glibc 2.43 or newer. CPU fallback does not remove this requirement. The
-ROCm archive is built on Ubuntu 24.04 and requires its matching ROCm runtime.
+The Linux CPU, Vulkan, and ROCm archives are built on Ubuntu 24.04. GPU bundles
+also need a compatible driver/runtime; the ROCm archive targets ROCm 10.1.0.
+The previous pin's Ubuntu 26.04/glibc 2.43 requirement does not describe this
+release. Other distributions still need binary compatibility with the selected
+archive; CPU fallback does not bypass operating-system library requirements.
 
 | Variable | Purpose |
 | -------- | ------- |
@@ -92,10 +94,10 @@ arbitrary newer build is not accepted by default either. User-managed library
 paths are never upgraded automatically. Rebuild or replace those libraries
 from the pinned revision, especially when an upgrade changes the native ABI.
 
-Malina v1.2.6 requires native release `master-1171-f93d45b`, authenticated by
-manifest SHA-256 `8f7564514af5151ba20a04693ef3b375db9b4fdaa5a8ed4be026c200df1dadf9`.
-This release changes the DGL input ABI to support tagged image, string, and
-byte inputs. The v1.2.5 native bundle (`master-1122-3b12781`) and v1.2.6 bindings
+Malina v1.2.7 requires native release `master-1218-1f84309`, authenticated by
+manifest SHA-256 `d3e0c33435481a453881c2825e7797429603a005d42152a12ab014c33e13aa28`.
+This release replaces the native progress callbacks and changes the logging
+callback ABI. The v1.2.6 native bundle (`master-1171-f93d45b`) and v1.2.7 bindings
 are not interchangeable, in either direction. Upgrade the bindings and native
 libraries together, then restart before generating. Existing Kronk image and
 video request/result types remain compatible.
@@ -134,6 +136,7 @@ Complete installations are reused on subsequent runs.
 | `animatediff-sd1.5`, `wan2.2-s2v-14b` | SDK video workflows |
 | `realesrgan-x4-anime` | SDK upscaling |
 | `kandinsky-imagesr-2.0` | Download-only diffusion super-resolution bundle; execution is not exposed by Kronk |
+| `nucleus-image`, `fastwan2.2-ti2v-5b` | Download-only bundles; their generation presets are not exposed by Kronk |
 
 For gated FLUX.2 bundles, accept the provider's license and supply a read token
 through `KRONK_HF_TOKEN` or `HF_TOKEN`. Review each model's license for your use;
@@ -332,8 +335,19 @@ from one per request; preparatory events can have pass zero. Callbacks run
 synchronously and must not panic or reenter the model. Different model contexts
 may invoke callbacks concurrently. Handlers are cleared before context reuse,
 including after cancellation or failure. Legacy `malina.WithProgress` remains
-available for process-global model-loading and generation progress. Context-local
-SDK events do not change the global HTTP/BUI stream.
+available for process-global sampling progress only, including video and DGL
+sampling. Its seconds-per-step value measures the completed native step, not a
+running average. Loading events require the request-local callback. Passing nil
+or `malina.DiscardProgress` disables the global handler; neither restores native
+terminal progress. Context-local SDK events do not change the global HTTP/BUI
+stream, which likewise reports sampling only.
+
+Malina v1.2.7 also provides context-local preview options, preview frames,
+per-step timing, and loading-byte/elapsed-time payloads. Kronk's SDK progress
+type and HTTP progress events retain the stage, detail, unit, pass, and work
+counts only; preview configuration and the additional payloads are not exposed.
+Use Malina's raw `sd.SetGenerationProgressCallbackWithOptions` when building
+an application that owns its native contexts and needs those payloads.
 
 Canceling the request context requests cooperative native cancellation for
 image generation, ADetailer, AnimateDiff, and MOSS editing. Calls retain their
@@ -413,7 +427,7 @@ inferred image-parameter JSON; video and upscale workflows may return `{}`.
 GenerationInfo is separate from PNG/AVI output. Treat DGL as executable code:
 do not run untrusted source; it has the process's file permissions.
 
-Malina v1.2.6 adds `sd.RunDGLWithInputs` for named image, string, and byte
+Malina provides `sd.RunDGLWithInputs` for named image, string, and byte
 inputs, but Kronk does not expose arbitrary DGL execution through its SDK or
 HTTP API. Existing typed workflows continue to supply image inputs without
 losing result metadata. No application-controlled file or URL resolver is added.
@@ -428,6 +442,30 @@ selection, tiled-output memory budgeting, SDK operation, HTTP endpoint, or BUI
 generation controls. The generic bundle weight estimate is not an inference
 memory guarantee for this workflow; the full output accumulator still consumes
 memory despite tiling.
+
+`nucleus-image` (Apache-2.0; about 18 GB) and `fastwan2.2-ti2v-5b`
+(Apache-2.0; about 15.1 GB) can also be downloaded with
+`kronk malina model pull <bundle> --local`. They are not selectable in Image
+Generator and the generation pool rejects them before reserving memory.
+Nucleus is a 17B-total sparse MoE model (about 2B active); its text-only preset
+uses 24 steps, CFG 4.5, Euler/discrete sampling, and flow shift 1.0. Those model
+defaults and text-only restrictions are not integrated into Kronk's generator,
+so this release exposes its download rather than claiming a supported workflow.
+FastWan
+needs a three-step text/image-to-video workflow, distinct from the existing
+AnimateDiff and audio-conditioned Wan workflows. Download sizes and the generic
+weight estimate do not establish an inference memory budget for either bundle.
+
+Malina's `sd.VideoFrameCount` can query a model's effective frame count, and
+`sd.DecodeVideo` can decode in-memory video and its soundtrack. Kronk does not
+add video uploads, a frame-count query, or new media formats in this upgrade;
+its existing video results already retain the actual returned frames and FPS.
+`sd.DeviceMemory` supplies backend memory estimates, possibly zero when unknown;
+it does not replace Kronk's shared resource budget or model-memory estimates.
+Per-upscaler progress callbacks, the new INT8/Sol attention selector, and
+Ideogram4.6 dev workflows are also not exposed by Kronk. Existing flash/Sage
+attention settings remain available; an upstream option does not add a new
+Kronk configuration field or a curated model bundle.
 
 RelayVSR and SeedVR2 video upscaling are not bound by Malina and are not exposed
 by Kronk. The existing upscaler supports ESRGAN-style image upscaling, not those

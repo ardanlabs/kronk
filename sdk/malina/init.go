@@ -50,9 +50,9 @@ func WithLogLevel(logLevel LogLevel) InitOption {
 	}
 }
 
-// WithProgress replaces stable-diffusion.cpp's native terminal progress with
-// progress. Pass DiscardProgress to suppress model loading and generation
-// progress. A nil function retains the native terminal display.
+// WithProgress installs a process-global sampling callback. Pass DiscardProgress
+// or nil to disable it. Native terminal progress is disabled; request-local
+// callbacks still receive loading and generation events independently.
 func WithProgress(progress ProgressFunc) InitOption {
 	return func(o *initOptions) {
 		o.progress = progress

@@ -172,8 +172,7 @@ func generate(mln *malina.Malina) error {
 	return nil
 }
 
-// progress renders model loading and image generation progress reported by
-// stable-diffusion.cpp.
+// progress renders sampling progress reported by stable-diffusion.cpp.
 func progress(step int, steps int, secondsPerStep float32) {
 	if step <= 0 || steps <= 0 {
 		return

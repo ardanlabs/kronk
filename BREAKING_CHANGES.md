@@ -6,6 +6,7 @@
   - [IMC Rollback Forks](#v1334-imc-rollback-forks)
   - [Dedicated GPU Memory Budget](#v1334-dedicated-gpu-memory-budget)
   - [Image Preprocessing Defaults](#v1334-image-preprocessing-defaults)
+  - [Malina Progress Callbacks](#v1334-malina-progress-callbacks)
   - [OpenVINO Configuration and Compiled Cache](#v1334-openvino-configuration-and-compiled-cache)
   - [Remote GPU RPC Protocol](#v1334-remote-gpu-rpc-protocol)
   - [Companion Drafter Configuration](#v1334-companion-drafter-configuration)
@@ -74,6 +75,20 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.4
+
+### v1.33.4: Malina Progress Callbacks
+
+`malina.WithProgress` and the global `/v1/images/events` stream now report
+sampling only, including video and DGL sampling. They no longer report model
+loading. `seconds_per_step` measures the completed native step rather than a
+running average. Use the request-local `GenerateParams.Progress`,
+`DetailParams.Progress`, or `VideoParams.Progress` callback, or streaming POST
+image requests, for loading-stage and generation work counts.
+
+Passing nil to `WithProgress` no longer restores native terminal progress.
+Use an application callback to render sampling progress; `DiscardProgress`
+and nil both disable the global handler. Request-local callbacks remain
+independent of that setting. See [Malina progress](.manual/chapter-19-malina.md#197-progress-and-administration).
 
 ### v1.33.4: IMC Rollback Forks
 

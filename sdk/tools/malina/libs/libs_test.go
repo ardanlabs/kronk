@@ -90,6 +90,7 @@ func TestDownloadReplacesIncompatibleManagedVersion(t *testing.T) {
 		"master-1052-f5df5f8@sha256:f3ed77571fd835ec2b712733fabbf7fe8e7fbe1f7e46493779a2d829548e5d0a",
 		"master-1088-32d516c@sha256:5f91839d47bc65edda35fafb9e6943db249c69c1d91f42f68d007c1eaa96770c",
 		"master-1122-3b12781@sha256:87e0e9129ee82472c8f415db6bcf58c6198d7d282113db9731554ffedafc846b",
+		"master-1171-f93d45b@sha256:8f7564514af5151ba20a04693ef3b375db9b4fdaa5a8ed4be026c200df1dadf9",
 		"master-9999-fffffff",
 	} {
 		t.Run(installed, func(t *testing.T) {
