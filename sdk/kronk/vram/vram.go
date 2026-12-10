@@ -251,14 +251,21 @@ func Calculate(input Input) Result {
 		compute.WorkspaceGPU += 4 * max(input.OutputEmbeddingLength, input.EmbeddingLength) * (batch + max(input.Slots, 1))
 	}
 
-	computeBufferEst, computeBufferCPU := compute.GPUBytes(), compute.CPUBytes()
-
 	var moeCacheBytes int64
 	if input.MoE != nil && input.MoE.IsMoE {
 		moeCacheBytes = max(input.MoECacheSize, 0)
+		if moeCacheBytes > 0 && gpuLayers > max(input.ExpertLayersOnGPU, 0) {
+			// b13098 can keep a direct-I/O reader for the target cache.
+			// Extra MTP compute contexts leave their expert caches disabled.
+			// Reserve host slots even when runtime RAM pressure might leave
+			// the reader inactive. Pinning mmap'd experts creates no copy.
+			compute.WorkspaceCPU += max(input.WeightLoading.MoEStagingBytes, 0)
+		}
 	} else {
 		input.MoECacheSize = 0
 	}
+
+	computeBufferEst, computeBufferCPU := compute.GPUBytes(), compute.CPUBytes()
 
 	kvVRAMBytes, kvCPUBytes := placeCache(input, kv, gpuLayers)
 

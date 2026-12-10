@@ -28,7 +28,7 @@ const (
 	// defaultVersion is the pinned llama.cpp release used when no explicit
 	// version is provided and AllowUpgrade is false. The SHA-256 authenticates
 	// the release manifest, which contains the digests of every platform asset.
-	defaultVersion = "b12972@sha256:0d295426345b5b03917129ddfc48a9e2acf0bb6197bd4edb4f1ef4d9b5ad73d7"
+	defaultVersion = "b13107@sha256:5e026acbe01ad17e6b077c5833b036e3e8e7c75c8354b02f092d90850dbbee32"
 )
 
 // ErrReadOnly is returned by mutating operations on a Libs instance whose

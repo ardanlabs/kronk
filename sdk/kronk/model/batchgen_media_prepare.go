@@ -52,7 +52,7 @@ func (e *batchEngine) queueMediaSetup(s *slot) {
 	}()
 }
 
-func (p *mediaSetup) prepare(ctx context.Context, mtmdCtx mtmd.Context, prompt string, media [][]byte) error {
+func (p *mediaSetup) prepare(ctx context.Context, mtmdCtx mtmd.Context, prompt renderedPrompt, media [][]byte) error {
 	p.bitmaps = make([]mtmd.Bitmap, len(media))
 	for i, med := range media {
 		if err := ctx.Err(); err != nil {

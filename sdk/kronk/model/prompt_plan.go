@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
-	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
 type promptUnit struct {
@@ -24,7 +23,7 @@ type promptPlan struct {
 	mediaBytes [][]byte // Immutable payloads retained for collision-safe resident verification.
 }
 
-func buildPromptPlan(vocab llama.Vocab, prompt string, media [][]byte) (promptPlan, error) {
+func buildPromptPlan(vocab llama.Vocab, prompt renderedPrompt, media [][]byte) (promptPlan, error) {
 	// A token-v2 media plan is used as an immutable cache identity. An
 	// automatically appended EOS is not safe at an append boundary: the EOS
 	// belongs at the end of the old render, but must move when more text is
@@ -34,7 +33,7 @@ func buildPromptPlan(vocab llama.Vocab, prompt string, media [][]byte) (promptPl
 		return promptPlan{}, errors.New("prompt-plan: automatic EOS is not append-safe")
 	}
 
-	return buildPromptPlanTokens(prompt, mtmd.DefaultMarker(), media, llama.VocabBOS(vocab), llama.VocabGetAddBOS(vocab), func(text string) []llama.Token {
+	return buildPromptPlanTokens(prompt.text, prompt.mediaMarker, media, llama.VocabBOS(vocab), llama.VocabGetAddBOS(vocab), func(text string) []llama.Token {
 		// mtmd tokenizes each marker-delimited text chunk independently.
 		// Special tokens are added globally below, never once per chunk.
 		return llama.Tokenize(vocab, text, false, true)
@@ -42,7 +41,10 @@ func buildPromptPlan(vocab llama.Vocab, prompt string, media [][]byte) (promptPl
 }
 
 func buildPromptPlanTokens(prompt, marker string, media [][]byte, bos llama.Token, addBOS bool, tokenize func(string) []llama.Token) (promptPlan, error) {
-	segments := strings.Split(prompt, marker)
+	segments := []string{prompt}
+	if marker != "" {
+		segments = strings.Split(prompt, marker)
+	}
 	if len(segments)-1 != len(media) {
 		return promptPlan{}, errors.New("prompt-plan: marker/media count mismatch")
 	}

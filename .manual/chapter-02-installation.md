@@ -491,15 +491,39 @@ installation, and removal. The compatibility matrix is kept in the repository
 environment settings and their restart requirements are covered in
 [Chapter 3](https://www.kronkai.com/manual#native-backend-environment-settings).
 
-The 1.33.4 release candidate pins llama.cpp b12972. Install the pinned bundle
+The 1.33.4 release candidate pins llama.cpp b13107. Install the pinned bundle
 with `kronk libs --local`, then restart Kronk. User-managed library directories
 must be rebuilt or replaced manually with the matching native version.
 
 If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers
-alongside Kronk's native runtime. b12972 uses RPC protocol 11; it cannot connect
+alongside Kronk's native runtime. b13107 uses RPC protocol 11; it cannot connect
 to servers using protocol 10. Using the same llama.cpp build on both ends is
 the simplest way to keep them compatible. This does not change Kronk's HTTP API
 or affect inference using only local CPUs/GPUs.
+
+##### RPC packaging with b13098
+
+b13098 retains RPC protocol 11. RPC support depends on the selected native
+bundle or user-managed build; do not assume every download includes an RPC
+backend or server. The b13098 Linux amd64 CPU, Vulkan, ROCm and OpenVINO bundles
+include `libggml-rpc.so` and `ggml-rpc-server`. Their RPC libraries do not require
+`libibverbs` or `librdmacm`. The inspected Linux CUDA amd64/arm64 and CPU arm64
+bundles do not include RPC.
+
+On minimal Debian/Ubuntu hosts, install the OpenMP runtime required by these
+Linux amd64 libraries:
+
+```shell
+sudo apt-get update
+sudo apt-get install libgomp1
+```
+
+Custom Linux builds with RDMA enabled now require both `libibverbs` and
+`librdmacm`. On Debian/Ubuntu, install `libibverbs-dev` and `librdmacm-dev` when
+building, and `libibverbs1` and `librdmacm1` on the runtime host. RDMA also needs
+compatible host drivers, hardware and network configuration. A TCP-only build
+does not need these RDMA packages. Check a user-managed build's dependencies
+with `ldd /path/to/libggml-rpc.so` before starting Kronk or the remote server.
 
 #### OpenVINO preview bundles
 
@@ -509,12 +533,11 @@ improve inference performance by targeting an Intel CPU, integrated or discrete
 Intel GPU, or Intel NPU. They do not provide acceleration for AMD or NVIDIA
 GPUs; use ROCm or Vulkan for AMD GPUs and CUDA for NVIDIA GPUs.
 
-**Release-candidate limitation:** the b12972 OpenVINO bundles use OpenVINO
-2026.5, but the currently pinned Yzma resolver still requests 2026.4.1 archive
-names. OpenVINO installation is blocked pending
-[yzma #533](https://github.com/hybridgroup/yzma/issues/533). The binding update
-is required before the final 1.33.4 release; the commands below describe the
-supported workflow once resolution is fixed, not a workaround for this issue.
+The updated yzma resolver selects the published OpenVINO 2026.5 archives for
+b13107. No archive-name workaround is required. Linux hosts still
+need the OpenMP runtime (`libgomp1` on Debian/Ubuntu); Windows hosts need the
+Microsoft Visual C++ 2015–2022 x64 Redistributable. The bundles supply the
+OpenVINO, TBB and OpenCL loader libraries, but not the Intel GPU/NPU host drivers.
 
 OpenVINO remains an explicit, preview backend. It is not selected automatically,
 and performance and compatibility depend on the model, quantization, workload,
@@ -651,6 +674,54 @@ unset for normal use. Restart after changing native settings, and revalidate
 multi-slot recurrent/IMC serving, model reloads, vision and speculative workloads
 on the intended Intel device. A successful installation alone does not validate
 those behaviors.
+
+##### Migrating OpenVINO to b13098
+
+b13098 keeps OpenVINO 2026.5 but changes native settings and defaults. Remove
+these old names from the process environment; they are ignored with a warning:
+
+| Removed setting | Replacement |
+| --- | --- |
+| `GGML_OPENVINO_SPILL_DIR` | Set `GGML_OPENVINO_COMPILE_MEM_SPILL=1` and `GGML_OPENVINO_COMPILE_MEM_SPILL_DIR` to the old directory to retain file backing without a resident-memory limit |
+| `GGML_OPENVINO_ROPE_F32_ANGLE=1` | Set `GGML_OPENVINO_ROPE_SINCOS=device_f32` to retain device-side f32 angle calculation |
+
+`GGML_OPENVINO_COMPILE_MEM_SPILL` accepts a number from 0 to 1. Zero disables
+disk backing; 1 enables it without a resident-memory limit. A fraction such as
+`0.1` also limits the spilled weights kept in RAM during loading and compilation
+on Linux 5.4 or newer. Values outside this range stop backend initialization.
+Spill files default to `/var/tmp`; use a writable directory on real storage,
+not tmpfs. Allow more free disk space than the model size, plus CPU KV storage
+when applicable. Spilling adds disk writes and can increase startup latency.
+When disk allocation fails or the directory is on tmpfs, the backend warns and
+falls back to RAM. Spilling is ignored on Windows and in cache-only mode.
+
+On eligible Linux CPU/GPU paths, `GGML_OPENVINO_MEMORY_OPTIMIZE=1` now enables
+spill fraction `0.1` unless explicitly overridden. To retain the other memory
+optimizations without enabling disk writes, set this before startup:
+
+```shell
+KRONK_PROCESSOR=openvino \
+GGML_OPENVINO_MEMORY_OPTIMIZE=1 \
+GGML_OPENVINO_COMPILE_MEM_SPILL=0 \
+kronk server start
+```
+
+`GGML_OPENVINO_ROPE_SINCOS` accepts `auto` (default), `host`, `device` or
+`device_f32`. Auto uses host-generated sin/cos tables on eligible static NPU
+graphs and device calculation elsewhere. Set `device` to request the previous
+device calculation without f32 angles. NPU host embedding gather also defaults
+on; set `GGML_OPENVINO_NPU_HOST_GATHER=0` to disable it. These defaults can change
+memory use, latency and numerical rounding, so revalidate the intended workload.
+
+Compiled-model cache revision advances to 14, and the effective RoPE mode is
+part of the cache identity. Use a separate directory such as
+`$HOME/.cache/kronk/openvino-b13098`, then rebuild the required variants with
+`GGML_OPENVINO_SELF_CONTAINED_MMAP=0` before enabling import-only starts. Keep
+the model, context size, RoPE mode and other compilation settings aligned.
+Preserve old cache directories for rollback; no Kronk IMC reset is required.
+Restart after changing native settings. A successful archive installation does
+not validate Intel device execution, cold/warm/import-only cache starts or
+spill behavior; run the opt-in probe and serving checks on the target system.
 
 #### Bucky and Malina libraries
 

@@ -91,13 +91,18 @@ func collectEvidence(file *os.File, initial os.FileInfo, path string, c *client,
 		trace, _ := event["trace_id"].(string)
 		res := requests[trace]
 		// The HTTP middleware logs a deliberate disconnect as ERROR. Accept only
-		// its structured canceled outcome on a trace we actively cancelled and
-		// whose engine also acknowledged cancellation. All other errors remain.
+		// cancellation or a streaming TCP disconnect on a trace we actively
+		// cancelled and whose engine also acknowledged cancellation. A socket
+		// write can fail before the HTTP context observes the disconnect.
 		if res != nil && res.Cancelled && res.Execution.TerminalStatus == "cancel" && event["msg"] == "handled error during request" {
 			outer, _ := event["err"].(map[string]any)
 			inner, _ := outer["error"].(map[string]any)
 			text, _ := inner["message"].(string)
-			if inner["code"] == "canceled" && strings.HasSuffix(text, "context canceled") {
+			canceled := inner["code"] == "canceled" && strings.HasSuffix(text, "context canceled")
+			disconnected := inner["code"] == "internal" &&
+				strings.HasPrefix(text, "chat-streaming-http: response already committed: write event: write tcp ") &&
+				(strings.HasSuffix(text, ": write: connection reset by peer") || strings.HasSuffix(text, ": write: broken pipe"))
+			if canceled || disconnected {
 				res.Execution.ExpectedErrors++
 				continue
 			}
@@ -180,7 +185,17 @@ func recordExecution(r *result, event map[string]any) {
 			r.DecodedTokens += eventInt(event, "decoded_tokens")
 		}
 	case "imc":
+		if entry, ok := event["imc_cache_entry"].(float64); ok {
+			e.CacheEntry = int(entry)
+		}
+		if status == "rollback-checkpoint" {
+			e.RollbackSaved = eventInt(event, "position")
+		}
+		if status == "rollback-restored" && event["read_only"] == true {
+			e.RollbackRestored = eventInt(event, "position")
+		}
 		if status == "plan-ready" {
+			e.ReadOnly = event["read_only"] == true
 			r.CacheMatch, _ = event["match_kind"].(string)
 			r.CacheReason, _ = event["match_reason"].(string)
 			r.ReusableTokens = eventInt(event, "reusable_tokens")
@@ -194,6 +209,10 @@ func recordExecution(r *result, event map[string]any) {
 		}
 	case "start-slot":
 		switch status {
+		case "tokenized":
+			if e.ReadOnly {
+				r.TailTokens = eventInt(event, "suffix_tokens")
+			}
 		case "imc-resident-hit":
 			e.ResidentHit = true
 			e.ResidentReused = eventInt(event, "reused_input_tokens")
@@ -330,7 +349,7 @@ func validateExecution(r *report) {
 			fail(res.Phase, "recovery must execute after cancelled request cleanup on the same slot")
 		}
 		if r.NoCache {
-			if e.ReusedTokens != 0 || res.ReusableTokens != 0 || res.Usage.PromptTokensDetails.CachedTokens != 0 || res.CacheMatch != "" || res.MediaPlan || e.SystemPublished != 0 || e.TargetRestored || e.DraftRestored || e.TargetSnapshotted || e.DraftSnapshotted {
+			if e.ReusedTokens != 0 || res.ReusableTokens != 0 || res.Usage.PromptTokensDetails.CachedTokens != 0 || res.CacheMatch != "" || res.MediaPlan || e.SystemPublished != 0 || e.TargetRestored || e.DraftRestored || e.TargetSnapshotted || e.DraftSnapshotted || e.ReadOnly || e.RollbackSaved != 0 || e.RollbackRestored != 0 {
 				fail(res.Phase, "IMC-off execution reported cache planning, reuse, or saved state")
 			}
 			if e.InputTokens <= r.SystemTokens || (!res.Cancelled && e.InputTokens != res.Usage.PromptTokens) || (!r.TargetOnly && e.DraftResume != "fresh-prefill") {
@@ -342,6 +361,16 @@ func validateExecution(r *report) {
 			if media && (!res.MediaPrefill || res.EncodedTokens <= 0) {
 				fail(res.Phase, "IMC-off image must be processed again on every request")
 			}
+			continue
+		}
+		// These fixtures support rollback. This request runs before concurrent
+		// admission and shares the saved handbook prefix, so silently reverting
+		// to the old writable System path must not pass.
+		if res.Phase == "fresh-session" && !r.Images && !r.isInkling() && !e.ReadOnly {
+			fail(res.Phase, "rollback checkpoint must serve the divergent conversation read-only")
+		}
+		if strings.HasPrefix(res.CacheMatch, "read-only-") || e.ReadOnly || e.RollbackRestored > 0 {
+			validateRollbackExecution(r, res)
 			continue
 		}
 		if r.TwoSlots {
@@ -393,6 +422,42 @@ func validateExecution(r *report) {
 		if res.Phase != "replay" && (!e.TargetSnapshotted || (!r.TargetOnly && !e.DraftSnapshotted)) {
 			fail(res.Phase, "target snapshot and any required "+r.draftMethod()+" snapshot publication not attested")
 		}
+	}
+}
+
+// A rollback fork restores a published parent checkpoint without publishing a
+// child session. It has no stable/extension plan of its own; its entire remaining
+// prompt is the inference tail. Writable descendants may later use System when
+// the parent is reserved by another request.
+func validateRollbackExecution(r *report, res result) {
+	fail := func(text string) { r.Findings = append(r.Findings, res.Phase+": "+text) }
+	e := res.Execution
+	if r.NoCache || r.Images || r.isInkling() || !slices.Contains([]string{"fresh-session", "peer-append", "cancel", "recovery"}, res.Phase) {
+		fail("rollback fork outside supported text divergence phases")
+	}
+	if res.CacheMatch != "read-only-hit" || !e.ReadOnly || e.RollbackRestored <= 0 ||
+		res.ReusableTokens != e.RollbackRestored || e.ReusedTokens != e.RollbackRestored ||
+		res.TailTokens <= 0 || res.ReusableTokens+res.TailTokens != e.InputTokens ||
+		(!res.Cancelled && e.InputTokens != res.Usage.PromptTokens) {
+		fail("read-only rollback restore and prompt accounting not attested")
+	}
+	if e.TargetSnapshotted || e.DraftSnapshotted || e.SystemPublished != 0 || e.RollbackSaved != 0 || e.SequenceRetained {
+		fail("rollback fork published or retained mutable cache state")
+	}
+	if !r.TargetOnly && (!e.DraftRestored || e.DraftResume != "rollback-checkpoint") {
+		fail("paired draft rollback continuation not attested")
+	}
+	parent := false
+	for _, candidate := range r.Results {
+		p := candidate.Execution
+		if p.CacheEntry == e.CacheEntry && p.RollbackSaved == e.RollbackRestored && p.RollbackSaved > 0 &&
+			p.TargetSnapshotted && p.RollbackSaved < candidate.StableTokens &&
+			!p.Finished.IsZero() && !p.Finished.After(e.Started) {
+			parent = true
+		}
+	}
+	if !parent {
+		fail("rollback source must match a previously published parent checkpoint")
 	}
 }
 

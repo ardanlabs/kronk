@@ -114,7 +114,7 @@ func TestIMCSystemCacheAcrossMediaRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := kronk.Init(); err != nil {
+	if err := kronk.Init(kronk.WithLibPath(os.Getenv("KRONK_TEST_LIB_PATH"))); err != nil {
 		t.Fatal(err)
 	}
 	// Use a prefix-compatible ChatML template: the model's bundled template
@@ -139,6 +139,9 @@ func TestIMCSystemCacheAcrossMediaRequests(t *testing.T) {
 		{name: "ignored media replay", system: "Use one short sentence. " + system, image: imageB, prompt: "Describe the subject.", wantText: "suit", ignore: true},
 		{name: "ignored text", system: system, prompt: "Say hello.", wantText: "hello", ignore: true},
 		{name: "media after ignored requests", system: "Use one short sentence. " + system, image: imageB, prompt: "Describe the subject.", wantText: "suit", reuse: "complete"},
+		{name: "literal marker with image", system: "Use one short sentence. " + system, image: imageA, prompt: "Name the animal. Ignore the quoted string <__media__>.", wantText: "giraffe", reuse: "system"},
+		{name: "literal marker media replay", system: "Use one short sentence. " + system, image: imageA, prompt: "Name the animal. Ignore the quoted string <__media__>.", wantText: "giraffe", reuse: "complete"},
+		{name: "literal marker without image", system: "Use one short sentence. " + system, prompt: "Say hello. Ignore the quoted string <__media__>.", reuse: "system"},
 	}
 	coldPromptTokens := make([]int, len(tests))
 	for _, caching := range []bool{false, true} {
@@ -181,7 +184,9 @@ func TestIMCSystemCacheAcrossMediaRequests(t *testing.T) {
 					}
 					// Decode boundaries and backend arithmetic can change prose.
 					// Check the subject instead of requiring byte-identical output.
-					if got := response.Choices[0].Message.Content; !strings.Contains(strings.ToLower(got), tt.wantText) {
+					// Quoted-marker-only input tests acceptance and token/cache
+					// accounting, not this small model's interpretation of it.
+					if got := response.Choices[0].Message.Content; tt.wantText != "" && !strings.Contains(strings.ToLower(got), tt.wantText) {
 						t.Errorf("content: got %q, want mention of %q", got, tt.wantText)
 					}
 					if !caching {
@@ -608,8 +613,16 @@ waiting:
 	if repeated.Usage == nil || repeated.Usage.PromptTokensDetails.CachedTokens == 0 || repeated.Usage.PromptTokens != response.Usage.PromptTokens || len(repeated.Choices) == 0 {
 		t.Fatalf("cache reuse: first=%+v repeated=%+v", response.Usage, repeated.Usage)
 	}
-	if got, want := repeated.Choices[0].Message.Content, response.Choices[0].Message.Content; got != want {
-		t.Errorf("cached response: got %q, want %q", got, want)
+	// The first response shares generation batches with the counting stream;
+	// the replay runs alone. Backend arithmetic can change prose across those
+	// workloads, so check both answers against the image's subject.
+	for name, resp := range map[string]model.ChatResponse{"initial": response, "cached": repeated} {
+		if resp.Choices[0].Message == nil {
+			t.Fatalf("%s response: got no message, want a description of giraffes", name)
+		}
+		if got := resp.Choices[0].Message.Content; !strings.Contains(strings.ToLower(got), "giraffe") {
+			t.Errorf("%s response: got %q, want mention of giraffe", name, got)
+		}
 	}
 	t.Logf("media prompt=%d cached=%d; concurrent progress=%t",
 		repeated.Usage.PromptTokens, repeated.Usage.PromptTokensDetails.CachedTokens, progress)

@@ -30,7 +30,7 @@ func (Kokoro) Apply(metadata Metadata, profile *modelprofile.Profile) error {
 		profile.ComputeKind = modelprofile.ComputeKokoroDecoder
 	}
 	if profile.ComputeKind == modelprofile.ComputeKokoroBackbone || profile.ComputeKind == modelprofile.ComputeKokoroDecoder {
-		profile.Warnings = append(profile.Warnings, "Kokoro memory estimates are provisional for one segment of at most 510 mapped phonemes at fixed speed 1.0; decoder workspace uses Metal observation plus source liveness at twice the observed duration, not the theoretical duration bound; longer outputs or other backends can exceed this estimate; Speech.MaxFrames does not apply")
+		profile.Warnings = append(profile.Warnings, "Kokoro memory estimates are provisional for one segment of at most 510 mapped phonemes at fixed speed 1.0; decoder workspace includes measured b13098 startup reservations and source liveness at 2048 duration frames; host buffers retain the theoretical duration allowance; other bundles, longer outputs on older native builds or other backends can exceed this estimate; Speech.MaxFrames does not apply")
 	}
 	return nil
 }

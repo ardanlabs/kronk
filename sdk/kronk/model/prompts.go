@@ -5,6 +5,7 @@ package model
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,18 +14,24 @@ import (
 
 	"github.com/ardanlabs/jinja"
 	"github.com/hybridgroup/yzma/pkg/llama"
-	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
-func (m *Model) applyRequestJinjaTemplate(ctx context.Context, d D) (string, [][]byte, error) {
+// renderedPrompt carries the private placeholder needed to recover media parts
+// from this render. The placeholder never participates in token/cache identity.
+type renderedPrompt struct {
+	text        string
+	mediaMarker string
+}
+
+func (m *Model) applyRequestJinjaTemplate(ctx context.Context, d D) (renderedPrompt, [][]byte, error) {
 	switch m.projFile {
 	case "":
 		// Text-only: pass D directly to the jinja engine.
 		prompt, err := m.applyJinjaTemplate(ctx, d)
 		if err != nil {
-			return "", nil, err
+			return renderedPrompt{}, nil, err
 		}
-		return prompt, nil, nil
+		return renderedPrompt{text: prompt}, nil, nil
 
 	default:
 		// Media models: extract []byte content and replace with markers.
@@ -39,13 +46,15 @@ func (m *Model) applyRequestJinjaTemplate(ctx context.Context, d D) (string, [][
 		if !ok {
 			prompt, err := m.applyJinjaTemplate(ctx, d)
 			if err != nil {
-				return "", nil, err
+				return renderedPrompt{}, nil, err
 			}
-			return prompt, nil, nil
+			return renderedPrompt{text: prompt}, nil, nil
 		}
 
-		marker := fmt.Sprintf("%s\n", mtmd.DefaultMarker())
-		defaultMarker := mtmd.DefaultMarker()
+		// A fresh placeholder keeps literal marker text in messages, tool
+		// arguments and template output separate from actual attachments.
+		mediaMarker := "<__media_" + rand.Text() + "__>"
+		marker := mediaMarker + "\n"
 
 		var media [][]byte
 		renderMsgs := make([]D, len(msgs))
@@ -69,22 +78,12 @@ func (m *Model) applyRequestJinjaTemplate(ctx context.Context, d D) (string, [][
 				// per []byte part in original order. The number of markers
 				// emitted is provably equal to the number of media buffers
 				// appended.
-				rendered, msgMedia, err := renderNormalizedParts(value, marker, defaultMarker, i)
+				rendered, msgMedia, err := renderNormalizedParts(value, marker, i)
 				if err != nil {
-					return "", nil, err
+					return renderedPrompt{}, nil, err
 				}
 				media = append(media, msgMedia...)
 				renderMsgs[i] = cloneDocWithContent(doc, rendered)
-
-			case string:
-				// Reject literal marker text in non-media content. A user
-				// supplying a string that already contains the media marker
-				// would inflate the prompt's marker count without providing
-				// a matching bitmap.
-				if strings.Contains(value, defaultMarker) {
-					return "", nil, fmt.Errorf("apply-request-jinja-template: message[%d] content contains reserved media marker %q", i, defaultMarker)
-				}
-				renderMsgs[i] = doc
 
 			default:
 				renderMsgs[i] = doc
@@ -100,10 +99,10 @@ func (m *Model) applyRequestJinjaTemplate(ctx context.Context, d D) (string, [][
 
 		prompt, err := m.applyJinjaTemplate(ctx, renderD)
 		if err != nil {
-			return "", nil, err
+			return renderedPrompt{}, nil, err
 		}
 
-		return prompt, media, nil
+		return renderedPrompt{text: prompt, mediaMarker: mediaMarker}, media, nil
 	}
 }
 
@@ -193,16 +192,13 @@ func cloneDocWithContent(doc D, content any) D {
 // in parts, and the returned media slice has exactly that many entries in the
 // same order. This guarantees the marker count emitted into the prompt equals
 // the bitmap count converted into explicit mtmd input parts.
-func renderNormalizedParts(parts []any, marker, defaultMarker string, msgIdx int) (string, [][]byte, error) {
+func renderNormalizedParts(parts []any, marker string, msgIdx int) (string, [][]byte, error) {
 	var b strings.Builder
 	var media [][]byte
 
 	for j, part := range parts {
 		switch v := part.(type) {
 		case string:
-			if strings.Contains(v, defaultMarker) {
-				return "", nil, fmt.Errorf("apply-request-jinja-template: message[%d].content[%d] contains reserved media marker %q", msgIdx, j, defaultMarker)
-			}
 			b.WriteString(v)
 
 		case []byte:

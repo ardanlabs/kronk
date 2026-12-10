@@ -36,7 +36,7 @@ func (m *Model) imcSystemTokens(ctx context.Context, stableD D) []llama.Token {
 	if len(media) > 0 {
 		return nil
 	}
-	return llama.Tokenize(m.vocab, prompt, m.addBOSToken, true)
+	return llama.Tokenize(m.vocab, prompt.text, m.addBOSToken, true)
 }
 
 // imcFindSystemCache reserves an immutable preload for restoration. The caller

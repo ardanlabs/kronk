@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -1800,6 +1801,9 @@ func calculateVRAMDiag(cfg Config, mi ModelInfo) (vramTotal int64, slotMemory in
 // diagnostics, and auto-tuning. yzma does not expose device mmap capabilities;
 // only CPU and Metal are verified here. Other backends conservatively retain
 // the full table in auto mode, but explicit on only needs platform support.
+// Mapped MoE experts may also need 64 MiB of host staging per selected GPU
+// and context on Linux/Windows. Reserve that upper bound independently of
+// runtime memory pressure, host-registration success, or filesystem support.
 func (cfg Config) VRAMWeightLoading(devs devices.Devices) vram.WeightLoading {
 	loading := vram.WeightLoading{LazyMode: cfg.LazyMode.String(), LoadMode: cfg.LoadMode.String()}
 	loading.MMapSupported = devs.MMapSupported
@@ -1816,6 +1820,9 @@ func (cfg Config) VRAMWeightLoading(devs devices.Devices) vram.WeightLoading {
 		}
 		selected++
 		loading.Metal = loading.Metal || device.Type == "gpu_metal"
+		if strings.HasPrefix(device.Type, "gpu_") {
+			loading.MoEStagingBytes += 64 << 20
+		}
 		if !device.MMapSupported {
 			loading.AutoMMapSupported = false
 		}
@@ -1828,6 +1835,16 @@ func (cfg Config) VRAMWeightLoading(devs devices.Devices) vram.WeightLoading {
 	}
 	if cfg.PtrSplitMode != nil && *cfg.PtrSplitMode == SplitModeTensor {
 		loading.AutoMMapSupported = false
+	}
+	if cfg.PtrSplitMode != nil && *cfg.PtrSplitMode == SplitModeNone {
+		loading.MoEStagingBytes = min(loading.MoEStagingBytes, 64<<20)
+	}
+	switch {
+	case runtime.GOOS != "linux" && runtime.GOOS != "windows",
+		!loading.MMapSupported, os.Getenv("LLAMA_MOE_CACHE_DIRECT_IO") == "0":
+		loading.MoEStagingBytes = 0
+	case loading.LoadMode == "none" || loading.LoadMode == "mlock" || loading.LoadMode == "direct-io":
+		loading.MoEStagingBytes = 0
 	}
 	return loading
 }

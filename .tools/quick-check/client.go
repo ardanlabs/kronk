@@ -94,6 +94,10 @@ type execution struct {
 	DraftRestored     bool      `json:"draft_restored"`
 	TargetSnapshotted bool      `json:"target_snapshotted"`
 	DraftSnapshotted  bool      `json:"draft_snapshotted"`
+	ReadOnly          bool      `json:"read_only,omitempty"`
+	CacheEntry        int       `json:"cache_entry,omitempty"`
+	RollbackSaved     int       `json:"rollback_saved_position,omitempty"`
+	RollbackRestored  int       `json:"rollback_restored_position,omitempty"`
 	SystemPublished   int       `json:"system_published_tokens"`
 	ReusedTokens      int       `json:"actual_reused_tokens"`
 	InputTokens       int       `json:"input_tokens"`

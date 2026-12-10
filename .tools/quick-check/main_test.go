@@ -22,7 +22,7 @@ import (
 // configuration permutations are checked without replaying this fixture.
 func TestQuickCheckCommand(t *testing.T) {
 	releaseTestRepo(t)
-	for _, defect := range []string{"", "benchmark-identity", "arbitrary-output", "foreign-session", "empty-output", "incomplete-response", "inactive-mtp", "server-error", "missing-draft-cleanup", "interrupt", "images", "images-no-publication", "images-rebuild", "dspark", "dflash2", "dflash2-wrong-backend", "dflash2-dspark-backend", "dflash2-missing-selection", "dflash2-wrong-file", "dflash2-wrong-depth", "dflash2-missing-restore", "dflash2-inactive", "resident", "dflash2-resident", "resident-missing-owner", "resident-bad-position", "resident-missing-hidden", "resident-cancel-retained", "resident-bad-reuse", "resident-restored", "qwen4", "qwen4-wrong-architecture", "qwen4-wrong-backend"} {
+	for _, defect := range []string{"", "benchmark-identity", "arbitrary-output", "foreign-session", "empty-output", "incomplete-response", "inactive-mtp", "server-error", "missing-draft-cleanup", "interrupt", "images", "images-no-publication", "images-rebuild", "dspark", "dflash2", "dflash2-wrong-backend", "dflash2-dspark-backend", "dflash2-missing-selection", "dflash2-wrong-file", "dflash2-wrong-depth", "dflash2-missing-restore", "dflash2-inactive", "resident", "dflash2-resident", "resident-missing-owner", "resident-bad-position", "resident-missing-hidden", "resident-cancel-retained", "resident-bad-reuse", "resident-restored", "qwen4", "qwen4-wrong-architecture", "qwen4-wrong-backend", "rollback", "rollback-missing-restore", "rollback-missing-draft", "rollback-published", "rollback-bad-reuse", "rollback-wrong-parent", "rollback-missing-source", "rollback-writable", "cancel-reset", "cancel-pipe", "cancel-write-error", "uncancelled-reset"} {
 		t.Run(defect, func(t *testing.T) {
 			identity := ""
 			if defect == "benchmark-identity" {
@@ -33,8 +33,10 @@ func TestQuickCheckCommand(t *testing.T) {
 			inkling := strings.HasPrefix(defect, "dflash2") || defect == "dspark"
 			qwen4 := strings.HasPrefix(defect, "qwen4")
 			resident := strings.Contains(defect, "resident")
+			rollback := !images && !inkling
 			wantPass := defect == "" || defect == "images" || defect == "benchmark-identity" || defect == "arbitrary-output" || defect == "foreign-session" || defect == "dflash2" || defect == "dspark" || defect == "resident" || defect == "dflash2-resident"
-			wantPass = wantPass || defect == "qwen4"
+			wantPass = wantPass || defect == "qwen4" || defect == "rollback"
+			wantPass = wantPass || defect == "cancel-reset" || defect == "cancel-pipe"
 			responseFailure := defect == "empty-output" || defect == "incomplete-response" || defect == "inactive-mtp" || defect == "dflash2-inactive"
 			repetitions := 1
 			if defect == "arbitrary-output" {
@@ -192,6 +194,13 @@ func TestQuickCheckCommand(t *testing.T) {
 				case "cancel":
 					reused = 10223
 				}
+				fork := rollback && (phase == "fresh-session" || phase == "cancel" || phase == "recovery")
+				if defect == "rollback-writable" && phase == "fresh-session" {
+					fork = false
+				}
+				if fork {
+					reused, kind, reason = 9681, "read-only-hit", ""
+				}
 				if images {
 					switch phase {
 					case "replay":
@@ -247,13 +256,29 @@ func TestQuickCheckCommand(t *testing.T) {
 						emit("imc-media-cache", "encoded-media-chunk", map[string]any{"tokens": 256})
 						emit("imc-media-cache", "decoded-media-chunk", map[string]any{"decoded_tokens": 256})
 					}
+				} else if fork {
+					if phase != "fresh-session" || defect != "rollback-missing-restore" {
+						entry := 0
+						if phase == "fresh-session" && defect == "rollback-wrong-parent" {
+							entry = 7
+						}
+						emit("imc", "rollback-restored", map[string]any{"read_only": true, "position": 9681, "imc_cache_entry": entry})
+					}
+					emit("imc", "plan-ready", map[string]any{"match_kind": kind, "read_only": true, "reusable_tokens": reused})
+					emit("start-slot", "tokenized", map[string]any{"suffix_tokens": stable + 7 - reused})
 				} else {
 					emit("imc", "plan-ready", map[string]any{"match_kind": kind, "match_reason": reason, "stable_tokens": stable, "tail_tokens": 7, "reusable_tokens": reused, "extension_tokens": stable - reused, "system_boundary_tokens": boundary})
+				}
+				if rollback && phase == "cold" && defect != "rollback-missing-source" {
+					emit("imc", "rollback-checkpoint", map[string]any{"position": 9681, "imc_cache_entry": 0})
 				}
 				if phase == "cold" && defect != "images-no-publication" {
 					emit("imc", "system-cache-published", map[string]any{"tokens": 10120})
 				}
 				actualReused := reused
+				if phase == "fresh-session" && defect == "rollback-bad-reuse" {
+					actualReused++
+				}
 				if resident && phase == "append" {
 					actualReused = 10280 // Continue replay's entire retained prefix, beyond the checkpoint's 10193.
 					decode := stable + 7 - actualReused
@@ -263,12 +288,14 @@ func TestQuickCheckCommand(t *testing.T) {
 					emit("start-slot", "imc-resident-hit", map[string]any{"slot": 0, "execution_source": "resident", "reused_input_tokens": actualReused, "input_tokens_to_decode": decode, "fallback_position": reused, "stable_position": stable, "target_restore_calls": 0, "draft_restore_calls": 0})
 				}
 				if reused > 0 && (!resident || phase != "append" || defect == "resident-restored") {
-					emit("start-slot", "imc-restore-done", nil)
-					if defect != "dflash2-missing-restore" || phase != "append" {
+					if !fork {
+						emit("start-slot", "imc-restore-done", nil)
+					}
+					if (defect != "dflash2-missing-restore" || phase != "append") && (defect != "rollback-missing-draft" || phase != "fresh-session") {
 						emit("start-slot", "imc-draft-restore-done", nil)
 					}
 				}
-				if phase != "replay" {
+				if phase != "replay" && (!fork || phase == "fresh-session" && defect == "rollback-published") {
 					emit("start-slot", "imc-snapshot-done", nil)
 					emit("start-slot", "imc-draft-snapshot-done", nil)
 				}
@@ -303,7 +330,16 @@ func TestQuickCheckCommand(t *testing.T) {
 					w.(http.Flusher).Flush()
 					<-req.Context().Done()
 					terminal, output = "cancel", 2
-					emit("handled error during request", "", map[string]any{"level": "ERROR", "err": map[string]any{"error": map[string]string{"code": "canceled", "message": "context canceled"}}})
+					code, message := "canceled", "context canceled"
+					switch defect {
+					case "cancel-reset":
+						code, message = "internal", "chat-streaming-http: response already committed: write event: write tcp 127.0.0.1:11435->127.0.0.1:54106: write: connection reset by peer"
+					case "cancel-pipe":
+						code, message = "internal", "chat-streaming-http: response already committed: write event: write tcp 127.0.0.1:11435->127.0.0.1:54106: write: broken pipe"
+					case "cancel-write-error":
+						code, message = "internal", "chat-streaming-http: response already committed: write event: write tcp 127.0.0.1:11435->127.0.0.1:54106: write: i/o timeout"
+					}
+					emit("handled error during request", "", map[string]any{"level": "ERROR", "err": map[string]any{"error": map[string]string{"code": code, "message": message}}})
 				}
 				resume := "restored-draft-kv"
 				if reused == 0 {
@@ -312,8 +348,11 @@ func TestQuickCheckCommand(t *testing.T) {
 				if resident && phase == "append" {
 					resume = "resident-sequence"
 				}
+				if fork {
+					resume = "rollback-checkpoint"
+				}
 				emit("batch-engine", "slot-finished", map[string]any{"total_prompt": stable + 7, "imc_actual_reused_tokens": actualReused, "output_tokens": output, "draft_tokens": 40, "draft_resume_source": resume, "elapsed": "2.345s"})
-				retain := resident && phase != "warmup" && phase != "cancel"
+				retain := resident && phase != "warmup" && phase != "cancel" && !fork
 				if defect == "resident-missing-owner" && phase == "replay" {
 					retain = false
 				}
@@ -337,6 +376,9 @@ func TestQuickCheckCommand(t *testing.T) {
 				}
 				if defect == "server-error" && phase == "append" {
 					emit("unexpected engine error", "", map[string]any{"level": "ERROR", "err": "test engine failure"})
+				}
+				if defect == "uncancelled-reset" && phase == "append" {
+					emit("handled error during request", "", map[string]any{"level": "ERROR", "err": map[string]any{"error": map[string]string{"code": "internal", "message": "chat-streaming-http: response already committed: write event: write tcp 127.0.0.1:11435->127.0.0.1:54106: write: connection reset by peer"}}})
 				}
 				emit("request-lifecycle", terminal, map[string]any{"stage": 4, "slot": 0, "elapsed": "2.5s"})
 				if phase == "cancel" {
@@ -431,7 +473,7 @@ func TestQuickCheckCommand(t *testing.T) {
 					if len(results) != 3 || cell.Measurements != nil || len(cell.Repetitions[0].FindingsByCategory["INFRASTRUCTURE"]) == 0 {
 						t.Fatalf("invalid response accepted as a completed workload: %s", data)
 					}
-				} else if len(results) != 6 || ((!images || wantPass) && defect != "resident-cancel-retained" && (results[4]["status"] != "PASS" || results[5]["status"] != "PASS")) {
+				} else if len(results) != 6 || ((!images || wantPass) && defect != "resident-cancel-retained" && defect != "rollback-missing-source" && defect != "cancel-write-error" && (results[4]["status"] != "PASS" || results[5]["status"] != "PASS")) {
 					t.Fatalf("cancel/recovery probes lost: %s", data)
 				}
 				if defect == "arbitrary-output" && (cell.Measurements["workload"]["elapsed_seconds"].Samples != 2 || cell.Measurements["workload"]["reference_seconds"].Samples != 2 || len(cell.Findings) != 0 || results[2]["status"] != "PASS") {
@@ -441,8 +483,17 @@ func TestQuickCheckCommand(t *testing.T) {
 					t.Fatalf("invalid engine execution accepted: %s", data)
 				}
 				wantFinding := map[string]string{
+					"rollback-writable":        "rollback checkpoint must serve the divergent conversation read-only",
+					"rollback-missing-restore": "read-only rollback restore and prompt accounting not attested",
+					"rollback-missing-draft":   "paired draft rollback continuation not attested",
+					"rollback-published":       "rollback fork published or retained mutable cache state",
+					"rollback-bad-reuse":       "read-only rollback restore and prompt accounting not attested",
+					"rollback-wrong-parent":    "rollback source must match a previously published parent checkpoint",
+					"rollback-missing-source":  "rollback source must match a previously published parent checkpoint",
 					"qwen4-wrong-architecture": "fixture metadata must attest the selected Qwen4 MoE architecture",
 					"qwen4-wrong-backend":      "MTP backend activation not attested",
+					"cancel-write-error":       "cancel: unexpected server ERROR",
+					"uncancelled-reset":        "append: unexpected server ERROR",
 					"server-error":             "unexpected server ERROR", "missing-draft-cleanup": "draft cleanup not attested",
 					"dflash2-wrong-backend": "DFlash2 backend activation not attested", "dflash2-missing-restore": "target restore and any required DFlash2 continuation not attested",
 					"dflash2-dspark-backend": "DFlash2 backend activation not attested", "dflash2-missing-selection": "DFlash2 backend activation not attested",

@@ -15,6 +15,7 @@ type WeightLoading struct {
 	MMapSupported     bool   // Platform can map the eligible lazy tensor.
 	AutoMMapSupported bool   // Every selected device is known to support mmap.
 	Metal             bool   // A Metal device may map ordinary weights.
+	MoEStagingBytes   int64  // Potential mapped-expert reader storage per context across selected GPUs; zero when unavailable.
 }
 
 // LazyTable contains encoded weight facts, not gathered F32 compute storage.

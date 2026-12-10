@@ -119,6 +119,17 @@ exercise overlapping conversations, peer cancellation, and same-slot recovery.
 Their image variants add a first image to text history, then another image to
 image history, and recover with text while the other conversation continues.
 
+Text-only MoE, Dense, and Qwen4 cells also validate automatic read-only rollback
+forks for divergent conversations. The restore must match a previously published
+parent checkpoint, account for the reused prefix and remaining prompt, preserve
+MTP continuation when enabled, and publish no child snapshots or retained state.
+The concurrent parent conversation must still append normally after the fork.
+A continuation of an unpublished fork may restore System instead when its source
+is reserved by another request; that path must publish its new working snapshot.
+Image and Inkling cells retain their System-prefix recovery checks. Prompts,
+phase sequences, and timing references are unchanged; old failed captures remain
+failed records and do not acquire the repetitions that were skipped.
+
 
 ```sh
 # Optional settings (KRONK_TOKEN supplies authentication):

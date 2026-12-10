@@ -1863,7 +1863,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>func (cfg Config) VRAMWeightLoading(devs devices.Devices) vram.WeightLoading</code>
               </pre>
-              <p className="doc-description">VRAMWeightLoading returns the native loading facts shared by planning, diagnostics, and auto-tuning. yzma does not expose device mmap capabilities; only CPU and Metal are verified here. Other backends conservatively retain the full table in auto mode, but explicit on only needs platform support.</p>
+              <p className="doc-description">VRAMWeightLoading returns the native loading facts shared by planning, diagnostics, and auto-tuning. yzma does not expose device mmap capabilities; only CPU and Metal are verified here. Other backends conservatively retain the full table in auto mode, but explicit on only needs platform support. Mapped MoE experts may also need 64 MiB of host staging per selected GPU and context on Linux/Windows. Reserve that upper bound independently of runtime memory pressure, host-registration success, or filesystem support.</p>
             </div>
 
             <div className="doc-section" id="method-config-yarnattnfactor">

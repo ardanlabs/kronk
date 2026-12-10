@@ -9,7 +9,7 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
-func (m *Model) processIMCMediaTokenPlan(ctx context.Context, d, stableD D, actualPrompt, stablePrompt string, actualMedia, stableMedia [][]byte, system []llama.Token, requestStart time.Time) cacheResult {
+func (m *Model) processIMCMediaTokenPlan(ctx context.Context, d, stableD D, actualPrompt, stablePrompt renderedPrompt, actualMedia, stableMedia [][]byte, system []llama.Token, requestStart time.Time) cacheResult {
 	result := cacheResult{modifiedD: d}
 	actual, err := buildPromptPlan(m.vocab, actualPrompt, actualMedia)
 	if err != nil {

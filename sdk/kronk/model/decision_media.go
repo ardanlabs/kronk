@@ -41,7 +41,9 @@ func (m *Model) prepareDecisionMedia(ctx context.Context, prompt string, files [
 	}
 	chunks := mtmd.InputChunksInit()
 	defer mtmd.InputChunksFree(chunks)
-	if err := tokenizeMedia(mctx, chunks, prompt, bitmaps); err != nil {
+	// Decision protocols construct their own prompts with the default marker;
+	// they do not use the chat renderer's private placeholders.
+	if err := tokenizeMedia(mctx, chunks, renderedPrompt{text: prompt, mediaMarker: mtmd.DefaultMarker()}, bitmaps); err != nil {
 		return nil, 0, fmt.Errorf("%w: decision media prompt: %w", ErrDecisionRequest, err)
 	}
 

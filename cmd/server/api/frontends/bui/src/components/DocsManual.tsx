@@ -389,11 +389,17 @@ KRONK_PROCESSOR=cpu kronk server start`}</code></pre>
           <p>Prefer the pinned build. <code>--upgrade</code> opts into the latest published llama.cpp build, which may be incompatible with the installed Kronk release:</p>
           <pre className="code-block"><code className="language-shell">{`kronk libs --local --upgrade`}</code></pre>
           <p>Use <code>kronk libs --help</code> for explicit version selection, cross-platform bundle installation, and removal. The compatibility matrix is kept in the repository <a href="https://github.com/ardanlabs/kronk#project-status">README</a>. Native backend environment settings and their restart requirements are covered in <a href="https://www.kronkai.com/manual#native-backend-environment-settings">Chapter 3</a>.</p>
-          <p>The 1.33.4 release candidate pins llama.cpp b12972. Install the pinned bundle with <code>kronk libs --local</code>, then restart Kronk. User-managed library directories must be rebuilt or replaced manually with the matching native version.</p>
-          <p>If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers alongside Kronk's native runtime. b12972 uses RPC protocol 11; it cannot connect to servers using protocol 10. Using the same llama.cpp build on both ends is the simplest way to keep them compatible. This does not change Kronk's HTTP API or affect inference using only local CPUs/GPUs.</p>
+          <p>The 1.33.4 release candidate pins llama.cpp b13107. Install the pinned bundle with <code>kronk libs --local</code>, then restart Kronk. User-managed library directories must be rebuilt or replaced manually with the matching native version.</p>
+          <p>If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers alongside Kronk's native runtime. b13107 uses RPC protocol 11; it cannot connect to servers using protocol 10. Using the same llama.cpp build on both ends is the simplest way to keep them compatible. This does not change Kronk's HTTP API or affect inference using only local CPUs/GPUs.</p>
+          <h5>RPC packaging with b13098</h5>
+          <p>b13098 retains RPC protocol 11. RPC support depends on the selected native bundle or user-managed build; do not assume every download includes an RPC backend or server. The b13098 Linux amd64 CPU, Vulkan, ROCm and OpenVINO bundles include <code>libggml-rpc.so</code> and <code>ggml-rpc-server</code>. Their RPC libraries do not require <code>libibverbs</code> or <code>librdmacm</code>. The inspected Linux CUDA amd64/arm64 and CPU arm64 bundles do not include RPC.</p>
+          <p>On minimal Debian/Ubuntu hosts, install the OpenMP runtime required by these Linux amd64 libraries:</p>
+          <pre className="code-block"><code className="language-shell">{`sudo apt-get update
+sudo apt-get install libgomp1`}</code></pre>
+          <p>Custom Linux builds with RDMA enabled now require both <code>libibverbs</code> and <code>librdmacm</code>. On Debian/Ubuntu, install <code>libibverbs-dev</code> and <code>librdmacm-dev</code> when building, and <code>libibverbs1</code> and <code>librdmacm1</code> on the runtime host. RDMA also needs compatible host drivers, hardware and network configuration. A TCP-only build does not need these RDMA packages. Check a user-managed build's dependencies with <code>ldd /path/to/libggml-rpc.so</code> before starting Kronk or the remote server.</p>
           <h4 id="openvino-preview-bundles">OpenVINO preview bundles</h4>
           <p>Kronk can download llama.cpp OpenVINO bundles for Linux amd64 and Windows amd64. Kronk supports these bundles only on Intel systems. They can be tried to improve inference performance by targeting an Intel CPU, integrated or discrete Intel GPU, or Intel NPU. They do not provide acceleration for AMD or NVIDIA GPUs; use ROCm or Vulkan for AMD GPUs and CUDA for NVIDIA GPUs.</p>
-          <p><strong>Release-candidate limitation:</strong> the b12972 OpenVINO bundles use OpenVINO 2026.5, but the currently pinned Yzma resolver still requests 2026.4.1 archive names. OpenVINO installation is blocked pending <a href="https://github.com/hybridgroup/yzma/issues/533">yzma #533</a>. The binding update is required before the final 1.33.4 release; the commands below describe the supported workflow once resolution is fixed, not a workaround for this issue.</p>
+          <p>The updated yzma resolver selects the published OpenVINO 2026.5 archives for b13107. No archive-name workaround is required. Linux hosts still need the OpenMP runtime (<code>libgomp1</code> on Debian/Ubuntu); Windows hosts need the Microsoft Visual C++ 2015–2022 x64 Redistributable. The bundles supply the OpenVINO, TBB and OpenCL loader libraries, but not the Intel GPU/NPU host drivers.</p>
           <p>OpenVINO remains an explicit, preview backend. It is not selected automatically, and performance and compatibility depend on the model, quantization, workload, and target device. Benchmark against Kronk's standard <code>cpu</code> backend when using an Intel CPU, and validate complete serving workloads on the target system before production use. Successfully loading one model is not confirmation that every model or serving feature is supported.</p>
           <p>Two environment variables select the runtime:</p>
           <ul>
@@ -440,6 +446,34 @@ kronk server start`}</code></pre>
           <p>The default release behavior applies when neither <code>GGML_OPENVINO_RELEASE_WEIGHTS</code> nor <code>GGML_OPENVINO_MEMORY_OPTIMIZE</code> overrides it. This page-release behavior does not apply on Windows or to weights loaded without mmap.</p>
           <p>Compiled-model cache identities change again. Use a new cache directory, such as <code>$HOME/.cache/kronk/openvino-b12972</code>, and rebuild the required variants with <code>GGML_OPENVINO_SELF_CONTAINED_MMAP=0</code> before enabling import-only starts. Preserve the previous cache directory if you need to roll back. This does not require clearing Kronk's IMC.</p>
           <p><code>GGML_OPENVINO_DISABLE_FUSED_RECURRENCE=1</code> now disables OpenVINO recurrent replay translation; replay operations then need another eligible backend. Leave it unset for normal use. Restart after changing native settings, and revalidate multi-slot recurrent/IMC serving, model reloads, vision and speculative workloads on the intended Intel device. A successful installation alone does not validate those behaviors.</p>
+          <h5>Migrating OpenVINO to b13098</h5>
+          <p>b13098 keeps OpenVINO 2026.5 but changes native settings and defaults. Remove these old names from the process environment; they are ignored with a warning:</p>
+          <table className="flags-table">
+            <thead>
+              <tr>
+                <th>Removed setting</th>
+                <th>Replacement</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>GGML_OPENVINO_SPILL_DIR</code></td>
+                <td>Set <code>GGML_OPENVINO_COMPILE_MEM_SPILL=1</code> and <code>GGML_OPENVINO_COMPILE_MEM_SPILL_DIR</code> to the old directory to retain file backing without a resident-memory limit</td>
+              </tr>
+              <tr>
+                <td><code>GGML_OPENVINO_ROPE_F32_ANGLE=1</code></td>
+                <td>Set <code>GGML_OPENVINO_ROPE_SINCOS=device_f32</code> to retain device-side f32 angle calculation</td>
+              </tr>
+            </tbody>
+          </table>
+          <p><code>GGML_OPENVINO_COMPILE_MEM_SPILL</code> accepts a number from 0 to 1. Zero disables disk backing; 1 enables it without a resident-memory limit. A fraction such as <code>0.1</code> also limits the spilled weights kept in RAM during loading and compilation on Linux 5.4 or newer. Values outside this range stop backend initialization. Spill files default to <code>/var/tmp</code>; use a writable directory on real storage, not tmpfs. Allow more free disk space than the model size, plus CPU KV storage when applicable. Spilling adds disk writes and can increase startup latency. When disk allocation fails or the directory is on tmpfs, the backend warns and falls back to RAM. Spilling is ignored on Windows and in cache-only mode.</p>
+          <p>On eligible Linux CPU/GPU paths, <code>GGML_OPENVINO_MEMORY_OPTIMIZE=1</code> now enables spill fraction <code>0.1</code> unless explicitly overridden. To retain the other memory optimizations without enabling disk writes, set this before startup:</p>
+          <pre className="code-block"><code className="language-shell">{`KRONK_PROCESSOR=openvino \\
+GGML_OPENVINO_MEMORY_OPTIMIZE=1 \\
+GGML_OPENVINO_COMPILE_MEM_SPILL=0 \\
+kronk server start`}</code></pre>
+          <p><code>GGML_OPENVINO_ROPE_SINCOS</code> accepts <code>auto</code> (default), <code>host</code>, <code>device</code> or <code>device_f32</code>. Auto uses host-generated sin/cos tables on eligible static NPU graphs and device calculation elsewhere. Set <code>device</code> to request the previous device calculation without f32 angles. NPU host embedding gather also defaults on; set <code>GGML_OPENVINO_NPU_HOST_GATHER=0</code> to disable it. These defaults can change memory use, latency and numerical rounding, so revalidate the intended workload.</p>
+          <p>Compiled-model cache revision advances to 14, and the effective RoPE mode is part of the cache identity. Use a separate directory such as <code>$HOME/.cache/kronk/openvino-b13098</code>, then rebuild the required variants with <code>GGML_OPENVINO_SELF_CONTAINED_MMAP=0</code> before enabling import-only starts. Keep the model, context size, RoPE mode and other compilation settings aligned. Preserve old cache directories for rollback; no Kronk IMC reset is required. Restart after changing native settings. A successful archive installation does not validate Intel device execution, cold/warm/import-only cache starts or spill behavior; run the opt-in probe and serving checks on the target system.</p>
           <h4 id="bucky-and-malina-libraries">Bucky and Malina libraries</h4>
           <p>Speech-to-text and image generation use separate bundles. To install them explicitly without a running server:</p>
           <pre className="code-block"><code className="language-shell">{`kronk bucky libs --local
@@ -986,6 +1020,37 @@ malina-models:
           <p>Image capacity and an explicit image token budget can increase the required compute capacity without increasing text prefill per iteration.</p>
           <p>There are no model-family image-capacity defaults. Supply a non-negative <code>image-batch-token-capacity</code> when complete non-causal image chunks need more room than text prefill provides. For example, <code>prefill-batch-size: 512</code> and <code>image-batch-token-capacity: 1120</code> reserve room for a complete 1120-token image chunk while keeping text prefill at 512 tokens per iteration. This does not change image preprocessing or detail.</p>
           <p>Only an explicit positive <code>image-token-budget</code> changes the projector's preprocessing budget; neither text prefill nor image capacity silently sets it. Lowering this budget can reduce image resolution and detail. When omitted, Kronk preserves the projector's default. Not all projectors support the option (for example, Gemma 3's fixed-resolution path does not), and resizing alignment can make the final chunk count differ from the budget. Very small budgets may also conflict with a projector's minimum and fail initialization. An explicit budget also contributes to native capacity, so a separate capacity setting is unnecessary unless more room is needed. Increasing capacity does not undo a smaller preprocessing budget.</p>
+          <h4 id="image-preprocessing-with-llamacpp-b13098">Image preprocessing with llama.cpp b13098</h4>
+          <p>With llama.cpp <strong>b13098</strong>, an unset <code>image-token-budget</code> can produce fewer image tokens than earlier native builds. Several dynamic-resolution projectors now cap preprocessing at the budget used to reserve their startup workspace:</p>
+          <table className="flags-table">
+            <thead>
+              <tr>
+                <th>Projector family</th>
+                <th>Default maximum image tokens in b13098</th>
+                <th>Earlier behavior</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Gemma 4</td>
+                <td>280</td>
+                <td>Up to 1120</td>
+              </tr>
+              <tr>
+                <td>Qwen2-VL, Qwen2.5-VL, Qwen3-VL</td>
+                <td>2116, or a lower limit in the projector</td>
+                <td>Up to 4096 by default, or the projector's configured limit</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>These are preprocessing budgets, not guaranteed final chunk lengths. Image dimensions, resizing alignment and projector-specific layout affect the actual count. Other dynamic-resolution projectors also receive native default caps; do not assume that all models use either value in this table. Fixed-resolution projectors such as Gemma 3 keep their own behavior.</p>
+          <p>A lower default can reduce detail in large images, documents and grounding tasks. To request the earlier Qwen-VL budget, set it explicitly in <code>model_config.yaml</code> and reload the model:</p>
+          <pre className="code-block"><code className="language-yaml">{`models:
+  ggml-org/Qwen2.5-VL-3B-Instruct-Q8_0:
+    context-window: 8192
+    prefill-batch-size: 512
+    image-token-budget: 4096`}</code></pre>
+          <p>For Gemma 4, use <code>image-token-budget: 1120</code> to request its earlier maximum. Go SDK callers can use <code>model.WithImageTokenBudget(4096)</code> or <code>model.WithImageTokenBudget(1120)</code>, respectively. Larger budgets can increase projector startup memory, encoding time and prompt token use. Keep enough context space for the image, text and generated response, and check resource use after reloading. An explicit budget already raises native batch capacity; setting only <code>image-batch-token-capacity</code> preserves the lower preprocessing default and does not restore detail.</p>
           <p>Non-causal media chunks must fit completely in one physical decode. Kronk checks actual chunk sizes before native decoding in both cached and uncached paths. An oversized chunk returns an error with the required capacity instead of being split or aborting the process. Increase <code>image-batch-token-capacity</code> and reload the model to process that chunk.</p>
           <p>After loading, inspect the <code>batch-sizing</code> debug logs and Slots diagnostics to compare requested settings with effective runtime capacities. Image requirements and logical/native context limits can change an explicitly requested physical capacity; MTP does not add its generation reserve to that request.</p>
           <p><img src="https://raw.githubusercontent.com/ardanlabs/kronk/main/.manual/images/talk/08-wait-for-execution-slot.svg" alt="How two requests move from prefill to generation and how non-MTP and MTP batch sizing supports them" /></p>
@@ -4193,7 +4258,7 @@ afplay speech.wav # macOS; use a WAV player on other systems.`}</code></pre>
           <p>When a constraint is present and <code>enable_thinking</code> is omitted, Kronk disables thinking automatically so free-form reasoning does not precede the structured answer. Explicitly enabling thinking overrides that default, but is generally counterproductive for constrained output.</p>
           <p>A grammar restricts which tokens can be emitted; it does not guarantee a complete result. A response cut short by <code>max_tokens</code>, context limits, or cancellation can still contain an incomplete JSON value.</p>
           <p>Custom GBNF token rules match whole tokenizer tokens. Token IDs can be listed or grouped into inclusive ranges, for example <code>&lt;[1000,1005-1010]&gt;</code>; prefixing the expression with <code>!</code> negates the set. IDs are specific to the model's vocabulary, not portable between models.</p>
-          <p>With the pinned llama.cpp b12972 runtime, any token explicitly named in a token rule is excluded from character rules throughout that grammar, including <code>.*</code> and character classes. A token rule also cannot match after a character rule has consumed part of that token's text. When upgrading custom grammars that mix token terminals with character rules, add explicit token alternatives wherever those named tokens must be accepted; do not rely on a wildcard to consume them. Character-only grammars, including Kronk's generated JSON-schema grammars, do not need this token-rule migration.</p>
+          <p>With the pinned llama.cpp b13107 runtime, any token explicitly named in a token rule is excluded from character rules throughout that grammar, including <code>.*</code> and character classes. A token rule also cannot match after a character rule has consumed part of that token's text. When upgrading custom grammars that mix token terminals with character rules, add explicit token alternatives wherever those named tokens must be accepted; do not rely on a wildcard to consume them. Character-only grammars, including Kronk's generated JSON-schema grammars, do not need this token-rule migration.</p>
           <h2 id="107-token-log-probabilities">10.7 Token Log Probabilities</h2>
           <p>Set <code>logprobs: true</code> to return the log probability of each generated token. <code>top_logprobs</code> requests likely alternatives and is clamped to the range 0–5. Any positive <code>top_logprobs</code> value implicitly enables <code>logprobs</code>.</p>
           <pre className="code-block"><code className="language-json">{`{
@@ -4301,6 +4366,7 @@ EOF`}</code></pre>
           <h2 id="116-configuration-and-resources">11.6 Configuration and Resources</h2>
           <p>Multimodal requests use the same batch engine and concurrency controls as text requests. The projector adds weights and runtime buffers, while image resolution, audio duration, context length, and <code>nseq-max</code> affect resource use. Use the BUI VRAM Calculator rather than adding model, projector, and KV file sizes as a complete memory estimate. See <a href="https://www.kronkai.com/manual#36-memory-planning-and-quantization">Chapter 3 §3.6</a> for memory planning and <a href="https://www.kronkai.com/manual#chapter-4-batch-processing">Chapter 4</a> for concurrency.</p>
           <p>Most deployments should leave <code>prefill-batch-size</code> at its 2048-token default. A multimodal encoder may require an entire media-token chunk to fit in one batch, so lowering <code>prefill-batch-size</code> below that capacity can break media input. <code>proj-on-cpu: true</code> can keep the projector on the CPU when accelerator memory is constrained, at a performance cost. This relieves discrete VRAM but does not remove the projector's memory cost on unified-memory systems.</p>
+          <p>Image preprocessing has its own budget, separate from batch capacity. With llama.cpp b13098, native defaults cap Gemma 4 at 280 image tokens and the Qwen-VL families listed in Chapter 3 at no more than 2116; these lower defaults can reduce detail compared with earlier builds. Set <code>image-token-budget</code> explicitly and reload to request a larger supported budget. Increasing only batch capacity does not restore detail. See <a href="https://www.kronkai.com/manual#image-preprocessing-with-llamacpp-b13098">Chapter 3's image preprocessing guidance</a> for the affected Qwen-VL families, configuration examples and memory tradeoffs.</p>
           <p>Media preparation is scheduled alongside other requests, but an individual image or audio chunk can still monopolize computation while it is encoded or decoded. Do not assume that a text-prefill chunk limit bounds every media operation's latency.</p>
           <h2 id="117-message-caching">11.7 Message Caching</h2>
           <p>Incremental Message Caching can reuse unchanged media state for text-only follow-up turns without repeating model media encoding/prefill for the cached portion. Continue sending the complete conversation, including original media; IMC does not reconstruct omitted inputs. Appending media can also reuse a compatible prefix when native-stream and attention-mode checks permit. Changing, reordering, or removing cached inputs requires another compatible session or rebuilding the prefix. See <a href="https://www.kronkai.com/manual#54-media-requests">Chapter 5 §5.4</a> for the cache behavior and limitations.</p>

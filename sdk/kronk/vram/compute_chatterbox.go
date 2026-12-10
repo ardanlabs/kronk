@@ -253,9 +253,12 @@ func chatterboxTurboDecoderResult(tensors []gguf.TensorInfo, size int64, cfg Con
 // chatterboxTurboDecoderMemory reserves shared retained flow/vocoder arenas, not an
 // arena per sequence. b12223 Metal measurements found 657 MiB at decoder load
 // (including approximately 530 MiB of weights), then 531 MiB retained after
-// a 512-frame decode. Round the load overhead up to 128 MiB and retain the
-// entire measured decode allowance even for smaller frame limits: the source
-// establishes quadratic tensors, but not a safe peak-allocation formula.
+// a 512-frame decode. Retain that allowance plus source-derived reference
+// workspace, with a floor from b13098's isolated Turbo Q8_0 decoder warmup:
+// 1080119232 bytes of aggregate compute buffers on Metal, 1057013856 on CPU,
+// excluding weights. Native reservation uses up to 1003 generated codes,
+// independently of Kronk's smaller MaxFrames. Take the larger envelope rather
+// than adding overlapping measurements. Keep 128 MiB for runtime bookkeeping.
 // This calibrated estimate with margin is not a portable upper bound.
 func chatterboxTurboDecoderMemory(input Input) ComputeMemory {
 	frames := int64(512)
@@ -278,7 +281,9 @@ func chatterboxTurboDecoderMemory(input Input) ComputeMemory {
 	// Positional/noise upload scratch and already materialized preset rows.
 	host := hostWaveform + 4*512*(4*flowTokens-1) + references + input.speech.ReferenceHost
 	host += speechReferenceAudioMemory(input.Slots, 16000)
-	workspace := int64(531*1024*1024) + input.speech.ReferenceGraph
+	// Charge the aggregate (including its CPU arena) to the graph floor
+	// conservatively; retain separate source-derived request host buffers.
+	workspace := max(531*1024*1024+input.speech.ReferenceGraph, 1080119232)
 	runtime := int64(128 * 1024 * 1024)
 	// Other backends have not been measured. Provisionally add 50% to shared
 	// arenas and host scratch before applying the normal 10% margin.

@@ -46,9 +46,9 @@ func kokoroBackboneMemory(input Input) ComputeMemory {
 	return kokoroMemory(input, graph, host)
 }
 
-// kokoroDecoderResult uses b12503's three serialized graphs and host prosody.
-// The graph allowance is provisional: a Metal observation plus source-based
-// liveness scaling, not a guarantee for every possible duration or backend.
+// kokoroDecoderResult reserves the three serialized graphs and host prosody.
+// The graph allowance is provisional: b13098 Metal reservation measurements
+// plus source-based liveness, not a portable allocator upper bound.
 func kokoroDecoderResult(tensors []gguf.TensorInfo, size int64, cfg Config) (Result, error) {
 	dimensions := make(map[string][]int64, len(tensors))
 	for _, tensor := range tensors {
@@ -76,8 +76,10 @@ func kokoroDecoderResult(tensors []gguf.TensorInfo, size int64, cfg Config) (Res
 	}
 	// Kronk leaves HelperGenAudioInputDefault's speed at exactly 1.0.
 	// Sum(sigmoid(duration logits)) <= n_bins, rounded per padded token.
-	// Keep this bound for retained output and host buffers, independently
-	// of the calibrated graph estimate. MaxFrames is autoregressive-only.
+	// b13098 rejects more than 2048 predicted frames, but only after host
+	// prosody allocates its aligned features. Keep the theoretical host bound
+	// and, for compatibility with b12972, the uncapped output allowance.
+	// MaxFrames is autoregressive-only.
 	frames := kokoroSegmentTokens * dimensions["a.gen.pred.duration_proj.linear_layer.weight"][1]
 	// F0 has 2*frames steps, 300 samples per step, STFT hop 5. Native
 	// generator strides come from the two transposed-convolution kernels.
@@ -107,16 +109,15 @@ func kokoroDecoderResult(tensors []gguf.TensorInfo, size int64, cfg Config) (Res
 			readback += 4 * elements
 		}
 	}
-	// b12503 Metal standalone smoke: two slots, default US and bf_emma,
-	// numbers/POS/unknown words and 509 mapped phonemes. The largest output
-	// was 610200 samples = 1017 duration frames; process peak RSS was
-	// 711032832 bytes. This includes both models, not an isolated decoder
-	// arena. Use it as a conservative floor, not as a worst-case proof.
-	// Evaluate source liveness at twice that observed duration for headroom.
-	// Longer predicted durations can exceed this provisional graph estimate.
-	const observedFrames int64 = 610200 / 600
-	const observedRSS int64 = 711032832
-	graph := max(observedRSS, kokoroDecoderWorkspace(dimensions, min(frames, 2*observedFrames)))
+	// b13098 Kokoro-82M-F32 reserves TEXT at 512 tokens and F0N/DEC at
+	// 2048 frames during initialization, independently of request limits.
+	// The isolated decoder's aggregate compute buffers measured 1528765472
+	// bytes on Metal and 1242863040 on CPU, excluding weights. Charge the
+	// complete Metal aggregate to the graph floor conservatively, including
+	// its CPU arena; retain the separate source-derived host allowance.
+	const reservedFrames int64 = 2048
+	const observedCompute int64 = 1528765472
+	graph := max(observedCompute, kokoroDecoderWorkspace(dimensions, reservedFrames))
 	// encode_kokoro retains text CNN, shared LSTM/ASR and F0/energy arrays
 	// through the call. Add the maximum host phase, not all temporaries from
 	// prosody, harmonic synthesis and ISTFT simultaneously. Waveform output

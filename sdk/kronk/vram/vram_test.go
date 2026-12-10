@@ -114,7 +114,11 @@ func TestFromBytesSpeechDecoderMemory(t *testing.T) {
 	if single.Input.ComputeKind != modelprofile.ComputeChatterboxTurboDecoder {
 		t.Fatal("decoder allocation family not selected")
 	}
-	if single.SlotMemory != 0 || single.ModelWeightsGPU != 555371392 || single.ComputeBufferEst < 659<<20 {
+	// b13098 reserves the longest native flow/vocoder graphs during load,
+	// even when the caller permits only one generated frame. The measured
+	// aggregate Metal/CPU decoder arena is 1,080,119,232 bytes, before runtime
+	// bookkeeping and margin. This fixture's reference allowance is smaller.
+	if single.SlotMemory != 0 || single.ModelWeightsGPU != 555371392 || single.ComputeMemory.WorkspaceGPU < 1080119232 {
 		t.Fatalf("decoder omitted shared retained memory or allocated KV: %+v", single)
 	}
 	cfg.Slots = 4
@@ -255,12 +259,11 @@ func TestFromBytesSpeechDecoderMemory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		baseline := single
-		if slots == 4 {
-			baseline = multiple
-		}
-		wantGraph := int64(4*3001*40*(3*3*32+2*32+8*32) + 4*1501*(5*320+2*320+8*128))
-		if got := encoded.ComputeMemory.WorkspaceGPU - baseline.ComputeMemory.WorkspaceGPU; got != wantGraph {
+		// Before these convolutions the source-derived arena is 837472928
+		// bytes, below the new measured floor. The convolution allowance
+		// raises that envelope above the floor; do not add both envelopes.
+		wantGraph := int64(837472928 + 4*3001*40*(3*3*32+2*32+8*32) + 4*1501*(5*320+2*320+8*128))
+		if got := encoded.ComputeMemory.WorkspaceGPU; got != wantGraph {
 			t.Errorf("%d slots encoder convolutions: got %d, want %d", slots, got, wantGraph)
 		}
 	}
@@ -283,6 +286,55 @@ func TestFromBytesSpeechDecoderMemory(t *testing.T) {
 	tensors = append(tensors, gguf.TensorInfo{Name: "a.gen.t3.text_pos_emb", Dims: []int64{1024, 2048}})
 	if _, err := FromBytes(deepseek41Header(t, metadata, tensors), 555371392, cfg); err == nil {
 		t.Error("accepted multilingual decoder as Turbo")
+	}
+}
+
+func TestFromBytesKokoroDecoderMemory(t *testing.T) {
+	metadata := map[string]string{
+		"general.architecture": "clip", "clip.has_gen_audio_encoder": "true",
+		"clip.gen.audio.projector_type": "kokoro",
+	}
+	tensors := []gguf.TensorInfo{
+		{Name: "a.gen.pred.duration_proj.linear_layer.weight", Dims: []int64{512, 50}},
+		{Name: "a.gen.bert_enc.weight", Dims: []int64{768, 512}},
+		{Name: "a.gen.text.embedding.weight", Dims: []int64{512, 178}},
+		{Name: "a.gen.dec.generator.ups.0.weight", Dims: []int64{20, 256, 512}},
+		{Name: "a.gen.dec.generator.ups.1.weight", Dims: []int64{12, 128, 256}},
+		{Name: "a.gen.dec.generator.conv_post.weight", Dims: []int64{7, 128, 22}},
+		{Name: "voice.af_heart", Dims: []int64{256, 510}},
+	}
+	header := deepseek41Header(t, metadata, tensors)
+	cfg := Config{ComputeBackend: "metal", Slots: 1}
+	single, err := FromBytes(header, 208456512, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The b13098 decoder reserves 1,528,765,472 bytes at initialization,
+	// independently of request duration. Weights and per-slot output are extra.
+	if single.Input.ComputeKind != modelprofile.ComputeKokoroDecoder || single.SlotMemory != 0 || single.ComputeMemory.WorkspaceGPU < 1528765472 {
+		t.Fatalf("Kokoro omitted startup reservation or allocated KV: %+v", single)
+	}
+	cfg.Slots, cfg.Speech = 3, &SpeechConfig{MaxFrames: 1}
+	multiple, err := FromBytes(header, 208456512, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if multiple.ComputeBufferEst != single.ComputeBufferEst || multiple.ComputeBufferCPU <= single.ComputeBufferCPU {
+		t.Fatal("Kokoro graph must be shared and ignore autoregressive limits while outputs scale with slots")
+	}
+	// Retain the theoretical duration allowance until the native pin moves:
+	// b12972 has no 2048-frame rejection, and even b13098 allocates prosody
+	// buffers before checking that limit. Do not cap every host buffer at 2048.
+	if got := multiple.ComputeMemory.WorkspaceCPU - single.ComputeMemory.WorkspaceCPU; got != 2*24*512*50*600+2*256*1024 {
+		t.Fatalf("Kokoro per-slot output allowance: got %d", got)
+	}
+	cfg.GPULayers = -1
+	cpu, err := FromBytes(header, 208456512, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cpu.TotalVRAM != 0 || cpu.ModelWeightsCPU != 208456512 || cpu.ComputeBufferCPU < multiple.ComputeBufferCPU+multiple.ComputeBufferEst {
+		t.Fatalf("Kokoro CPU placement lost shared workspace: %+v", cpu)
 	}
 }
 

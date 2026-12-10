@@ -746,6 +746,44 @@ also conflict with a projector's minimum and fail initialization. An explicit bu
 to native capacity, so a separate capacity setting is unnecessary unless more
 room is needed. Increasing capacity does not undo a smaller preprocessing budget.
 
+#### Image preprocessing with llama.cpp b13098
+
+With llama.cpp **b13098**, an unset `image-token-budget` can produce fewer image
+tokens than earlier native builds. Several dynamic-resolution projectors now
+cap preprocessing at the budget used to reserve their startup workspace:
+
+| Projector family | Default maximum image tokens in b13098 | Earlier behavior |
+| --- | --- | --- |
+| Gemma 4 | 280 | Up to 1120 |
+| Qwen2-VL, Qwen2.5-VL, Qwen3-VL | 2116, or a lower limit in the projector | Up to 4096 by default, or the projector's configured limit |
+
+These are preprocessing budgets, not guaranteed final chunk lengths. Image
+dimensions, resizing alignment and projector-specific layout affect the actual
+count. Other dynamic-resolution projectors also receive native default caps;
+do not assume that all models use either value in this table. Fixed-resolution
+projectors such as Gemma 3 keep their own behavior.
+
+A lower default can reduce detail in large images, documents and grounding
+tasks. To request the earlier Qwen-VL budget, set it explicitly in
+`model_config.yaml` and reload the model:
+
+```yaml
+models:
+  ggml-org/Qwen2.5-VL-3B-Instruct-Q8_0:
+    context-window: 8192
+    prefill-batch-size: 512
+    image-token-budget: 4096
+```
+
+For Gemma 4, use `image-token-budget: 1120` to request its earlier maximum.
+Go SDK callers can use `model.WithImageTokenBudget(4096)` or
+`model.WithImageTokenBudget(1120)`, respectively. Larger budgets can increase
+projector startup memory, encoding time and prompt token use. Keep enough
+context space for the image, text and generated response, and check resource
+use after reloading. An explicit budget already raises native batch capacity;
+setting only `image-batch-token-capacity` preserves the lower preprocessing
+default and does not restore detail.
+
 Non-causal media chunks must fit completely in one physical decode. Kronk
 checks actual chunk sizes before native decoding in both cached and uncached
 paths. An oversized chunk returns an error with the required capacity instead
