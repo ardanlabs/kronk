@@ -86,6 +86,13 @@ func TestPreviewReplacesRejectedQuestions(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/interrupted=%t", category, interrupt), func(t *testing.T) {
 				input := inputFor(t, 3, passages[:4])
 				generated, checked := 0, 0
+				var progress []tmprl.Progress
+				input.Publish = func(p tmprl.Progress) {
+					progress = append(progress, p)
+					if p.Total != 3 || p.Completed < 0 || p.Completed > 3 || (checked < 2 && p.Completed > 2) {
+						t.Fatalf("preview progress counted passages or unverified records: %+v; checked=%d", p, checked)
+					}
+				}
 				var passing []training.Record
 				var rejected string
 				input.Preparation.Completer = completer(func(ctx context.Context, request providers.CompletionRequest) (providers.Completion, error) {
@@ -149,6 +156,15 @@ func TestPreviewReplacesRejectedQuestions(t *testing.T) {
 				}
 				if len(result.Artifacts.Preview.Warnings) != 0 {
 					t.Fatalf("successful replacement produced a user-facing notice: %v", result.Artifacts.Preview.Warnings)
+				}
+				var counts []int
+				for _, p := range progress {
+					if len(counts) == 0 || counts[len(counts)-1] != p.Completed {
+						counts = append(counts, p.Completed)
+					}
+				}
+				if !reflect.DeepEqual(counts, []int{0, 2, 3}) {
+					t.Fatalf("preview progress lost verified records during replacement or resume: %v", counts)
 				}
 			})
 		}
@@ -481,7 +497,12 @@ func TestPreview(t *testing.T) {
 				}
 			}
 			var progress []tmprl.Progress
-			input.Publish = func(p tmprl.Progress) { progress = append(progress, p) }
+			input.Publish = func(p tmprl.Progress) {
+				progress = append(progress, p)
+				if p.Total != tc.count || p.Completed < 0 || p.Completed > len(tc.want) {
+					t.Fatalf("preview progress must count records out of the request: %+v", p)
+				}
+			}
 			got, err := (preview.Step{}).Execute(t.Context(), input)
 			if err != nil {
 				t.Fatal(err)
@@ -508,7 +529,7 @@ func TestPreview(t *testing.T) {
 					t.Fatalf("full preparation %s changed: %q, %v", name, data, err)
 				}
 			}
-			if len(progress) == 0 || progress[len(progress)-1].Completed != len(tc.want) || progress[len(progress)-1].Total != len(tc.want) {
+			if len(progress) == 0 || progress[len(progress)-1].Completed != len(tc.want) || progress[len(progress)-1].Total != tc.count {
 				t.Fatalf("missing completion progress: %+v", progress)
 			}
 			input.Preparation.Completer = completer(func(context.Context, providers.CompletionRequest) (providers.Completion, error) {

@@ -98,7 +98,7 @@ func (Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl.S
 	}
 
 	if !state.Generated {
-		report(state.Next, len(state.Units), "Generating preview examples")
+		report(state.Verified, resources.Input.Request.PreviewRecords, "Generating preview examples")
 		// Reuse the generation owner and the same durable batch-attempt protocol.
 		// Verify candidates before they count toward the reviewable preview.
 		if _, err := (generate.Step{Verify: verify.Batch}).Execute(ctx, previewInput); err != nil {
@@ -122,7 +122,7 @@ func (Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl.S
 		if err := checkpoint.SafePoint(ctx, previewInput); err != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, err
 		}
-		report(state.Verified, len(state.Records), "Checking preview examples")
+		report(state.Verified, resources.Input.Request.PreviewRecords, "Checking preview examples")
 		if err := verify.Batch(ctx, previewInput, &state); err != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, err
 		}
@@ -152,7 +152,7 @@ func (Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl.S
 		return tmprl.StepResult[preparation.Artifacts]{}, err
 	}
 
-	report(len(state.Records), len(state.Records), "Preview ready for review")
+	report(len(state.Records), resources.Input.Request.PreviewRecords, "Preview ready for review")
 	artifacts := input.Artifacts
 	artifacts.Preview = &state.Result
 	return tmprl.StepResult[preparation.Artifacts]{Artifacts: artifacts}, nil
