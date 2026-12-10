@@ -22,7 +22,7 @@ import (
 // configuration permutations are checked without replaying this fixture.
 func TestQuickCheckCommand(t *testing.T) {
 	releaseTestRepo(t)
-	for _, defect := range []string{"", "benchmark-identity", "arbitrary-output", "foreign-session", "empty-output", "incomplete-response", "inactive-mtp", "server-error", "missing-draft-cleanup", "interrupt", "images", "images-no-publication", "images-rebuild", "dspark", "dflash2", "dflash2-wrong-backend", "dflash2-dspark-backend", "dflash2-missing-selection", "dflash2-wrong-file", "dflash2-wrong-depth", "dflash2-missing-restore", "dflash2-inactive", "resident", "dflash2-resident", "resident-missing-owner", "resident-bad-position", "resident-missing-hidden", "resident-cancel-retained", "resident-bad-reuse", "resident-restored", "qwen4", "qwen4-wrong-architecture", "qwen4-wrong-backend", "rollback", "rollback-missing-restore", "rollback-missing-draft", "rollback-published", "rollback-bad-reuse", "rollback-wrong-parent", "rollback-missing-source", "rollback-writable"} {
+	for _, defect := range []string{"", "benchmark-identity", "arbitrary-output", "foreign-session", "empty-output", "incomplete-response", "inactive-mtp", "server-error", "missing-draft-cleanup", "interrupt", "images", "images-no-publication", "images-rebuild", "dspark", "dflash2", "dflash2-wrong-backend", "dflash2-dspark-backend", "dflash2-missing-selection", "dflash2-wrong-file", "dflash2-wrong-depth", "dflash2-missing-restore", "dflash2-inactive", "resident", "dflash2-resident", "resident-missing-owner", "resident-bad-position", "resident-missing-hidden", "resident-cancel-retained", "resident-bad-reuse", "resident-restored", "qwen4", "qwen4-wrong-architecture", "qwen4-wrong-backend", "rollback", "rollback-missing-restore", "rollback-missing-draft", "rollback-published", "rollback-bad-reuse", "rollback-wrong-parent", "rollback-missing-source", "rollback-writable", "cancel-reset", "cancel-pipe", "cancel-write-error", "uncancelled-reset"} {
 		t.Run(defect, func(t *testing.T) {
 			identity := ""
 			if defect == "benchmark-identity" {
@@ -36,6 +36,7 @@ func TestQuickCheckCommand(t *testing.T) {
 			rollback := !images && !inkling
 			wantPass := defect == "" || defect == "images" || defect == "benchmark-identity" || defect == "arbitrary-output" || defect == "foreign-session" || defect == "dflash2" || defect == "dspark" || defect == "resident" || defect == "dflash2-resident"
 			wantPass = wantPass || defect == "qwen4" || defect == "rollback"
+			wantPass = wantPass || defect == "cancel-reset" || defect == "cancel-pipe"
 			responseFailure := defect == "empty-output" || defect == "incomplete-response" || defect == "inactive-mtp" || defect == "dflash2-inactive"
 			repetitions := 1
 			if defect == "arbitrary-output" {
@@ -329,7 +330,16 @@ func TestQuickCheckCommand(t *testing.T) {
 					w.(http.Flusher).Flush()
 					<-req.Context().Done()
 					terminal, output = "cancel", 2
-					emit("handled error during request", "", map[string]any{"level": "ERROR", "err": map[string]any{"error": map[string]string{"code": "canceled", "message": "context canceled"}}})
+					code, message := "canceled", "context canceled"
+					switch defect {
+					case "cancel-reset":
+						code, message = "internal", "chat-streaming-http: response already committed: write event: write tcp 127.0.0.1:11435->127.0.0.1:54106: write: connection reset by peer"
+					case "cancel-pipe":
+						code, message = "internal", "chat-streaming-http: response already committed: write event: write tcp 127.0.0.1:11435->127.0.0.1:54106: write: broken pipe"
+					case "cancel-write-error":
+						code, message = "internal", "chat-streaming-http: response already committed: write event: write tcp 127.0.0.1:11435->127.0.0.1:54106: write: i/o timeout"
+					}
+					emit("handled error during request", "", map[string]any{"level": "ERROR", "err": map[string]any{"error": map[string]string{"code": code, "message": message}}})
 				}
 				resume := "restored-draft-kv"
 				if reused == 0 {
@@ -366,6 +376,9 @@ func TestQuickCheckCommand(t *testing.T) {
 				}
 				if defect == "server-error" && phase == "append" {
 					emit("unexpected engine error", "", map[string]any{"level": "ERROR", "err": "test engine failure"})
+				}
+				if defect == "uncancelled-reset" && phase == "append" {
+					emit("handled error during request", "", map[string]any{"level": "ERROR", "err": map[string]any{"error": map[string]string{"code": "internal", "message": "chat-streaming-http: response already committed: write event: write tcp 127.0.0.1:11435->127.0.0.1:54106: write: connection reset by peer"}}})
 				}
 				emit("request-lifecycle", terminal, map[string]any{"stage": 4, "slot": 0, "elapsed": "2.5s"})
 				if phase == "cancel" {
@@ -460,7 +473,7 @@ func TestQuickCheckCommand(t *testing.T) {
 					if len(results) != 3 || cell.Measurements != nil || len(cell.Repetitions[0].FindingsByCategory["INFRASTRUCTURE"]) == 0 {
 						t.Fatalf("invalid response accepted as a completed workload: %s", data)
 					}
-				} else if len(results) != 6 || ((!images || wantPass) && defect != "resident-cancel-retained" && defect != "rollback-missing-source" && (results[4]["status"] != "PASS" || results[5]["status"] != "PASS")) {
+				} else if len(results) != 6 || ((!images || wantPass) && defect != "resident-cancel-retained" && defect != "rollback-missing-source" && defect != "cancel-write-error" && (results[4]["status"] != "PASS" || results[5]["status"] != "PASS")) {
 					t.Fatalf("cancel/recovery probes lost: %s", data)
 				}
 				if defect == "arbitrary-output" && (cell.Measurements["workload"]["elapsed_seconds"].Samples != 2 || cell.Measurements["workload"]["reference_seconds"].Samples != 2 || len(cell.Findings) != 0 || results[2]["status"] != "PASS") {
@@ -479,6 +492,8 @@ func TestQuickCheckCommand(t *testing.T) {
 					"rollback-missing-source":  "rollback source must match a previously published parent checkpoint",
 					"qwen4-wrong-architecture": "fixture metadata must attest the selected Qwen4 MoE architecture",
 					"qwen4-wrong-backend":      "MTP backend activation not attested",
+					"cancel-write-error":       "cancel: unexpected server ERROR",
+					"uncancelled-reset":        "append: unexpected server ERROR",
 					"server-error":             "unexpected server ERROR", "missing-draft-cleanup": "draft cleanup not attested",
 					"dflash2-wrong-backend": "DFlash2 backend activation not attested", "dflash2-missing-restore": "target restore and any required DFlash2 continuation not attested",
 					"dflash2-dspark-backend": "DFlash2 backend activation not attested", "dflash2-missing-selection": "DFlash2 backend activation not attested",

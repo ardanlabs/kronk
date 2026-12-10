@@ -91,13 +91,18 @@ func collectEvidence(file *os.File, initial os.FileInfo, path string, c *client,
 		trace, _ := event["trace_id"].(string)
 		res := requests[trace]
 		// The HTTP middleware logs a deliberate disconnect as ERROR. Accept only
-		// its structured canceled outcome on a trace we actively cancelled and
-		// whose engine also acknowledged cancellation. All other errors remain.
+		// cancellation or a streaming TCP disconnect on a trace we actively
+		// cancelled and whose engine also acknowledged cancellation. A socket
+		// write can fail before the HTTP context observes the disconnect.
 		if res != nil && res.Cancelled && res.Execution.TerminalStatus == "cancel" && event["msg"] == "handled error during request" {
 			outer, _ := event["err"].(map[string]any)
 			inner, _ := outer["error"].(map[string]any)
 			text, _ := inner["message"].(string)
-			if inner["code"] == "canceled" && strings.HasSuffix(text, "context canceled") {
+			canceled := inner["code"] == "canceled" && strings.HasSuffix(text, "context canceled")
+			disconnected := inner["code"] == "internal" &&
+				strings.HasPrefix(text, "chat-streaming-http: response already committed: write event: write tcp ") &&
+				(strings.HasSuffix(text, ": write: connection reset by peer") || strings.HasSuffix(text, ": write: broken pipe"))
+			if canceled || disconnected {
 				res.Execution.ExpectedErrors++
 				continue
 			}
