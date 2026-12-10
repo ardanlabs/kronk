@@ -1293,12 +1293,13 @@ class ApiService {
 
   // ── Training app ──
 
-  async preparationInstructions(signal?: AbortSignal): Promise<{ instructions: string }> {
-    return this.request('/training/preparation/instructions', { signal, cache: 'no-store' });
+  async preparationInstructions(datasetID: string, signal?: AbortSignal): Promise<{ instructions: string; default_instructions: string }> {
+    const path = datasetID ? `/training/datasets/${encodeURIComponent(datasetID)}/instructions` : '/training/preparation/instructions';
+    return this.request(path, { signal, cache: 'no-store' });
   }
 
-  async savePreparationInstructions(instructions: string): Promise<{ instructions: string }> {
-    return this.request('/training/preparation/instructions', { method: 'PUT', body: JSON.stringify({ instructions }) });
+  async savePreparationInstructions(datasetID: string, instructions: string): Promise<{ instructions: string }> {
+    return this.request(`/training/datasets/${encodeURIComponent(datasetID)}/instructions`, { method: 'PUT', body: JSON.stringify({ instructions }) });
   }
 
   async createPreparationDataset(name: string): Promise<PreparationDataset> {

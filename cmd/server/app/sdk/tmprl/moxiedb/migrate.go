@@ -7,13 +7,16 @@ import (
 	"fmt"
 )
 
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 //go:embed migrations/001_init.sql
 var migration001 []byte
 
 //go:embed migrations/002_deletions.sql
 var migration002 []byte
+
+//go:embed migrations/003_dataset_storage.sql
+var migration003 []byte
 
 // CheckSchema verifies the ordered externally installed migrations, without writes.
 func (db *DB) CheckSchema(ctx context.Context) error {
@@ -30,7 +33,7 @@ func (db *DB) CheckSchema(ctx context.Context) error {
 			return err
 		}
 		count++
-		migrations := [][]byte{migration001, migration002}
+		migrations := [][]byte{migration001, migration002, migration003}
 		if version != int64(count) || count > len(migrations) || checksum != fmt.Sprintf("%x", sha256.Sum256(migrations[count-1])) {
 			return fmt.Errorf("%w: schema version or checksum mismatch", ErrConflict)
 		}
@@ -57,6 +60,15 @@ func (db *DB) CheckSchema(ctx context.Context) error {
 		}
 		if !exists {
 			return fmt.Errorf("%w: schema column %s.deleted_at missing", ErrConflict, table)
+		}
+	}
+	for _, column := range []string{"instructions", "storage_directory"} {
+		var exists bool
+		if err := db.sql.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='datasets' AND column_name=$1 AND data_type='text')`, column).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return fmt.Errorf("%w: schema column datasets.%s missing", ErrConflict, column)
 		}
 	}
 	return nil

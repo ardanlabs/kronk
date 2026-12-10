@@ -26,6 +26,9 @@ var migration []byte
 //go:embed migrations/002_deletions.sql
 var deletionMigration []byte
 
+//go:embed migrations/003_dataset_storage.sql
+var storageMigration []byte
+
 func TestIsUnavailable(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -137,7 +140,7 @@ func testDB(t *testing.T) (*moxiedb.DB, *sql.DB) {
 		t.Fatal(err)
 	}
 	defer install.Rollback()
-	for i, sql := range [][]byte{migration, deletionMigration} {
+	for i, sql := range [][]byte{migration, deletionMigration, storageMigration} {
 		if _, err := install.ExecContext(ctx, string(sql)); err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +185,7 @@ func TestSchema(t *testing.T) {
 	if _, err := setup.ExecContext(t.Context(), "DELETE FROM schema_migrations"); err != nil {
 		t.Fatal(err)
 	}
-	for i, sql := range [][]byte{migration, deletionMigration} {
+	for i, sql := range [][]byte{migration, deletionMigration, storageMigration} {
 		if _, err := setup.ExecContext(t.Context(), "INSERT INTO schema_migrations(version,checksum) VALUES ($1,$2)", i+1, fmt.Sprintf("%x", sha256.Sum256(sql))); err != nil {
 			t.Fatal(err)
 		}
@@ -293,6 +296,53 @@ func TestDatasets(t *testing.T) {
 	}
 	if err := db.MarkCatalogReady(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDatasetEditableMetadata(t *testing.T) {
+	db, setup := testDB(t)
+	ctx := t.Context()
+	d, v, docs := fixture(t, db, 1, 0)
+	if err := db.CommitVersion(ctx, d, v, docs); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.DatasetInstructions(ctx, d.ID); err != nil || got != "" {
+		t.Fatalf("legacy default: %q %v", got, err)
+	}
+	const instructions = "Ask about exceptions and conditions."
+	if err := db.SaveDatasetInstructions(ctx, d.ID, instructions); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := db.DatasetInstructions(ctx, d.ID); err != nil || got != instructions {
+		t.Fatalf("saved guidance: %q %v", got, err)
+	}
+	const directory = "datasets/Harbor-guide-2026-12-09-15:30:45"
+	if err := db.SetDatasetStorageDirectory(ctx, d.ID, directory); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetDatasetStorageDirectory(ctx, d.ID, directory); err != nil {
+		t.Fatalf("idempotent directory assignment: %v", err)
+	}
+	if err := db.SetDatasetStorageDirectory(ctx, d.ID, "datasets/other"); !errors.Is(err, moxiedb.ErrConflict) {
+		t.Fatalf("directory changed: %v", err)
+	}
+	if got, err := db.DatasetStorageDirectory(ctx, d.ID); err != nil || got != directory {
+		t.Fatalf("saved directory: %q %v", got, err)
+	}
+	versions, err := db.ListVersions(ctx, d.ID)
+	if err != nil || len(versions) != 1 || versions[0].SnapshotPath != v.SnapshotPath {
+		t.Fatalf("metadata edit rewrote version: %+v %v", versions, err)
+	}
+	for _, path := range []string{"", "../escape", "/absolute", "datasets/../escape", `datasets\escape`, "datasets//empty", "datasets/./dot", "datasets/trailing/"} {
+		if _, err := setup.ExecContext(ctx, `UPDATE datasets SET storage_directory=$1 WHERE dataset_id=$2`, path, d.ID); err == nil {
+			t.Fatalf("unsafe path accepted: %q", path)
+		}
+	}
+	if _, err := setup.ExecContext(ctx, `UPDATE datasets SET deleted_at=now() WHERE dataset_id=$1`, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SaveDatasetInstructions(ctx, d.ID, "deleted"); !errors.Is(err, moxiedb.ErrNotFound) {
+		t.Fatalf("edited deleted dataset: %v", err)
 	}
 }
 
@@ -1247,7 +1297,7 @@ func TestSchemaMigrationSequence(t *testing.T) {
 	db, setup := testDB(t)
 	ctx := t.Context()
 	// Runtime checks never install a missing migration.
-	if _, err := setup.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=2`); err != nil {
+	if _, err := setup.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version>=2`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.CheckSchema(ctx); !errors.Is(err, moxiedb.ErrConflict) {
@@ -1260,13 +1310,13 @@ func TestSchemaMigrationSequence(t *testing.T) {
 	if _, err := setup.ExecContext(ctx, `INSERT INTO schema_migrations(version,checksum) VALUES (2,$1)`, fmt.Sprintf("%x", sha256.Sum256(deletionMigration))); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := setup.ExecContext(ctx, `INSERT INTO schema_migrations(version,checksum) VALUES (3,repeat('a',64))`); err != nil {
+	if _, err := setup.ExecContext(ctx, `INSERT INTO schema_migrations(version,checksum) VALUES (4,repeat('a',64))`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.CheckSchema(ctx); !errors.Is(err, moxiedb.ErrConflict) {
 		t.Fatalf("future accepted: %v", err)
 	}
-	if _, err := setup.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=3; ALTER TABLE datasets DROP COLUMN deleted_at`); err != nil {
+	if _, err := setup.ExecContext(ctx, `DELETE FROM schema_migrations WHERE version=4; ALTER TABLE datasets DROP COLUMN deleted_at`); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.CheckSchema(ctx); !errors.Is(err, moxiedb.ErrConflict) {

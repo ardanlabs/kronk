@@ -89,7 +89,11 @@ func (s *Store) Inspect(ctx context.Context, id string, version int) (SnapshotIn
 	if dataset.Name == "" || len(dataset.Name) > 200 || dataset.CreatedAt.IsZero() || dataset.UpdatedAt.IsZero() || len(dataset.Documents) != len(snapshot.Contributions) {
 		return SnapshotInfo{}, fmt.Errorf("invalid dataset metadata: %s/%d", id, version)
 	}
-	info := SnapshotInfo{Dataset: dataset, Path: filepath.ToSlash(filepath.Join(id, strconv.Itoa(dataset.Version)+".json")), Operation: snapshot.Operation, Digest: snapshot.Digest}
+	directory, err := s.directory(ctx, id)
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	info := SnapshotInfo{Dataset: dataset, Path: filepath.ToSlash(filepath.Join(directory, strconv.Itoa(dataset.Version)+".json")), Operation: snapshot.Operation, Digest: snapshot.Digest}
 	for i, contribution := range snapshot.Contributions {
 		doc := contribution.Document
 		if doc != dataset.Documents[i] || doc.RecordCount != len(contribution.Records) || doc.ID == "" || doc.Name == "" || !validSHA(contribution.SHA256) || !((doc.PageStart == 0 && doc.PageEnd == 0) || (doc.PageStart > 0 && doc.PageEnd >= doc.PageStart)) {

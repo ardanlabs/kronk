@@ -81,14 +81,16 @@ func start(ctx, serviceCtx context.Context, log *logger.Logger, cfg Config) (_ S
 		}
 	}
 
-	store, err := uploads.New(uploads.Config{Root: filepath.Join(root, "uploads")})
-	if err != nil {
-		return Services{}, stop, fmt.Errorf("initializing training uploads: %w", err)
-	}
-
-	datasetFiles, err := datasetstore.New(datasetstore.Config{Root: filepath.Join(root, "preparation-datasets")})
+	datasetFiles, err := datasetstore.New(datasetstore.Config{Root: filepath.Join(root, "preparation-datasets"), GroupedDirectories: true})
 	if err != nil {
 		return Services{}, stop, fmt.Errorf("initializing preparation datasets: %w", err)
+	}
+
+	store, err := uploads.New(uploads.Config{
+		Root: filepath.Join(root, "uploads"), DatasetRoot: datasetFiles.Path(), Directory: datasetFiles.StorageDirectory,
+	})
+	if err != nil {
+		return Services{}, stop, fmt.Errorf("initializing training uploads: %w", err)
 	}
 
 	services := Services{Uploads: store}

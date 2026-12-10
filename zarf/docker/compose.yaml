@@ -197,9 +197,12 @@ services:
         export MOXIE_SCHEMA_CHECKSUM=$${checksum%% *}
         checksum=$$(sha256sum /schema/002_deletions.sql)
         export MOXIE_DELETION_CHECKSUM=$${checksum%% *}
+        checksum=$$(sha256sum /schema/003_dataset_storage.sql)
+        export MOXIE_STORAGE_CHECKSUM=$${checksum%% *}
         psql -d moxiedb -v ON_ERROR_STOP=1 <<'SQL'
         \getenv schema_checksum MOXIE_SCHEMA_CHECKSUM
         \getenv deletion_checksum MOXIE_DELETION_CHECKSUM
+        \getenv storage_checksum MOXIE_STORAGE_CHECKSUM
         SELECT pg_advisory_lock(705990121);
         BEGIN;
         SELECT NOT EXISTS (
@@ -212,10 +215,13 @@ services:
         \else
           SELECT to_regclass('public.schema_migrations') IS NOT NULL AS recognized \gset
           \if :recognized
-            SELECT count(*) BETWEEN 1 AND 2
+            SELECT count(*) BETWEEN 1 AND 3
               AND count(*) FILTER (WHERE version=1 AND checksum=:'schema_checksum') = 1
               AND bool_and((version = 1 AND checksum = :'schema_checksum')
-                OR (version = 2 AND checksum = :'deletion_checksum'))
+                OR (version = 2 AND checksum = :'deletion_checksum')
+                OR (version = 3 AND checksum = :'storage_checksum'))
+              AND (NOT EXISTS (SELECT FROM schema_migrations WHERE version=3)
+                OR EXISTS (SELECT FROM schema_migrations WHERE version=2))
               AND NOT EXISTS (
                 SELECT FROM (VALUES
                   ('catalog_initialization'), ('datasets'), ('dataset_versions'),
@@ -243,21 +249,29 @@ services:
           \i /schema/002_deletions.sql
           INSERT INTO schema_migrations(version,checksum) VALUES (2,:'deletion_checksum');
         \endif
+        SELECT NOT EXISTS (SELECT FROM schema_migrations WHERE version=3) AS needs_storage \gset
+        \if :needs_storage
+          \i /schema/003_dataset_storage.sql
+          INSERT INTO schema_migrations(version,checksum) VALUES (3,:'storage_checksum');
+        \endif
         SELECT to_regclass('public.deletion_operations') IS NOT NULL
           AND EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public' AND table_name='datasets' AND column_name='deleted_at')
+          AND EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public' AND table_name='datasets' AND column_name='instructions' AND data_type='text')
+          AND EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public' AND table_name='datasets' AND column_name='storage_directory' AND data_type='text')
           AND EXISTS (SELECT FROM information_schema.columns WHERE table_schema='public' AND table_name='dataset_versions' AND column_name='deleted_at') AS complete \gset
         \if :complete
           COMMIT;
           \echo 'Moxie schema is current.'
         \else
           DO $$$$ BEGIN
-            RAISE EXCEPTION 'Moxie deletion schema is incomplete; no migrations applied.';
+            RAISE EXCEPTION 'Moxie schema is incomplete; no migrations applied.';
           END $$$$;
         \endif
         SQL
     volumes:
       - ../../cmd/server/app/sdk/tmprl/moxiedb/migrations/001_init.sql:/schema/001_init.sql:ro
       - ../../cmd/server/app/sdk/tmprl/moxiedb/migrations/002_deletions.sql:/schema/002_deletions.sql:ro
+      - ../../cmd/server/app/sdk/tmprl/moxiedb/migrations/003_dataset_storage.sql:/schema/003_dataset_storage.sql:ro
     depends_on:
       postgres-init:
         condition: service_completed_successfully

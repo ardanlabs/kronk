@@ -70,6 +70,11 @@ func (s *Service) reconcile(ctx context.Context) error {
 		_, err := s.db.GetVersion(ctx, info.Dataset.ID, info.Dataset.Version)
 		switch {
 		case err == nil:
+			if info.Dataset.StorageDirectory != "" {
+				if err := s.db.SetDatasetStorageDirectory(ctx, info.Dataset.ID, filepath.ToSlash(filepath.Join(filepath.Base(s.files.Path()), info.Dataset.StorageDirectory))); err != nil {
+					return err
+				}
+			}
 			continue
 		case !errors.Is(err, moxiedb.ErrNotFound):
 			return err
@@ -120,7 +125,13 @@ func (s *Service) verifyVersion(version moxiedb.Version, info store.SnapshotInfo
 
 func (s *Service) commitInfo(ctx context.Context, info store.SnapshotInfo, publication string) error {
 	dataset, version, documents := toDBSnapshot(info, filepath.Base(s.files.Path()), publication)
-	return s.db.CommitVersion(ctx, dataset, version, documents)
+	if err := s.db.CommitVersion(ctx, dataset, version, documents); err != nil {
+		return err
+	}
+	if info.Dataset.StorageDirectory != "" {
+		return s.db.SetDatasetStorageDirectory(ctx, info.Dataset.ID, filepath.ToSlash(filepath.Join(filepath.Base(s.files.Path()), info.Dataset.StorageDirectory)))
+	}
+	return nil
 }
 
 func toDBSnapshot(info store.SnapshotInfo, directory, publication string) (moxiedb.Dataset, moxiedb.Version, []moxiedb.Document) {

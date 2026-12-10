@@ -50,11 +50,10 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState('');
   const [catalogAttempt, setCatalogAttempt] = useState(0);
-  const [savedInstructions, setSavedInstructions] = useState<string | null>(null);
+  const [originalInstructions, setOriginalInstructions] = useState<string | null>(null);
+  const [instructionsDatasetID, setInstructionsDatasetID] = useState<string | null>(null);
   const [instructionsLoading, setInstructionsLoading] = useState(true);
-  const [instructionsSaving, setInstructionsSaving] = useState(false);
   const [instructionsError, setInstructionsError] = useState('');
-  const [instructionsNotice, setInstructionsNotice] = useState('');
   const [instructionsAttempt, setInstructionsAttempt] = useState(0);
   // Add documents opens this form for one existing dataset; otherwise it creates a new one.
   const [selectedDataset, setSelectedDataset] = useState<PreparationDataset | null>(null);
@@ -86,7 +85,6 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
     && !model.architecture?.toLowerCase().includes('assistant')
     && !model.capabilities.embedding && !model.capabilities.rerank && !model.capabilities.decision);
   const preparationModelInstalled = preparationModels.some((model) => model.id === preparation.model);
-  const instructionsDirty = preparation.instructions.trim() !== savedInstructions;
   const instructionsTooLong = Array.from(preparation.instructions.trim()).length > 2000;
   const positiveInteger = (value: string) => /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0;
   let capError = limitExamples && !positiveInteger(maxQuestions) ? 'Enter a positive whole number, or choose Unlimited.' : '';
@@ -106,7 +104,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
     return [errors.start && { message: `${item.file.name}: ${errors.start}`, field: `fine-page-start-${index}` }, errors.end && { message: `${item.file.name}: ${errors.end}`, field: `fine-page-end-${index}` }].filter((issue) => !!issue);
   });
   const settingsValid = !capError && !pageIssues.length && !instructionsTooLong;
-  const ready = uploaded.length > 0 && !documentsUploading && !uploadFailed.length && !duplicates.size && settingsValid && !catalogLoading && !catalogError && preparationModelInstalled && !datasetLoading && !datasetError && !creationUncertain && !instructionsLoading && !instructionsSaving && savedInstructions !== null && (datasetID ? selectedDataset?.id === datasetID : !!datasetName.trim());
+  const ready = uploaded.length > 0 && !documentsUploading && !uploadFailed.length && !duplicates.size && settingsValid && !catalogLoading && !catalogError && preparationModelInstalled && !datasetLoading && !datasetError && !creationUncertain && !instructionsLoading && originalInstructions !== null && instructionsDatasetID === datasetID && (datasetID ? selectedDataset?.id === datasetID : !!datasetName.trim());
 
   const uploadIDs = uploaded.map((item) => item.upload!.id).join();
   useEffect(() => {
@@ -159,37 +157,23 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   }, [catalogAttempt]);
 
   useEffect(() => {
+    if (!visible) return;
     const controller = new AbortController();
     setInstructionsLoading(true);
     setInstructionsError('');
-    api.preparationInstructions(controller.signal)
+    setOriginalInstructions(null);
+    setInstructionsDatasetID(null);
+    api.preparationInstructions(datasetID, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
         setPreparation((current) => ({ ...current, instructions: result.instructions }));
-        setSavedInstructions(result.instructions);
-        setInstructionsNotice('Current instructions loaded from the server.');
+        setOriginalInstructions(result.default_instructions);
+        setInstructionsDatasetID(datasetID);
       })
       .catch((err) => { if (!controller.signal.aborted) setInstructionsError(requestMessage(err, 'Could not load preparation instructions.')); })
       .finally(() => { if (!controller.signal.aborted) setInstructionsLoading(false); });
     return () => controller.abort();
-  }, [instructionsAttempt]);
-
-  const saveInstructions = async (): Promise<string | null> => {
-    setInstructionsSaving(true);
-    setInstructionsError('');
-    try {
-      const result = await api.savePreparationInstructions(preparation.instructions);
-      setPreparation((current) => ({ ...current, instructions: result.instructions }));
-      setSavedInstructions(result.instructions);
-      setInstructionsNotice('Saved on the server.');
-      return result.instructions;
-    } catch (err) {
-      setInstructionsError(requestMessage(err, 'Could not save preparation instructions.'));
-      return null;
-    } finally {
-      setInstructionsSaving(false);
-    }
-  };
+  }, [visible, datasetID, instructionsAttempt]);
 
   const readinessIssues: { message: string; field?: string }[] = [];
   if (documentsUploading) readinessIssues.push({ message: 'Wait for the document uploads.', field: 'fine-source' });
@@ -202,8 +186,8 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   if (catalogLoading) readinessIssues.push({ message: 'Wait for preparation models to load.' });
   else if (catalogError || !preparationModelInstalled) readinessIssues.push({ message: catalogError ? 'Retry the preparation model catalog.' : 'Select a preparation model.', field: 'fine-model-section' });
   if (capError) readinessIssues.push({ message: capError, field: 'fine-max-questions' });
-  if (instructionsLoading || instructionsSaving) readinessIssues.push({ message: 'Wait for preparation instructions to finish loading or saving.' });
-  else if (savedInstructions === null) readinessIssues.push({ message: 'Retry loading preparation instructions.', field: 'fine-preparation-instructions' });
+  if (instructionsLoading) readinessIssues.push({ message: 'Wait for preparation instructions to finish loading.' });
+  else if (originalInstructions === null || instructionsDatasetID !== datasetID) readinessIssues.push({ message: 'Retry loading preparation instructions.', field: 'fine-preparation-instructions' });
   if (instructionsTooLong) readinessIssues.push({ message: 'Keep preparation instructions within 2000 characters.', field: 'fine-preparation-instructions' });
   readinessIssues.push(...pageIssues);
   if (busy) readinessIssues.push({ message: 'Wait for the current operation to finish.' });
@@ -223,13 +207,9 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
     if (!ready || datasetPending.current) return;
     datasetPending.current = true;
     setDatasetBusy(true);
+    setInstructionsError('');
     try {
-      let instructions = preparation.instructions;
-      if (instructionsDirty) {
-        const saved = await saveInstructions();
-        if (saved === null) return;
-        instructions = saved;
-      }
+      const requestedInstructions = preparation.instructions;
       // One destination serves every document. It is created once, even across retries.
       const ids = uploaded.map((item) => item.upload!.id);
       let destination = selectedDataset;
@@ -252,6 +232,14 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
         }
       }
       for (const id of ids) uploadDestinations.set(id, { id: destination.id, uncertain: false });
+      let instructions: string;
+      try {
+        const result = await api.savePreparationInstructions(destination.id, requestedInstructions);
+        instructions = result.instructions;
+      } catch (err) {
+        setInstructionsError(`Could not save dataset instructions. Preview generation has not started. ${requestMessage(err, 'Try generating the preview again.')}`);
+        return;
+      }
       // Each document becomes its own run. All start from the same version; each
       // save adds onto the newest version, so the runs do not conflict.
       const target = destination;
@@ -458,13 +446,13 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
 
               <div className="form-group fine-preparation-instructions">
                 <FieldLabel htmlFor="fine-preparation-instructions" tooltipKey="fineTuningDatasetInstructions">Preparation instructions</FieldLabel>
-                <textarea id="fine-preparation-instructions" className="form-input" rows={7} value={preparation.instructions} disabled={busy || instructionsLoading || instructionsSaving || savedInstructions === null} aria-describedby="fine-instructions-status" aria-invalid={instructionsTooLong} onChange={(event) => setPreparation((current) => ({ ...current, instructions: event.target.value }))} />
+                <textarea id="fine-preparation-instructions" className="form-input" rows={7} value={preparation.instructions} disabled={busy || instructionsLoading || originalInstructions === null || instructionsDatasetID !== datasetID} aria-describedby="fine-instructions-status" aria-invalid={instructionsTooLong} onChange={(event) => setPreparation((current) => ({ ...current, instructions: event.target.value }))} />
                 <div className="fine-actions">
-                  <button className="btn btn-secondary" type="button" disabled={busy || instructionsLoading || instructionsSaving || savedInstructions === null || !instructionsDirty || instructionsTooLong} onClick={() => void saveInstructions()}>{instructionsSaving ? 'Saving…' : 'Save instructions'}</button>
-                  <span id="fine-instructions-status" className="fine-action-note" role="status">{instructionsLoading ? 'Loading instructions…' : instructionsDirty && savedInstructions !== null ? 'Unsaved changes; generating a preview saves them first.' : instructionsNotice}</span>
+                  <button className="btn btn-secondary" type="button" disabled={busy || instructionsLoading || originalInstructions === null || instructionsDatasetID !== datasetID || preparation.instructions === originalInstructions} onClick={() => { if (originalInstructions !== null) setPreparation((current) => ({ ...current, instructions: originalInstructions })); }}>Reset to original prompt</button>
+                  <span id="fine-instructions-status" className="fine-action-note" role="status">{instructionsLoading ? 'Loading instructions…' : 'Instructions are saved when you generate a preview.'}</span>
                 </div>
                 {instructionsTooLong && <p className="fine-error">Preparation instructions must not exceed 2000 characters.</p>}
-                {instructionsError && <div className="fine-error" role="alert">{instructionsError} {savedInstructions === null && <button className="btn btn-secondary" type="button" disabled={instructionsLoading} onClick={() => setInstructionsAttempt((attempt) => attempt + 1)}>Retry instructions</button>}</div>}
+                {instructionsError && <div className="fine-error" role="alert">{instructionsError} {originalInstructions === null && <button className="btn btn-secondary" type="button" disabled={instructionsLoading} onClick={() => setInstructionsAttempt((attempt) => attempt + 1)}>Retry instructions</button>}</div>}
               </div>
             </section>
 

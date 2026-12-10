@@ -1127,8 +1127,8 @@ tr.selected:hover td {
     align-items: flex-start;
     justify-content: space-between;
     gap: 32px;
-    padding-bottom: 14px;
-    margin-bottom: 12px;
+    padding-bottom: 6px;
+    margin-bottom: 4px;
     border-bottom: 1px solid var(--color-gray-200);
 }
 

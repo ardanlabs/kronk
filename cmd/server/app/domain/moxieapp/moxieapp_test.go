@@ -132,6 +132,7 @@ func testAPI(t *testing.T, c *mocks.Client) (*web.App, *uploads.Store) {
 
 func TestPreparationInstructionsPersistAcrossReopen(t *testing.T) {
 	root := t.TempDir()
+	database := httpCatalog(t)
 	open := func() *web.App {
 		t.Helper()
 		files, err := datasetstore.New(datasetstore.Config{Root: root})
@@ -140,14 +141,15 @@ func TestPreparationInstructionsPersistAcrossReopen(t *testing.T) {
 		}
 		log := logger.New(io.Discard, logger.LevelInfo, "instructions-test", nil)
 		api := web.NewApp(log.Info, mid.Errors(log))
-		moxieapp.Routes(api, moxieapp.Config{Datasets: datasets.New(datasets.Config{Files: files}), AuthorizationMode: auth.Open})
+		moxieapp.Routes(api, moxieapp.Config{Datasets: datasets.New(datasets.Config{Files: files, DB: database}), AuthorizationMode: auth.Open})
 		return api
 	}
 	api := open()
+	path := "/v1/training/preparation/instructions"
 	request := func(method, body string, wantStatus int) string {
 		t.Helper()
 		w := httptest.NewRecorder()
-		r := httptest.NewRequestWithContext(t.Context(), method, "/v1/training/preparation/instructions", strings.NewReader(body))
+		r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		api.ServeHTTP(w, r)
 		if w.Code != wantStatus {
@@ -163,22 +165,47 @@ func TestPreparationInstructionsPersistAcrossReopen(t *testing.T) {
 		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
+		if method == http.MethodGet && result.DefaultInstructions != preparation.DefaultInstructions {
+			t.Fatal("GET must include the original prompt for field-only reset")
+		}
 		return result.Instructions
 	}
 	defaults := request(http.MethodGet, "", http.StatusOK)
 	if defaults != preparation.DefaultInstructions || !strings.Contains(defaults, "only the supplied evidence") {
 		t.Fatalf("default instructions: got %q", defaults)
 	}
+	create := func(name string) moxieapp.Dataset {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/training/datasets", strings.NewReader(`{"name":"`+name+`"}`))
+		api.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("create dataset: %d %s", w.Code, w.Body)
+		}
+		var dataset moxieapp.Dataset
+		if err := json.Unmarshal(w.Body.Bytes(), &dataset); err != nil {
+			t.Fatal(err)
+		}
+		return dataset
+	}
+	first, second := create("Harbor"), create("Inland")
+	path = "/v1/training/datasets/" + first.ID + "/instructions"
 	const custom = "Write concise questions for experienced engineers."
 	if got := request(http.MethodPut, `{"instructions":"  `+custom+`  "}`, http.StatusOK); got != custom {
 		t.Fatalf("saved instructions: got %q, want %q", got, custom)
 	}
+	path = "/v1/training/datasets/" + second.ID + "/instructions"
+	if got := request(http.MethodGet, "", http.StatusOK); got != defaults {
+		t.Fatal("saving one dataset changed another dataset")
+	}
+	path = "/v1/training/datasets/" + first.ID + "/instructions"
 	api = open()
 	if got := request(http.MethodGet, "", http.StatusOK); got != custom {
 		t.Fatalf("reopened instructions: got %q, want %q", got, custom)
 	}
 	for _, body := range []string{
 		`{"instructions":"other","unknown":true}`,
+		`{"instructions":"other","default_instructions":"untrusted"}`,
 		`{"instructions":"other"} {}`,
 		`{"instructions":42}`,
 		`{"instructions":"` + strings.Repeat("x", 2001) + `"}`,
@@ -205,6 +232,13 @@ func TestPreparationInstructionsPersistAcrossReopen(t *testing.T) {
 	if got := request(http.MethodGet, "", http.StatusOK); got != defaults {
 		t.Fatalf("reopened defaults: got %q, want %q", got, defaults)
 	}
+	path = "/v1/training/datasets/dataset-missing/instructions"
+	request(http.MethodPut, `{"instructions":"missing"}`, http.StatusNotFound)
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path = "/v1/training/datasets/" + first.ID + "/instructions"
+	request(http.MethodPut, `{"instructions":"unavailable"}`, http.StatusInternalServerError)
 }
 
 func TestPreparationDatasetRoutes(t *testing.T) {
@@ -262,6 +296,16 @@ func httpCatalog(t *testing.T) *moxiedb.DB {
 		t.Fatal(err)
 	}
 	if _, err := setup.ExecContext(t.Context(), "INSERT INTO schema_migrations(version,checksum) VALUES (2,$1)", fmt.Sprintf("%x", sha256.Sum256(migration))); err != nil {
+		t.Fatal(err)
+	}
+	migration, err = os.ReadFile(filepath.Join("..", "..", "sdk", "tmprl", "moxiedb", "migrations", "003_dataset_storage.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setup.ExecContext(t.Context(), string(migration)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setup.ExecContext(t.Context(), "INSERT INTO schema_migrations(version,checksum) VALUES (3,$1)", fmt.Sprintf("%x", sha256.Sum256(migration))); err != nil {
 		t.Fatal(err)
 	}
 	db, err := moxiedb.Open(t.Context(), u.String())
