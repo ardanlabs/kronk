@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -32,6 +33,9 @@ func TestMTPIMCRollbackForks(t *testing.T) {
 	} {
 		for _, swaFull := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/swa-full=%t", id, swaFull), func(t *testing.T) {
+				if runtime.GOOS == "linux" && id == "unsloth/Qwen4-35B-A3B-UD-Q2_K_XL" {
+					t.Skip("Qwen4 rollback test disabled on Linux due to CI host memory exhaustion")
+				}
 				path, err := mdls.FullPath(id)
 				if err != nil || len(path.ModelFiles) == 0 {
 					t.Skip("target model not downloaded")
