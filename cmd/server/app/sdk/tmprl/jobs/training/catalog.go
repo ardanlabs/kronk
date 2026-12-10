@@ -63,6 +63,17 @@ func (j *Job) deleteExecution(ctx context.Context, e tmprl.Execution) error {
 	if !tmprl.ValidName(e.RunID) {
 		return fmt.Errorf("%w: invalid workspace identity", tmprl.ErrInvalidArgument)
 	}
+	request, err := j.outputRequest(ctx, e, Request{})
+	if err != nil {
+		return err
+	}
+	grouped, err := j.outputRun(ctx, request, e.RunID, false)
+	if err != nil {
+		return err
+	}
+	if grouped != nil {
+		defer grouped.Close()
+	}
 	// The deletion fence is already committed. Close only this idle execution
 	// before removing its history, so no later Resume can reuse its workspace.
 	description, describeErr := j.client.DescribeWorkflowExecution(ctx, e.WorkflowID, e.RunID)
@@ -74,11 +85,23 @@ func (j *Job) deleteExecution(ctx context.Context, e tmprl.Execution) error {
 	if _, missing := errors.AsType[*serviceerror.NotFound](describeErr); describeErr != nil && !missing {
 		return executionError(describeErr)
 	}
-	_, err := j.client.WorkflowService().DeleteWorkflowExecution(ctx, &workflowservice.DeleteWorkflowExecutionRequest{
+	_, err = j.client.WorkflowService().DeleteWorkflowExecution(ctx, &workflowservice.DeleteWorkflowExecutionRequest{
 		Namespace: j.cfg.Namespace, WorkflowExecution: &common.WorkflowExecution{WorkflowId: e.WorkflowID, RunId: e.RunID},
 	})
 	if _, missing := errors.AsType[*serviceerror.NotFound](err); err != nil && !missing {
 		return executionError(err)
+	}
+	if grouped != nil {
+		if err := errors.Join(grouped.RemoveAll("preparation"), grouped.RemoveAll("training")); err != nil {
+			return err
+		}
+		dir, err := grouped.Open(".")
+		if err != nil {
+			return err
+		}
+		if err := errors.Join(dir.Sync(), dir.Close()); err != nil {
+			return err
+		}
 	}
 	root, err := os.OpenRoot(j.cfg.StorageRoot)
 	if err != nil {

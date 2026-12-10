@@ -306,3 +306,70 @@ func (r cancelReader) Read(p []byte) (int, error) {
 	r.cancel()
 	return copy(p, "ok"), io.EOF
 }
+
+func TestDatasetUploadsAndLegacyReads(t *testing.T) {
+	root, grouped := t.TempDir(), t.TempDir()
+	for _, name := range []string{"Harbor-2026-12-09-15:30:45", "Other"} {
+		if err := os.Mkdir(filepath.Join(grouped, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := uploads.Config{Root: root, DatasetRoot: grouped, Directory: func(_ context.Context, id string) (string, error) {
+		switch id {
+		case "new":
+			return "Harbor-2026-12-09-15:30:45", nil
+		case "old":
+			return "", nil
+		default:
+			return id, nil
+		}
+	}}
+	s, err := uploads.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := s.Put(t.Context(), uploads.Input{Name: "old.txt", DatasetID: "old"}, strings.NewReader("old"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := s.Put(t.Context(), uploads.Input{Name: "source.txt", DatasetID: "new"}, strings.NewReader("source"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(grouped, "Harbor-2026-12-09-15:30:45", "uploads", file.ID, "source.txt")
+	if body, err := os.ReadFile(path); err != nil || string(body) != "source" {
+		t.Fatalf("grouped source: %s %v", body, err)
+	}
+	// A fresh store discovers both layouts, even without the write resolver.
+	s, err = uploads.New(uploads.Config{Root: root, DatasetRoot: grouped})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []uploads.File{legacy, file} {
+		got, err := s.Get(t.Context(), want.ID)
+		if err != nil || got != want {
+			t.Fatalf("read %s: %+v %v", want.ID, got, err)
+		}
+	}
+	s, err = uploads.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"../escape", "/tmp/escape", "..\\escape"} {
+		if _, err := s.Put(t.Context(), uploads.Input{Name: "x.txt", DatasetID: path}, strings.NewReader("x")); !errors.Is(err, uploads.ErrInvalidArgument) {
+			t.Fatalf("unsafe path %q: %v", path, err)
+		}
+	}
+	if err := os.Symlink("Harbor-2026-12-09-15:30:45", filepath.Join(grouped, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Put(t.Context(), uploads.Input{Name: "x.txt", DatasetID: "alias"}, strings.NewReader("x")); !errors.Is(err, uploads.ErrInvalidArgument) {
+		t.Fatalf("symlink dataset accepted: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(grouped, "Other", "uploads", file.ID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(t.Context(), file.ID); !errors.Is(err, uploads.ErrInvalidArgument) {
+		t.Fatalf("ambiguous upload ID accepted: %v", err)
+	}
+}

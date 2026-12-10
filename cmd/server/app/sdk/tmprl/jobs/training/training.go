@@ -499,12 +499,7 @@ func (j *Job) OpenDataset(ctx context.Context, e tmprl.Execution) (io.ReadCloser
 		}
 		return io.NopCloser(&data), nil
 	}
-	root, err := os.OpenRoot(j.cfg.StorageRoot)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	return root.Open(filepath.Join(storageDirectory, run.RunID, "steps", "preparation", "dataset.jsonl"))
+	return j.openRunFile(ctx, e, run.Request, "preparation", "dataset.jsonl")
 }
 
 // =============================================================================
@@ -651,12 +646,7 @@ func (j *Job) openArtifact(ctx context.Context, e tmprl.Execution, adapter bool)
 	if adapter {
 		name = "adapter.gguf"
 	}
-	root, err := os.OpenRoot(j.cfg.StorageRoot)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	return root.Open(filepath.Join(storageDirectory, state.RunID, "steps", "training", name))
+	return j.openRunFile(ctx, e, state.Request, "training", name)
 }
 
 // records reads bounded, confined training input and verifies its provenance.
@@ -691,12 +681,7 @@ func (j *Job) records(ctx context.Context, request Request, artifacts Artifacts,
 		if artifacts.Preparation == nil || !artifacts.Preparation.TrainingReady || artifacts.Preparation.DatasetID != request.Prepare.DatasetID {
 			return nil, fmt.Errorf("%w: preparation is not training-ready", tmprl.ErrInvalidArgument)
 		}
-		root, rootErr := os.OpenRoot(j.cfg.StorageRoot)
-		if rootErr != nil {
-			return nil, rootErr
-		}
-		defer root.Close()
-		file, err = root.Open(filepath.Join(storageDirectory, runID, "steps", "preparation", "dataset.jsonl"))
+		file, err = j.openRunFile(ctx, tmprl.Execution{RunID: runID}, request, "preparation", "dataset.jsonl")
 	}
 	if err != nil {
 		return nil, err
@@ -850,6 +835,9 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 		if r.Request.Prepare == nil {
 			return tmprl.StepResult[Artifacts]{}, invalidInput("document preparation input is required")
 		}
+		if err := j.cfg.Uploads.Associate(ctx, r.Request.Prepare.DatasetID, r.Request.Prepare.TargetDatasetID); err != nil {
+			return tmprl.StepResult[Artifacts]{}, stepError(err)
+		}
 		source, err := j.cfg.Uploads.Get(ctx, r.Request.Prepare.DatasetID)
 		if err != nil {
 			return tmprl.StepResult[Artifacts]{}, stepError(err)
@@ -910,6 +898,12 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 		replenished := false
 		for {
 			output, err := step.Execute(ctx, prepared)
+			if err == nil && step.Name() == "preview" && output.Artifacts.Preview != nil {
+				err = tmprl.WriteJSON(input.Workspace, "preview/preview-report.json", output.Artifacts.Preview)
+			}
+			if err == nil {
+				err = j.retainOutputs(ctx, r.Request, r.RunID, "preparation", input.Workspace)
+			}
 			artifacts := r.Artifacts
 			artifacts.Preview = output.Artifacts.Preview
 			artifacts.Preparation = output.Artifacts.Preparation
@@ -991,6 +985,9 @@ func (j *Job) optimize(step optimization.StepHandler) tmprl.StepHandler[Request,
 			defer os.RemoveAll(resources.Job.Workdir)
 		}
 		output, err := step.Execute(ctx, resources)
+		if err == nil {
+			err = j.retainOutputs(ctx, input.Request.Request, input.Request.RunID, "training", input.Workspace)
+		}
 		artifacts := input.Request.Artifacts
 		artifacts.Training = output.Artifacts
 		return tmprl.StepResult[Artifacts]{Artifacts: artifacts, Status: output.Status}, stepError(err)
@@ -1135,6 +1132,15 @@ func (j *Job) saveDataset(ctx context.Context, id string, base int, addition dat
 		if err := j.cfg.MoxieDB.CommitVersion(ctx, dataset, version, documents); err != nil {
 			return err
 		}
+		if saved.StorageDirectory != "" {
+			path, err := filepath.Rel(j.cfg.StorageRoot, filepath.Join(j.cfg.Datasets.Path(), saved.StorageDirectory))
+			if err != nil || !filepath.IsLocal(path) {
+				return fmt.Errorf("dataset directory outside Moxie root")
+			}
+			if err := j.cfg.MoxieDB.SetDatasetStorageDirectory(ctx, saved.ID, filepath.ToSlash(path)); err != nil {
+				return err
+			}
+		}
 		if err := j.cfg.Datasets.BuildIndex(ctx); err != nil {
 			return fmt.Errorf("dataset %s version %d is saved; index refresh failed: %w", saved.ID, saved.Version, err)
 		}
@@ -1160,6 +1166,171 @@ func (j *Job) toDBSnapshot(info datasetstore.SnapshotInfo, operation string) (mo
 
 func invalidInput(message string) error {
 	return temporal.NewNonRetryableApplicationError(message, "invalid-training", nil)
+}
+
+// retainOutputs keeps user-facing files with the dataset while leaving the
+// execution workspace, committed step receipts and every checkpoint untouched.
+// It copies only known outputs; artifact strings never select a disk path.
+func (j *Job) retainOutputs(ctx context.Context, request Request, runID, stage string, source *os.Root) error {
+	if !tmprl.ValidName(stage) {
+		return fmt.Errorf("%w: invalid output identity", tmprl.ErrInvalidArgument)
+	}
+	root, err := j.outputRun(ctx, request, runID, true)
+	if err != nil || root == nil {
+		return err
+	}
+	defer root.Close()
+	if err := root.Mkdir(stage, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	stat, err := root.Lstat(stage)
+	if err != nil || !stat.IsDir() || stat.Mode()&os.ModeSymlink != 0 {
+		return errors.Join(fmt.Errorf("invalid output stage directory"), err)
+	}
+	destination, err := root.OpenRoot(stage)
+	if err != nil {
+		return err
+	}
+	defer destination.Close()
+	for _, name := range []string{
+		"extraction.json", "dataset.jsonl", "dataset-report.json", "dataset.json", "requirements.json",
+		"evaluation.json", "candidate.json", "candidate.gguf", "adapter.gguf",
+		"preview/preview.jsonl", "preview/preview-report.json", "preview/dataset.jsonl", "preview/dataset-report.json",
+	} {
+		file, err := source.Open(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		stat, err := file.Stat()
+		if err != nil || !stat.Mode().IsRegular() {
+			return errors.Join(fmt.Errorf("output must be a regular file: %s", name), err, file.Close())
+		}
+		if parent := filepath.Dir(name); parent != "." {
+			if err := destination.Mkdir(parent, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+				return errors.Join(err, file.Close())
+			}
+			stat, err := destination.Lstat(parent)
+			if err != nil || !stat.IsDir() || stat.Mode()&os.ModeSymlink != 0 {
+				return errors.Join(fmt.Errorf("invalid nested output directory"), err, file.Close())
+			}
+		}
+		pending := ".output-" + rand.Text()
+		target, err := destination.OpenFile(pending, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return errors.Join(err, file.Close())
+		}
+		_, copyErr := io.Copy(target, tmprl.ContextReader{Context: ctx, Reader: file})
+		err = errors.Join(copyErr, target.Sync(), target.Close(), file.Close())
+		if err == nil {
+			err = destination.Rename(pending, name)
+		}
+		err = errors.Join(err, destination.RemoveAll(pending))
+		if err != nil {
+			return err
+		}
+	}
+	dir, err := destination.Open(".")
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
+}
+
+// outputRun opens a confined dataset/run root, rejecting symlinks at each
+// boundary so one dataset or execution cannot select another's output files.
+func (j *Job) outputRun(ctx context.Context, request Request, runID string, create bool) (*os.Root, error) {
+	if !tmprl.ValidName(runID) {
+		return nil, fmt.Errorf("%w: invalid run identity", tmprl.ErrInvalidArgument)
+	}
+	id := ""
+	if request.Prepare != nil {
+		id = request.Prepare.TargetDatasetID
+	}
+	if request.SavedDataset != nil {
+		id = request.SavedDataset.ID
+	}
+	if id == "" || j.cfg.Datasets == nil {
+		return nil, nil
+	}
+	directory, err := j.cfg.Datasets.StorageDirectory(ctx, id)
+	if err != nil || directory == "" {
+		return nil, err
+	}
+	root, err := os.OpenRoot(j.cfg.Datasets.Path())
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range []string{directory, "runs", runID} {
+		if create {
+			if err := root.Mkdir(name, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+				root.Close()
+				return nil, err
+			}
+		}
+		stat, err := root.Lstat(name)
+		if err != nil {
+			root.Close()
+			if !create && errors.Is(err, os.ErrNotExist) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if !stat.IsDir() || stat.Mode()&os.ModeSymlink != 0 {
+			root.Close()
+			return nil, fmt.Errorf("invalid output directory")
+		}
+		next, err := root.OpenRoot(name)
+		root.Close()
+		if err != nil {
+			return nil, err
+		}
+		root = next
+	}
+	return root, nil
+}
+
+func (j *Job) outputRequest(ctx context.Context, e tmprl.Execution, request Request) (Request, error) {
+	if j.cfg.MoxieDB == nil || e.WorkflowID == "" {
+		return request, nil
+	}
+	entry, err := j.cfg.MoxieDB.GetCatalogExecution(ctx, j.cfg.Namespace, e.WorkflowID, e.RunID)
+	if errors.Is(err, moxiedb.ErrNotFound) {
+		return request, nil
+	}
+	if err != nil {
+		return Request{}, err
+	}
+	if entry.Job.TargetDatasetID.Valid {
+		request.SavedDataset = &SavedDataset{ID: entry.Job.TargetDatasetID.String}
+	}
+	return request, nil
+}
+
+func (j *Job) openRunFile(ctx context.Context, e tmprl.Execution, request Request, stage, name string) (*os.File, error) {
+	request, err := j.outputRequest(ctx, e, request)
+	if err != nil {
+		return nil, err
+	}
+	grouped, err := j.outputRun(ctx, request, e.RunID, false)
+	if err != nil {
+		return nil, err
+	}
+	if grouped != nil {
+		defer grouped.Close()
+		file, err := grouped.Open(filepath.Join(stage, name))
+		if !errors.Is(err, os.ErrNotExist) {
+			return file, err
+		}
+	}
+	root, err := os.OpenRoot(j.cfg.StorageRoot)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	return root.Open(filepath.Join(storageDirectory, e.RunID, "steps", stage, name))
 }
 
 // Failure types with readable summaries. Other failures use a generic summary;

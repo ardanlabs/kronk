@@ -18,6 +18,7 @@ import (
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/datasets"
 	datasetstore "github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/datasets/store"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training"
+	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/preparation"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/moxiedb"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/moxierun"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl"
@@ -89,11 +90,11 @@ func (a *app) listDatasets(ctx context.Context, r *http.Request) web.Encoder {
 
 func (a *app) getPreparationInstructions(ctx context.Context, r *http.Request) web.Encoder {
 	web.GetWriter(ctx).Header().Set("Cache-Control", "no-store")
-	instructions, err := a.datasets.PreparationInstructions(ctx)
+	instructions, err := a.datasets.PreparationInstructions(ctx, r.PathValue("dataset_id"))
 	if err != nil {
 		return toAppError(err)
 	}
-	return PreparationInstructions{Instructions: instructions}
+	return PreparationInstructions{Instructions: instructions, DefaultInstructions: preparation.DefaultInstructions}
 }
 
 func (a *app) savePreparationInstructions(ctx context.Context, r *http.Request) web.Encoder {
@@ -102,7 +103,7 @@ func (a *app) savePreparationInstructions(ctx context.Context, r *http.Request) 
 	if err := web.Decode(r, &input); err != nil {
 		return errs.New(errs.InvalidArgument, err)
 	}
-	instructions, err := a.datasets.SavePreparationInstructions(ctx, input.Instructions)
+	instructions, err := a.datasets.SavePreparationInstructions(ctx, r.PathValue("dataset_id"), input.Instructions)
 	if err != nil {
 		return toAppError(err)
 	}
