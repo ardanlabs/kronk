@@ -56,9 +56,10 @@ func (app Upload) Encode() ([]byte, string, error) {
 	return data, "application/json", err
 }
 
-// PreparationInstructions carries the server's reusable preparation guidance.
+// PreparationInstructions carries dataset guidance and the original prompt.
 type PreparationInstructions struct {
-	Instructions string `json:"instructions"`
+	Instructions        string `json:"instructions"`
+	DefaultInstructions string `json:"default_instructions,omitempty"`
 }
 
 // Encode implements web.Encoder.
@@ -71,13 +72,17 @@ func (app PreparationInstructions) Encode() ([]byte, string, error) {
 func (app *PreparationInstructions) Decode(data []byte) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(app); err != nil {
+	var input struct {
+		Instructions string `json:"instructions"`
+	}
+	if err := decoder.Decode(&input); err != nil {
 		return err
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		return fmt.Errorf("request body must contain one instructions object")
 	}
+	app.Instructions = input.Instructions
 	return nil
 }
 

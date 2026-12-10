@@ -13,6 +13,11 @@ import (
 	"testing"
 	"time"
 
+	datasetstore "github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/datasets/store"
+	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/preparation"
+	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/preparation/extract"
+	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl"
+	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl/uploads"
 	"github.com/gofrs/flock"
 	"go.yaml.in/yaml/v3"
 )
@@ -30,6 +35,116 @@ func adapterConfigFixture(t *testing.T, config string) (string, string, string) 
 		t.Fatal(err)
 	}
 	return configPath, source, filepath.Join(root, "fine tuning: # 'quoted' \"storage\"", "adapters")
+}
+
+func TestDatasetOutputCopiesKeepCheckpointsAndConfineReads(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	files, err := datasetstore.New(datasetstore.Config{Root: filepath.Join(root, "preparation-datasets"), GroupedDirectories: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataset, err := files.Create(ctx, "Harbor guide")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := &Job{cfg: Config{Datasets: files, StorageRoot: root}}
+	request := Request{SavedDataset: &SavedDataset{ID: dataset.ID, Version: 1}}
+	workspace := filepath.Join(root, storageDirectory, "run-one", "steps", "training")
+	if err := os.MkdirAll(workspace, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(workspace, "preview"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"steps.json", "result.json", "train.json", "adapter.gguf", "evaluation.json", "candidate.json", "candidate.gguf", "dataset-report.json", "preview/preview-report.json", "preview/steps.json"} {
+		if err := os.WriteFile(filepath.Join(workspace, name), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	source, err := os.OpenRoot(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	if err := j.retainOutputs(ctx, request, "run-one", "training", source); err != nil {
+		t.Fatal(err)
+	}
+	grouped := filepath.Join(files.Path(), dataset.StorageDirectory, "runs", "run-one", "training")
+	for _, name := range []string{"candidate.json", "candidate.gguf", "dataset-report.json", "preview/preview-report.json"} {
+		if body, err := os.ReadFile(filepath.Join(grouped, name)); err != nil || string(body) != name {
+			t.Fatalf("missing grouped output: %s %v", body, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(grouped, "preview", "steps.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("nested checkpoint copied: %v", err)
+	}
+	for _, name := range []string{"steps.json", "result.json", "train.json"} {
+		if _, err := os.Stat(filepath.Join(grouped, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("checkpoint/receipt copied: %s %v", name, err)
+		}
+		if body, err := os.ReadFile(filepath.Join(workspace, name)); err != nil || string(body) != name {
+			t.Fatalf("checkpoint changed: %s %v", body, err)
+		}
+	}
+	if err := os.Remove(filepath.Join(workspace, "adapter.gguf")); err != nil {
+		t.Fatal(err)
+	}
+	file, err := j.openRunFile(ctx, tmprl.Execution{RunID: "run-one"}, request, "training", "adapter.gguf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Close()
+	// A different run cannot borrow run-one's artifacts through a symlink.
+	if err := os.Symlink("run-one", filepath.Join(files.Path(), dataset.StorageDirectory, "runs", "run-two")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.openRunFile(ctx, tmprl.Execution{RunID: "run-two"}, request, "training", "adapter.gguf"); err == nil {
+		t.Fatal("cross-run symlink accepted")
+	}
+	if _, err := j.openRunFile(ctx, tmprl.Execution{RunID: "../run-one"}, request, "training", "adapter.gguf"); !errors.Is(err, tmprl.ErrInvalidArgument) {
+		t.Fatalf("unsafe run: %v", err)
+	}
+	// Match the browser flow: upload before selecting/creating the destination,
+	// then associate it at preparation without changing its immutable identity.
+	uploadStore, err := uploads.New(uploads.Config{Root: filepath.Join(root, "uploads"), DatasetRoot: files.Path(), Directory: files.StorageDirectory})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload, err := uploadStore.Put(ctx, uploads.Input{Name: "harbor.txt"}, strings.NewReader("The harbor opens at dawn and closes at dusk. Boats must register at the office before departure."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.cfg.Uploads = uploadStore
+	prepPath := filepath.Join(root, storageDirectory, "prep-run", "steps", "preparation")
+	if err := os.MkdirAll(prepPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prepRoot, err := os.OpenRoot(prepPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepRoot.Close()
+	prepRequest := Request{Prepare: &preparation.PreparationRequest{DatasetID: upload.ID, TargetDatasetID: dataset.ID, BaseVersion: 1, Goal: preparation.GoalQuestionAnswer}}
+	_, err = j.prepare(extract.Step{}).Execute(ctx, tmprl.StepContext[Request, Artifacts]{Workspace: prepRoot, Request: tmprl.StepRequest[Request, Artifacts]{Execution: tmprl.Execution{RunID: "prep-run"}, Request: prepRequest}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(files.Path(), dataset.StorageDirectory, "uploads", upload.ID, "source.txt")); err != nil {
+		t.Fatalf("staged upload not associated: %v", err)
+	}
+	if got, err := uploadStore.Get(ctx, upload.ID); err != nil || got != upload {
+		t.Fatalf("upload identity changed: %+v %v", got, err)
+	}
+	if err := uploadStore.Associate(ctx, upload.ID, dataset.ID); err != nil {
+		t.Fatalf("association not idempotent: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(files.Path(), dataset.StorageDirectory, "runs", "prep-run", "preparation", "extraction.json")); err != nil {
+		t.Fatalf("extraction not grouped: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(prepPath, "steps.json")); err != nil {
+		t.Fatalf("original checkpoint missing: %v", err)
+	}
 }
 
 func readAdapterConfig(t *testing.T, path string) (map[string]any, []byte) {

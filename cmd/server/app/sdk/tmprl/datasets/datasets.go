@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/datasets/store"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training"
@@ -58,27 +59,41 @@ func New(cfg Config) *Service {
 	return &Service{files: cfg.Files, job: cfg.Job, db: cfg.DB, uploads: cfg.Uploads, namespace: cmp.Or(namespace, "default")}
 }
 
-// PreparationInstructions returns saved server-wide guidance or the built-in default.
-func (s *Service) PreparationInstructions(ctx context.Context) (string, error) {
-	if s.files == nil {
+// PreparationInstructions returns dataset guidance or the built-in default.
+// An empty ID loads the original prompt for a new dataset form.
+func (s *Service) PreparationInstructions(ctx context.Context, id string) (string, error) {
+	if id == "" {
+		return preparation.DefaultInstructions, nil
+	}
+	if !store.ValidID(id) {
+		return "", fmt.Errorf("%w: invalid dataset ID", tmprl.ErrInvalidArgument)
+	}
+	if s.db == nil {
 		return "", training.ErrUnavailable
 	}
-	instructions, err := s.files.PreparationInstructions(ctx)
+	instructions, err := s.db.DatasetInstructions(ctx, id)
 	if err != nil {
-		return "", err
+		return "", catalogError(err)
 	}
 	return cmp.Or(instructions, preparation.DefaultInstructions), nil
 }
 
-// SavePreparationInstructions remembers guidance for future forms. Clearing it
-// restores the built-in default; submitted runs keep their own instruction copy.
-func (s *Service) SavePreparationInstructions(ctx context.Context, instructions string) (string, error) {
-	if s.files == nil {
+// SavePreparationInstructions saves dataset guidance for future submissions.
+// Submitted runs keep their own instruction copy.
+func (s *Service) SavePreparationInstructions(ctx context.Context, id, instructions string) (string, error) {
+	if !store.ValidID(id) {
+		return "", fmt.Errorf("%w: invalid dataset ID", tmprl.ErrInvalidArgument)
+	}
+	if s.db == nil {
 		return "", training.ErrUnavailable
 	}
-	instructions = cmp.Or(strings.TrimSpace(instructions), preparation.DefaultInstructions)
-	if err := s.files.SavePreparationInstructions(ctx, instructions); err != nil {
-		return "", err
+	instructions = strings.TrimSpace(instructions)
+	if !utf8.ValidString(instructions) || utf8.RuneCountInString(instructions) > 2000 {
+		return "", fmt.Errorf("%w: preparation instructions must not exceed 2000 characters", tmprl.ErrInvalidArgument)
+	}
+	instructions = cmp.Or(instructions, preparation.DefaultInstructions)
+	if err := s.db.SaveDatasetInstructions(ctx, id, instructions); err != nil {
+		return "", catalogError(err)
 	}
 	return instructions, nil
 }

@@ -264,3 +264,73 @@ func TestDatasetConcurrentPublishers(t *testing.T) {
 		t.Fatalf("missing version: %v", err)
 	}
 }
+
+func TestGroupedDirectoriesPreserveLegacyAndRecover(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	legacy, err := datasets.New(datasets.Config{Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := legacy.Create(ctx, "Old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(filepath.Join(root, old.ID, "1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := datasets.New(datasets.Config{Root: root, GroupedDirectories: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.CreateOperation(ctx, "dataset-grouped", "Harbor guide", "create/grouped", "digest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(first.StorageDirectory, "Harbor-guide-") || !strings.Contains(first.StorageDirectory, ":") || !filepath.IsLocal(first.StorageDirectory) || filepath.Base(first.StorageDirectory) != first.StorageDirectory {
+		t.Fatalf("unsafe or unexpected directory: %q", first.StorageDirectory)
+	}
+	second, err := s.Create(ctx, "Harbor guide")
+	if err != nil || second.StorageDirectory == first.StorageDirectory {
+		t.Fatalf("collision: %+v %v", second, err)
+	}
+	unsafe, err := s.Create(ctx, "../../outside\\name")
+	if err != nil || strings.ContainsAny(unsafe.StorageDirectory, "/\\") {
+		t.Fatalf("unsafe name: %+v %v", unsafe, err)
+	}
+	info, err := s.Inspect(ctx, first.ID, 1)
+	if err != nil || info.Path != filepath.ToSlash(filepath.Join(first.StorageDirectory, "1.json")) {
+		t.Fatalf("inventory: %+v %v", info, err)
+	}
+	// Simulate the publication gap using only temporary data. Recovery must
+	// reuse the allocated folder instead of giving one ID two directories.
+	if err := os.Remove(filepath.Join(root, info.Path)); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := s.CreateOperation(ctx, first.ID, first.Name, "create/grouped", "digest")
+	if err != nil || recovered.StorageDirectory != first.StorageDirectory {
+		t.Fatalf("recovery: %+v %v", recovered, err)
+	}
+	if err := s.DeleteVersions(ctx, first.ID, []int{1}); err != nil {
+		t.Fatal(err)
+	}
+	continued, err := s.AddAt(ctx, first.ID, 1, documentAddition("new", "a", "When does the harbor open?"), 2)
+	if err != nil || continued.StorageDirectory != first.StorageDirectory || continued.Version != 2 {
+		t.Fatalf("continuation: %+v %v", continued, err)
+	}
+	list, err := s.List(ctx)
+	if err != nil || len(list) != 4 {
+		t.Fatalf("mixed inventory: %+v %v", list, err)
+	}
+	after, err := os.ReadFile(filepath.Join(root, old.ID, "1.json"))
+	if err != nil || string(before) != string(after) {
+		t.Fatalf("legacy snapshot changed: %v", err)
+	}
+	if directory, err := s.StorageDirectory(ctx, old.ID); err != nil || directory != "" {
+		t.Fatalf("legacy mapping: %q %v", directory, err)
+	}
+	if _, err := s.StorageDirectory(ctx, "../outside"); !errors.Is(err, tmprl.ErrInvalidArgument) {
+		t.Fatalf("traversal: %v", err)
+	}
+}

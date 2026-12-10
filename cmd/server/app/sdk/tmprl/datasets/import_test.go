@@ -72,6 +72,16 @@ func catalogDB(t *testing.T) *moxiedb.DB {
 	if _, err := setup.ExecContext(t.Context(), "INSERT INTO schema_migrations(version,checksum) VALUES (2,$1)", fmt.Sprintf("%x", sha256.Sum256(migration))); err != nil {
 		t.Fatal(err)
 	}
+	migration, err = os.ReadFile(filepath.Join("..", "moxiedb", "migrations", "003_dataset_storage.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setup.ExecContext(t.Context(), string(migration)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setup.ExecContext(t.Context(), "INSERT INTO schema_migrations(version,checksum) VALUES (3,$1)", fmt.Sprintf("%x", sha256.Sum256(migration))); err != nil {
+		t.Fatal(err)
+	}
 	db, err := moxiedb.Open(t.Context(), u.String())
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +91,31 @@ func catalogDB(t *testing.T) *moxiedb.DB {
 		t.Fatal(err)
 	}
 	return db
+}
+
+func TestGroupedDatasetCatalogDirectory(t *testing.T) {
+	db := catalogDB(t)
+	files, err := store.New(store.Config{Root: filepath.Join(t.TempDir(), "preparation-datasets"), GroupedDirectories: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := datasets.New(datasets.Config{Files: files, DB: db})
+	dataset, err := s.Create(t.Context(), "Harbor guide")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.ToSlash(filepath.Join("preparation-datasets", dataset.StorageDirectory))
+	got, err := db.DatasetStorageDirectory(t.Context(), dataset.ID)
+	if err != nil || got != want {
+		t.Fatalf("catalog directory: %q want %q: %v", got, want, err)
+	}
+	if err := s.Initialize(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	read, err := s.Get(t.Context(), dataset.ID, 1)
+	if err != nil || read.StorageDirectory != dataset.StorageDirectory {
+		t.Fatalf("catalog read: %+v %v", read, err)
+	}
 }
 
 func addition(id, hash string) store.Addition {
