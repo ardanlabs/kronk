@@ -33,6 +33,12 @@ var (
 	// BundleAnimateDiffSD15 identifies the SD 1.5 AnimateDiff bundle.
 	BundleAnimateDiffSD15 = newBundleName("animatediff-sd1.5")
 
+	// BundleNucleusImage identifies the download-only Nucleus-Image bundle.
+	BundleNucleusImage = newBundleName("nucleus-image")
+
+	// BundleFastWan22TI2V5B identifies the download-only FastWan2.2 TI2V bundle.
+	BundleFastWan22TI2V5B = newBundleName("fastwan2.2-ti2v-5b")
+
 	// BundleWan22S2V14B identifies the Wan2.2 S2V 14B bundle.
 	BundleWan22S2V14B = newBundleName("wan2.2-s2v-14b")
 
@@ -314,6 +320,26 @@ func Catalog() []Bundle {
 					URL:      "https://huggingface.co/conrevo/AnimateDiff-A1111/resolve/aa4a0ef5bd366a0ec898e7a64b6fc0f612e37444/motion_module/mm_sd15_v3.safetensors",
 					Size:     "837 MB",
 				},
+			},
+		},
+		{
+			Name:        BundleNucleusImage,
+			Description: "Nucleus-Image sparse MoE with Q5_1 diffusion, Q4_K_M Qwen3-VL encoder and Qwen-Image VAE. Three files (~18 GB total).",
+			License:     "Apache-2.0",
+			Files: []BundleFile{
+				{Role: RoleDiffusion, Filename: "Nucleus-Image-Q5_1.gguf", URL: "https://huggingface.co/stduhpf/Nucleus-Image-sdcpp/resolve/932ebda8391a1a6829407c34bd9637ea018e12f3/Nucleus-Image-Q5_1.gguf", Size: "12.7 GB"},
+				{Role: RoleLLM, Filename: "Qwen3VL-8B-Instruct-Q4_K_M.gguf", URL: "https://huggingface.co/Qwen/Qwen3-VL-8B-Instruct-GGUF/resolve/f982a07559d4a2f6c8744d840bf6fccab30eea96/Qwen3VL-8B-Instruct-Q4_K_M.gguf", Size: "5.0 GB"},
+				{Role: RoleVAE, Filename: "qwen_image_vae.safetensors", URL: "https://huggingface.co/Comfy-Org/Qwen-Image/resolve/1f12b17be14c89b026c51a91d67c32f84bb047bc/split_files/vae/qwen_image_vae.safetensors", Size: "254 MB"},
+			},
+		},
+		{
+			Name:        BundleFastWan22TI2V5B,
+			Description: "FastWan2.2 TI2V 5B FullAttn with Wan2.2 VAE and Q4_K_M UMT5 encoder. Three files (~15.1 GB total); use the three-step preset.",
+			License:     "Apache-2.0",
+			Files: []BundleFile{
+				{Role: RoleDiffusion, Filename: "fastwan2.2-ti2v-5b.safetensors", URL: "https://huggingface.co/FastVideo/FastWan2.2-TI2V-5B-FullAttn-Diffusers/resolve/3e187042a324f6f5fb68fd22110a78725253de8f/transformer/diffusion_pytorch_model.safetensors", Size: "10.0 GB"},
+				{Role: RoleVAE, Filename: "wan2.2_vae.safetensors", URL: "https://huggingface.co/Comfy-Org/Wan-2.2/resolve/5df3a4a3ed0628002308022198249dbbbd045d09/split_files/vae/wan2.2_vae.safetensors", Size: "1.4 GB"},
+				{Role: RoleT5XXL, Filename: "umt5-xxl-encoder-Q4_K_M.gguf", URL: "https://huggingface.co/city96/umt5-xxl-encoder-gguf/resolve/b535255bee98c2b0a59ea7c0ae2dcd0c6657b3b7/umt5-xxl-encoder-Q4_K_M.gguf", Size: "3.7 GB"},
 			},
 		},
 		{

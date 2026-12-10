@@ -146,6 +146,9 @@ func (sd *StableDiffusion) resolveConfig(modelID string) (model.Config, error) {
 	if name.Equal(malinamodels.BundleKandinskyImageSR20) {
 		return model.Config{}, fmt.Errorf("resolve-config: %w: bundle %q requires a diffusion super-resolution workflow not exposed by Kronk", model.ErrInvalidRequest, modelID)
 	}
+	if name.Equal(malinamodels.BundleNucleusImage) || name.Equal(malinamodels.BundleFastWan22TI2V5B) {
+		return model.Config{}, fmt.Errorf("resolve-config: %w: bundle %q is download-only; its generation preset is not exposed by Kronk", model.ErrInvalidRequest, modelID)
+	}
 
 	manifest, err := sd.models.LoadManifest(name)
 	if err != nil {
