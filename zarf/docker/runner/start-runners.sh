@@ -45,7 +45,25 @@
 #               docker:29-dind with DOCKER=privileged)
 #   DIND_MIRROR a Docker Hub pull-through cache for the sidecar daemons,
 #               http://host:port or https://host:port   (default none)
-#   LABELS      runner labels, used verbatim when set. The default is
+#   DIND_STORAGE job or runner                             (default job)
+#               runner keeps each sidecar's data root, and so its build
+#               cache, across that runner's jobs; a job can then poison
+#               cached layers for later jobs on the runner. See DOCKER IN
+#               JOBS in supervise-runner.sh.
+#   DIND_CONFIG a daemon.json for the sidecar daemons, absolute host path
+#               (default none); dind-daemon.json beside this file caps each
+#               runner's build cache at 40GB
+#   GO_CACHE_SCOPE runner, mod or fleet                    (default runner)
+#               runner: every Go cache per runner. mod: one module cache for
+#               the fleet (<prefix>-gomod at /root/go/pkg/mod). fleet: the
+#               build cache too (<prefix>-gocache). Go locks both for
+#               concurrent use; a job that runs `go clean -modcache` empties
+#               it for every runner of the fleet, so jobs see
+#               KRONK_RUNNER_SHARED_GO_CACHE and setup-kronk refuses to.
+#   GOPROXY_URL a Go module proxy for jobs, http(s)://host:port (default
+#               none), e.g. start-goproxy.sh on another host. Jobs get
+#               GOPROXY=<GOPROXY_URL>|https://proxy.golang.org,direct.
+#   LABELS     runner labels, used verbatim when set. The default is
 #               self-hosted,Linux,X64, plus gpu,<backend> with GPU on
 #               (<backend> from the image's com.ardanlabs.kronk.backend
 #               label). A set LABELS may not include gpu with GPU off.
@@ -191,6 +209,10 @@ GPU="${GPU:-auto}"
 DOCKER="${DOCKER:-rootless}"
 DIND_IMAGE="${DIND_IMAGE:-}"
 DIND_MIRROR="${DIND_MIRROR:-}"
+DIND_STORAGE="${DIND_STORAGE:-job}"
+DIND_CONFIG="${DIND_CONFIG:-}"
+GO_CACHE_SCOPE="${GO_CACHE_SCOPE:-runner}"
+GOPROXY_URL="${GOPROXY_URL:-}"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -204,6 +226,43 @@ case "$DOCKER" in
     rootless|privileged|none) ;;
     *) echo "DOCKER must be rootless, privileged or none, got: $DOCKER" >&2; exit 1 ;;
 esac
+
+case "$DIND_STORAGE" in
+    job) ;;
+    runner)
+        if [[ "$DOCKER" == none ]]; then
+            echo "DIND_STORAGE=runner needs a sidecar, but DOCKER is none" >&2
+            exit 1
+        fi ;;
+    *) echo "DIND_STORAGE must be job or runner, got: $DIND_STORAGE" >&2; exit 1 ;;
+esac
+
+# Absolute: docker -v reads a relative source as a volume name.
+if [[ -n "$DIND_CONFIG" ]]; then
+    if [[ "$DOCKER" == none ]]; then
+        echo "DIND_CONFIG needs a sidecar, but DOCKER is none" >&2
+        exit 1
+    fi
+    if [[ "$DIND_CONFIG" != /* || ! -f "$DIND_CONFIG" || ! -r "$DIND_CONFIG" ]]; then
+        echo "DIND_CONFIG must be an absolute path to a readable file, got: $DIND_CONFIG" >&2
+        exit 1
+    fi
+fi
+
+GOMOD_VOLUME=""
+GOCACHE_VOLUME=""
+case "$GO_CACHE_SCOPE" in
+    runner) ;;
+    mod)    GOMOD_VOLUME="${PREFIX}-gomod" ;;
+    fleet)  GOMOD_VOLUME="${PREFIX}-gomod"; GOCACHE_VOLUME="${PREFIX}-gocache" ;;
+    *) echo "GO_CACHE_SCOPE must be runner, mod or fleet, got: $GO_CACHE_SCOPE" >&2; exit 1 ;;
+esac
+
+# One proxy, no list: the fallback after it is fixed (supervise-runner.sh).
+if [[ -n "$GOPROXY_URL" && ! "$GOPROXY_URL" =~ ^https?://[^,|[:space:]]+$ ]]; then
+    echo "GOPROXY_URL must be one http(s)://host:port URL, got: $GOPROXY_URL" >&2
+    exit 1
+fi
 
 # The backend is read off the image rather than hardcoded, so a vulkan image
 # can never register runners advertising rocm. Test jobs select the backend
@@ -377,14 +436,23 @@ if [[ "$GPU" == on ]]; then
     fi
 fi
 
-# Every cache is per-runner: ~/.kronk, the Go module cache, the Go build cache,
-# the actions tool cache (setup-go/setup-node downloads) and _diag. Named after
-# the runner ("<prefix>-<n>-...") rather than the index, because two fleets
-# both start at index 1 and would collide.
+# Every cache is per-runner unless GO_CACHE_SCOPE shares the Go caches across
+# the fleet: ~/.kronk, the Go module cache, the Go build cache, the actions
+# tool cache (setup-go/setup-node downloads) and _diag. Named after the runner
+# ("<prefix>-<n>-...") rather than the index, because two fleets both start at
+# index 1 and would collide. The fleet's shared ones, <prefix>-gomod and
+# <prefix>-gocache, cannot collide with a runner's.
 #
 # _diag is a volume because the containers are --rm: those logs are the only
 # place llama.cpp's stderr survives a job.
 mkdir -p "$LOG_DIR"
+
+if [[ -n "$GOMOD_VOLUME" ]]; then
+    docker volume create "$GOMOD_VOLUME" >/dev/null
+fi
+if [[ -n "$GOCACHE_VOLUME" ]]; then
+    docker volume create "$GOCACHE_VOLUME" >/dev/null
+fi
 
 for (( i = 1; i <= COUNT; i++ )); do
     name="${PREFIX}-${i}"
@@ -409,7 +477,9 @@ for (( i = 1; i <= COUNT; i++ )); do
 
     docker volume create "${name}-kronk"     >/dev/null
     docker volume create "${name}-go"        >/dev/null
-    docker volume create "${name}-gocache"   >/dev/null
+    if [[ -z "$GOCACHE_VOLUME" ]]; then
+        docker volume create "${name}-gocache" >/dev/null
+    fi
     docker volume create "${name}-toolcache" >/dev/null
     docker volume create "${name}-diag"      >/dev/null
 
@@ -424,13 +494,14 @@ for (( i = 1; i <= COUNT; i++ )); do
     APP_ID="$APP_ID" APP_KEY="$APP_KEY" \
     GPU="$GPU" VIDEO_GID="$VIDEO_GID" RENDER_GID="$RENDER_GID" \
     DOCKER="$DOCKER" DIND_IMAGE="$DIND_IMAGE" DIND_MEMORY="$DIND_MEMORY" \
-    DIND_MIRROR="$DIND_MIRROR" \
+    DIND_MIRROR="$DIND_MIRROR" DIND_STORAGE="$DIND_STORAGE" DIND_CONFIG="$DIND_CONFIG" \
+    GOMOD_VOLUME="$GOMOD_VOLUME" GOCACHE_VOLUME="$GOCACHE_VOLUME" GOPROXY_URL="$GOPROXY_URL" \
     MEMORY_SCOPE="$MEMORY_SCOPE" SLICE="$slice" \
         setsid nohup "${here}/supervise-runner.sh" "$name" \
         >>"$LOG_DIR/${name}.log" 2>&1 &
     disown || true
 
-    echo "started $name (labels: ${LABELS}, gpu: ${GPU}, docker: ${DOCKER}, memory: ${mem_desc}, log: $LOG_DIR/${name}.log)"
+    echo "started $name (labels: ${LABELS}, gpu: ${GPU}, docker: ${DOCKER}, dind storage: ${DIND_STORAGE}, go caches: ${GO_CACHE_SCOPE}, goproxy: ${GOPROXY_URL:-default}, memory: ${mem_desc}, log: $LOG_DIR/${name}.log)"
 done
 
 echo

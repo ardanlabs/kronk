@@ -49,9 +49,28 @@
 # containers, so a workspace path given to `docker run -v` resolves in the
 # daemon as it does in the job.
 #
-# The daemon's storage and /_work are per-job volumes, removed at job end with
-# both containers, so a job's containers, networks, images and build cache do
-# not reach the next job or any other runner. Images are pulled fresh per job:
+# /_work is a per-job volume, removed at job end with both containers. The
+# daemon's storage (<name>-dind-data) follows DIND_STORAGE:
+#
+#   job, the default — a per-job volume too, so a job's containers, networks,
+#       images and build cache do not reach the next job or any other runner.
+#   runner — the volume outlives the job. Each job starts with every
+#       container, volume, network and image the previous job left removed,
+#       but the BUILD CACHE KEPT: BuildKit layers and cache mounts (Go module
+#       and build caches, npm) carry over to every later job on this runner,
+#       never to another runner. That is a poisoning path: a job can write
+#       layers or cache-mount contents that later builds on this runner reuse
+#       without re-running the step. Same trust class as the per-runner Go
+#       cache volumes; see the review rule below. A daemon that does not
+#       start on a kept volume (a job killed mid-write) loses it: the next
+#       start is cold rather than failing forever.
+#
+# DIND_CONFIG, a daemon.json on the host (absolute path), is mounted read-only
+# and passed with --config-file; dind-daemon.json beside this file caps the
+# build cache (builder.gc). Use it with DIND_STORAGE=runner, which otherwise
+# grows to dockerd's default limit.
+#
+# Images are pulled fresh per job:
 # from DIND_MIRROR, a Docker Hub pull-through cache, when set (dockerd falls back
 # to Docker Hub when the mirror fails); an http:// mirror is also marked insecure,
 # which dockerd requires for plain HTTP.
@@ -93,8 +112,35 @@
 # HOW A JOB ENDS
 #
 # A JIT runner exits when its job finishes; the loop then removes the sidecar
-# and the per-job volumes, and mints the next config. Between jobs there is a
-# runner up and listening, so `docker ps` looks the same as it did before.
+# and the per-job volumes (<name>-dind-data only with DIND_STORAGE=job), and
+# mints the next config. Between jobs there is a runner up and listening, so
+# `docker ps` looks the same as it did before.
+#
+# GO CACHES AND MODULE PROXY
+#
+# The runner's Go module cache (/root/go/pkg/mod) and build cache
+# (/root/.cache/go-build) are this runner's volumes unless start-runners.sh
+# GO_CACHE_SCOPE shares them across the fleet: GOMOD_VOLUME is then mounted
+# over /root/go/pkg/mod (GOPATH/bin stays this runner's) and GOCACHE_VOLUME
+# replaces <name>-gocache. Go locks both for concurrent use. With either one
+# shared the job sees KRONK_RUNNER_SHARED_GO_CACHE (mod or fleet), and must not
+# run `go clean -modcache` (or -cache): that empties it for every runner of
+# the fleet mid-build. setup-kronk refuses to.
+#
+# GOPROXY_URL, a Go module proxy (start-goproxy.sh), becomes the job's
+#   GOPROXY=<GOPROXY_URL>|https://proxy.golang.org,direct
+# so any error from it (down, refused, timeout, 5xx) falls back to
+# proxy.golang.org. Image builds see it only where the job passes
+# --build-arg GOPROXY; whether a RUN step inside the rootless daemon reaches
+# GOPROXY_URL is unverified. Check with --exec:
+#
+#   GOPROXY_URL=http://<host>:3000 IMAGE=kronk-runner:vulkan GPU=off \
+#       ./supervise-runner.sh kronk-proxy-check --exec bash -c '
+#       curl -fsS "${GOPROXY%%|*}/golang.org/x/text/@v/list" &&
+#       printf "FROM golang:alpine\nARG GOPROXY\nRUN wget -qO- \"\${GOPROXY%%%%|*}/golang.org/x/text/@v/list\"\n" |
+#           docker build --no-cache --progress=plain --build-arg GOPROXY -'
+#
+# The first command is the job side, the second a build step.
 
 set -euo pipefail
 
@@ -127,6 +173,17 @@ case "$DOCKER" in
     none)       ;;
     *)          echo "DOCKER must be rootless, privileged or none, got: $DOCKER" >&2; exit 1 ;;
 esac
+
+DIND_STORAGE="${DIND_STORAGE:-job}"
+DIND_CONFIG="${DIND_CONFIG:-}"
+case "$DIND_STORAGE" in
+    job|runner) ;;
+    *) echo "DIND_STORAGE must be job or runner, got: $DIND_STORAGE" >&2; exit 1 ;;
+esac
+
+GOMOD_VOLUME="${GOMOD_VOLUME:-}"
+GOCACHE_VOLUME="${GOCACHE_VOLUME:-}"
+GOPROXY_URL="${GOPROXY_URL:-}"
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -191,6 +248,11 @@ if [[ -n "${DIND_MIRROR:-}" ]]; then
         daemon_args+=(--insecure-registry="${DIND_MIRROR#http://}")
     fi
 fi
+dind_config_args=()
+if [[ -n "$DIND_CONFIG" ]]; then
+    daemon_args+=(--config-file=/etc/kronk-dind/daemon.json)
+    dind_config_args=(-v "$DIND_CONFIG:/etc/kronk-dind/daemon.json:ro")
+fi
 dind_args=()
 case "$DOCKER" in
     rootless)
@@ -218,10 +280,14 @@ esac
 # removed here. A SIGKILL skips this; see UNDER SYSTEMD in start-runners.sh.
 # Removing the sidecar kills every container the job started, since they all
 # live inside it. -v also removes the anonymous volume the dind images declare
-# for /var/lib/docker, which would otherwise leak one per job.
+# for /var/lib/docker, which would otherwise leak one per job. The named
+# <name>-dind-data is not anonymous: -v leaves it, and DIND_STORAGE decides.
 cleanup() {
     docker rm -f -v "$NAME" "$dind" >/dev/null 2>&1 || true
-    docker volume rm -f "${NAME}-work" "${NAME}-dind-data" >/dev/null 2>&1 || true
+    docker volume rm -f "${NAME}-work" >/dev/null 2>&1 || true
+    if [[ "$DIND_STORAGE" == job ]]; then
+        docker volume rm -f "${NAME}-dind-data" >/dev/null 2>&1 || true
+    fi
 }
 
 # systemctl stop signals every process in the unit's cgroup, again and again
@@ -248,6 +314,40 @@ ensure_network() {
         docker network create "$net" >/dev/null
 }
 
+# DIND_STORAGE=runner: whatever the previous job left in the kept daemon goes
+# before this one starts, except the build cache. Containers with a restart
+# policy come back with the daemon, so they are removed here too.
+#
+# Fail closed: after the prune the daemon must hold nothing a job could leave
+# for the next one (no container, volume, image or plugin, only the default
+# networks, swarm inactive). Anything left makes this false, and prepare then
+# drops the whole volume, build cache included: the next start is cold.
+reset_daemon() {
+    docker exec "$dind" sh -c '
+        export DOCKER_HOST=tcp://127.0.0.1:2375
+        docker swarm leave --force >/dev/null 2>&1 || true
+        ids="$(docker ps -aq)"
+        [ -z "$ids" ] || docker rm -f -v $ids
+        plugins="$(docker plugin ls -q)"
+        [ -z "$plugins" ] || docker plugin rm -f $plugins
+        docker volume prune -af
+        docker network prune -f
+        docker image prune -af
+
+        left=""
+        [ -z "$(docker ps -aq)" ] || left="$left containers"
+        [ -z "$(docker volume ls -q)" ] || left="$left volumes"
+        [ -z "$(docker image ls -aq)" ] || left="$left images"
+        [ -z "$(docker plugin ls -q)" ] || left="$left plugins"
+        [ -z "$(docker network ls -q --filter type=custom)" ] || left="$left networks"
+        [ "$(docker info --format "{{.Swarm.LocalNodeState}}")" = inactive ] || left="$left swarm"
+        if [ -n "$left" ]; then
+            echo "kept state not empty after reset:$left" >&2
+            exit 1
+        fi
+    ' >/dev/null
+}
+
 # A fresh daemon takes a few seconds, and a job must not see it half-started.
 start_dind() {
     docker run -d --rm \
@@ -255,12 +355,17 @@ start_dind() {
         --network "$net" \
         "${dind_mem_args[@]}" \
         "${dind_args[@]}" \
+        "${dind_config_args[@]}" \
         -v "${NAME}-work:/_work" \
         "$DIND_IMAGE" \
         dockerd "${daemon_args[@]}" >/dev/null || return 1
 
     for (( t = 0; t < 60; t++ )); do
         if docker exec "$dind" docker -H tcp://127.0.0.1:2375 version >/dev/null 2>&1; then
+            if [[ "$DIND_STORAGE" == runner ]] && ! reset_daemon; then
+                echo "$(date -Is) $NAME: could not reset $dind's kept state" >&2
+                return 1
+            fi
             return 0
         fi
         sleep 1
@@ -274,8 +379,15 @@ start_dind() {
 prepare() {
     cleanup
     ensure_network || return 1
-    if [[ "$DOCKER" != none ]]; then
-        start_dind || return 1
+    if [[ "$DOCKER" != none ]] && ! start_dind; then
+        # A kept data root can be what stops the daemon (a job SIGKILLed
+        # mid-write); the retry starts cold instead of failing forever.
+        if [[ "$DIND_STORAGE" == runner ]]; then
+            echo "$(date -Is) $NAME: dropping ${NAME}-dind-data, next start is cold" >&2
+            docker rm -f -v "$dind" >/dev/null 2>&1 || true
+            docker volume rm -f "${NAME}-dind-data" >/dev/null 2>&1 || true
+        fi
+        return 1
     fi
 }
 
@@ -292,9 +404,26 @@ prepare() {
 # instead of exiting. A wait returns as the signal arrives, so stopping the
 # loop (pkill, systemctl stop) removes the containers at once and the runner
 # goes offline, rather than the loop being killed with them still running.
+#
+# The fleet's Go caches, when shared, and GOPROXY_URL: see GO CACHES AND MODULE
+# PROXY above. Neither adds anything to the job when unset.
 run_runner() {
     local entrypoint="$1"
     shift
+    local go_args=() shared=""
+    if [[ -n "$GOMOD_VOLUME" ]]; then
+        go_args+=(-v "$GOMOD_VOLUME:/root/go/pkg/mod")
+        shared=mod
+    fi
+    if [[ -n "$GOCACHE_VOLUME" ]]; then
+        shared=fleet
+    fi
+    if [[ -n "$shared" ]]; then
+        go_args+=(-e "KRONK_RUNNER_SHARED_GO_CACHE=$shared")
+    fi
+    if [[ -n "$GOPROXY_URL" ]]; then
+        go_args+=(-e "GOPROXY=${GOPROXY_URL}|https://proxy.golang.org,direct")
+    fi
     docker run --rm \
         --name "$NAME" \
         "${mem_args[@]}" \
@@ -303,9 +432,10 @@ run_runner() {
         --security-opt seccomp=unconfined \
         -v "${NAME}-kronk:/root/.kronk" \
         -v "${NAME}-go:/root/go" \
-        -v "${NAME}-gocache:/root/.cache/go-build" \
+        -v "${GOCACHE_VOLUME:-${NAME}-gocache}:/root/.cache/go-build" \
         -v "${NAME}-toolcache:/opt/hostedtoolcache" \
         -v "${NAME}-diag:/actions-runner/_diag" \
+        "${go_args[@]}" \
         -e RUNNER_ALLOW_RUNASROOT=1 \
         --entrypoint "$entrypoint" \
         "$IMAGE" "$@" &

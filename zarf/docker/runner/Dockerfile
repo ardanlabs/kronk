@@ -66,12 +66,18 @@
 #                                           without it re-download every job
 #                     /actions-runner/_diag runner logs, the only place
 #                                           llama.cpp stderr survives a job
-#                   All five are per-runner: nothing is shared between
-#                   runners or fleets. They still outlive a job, so a job
-#                   that runs unreviewed code can poison the next one — see
-#                   the dispatch note in linux.yml. /_work and the sidecar
-#                   daemon's storage are volumes too, but per job: removed
-#                   when it ends.
+#                   All five are per-runner unless start-runners.sh
+#                   GO_CACHE_SCOPE shares the Go module cache (mod), or it
+#                   and the build cache (fleet), across one fleet; nothing
+#                   is shared between fleets. They still outlive a job, so a
+#                   job that runs unreviewed code can poison the next one
+#                   (on a shared cache, the next one on any runner of the
+#                   fleet) — see the dispatch note in linux.yml. /_work is a
+#                   volume too, but per job: removed when it ends. The
+#                   sidecar daemon's storage is per job unless
+#                   DIND_STORAGE=runner: then it is per runner and its build
+#                   cache (layers, cache mounts) reaches every later job on
+#                   that runner, the same poisoning path (supervise-runner.sh).
 #
 # LABELS AND TWO FLEETS
 #

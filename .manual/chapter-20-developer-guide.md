@@ -1073,8 +1073,10 @@ the host out of memory under GPU test load. Choose labels by what the job needs:
   repositories decide what code reaches the runners.
 
 On a runner with Docker, each job gets a Docker daemon of its own, started with the
-job and removed when it ends. Images, containers, volumes, networks and build cache
-never reach another job or runner, so images are pulled again in every job. Inside the job, `DOCKER_HOST` is
+job and removed when it ends. Images, containers, volumes and networks never reach
+another job or runner, so images are pulled again in every job. Build cache does not
+either, unless the fleet runs with `DIND_STORAGE=runner` (see Runner caches below):
+then it carries over to later jobs on the same runner. Inside the job, `DOCKER_HOST` is
 set and `docker`, `docker buildx` (including the `docker-container` driver that
 `docker/setup-buildx-action` creates) and `docker compose` work as usual. A port the
 job publishes is reachable at `127.0.0.1:<port>`, so testcontainers works with no
@@ -1097,7 +1099,8 @@ a job can then take over the host. Use it only where every job is trusted that f
 Neither mode isolates one job from the next completely: each runner's model, Go
 module and build caches persist between jobs and are shared by every repository whose
 jobs that runner takes. A job that writes to them can affect the jobs that follow on
-the same runner, including Kronk's.
+the same runner, including Kronk's; with the opt-in caches below, on every runner of
+the fleet.
 
 The fleets run from `zarf/docker/runner/`. `start-runners.sh` documents its settings
 and the `@reboot` crontab line each fleet needs. A host needs Docker Engine,
@@ -1145,6 +1148,146 @@ Stopping the fleet's systemd unit, or sending its `supervise-runner.sh` processe
 `TERM`, removes every runner and sidecar container within seconds and takes the
 runners offline. Running jobs are killed. `start-runners.sh` shows a unit that also
 removes containers left by a supervisor killed with `SIGKILL`.
+
+##### Runner caches
+
+Four `start-runners.sh` settings warm a Docker fleet's builds. All are off by default:
+a fleet started without them behaves as described above. They take effect only when
+the fleet is restarted with them.
+
+| Setting | Values | Effect |
+| --- | --- | --- |
+| `DIND_STORAGE` | `job` (default), `runner` | `runner` keeps each runner's daemon storage between its jobs. Every job still starts with no containers, volumes, networks or images; the build cache (layers, `RUN --mount=type=cache` contents) is kept. If the daemon cannot start on the kept storage, it is dropped and the next job starts cold. Needs a sidecar (`DOCKER` not `none`). |
+| `DIND_CONFIG` | absolute host path | A `daemon.json` for every sidecar daemon. `zarf/docker/runner/dind-daemon.json` caps each runner's build cache at 40 GB (`builder.gc.defaultKeepStorage`). Use it with `DIND_STORAGE=runner`. |
+| `GO_CACHE_SCOPE` | `runner` (default), `mod`, `fleet` | `mod`: one Go module cache for the fleet, volume `<prefix>-gomod` at `/root/go/pkg/mod` (`GOPATH/bin` stays per runner). `fleet`: also one Go build cache, volume `<prefix>-gocache`. |
+| `GOPROXY_URL` | `http(s)://host:port` | A Go module proxy for jobs, ahead of proxy.golang.org; see below. |
+
+With `GOPROXY_URL` set, jobs get this `GOPROXY`, so any error from the proxy (down,
+refused, timeout, 5xx) falls back to proxy.golang.org:
+
+```shell
+GOPROXY=<GOPROXY_URL>|https://proxy.golang.org,direct
+```
+
+Trust: with `DIND_STORAGE=runner` a job can write build cache that later builds on
+the same runner reuse without re-running the step, so it can poison cached layers for
+later jobs on that runner. With `GO_CACHE_SCOPE=mod` or `fleet` a job that writes to
+the shared Go caches affects later jobs on every runner of the fleet: a poisoned
+module or build-cache entry is reused fleet-wide, and Go checks modules against
+`go.sum` when it downloads them, not when it reuses the extracted cache. Both are
+the same trust class as the per-runner caches: acceptable only while every job is
+reviewed code.
+
+Between jobs a kept daemon is reset (swarm left, containers, plugins, volumes,
+custom networks and images removed) and then checked; anything left drops the
+whole volume, build cache included, so the next job starts cold.
+
+On a shared Go cache, no job may run `go clean -modcache` or `go clean -cache`: it
+empties the cache for every runner of the fleet, mid-build. Jobs on such a runner see
+`KRONK_RUNNER_SHARED_GO_CACHE` (`mod` or `fleet`), and `setup-kronk` fails instead of
+clearing an invalid module ZIP there. Remove the bad module's files under
+`/var/lib/docker/volumes/<prefix>-gomod/_data/cache/download/` on the host, as root.
+Workflows of other repositories that use the fleet must follow the same rule.
+
+`GOPROXY` reaches image builds only through `docker build --build-arg GOPROXY` and an
+`ARG GOPROXY` in the Dockerfile stage. ⚠ Whether a build step inside the rootless
+daemon reaches `GOPROXY_URL` is unverified. The daemon itself reaches the
+pull-through cache over the same network, which suggests it does. Check it from a fleet
+host with a name no live runner uses:
+
+```shell
+GOPROXY_URL=http://<tailscale-ip>:3000 IMAGE=kronk-runner:vulkan GPU=off \
+    zarf/docker/runner/supervise-runner.sh kronk-proxy-check --exec bash -c '
+    curl -fsS "${GOPROXY%%|*}/golang.org/x/text/@v/list" &&
+    printf "FROM golang:alpine\nARG GOPROXY\nRUN wget -qO- \"\${GOPROXY%%%%|*}/golang.org/x/text/@v/list\"\n" |
+        docker build --no-cache --progress=plain --build-arg GOPROXY -'
+docker volume rm kronk-proxy-check-kronk kronk-proxy-check-go \
+    kronk-proxy-check-gocache kronk-proxy-check-toolcache kronk-proxy-check-diag
+```
+
+Both commands print a version list: the first from the job, the second from a build
+step. The proxy's log (`docker logs kronk-goproxy`) shows both requests.
+
+The Go module proxy is Athens, started once on a host every fleet host reaches over
+Tailscale, published on that host's Tailscale address only. On a Mac with OrbStack:
+
+```shell
+DOCKER_CONTEXT=orbstack GOPROXY_LISTEN=<tailscale-ip>:3000 \
+    zarf/docker/runner/start-goproxy.sh
+curl -fsS http://<tailscale-ip>:3000/golang.org/x/text/@v/list
+```
+
+`start-goproxy.sh --help` lists its settings; `--dry-run` prints the docker commands.
+The container restarts with the Docker daemon. Athens never trims its storage; watch
+`docker system df -v` on that host.
+
+Rollout on a running fleet. The example is the WSL2 fleet under the systemd unit
+from `start-runners.sh` (`PREFIX=kronk-linux-wsl2`, 4 runners, env file
+`~/.kronk-runner.env`, scripts in `~/kronk-runner/`):
+
+1. Start the proxy (above) and run the `kronk-proxy-check` harness on the fleet host.
+2. Measure the per-runner Go caches, to pick the seed and size the disk:
+
+   ```shell
+   sudo du -sh /var/lib/docker/volumes/kronk-linux-wsl2-{1..4}-go/_data/pkg/mod \
+       /var/lib/docker/volumes/kronk-linux-wsl2-{1..4}-gocache/_data
+   ```
+
+3. Stop the fleet at an idle moment. It kills running jobs; there is no drain.
+
+   ```shell
+   sudo systemctl stop kronk-runners
+   docker ps --filter name=^kronk-linux-wsl2-    # must list nothing
+   ```
+
+4. Seed the shared caches from ONE runner, the largest. Merging several copies
+   could carry half-written files from killed jobs.
+
+   ```shell
+   docker volume create kronk-linux-wsl2-gomod
+   docker volume create kronk-linux-wsl2-gocache    # fleet only
+   sudo cp -a /var/lib/docker/volumes/kronk-linux-wsl2-<n>-go/_data/pkg/mod/. \
+       /var/lib/docker/volumes/kronk-linux-wsl2-gomod/_data/
+   sudo cp -a /var/lib/docker/volumes/kronk-linux-wsl2-<n>-gocache/_data/. \
+       /var/lib/docker/volumes/kronk-linux-wsl2-gocache/_data/    # fleet only
+   ```
+
+5. Copy `zarf/docker/runner/` to `~/kronk-runner/` and add to `~/.kronk-runner.env`:
+
+   ```shell
+   DIND_STORAGE=runner
+   DIND_CONFIG=/home/kronk/kronk-runner/dind-daemon.json
+   GO_CACHE_SCOPE=fleet
+   GOPROXY_URL=http://<tailscale-ip>:3000
+   ```
+
+6. `sudo systemctl start kronk-runners`. The log line per runner shows
+   `dind storage: runner, go caches: fleet, goproxy: http://...`. Check the mounts:
+
+   ```shell
+   docker inspect kronk-linux-wsl2-1 \
+       -f '{{range .Mounts}}{{.Name}} -> {{.Destination}}{{"\n"}}{{end}}'
+   ```
+
+   It lists `kronk-linux-wsl2-gomod -> /root/go/pkg/mod` and
+   `kronk-linux-wsl2-gocache -> /root/.cache/go-build`. After two jobs on one runner,
+   `docker volume inspect kronk-linux-wsl2-1-dind-data -f '{{.CreatedAt}}'` is
+   unchanged and image builds log `CACHED` for unchanged `go mod download` steps.
+7. Soak for at least a week: parallel Go jobs green, no module lock or ZIP errors,
+   `docker system df -v` shows each `-dind-data` volume at or under the 40 GB cap.
+8. Reclaim the per-runner copies the shared volumes replaced. The runners' own
+   `pkg/mod` is hidden under the shared mount, not removed:
+
+   ```shell
+   sudo rm -rf /var/lib/docker/volumes/kronk-linux-wsl2-{1..4}-go/_data/pkg/mod
+   docker volume rm kronk-linux-wsl2-{1..4}-gocache    # fleet only
+   ```
+
+Rollback: remove the four lines from the env file and restart the unit. The next job
+end removes each runner's `-dind-data`. Before step 8 the per-runner Go caches are
+intact, so the fleet is back as it was; after it, the first jobs download modules
+again. `docker rm -f kronk-goproxy` on the proxy host stops the proxy and keeps its
+`kronk-goproxy-data` volume.
 
 A new custom label must also be added to `.github/actionlint.yaml`. To check a fleet
 after it is built, moved or re-registered, dispatch `runner-check.yml` with `target`
