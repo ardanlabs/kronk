@@ -364,14 +364,14 @@ func (h *recoveryHarness) review(ctx context.Context, e tmprl.Execution) string 
 	return waiting.Checkpoint.ID
 }
 
-// finish waits for completion and checks the published dataset: exactly one
-// version added, the expected record count, unique facts, accepted review kept,
+// finish waits for completion and checks the published dataset: initial version
+// completed, the expected record count, unique facts, accepted review kept,
 // and no training.
 func (h *recoveryHarness) finish(ctx context.Context, e tmprl.Execution, records int) tmprl.Run[job.Request, job.Artifacts] {
 	h.t.Helper()
 	completed, err := h.j.Jobs().Wait(ctx, e)
 	prepared := completed.Artifacts.Preparation
-	if err != nil || completed.Status != tmprl.StatusCompleted || prepared == nil || prepared.RecordCount != records || prepared.SavedVersion != 2 || len(completed.Stages) != 1 {
+	if err != nil || completed.Status != tmprl.StatusCompleted || prepared == nil || prepared.RecordCount != records || prepared.SavedVersion != 1 || len(completed.Stages) != 1 {
 		h.t.Fatalf("recovered run did not complete exactly once: status %s, prepared %+v, stages %d, %v", completed.Status, prepared, len(completed.Stages), err)
 	}
 	h.replayClean(ctx, e)
@@ -379,7 +379,7 @@ func (h *recoveryHarness) finish(ctx context.Context, e tmprl.Execution, records
 		h.t.Fatalf("accepted review repeated or lost: %+v", completed.Decisions)
 	}
 	versions, err := h.db.ListVersions(ctx, prepared.SavedDatasetID)
-	if err != nil || len(versions) != 2 {
+	if err != nil || len(versions) != 1 {
 		h.t.Fatalf("publication duplicated or missing: %+v %v", versions, err)
 	}
 	file, err := h.service.OpenPreparedDataset(ctx, e)
@@ -520,8 +520,8 @@ func TestRecoveryCrashMatrix(t *testing.T) {
 		h := newRecoveryHarness(t)
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
-		// Block the catalog insert after the snapshot file is written: the
-		// parent holds an advisory lock that the insert trigger waits for.
+		// Block completion of the initial catalog row after the snapshot file
+		// is written. The update trigger waits for the parent's advisory lock.
 		lock, err := h.setup.Conn(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -532,19 +532,22 @@ func TestRecoveryCrashMatrix(t *testing.T) {
 		}
 		if _, err := h.setup.ExecContext(ctx, `CREATE FUNCTION hold_publication() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN PERFORM pg_advisory_xact_lock(3303); RETURN NEW; END $$;
-CREATE TRIGGER hold_publication BEFORE INSERT ON dataset_versions FOR EACH ROW WHEN (NEW.version = 2) EXECUTE FUNCTION hold_publication();`); err != nil {
+CREATE TRIGGER hold_publication BEFORE UPDATE ON dataset_versions FOR EACH ROW WHEN (NEW.version = 1) EXECUTE FUNCTION hold_publication();`); err != nil {
 			t.Fatal(err)
 		}
 		h.start(ctx)
 		e := h.submit(ctx, "publish", 12)
 		h.review(ctx, e)
-		h.waitFor(ctx, "snapshot written, catalog insert blocked", func() bool {
+		h.waitFor(ctx, "snapshot written, catalog update blocked", func() bool {
 			pending, err := h.db.PendingPublications(ctx)
-			_, statErr := os.Stat(h.workspace(e, "result.json"))
-			return err == nil && len(pending) == 1 && statErr == nil
+			if err != nil || len(pending) != 1 {
+				return false
+			}
+			info, err := h.j.Datasets().Inspect(ctx, pending[0].DatasetID, 1)
+			return err == nil && info.ReplacesSHA256 != "" && info.Dataset.RecordCount == 12
 		})
 		h.kill()
-		if versions, err := h.db.ListVersions(ctx, pendingDataset(t, ctx, h.db)); err != nil || len(versions) != 1 {
+		if versions, err := h.db.ListVersions(ctx, pendingDataset(t, ctx, h.db)); err != nil || len(versions) != 1 || versions[0].RecordCount != 0 {
 			t.Fatalf("crashed publication reached the catalog: %+v %v", versions, err)
 		}
 		if _, err := lock.ExecContext(ctx, "SELECT pg_advisory_unlock(3303)"); err != nil {

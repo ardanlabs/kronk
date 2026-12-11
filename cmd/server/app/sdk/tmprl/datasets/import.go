@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/datasets/store"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/moxiedb"
@@ -15,7 +16,7 @@ import (
 // belongs to tuning-up. SQL metadata is registered only after file validation.
 func (s *Service) Initialize(ctx context.Context) error {
 	return s.files.WithLock(ctx, func(ctx context.Context) error {
-		if err := s.reconcile(ctx); err != nil {
+		if err := s.reconcile(ctx, ""); err != nil {
 			return err
 		}
 		if err := s.files.BuildIndex(ctx); err != nil {
@@ -30,7 +31,7 @@ func (s *Service) Initialize(ctx context.Context) error {
 
 // reconcile never uses the index to authorize a file or hides catalog corruption.
 // The caller holds the file store's publication lock through SQL confirmation.
-func (s *Service) reconcile(ctx context.Context) error {
+func (s *Service) reconcile(ctx context.Context, retryOperation string) error {
 	if s.db == nil {
 		return nil
 	}
@@ -61,7 +62,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 			if !ok {
 				return fmt.Errorf("catalog snapshot missing: %s/%d", dataset.ID, version.Version)
 			}
-			if err := s.verifyVersion(version, info); err != nil {
+			if err := s.verifyVersion(ctx, version, info); err != nil {
 				return err
 			}
 		}
@@ -88,6 +89,8 @@ func (s *Service) reconcile(ctx context.Context) error {
 					return fmt.Errorf("%w: snapshot operation identity changed", store.ErrDatasetConflict)
 				}
 				publication = pending
+			case errors.Is(err, moxiedb.ErrNotFound) && info.Dataset.InitialVersion:
+				publication = moxiedb.Publication{ID: info.Operation, DatasetID: info.Dataset.ID, Kind: "create", InputDigest: info.Digest}
 			case !errors.Is(err, moxiedb.ErrNotFound):
 				return err
 			}
@@ -103,8 +106,16 @@ func (s *Service) reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(pending) > 0 {
-		operation := pending[0]
+	for _, operation := range pending {
+		if operation.ID == retryOperation {
+			continue
+		}
+		// An initial completion with no replacement file yet remains available
+		// for its worker's retry. It must not prevent server initialization.
+		initial, ok := byVersion[versionKey(operation.DatasetID, 1)]
+		if ok && initial.Dataset.InitialVersion && operation.Kind == "create" && operation.BaseVersion == 0 && strings.HasPrefix(operation.ID, "add/") {
+			continue
+		}
 		if err := s.db.MarkPublication(ctx, operation.ID, "needs_attention", "snapshot_not_published"); err != nil {
 			return err
 		}
@@ -115,9 +126,14 @@ func (s *Service) reconcile(ctx context.Context) error {
 
 func versionKey(id string, version int) string { return id + "/" + strconv.Itoa(version) }
 
-func (s *Service) verifyVersion(version moxiedb.Version, info store.SnapshotInfo) error {
+func (s *Service) verifyVersion(ctx context.Context, version moxiedb.Version, info store.SnapshotInfo) error {
 	want := filepath.ToSlash(filepath.Join(filepath.Base(s.files.Path()), info.Path))
 	if version.SnapshotSHA256 != info.SHA256 || version.SnapshotBytes != info.Size || version.SnapshotPath != want {
+		if version.Version == 1 && info.ReplacesSHA256 == version.SnapshotSHA256 && info.Dataset.Version == 1 {
+			// Only CompleteInitialVersion can validate and finish this receipt;
+			// a missing, conflicting or foreign publication remains an error.
+			return s.commitInfo(ctx, info, info.Operation)
+		}
 		return fmt.Errorf("%w: catalog snapshot integrity mismatch: %s/%d", store.ErrDatasetConflict, info.Dataset.ID, info.Dataset.Version)
 	}
 	return nil
@@ -125,7 +141,14 @@ func (s *Service) verifyVersion(version moxiedb.Version, info store.SnapshotInfo
 
 func (s *Service) commitInfo(ctx context.Context, info store.SnapshotInfo, publication string) error {
 	dataset, version, documents := toDBSnapshot(info, filepath.Base(s.files.Path()), publication)
-	if err := s.db.CommitVersion(ctx, dataset, version, documents); err != nil {
+	var err error
+	switch {
+	case info.ReplacesSHA256 != "" && publication == info.Operation:
+		err = s.db.CompleteInitialVersion(ctx, dataset, version, documents, info.ReplacesSHA256, info.Digest)
+	default:
+		err = s.db.CommitVersion(ctx, dataset, version, documents)
+	}
+	if err != nil {
 		return err
 	}
 	if info.Dataset.StorageDirectory != "" {

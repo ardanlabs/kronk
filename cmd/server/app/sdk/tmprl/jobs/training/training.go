@@ -1008,22 +1008,35 @@ func (j *Job) dataset(ctx context.Context, id string, version int) (datasetstore
 	if j.cfg.MoxieDB == nil {
 		return j.cfg.Datasets.Get(ctx, id, version)
 	}
-	v, err := j.cfg.MoxieDB.GetVersion(ctx, id, version)
-	if errors.Is(err, moxiedb.ErrNotFound) {
-		return datasetstore.Dataset{}, datasetstore.ErrDatasetNotFound
-	}
-	if err != nil {
-		return datasetstore.Dataset{}, err
-	}
-	info, err := j.cfg.Datasets.Lookup(ctx, id, v.Version)
-	if err != nil {
-		return datasetstore.Dataset{}, err
-	}
-	path, err := filepath.Rel(j.cfg.StorageRoot, filepath.Join(j.cfg.Datasets.Path(), info.Path))
-	if err != nil || !filepath.IsLocal(path) || filepath.ToSlash(path) != v.SnapshotPath || info.SHA256 != v.SnapshotSHA256 || info.Size != v.SnapshotBytes {
-		return datasetstore.Dataset{}, fmt.Errorf("%w: saved dataset integrity mismatch", datasetstore.ErrDatasetConflict)
-	}
-	return info.Dataset, nil
+	var result datasetstore.Dataset
+	err := j.cfg.Datasets.WithLock(ctx, func(ctx context.Context) error {
+		v, err := j.cfg.MoxieDB.GetVersion(ctx, id, version)
+		if errors.Is(err, moxiedb.ErrNotFound) {
+			return datasetstore.ErrDatasetNotFound
+		}
+		if err != nil {
+			return err
+		}
+		info, err := j.cfg.Datasets.Lookup(ctx, id, v.Version)
+		if err != nil {
+			return err
+		}
+		path, err := filepath.Rel(j.cfg.StorageRoot, filepath.Join(j.cfg.Datasets.Path(), info.Path))
+		if err != nil || !filepath.IsLocal(path) {
+			return fmt.Errorf("%w: saved dataset path mismatch", datasetstore.ErrDatasetConflict)
+		}
+		if filepath.ToSlash(path) != v.SnapshotPath || info.SHA256 != v.SnapshotSHA256 || info.Size != v.SnapshotBytes {
+			if v.Version != 1 || info.Dataset.Version != 1 || info.ReplacesSHA256 != v.SnapshotSHA256 {
+				return fmt.Errorf("%w: saved dataset integrity mismatch", datasetstore.ErrDatasetConflict)
+			}
+			if err := j.commitDataset(ctx, info); err != nil {
+				return err
+			}
+		}
+		result = info.Dataset
+		return nil
+	})
+	return result, err
 }
 
 // saveDataset preserves verified Add idempotency while persisting publication
@@ -1076,17 +1089,6 @@ func (j *Job) saveDataset(ctx context.Context, id string, base int, addition dat
 		if err := j.RecoverDeletions(ctx); err != nil {
 			return err
 		}
-		previous, err := j.cfg.MoxieDB.GetPublication(ctx, operation)
-		switch {
-		case err == nil && (previous.InputDigest != hex.EncodeToString(digest[:]) || previous.DatasetID != id || previous.BaseVersion != base || previous.Kind != "add"):
-			return datasetstore.ErrDatasetConflict
-		case err == nil && previous.State == "committed":
-			saved, err = j.dataset(ctx, id, previous.TargetVersion)
-			return err
-		case err != nil && !errors.Is(err, moxiedb.ErrNotFound):
-			return err
-		}
-		newPublication := errors.Is(err, moxiedb.ErrNotFound)
 		latest, err := j.cfg.Datasets.Inspect(ctx, id, 0)
 		if err != nil && !errors.Is(err, datasetstore.ErrDatasetNotFound) {
 			return err
@@ -1100,6 +1102,17 @@ func (j *Job) saveDataset(ctx context.Context, id string, base int, addition dat
 				return fmt.Errorf("%w: another dataset publication requires reconciliation", datasetstore.ErrDatasetConflict)
 			}
 		}
+		publication, next, err := j.cfg.MoxieDB.PlanAddition(ctx, id, base, operation, hex.EncodeToString(digest[:]), latest.Dataset.InitialVersion)
+		if errors.Is(err, moxiedb.ErrConflict) {
+			return datasetstore.ErrDatasetConflict
+		}
+		if err != nil {
+			return err
+		}
+		if publication.State == "committed" {
+			saved, err = j.dataset(ctx, id, publication.TargetVersion)
+			return err
+		}
 		pending, err := j.cfg.MoxieDB.PendingPublications(ctx)
 		if err != nil {
 			return err
@@ -1109,16 +1122,12 @@ func (j *Job) saveDataset(ctx context.Context, id string, base int, addition dat
 				return fmt.Errorf("%w: another dataset publication requires reconciliation", datasetstore.ErrDatasetConflict)
 			}
 		}
-		if newPublication && beforePublish != nil {
+		if publication.State == "" && beforePublish != nil {
 			if err := beforePublish(ctx); err != nil {
 				return err
 			}
 		}
-		if err := j.cfg.MoxieDB.BeginPublication(ctx, moxiedb.Publication{ID: operation, DatasetID: id, Kind: "add", BaseVersion: base, InputDigest: hex.EncodeToString(digest[:])}); err != nil {
-			return err
-		}
-		next, err := j.cfg.MoxieDB.NextVersion(ctx, id)
-		if err != nil {
+		if err := j.cfg.MoxieDB.BeginPublication(ctx, publication); err != nil {
 			return err
 		}
 		saved, err = j.cfg.Datasets.AddAt(ctx, id, base, addition, next)
@@ -1132,11 +1141,7 @@ func (j *Job) saveDataset(ctx context.Context, id string, base int, addition dat
 		if err != nil {
 			return err
 		}
-		dataset, version, documents, err := j.toDBSnapshot(info, operation)
-		if err != nil {
-			return err
-		}
-		if err := j.cfg.MoxieDB.CommitVersion(ctx, dataset, version, documents); err != nil {
+		if err := j.commitDataset(ctx, info); err != nil {
 			return err
 		}
 		if saved.StorageDirectory != "" {
@@ -1154,6 +1159,21 @@ func (j *Job) saveDataset(ctx context.Context, id string, base int, addition dat
 		return nil
 	})
 	return saved, err
+}
+
+func (j *Job) commitDataset(ctx context.Context, info datasetstore.SnapshotInfo) error {
+	dataset, version, documents, err := j.toDBSnapshot(info, info.Operation)
+	if err != nil {
+		return err
+	}
+	if info.ReplacesSHA256 != "" {
+		err = j.cfg.MoxieDB.CompleteInitialVersion(ctx, dataset, version, documents, info.ReplacesSHA256, info.Digest)
+		if errors.Is(err, moxiedb.ErrConflict) {
+			return fmt.Errorf("%w: initial completion was rejected", datasetstore.ErrDatasetConflict)
+		}
+		return err
+	}
+	return j.cfg.MoxieDB.CommitVersion(ctx, dataset, version, documents)
 }
 
 func (j *Job) toDBSnapshot(info datasetstore.SnapshotInfo, operation string) (moxiedb.Dataset, moxiedb.Version, []moxiedb.Document, error) {

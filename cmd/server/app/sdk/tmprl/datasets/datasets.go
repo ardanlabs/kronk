@@ -100,14 +100,14 @@ func (s *Service) SavePreparationInstructions(ctx context.Context, id, instructi
 
 // Create preserves file-only callers and coordinates a durable create intent in SQL mode.
 func (s *Service) Create(ctx context.Context, name string) (store.Dataset, error) {
-	if s.db == nil {
-		return s.files.Create(ctx, name)
-	}
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 200 {
 		return store.Dataset{}, fmt.Errorf("%w: dataset name must contain 1–200 bytes", tmprl.ErrInvalidArgument)
 	}
-	id, operation := "dataset-"+rand.Text(), "create/"+rand.Text()
+	id, operation := "dataset-"+rand.Text(), "create-initial/"+rand.Text()
+	if s.db == nil {
+		return s.files.CreateOperation(ctx, id, name, operation, inputDigest(name))
+	}
 	return s.publish(ctx, moxiedb.Publication{ID: operation, DatasetID: id, Kind: "create", InputDigest: inputDigest(name)}, func(ctx context.Context) (store.Dataset, error) {
 		return s.files.CreateOperation(ctx, id, name, operation, inputDigest(name))
 	})
@@ -133,20 +133,44 @@ func (s *Service) Add(ctx context.Context, id string, version int, addition stor
 	if s.db == nil {
 		return s.files.Add(ctx, id, version, addition)
 	}
-	publication := moxiedb.Publication{ID: "add/" + addition.PublicationID, DatasetID: id, Kind: "add", BaseVersion: version, InputDigest: inputDigest(addition)}
-	return s.publish(ctx, publication, func(ctx context.Context) (store.Dataset, error) {
-		next, err := s.db.NextVersion(ctx, id)
-		if err != nil {
-			return store.Dataset{}, err
+	operation := "add/" + addition.PublicationID
+	var saved store.Dataset
+	err := s.files.WithLock(ctx, func(ctx context.Context) error {
+		if err := s.reconcile(ctx, operation); err != nil {
+			return err
 		}
-		return s.files.AddAt(ctx, id, version, addition, next)
+		pending, err := s.db.PendingPublications(ctx)
+		if err != nil {
+			return err
+		}
+		for _, p := range pending {
+			if p.DatasetID == id && p.ID != operation {
+				return fmt.Errorf("%w: another dataset publication requires reconciliation", store.ErrDatasetConflict)
+			}
+		}
+		latest, err := s.files.Get(ctx, id, 0)
+		if err != nil && !errors.Is(err, store.ErrDatasetNotFound) {
+			return err
+		}
+		publication, next, err := s.db.PlanAddition(ctx, id, version, operation, inputDigest(addition), latest.InitialVersion)
+		if err != nil {
+			return err
+		}
+		saved, err = s.publish(ctx, publication, func(ctx context.Context) (store.Dataset, error) {
+			if publication.State == "committed" {
+				return s.Get(ctx, id, publication.TargetVersion)
+			}
+			return s.files.AddAt(ctx, id, version, addition, next)
+		})
+		return err
 	})
+	return saved, catalogError(err)
 }
 
 func (s *Service) publish(ctx context.Context, publication moxiedb.Publication, write func(context.Context) (store.Dataset, error)) (store.Dataset, error) {
 	var saved store.Dataset
 	err := s.files.WithLock(ctx, func(ctx context.Context) error {
-		if err := s.reconcile(ctx); err != nil {
+		if err := s.reconcile(ctx, publication.ID); err != nil {
 			return err
 		}
 		if err := s.db.BeginPublication(ctx, publication); err != nil {
@@ -179,27 +203,32 @@ func (s *Service) Get(ctx context.Context, id string, version int) (store.Datase
 	if s.db == nil {
 		return s.files.Get(ctx, id, version)
 	}
-	v, err := s.db.GetVersion(ctx, id, version)
-	if err != nil {
-		return store.Dataset{}, catalogError(err)
-	}
-	info, err := s.files.Lookup(ctx, id, v.Version)
-	if err != nil {
-		return store.Dataset{}, err
-	}
-	if err := s.verifyVersion(v, info); err != nil {
-		return store.Dataset{}, err
-	}
-	versions, err := s.db.ListVersions(ctx, id)
-	if err != nil {
-		return store.Dataset{}, err
-	}
-	info.Dataset.Versions = make([]int, 0, len(versions))
-	for _, version := range versions {
-		info.Dataset.Versions = append(info.Dataset.Versions, version.Version)
-	}
-	slices.Sort(info.Dataset.Versions)
-	return info.Dataset, nil
+	var result store.Dataset
+	err := s.files.WithLock(ctx, func(ctx context.Context) error {
+		v, err := s.db.GetVersion(ctx, id, version)
+		if err != nil {
+			return err
+		}
+		info, err := s.files.Lookup(ctx, id, v.Version)
+		if err != nil {
+			return err
+		}
+		if err := s.verifyVersion(ctx, v, info); err != nil {
+			return err
+		}
+		versions, err := s.db.ListVersions(ctx, id)
+		if err != nil {
+			return err
+		}
+		info.Dataset.Versions = make([]int, 0, len(versions))
+		for _, version := range versions {
+			info.Dataset.Versions = append(info.Dataset.Versions, version.Version)
+		}
+		slices.Sort(info.Dataset.Versions)
+		result = info.Dataset
+		return nil
+	})
+	return result, catalogError(err)
 }
 
 func (s *Service) List(ctx context.Context) ([]store.Dataset, error) {

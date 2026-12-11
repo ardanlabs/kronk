@@ -38,6 +38,51 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 )
 
+func TestDeleteCompletedInitialVersion(t *testing.T) {
+	db, _ := newCatalogDatabase(t)
+	ctx := t.Context()
+	root := t.TempDir()
+	uploadsStore, err := uploads.New(uploads.Config{Root: filepath.Join(root, "uploads")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := job.New(deletionClient{service: &deletionService{}}, job.Config{Uploads: uploadsStore, MoxieDB: db, StorageRoot: root, Trainer: &trainer{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := datasets.New(datasets.Config{Files: j.Datasets(), Job: j, DB: db})
+	d, err := service.Create(ctx, "First saved dataset")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := tmprl.Execution{WorkflowID: "initial-preparation", RunID: "initial-run"}
+	if _, err := service.Add(ctx, d.ID, 1, datasetstore.Addition{PublicationID: e.RunID, Source: uploads.File{ID: "source", Name: "source.txt", SHA256: strings.Repeat("a", 64)}, Records: []optimization.Record{{Prompt: "When does the harbor open?", Target: "Dawn.", Evidence: "The harbor opens at dawn.", SourceDocument: "source"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateJob(ctx, moxiedb.Job{JobID: "initial-job", Mode: "preparation", TargetDatasetID: sql.NullString{String: d.ID, Valid: true}, BaseDatasetVersion: sql.NullInt64{Int64: 1, Valid: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateAttempt(ctx, moxiedb.Attempt{AttemptID: "initial-attempt", JobID: "initial-job", AttemptNumber: 1, TemporalNamespace: "default", WorkflowID: e.WorkflowID, RunID: sql.NullString{String: e.RunID, Valid: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpdateAttemptObservation(ctx, "initial-attempt", 0, moxiedb.AttemptObservation{ExecutionStatus: sql.NullString{String: "completed", Valid: true}, ResultDatasetID: sql.NullString{String: d.ID, Valid: true}, ResultDatasetVersion: sql.NullInt64{Int64: 1, Valid: true}}); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := j.PreviewDeletion(ctx, e)
+	if err != nil || !preview.DeletesDataset || len(preview.Blockers) != 0 || len(preview.Snapshots) != 1 || preview.Snapshots[0].Version != 1 {
+		t.Fatalf("deletion scope: %+v %v", preview, err)
+	}
+	if _, err := j.DeleteRun(ctx, e, preview.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Get(ctx, d.ID, 1); !errors.Is(err, datasetstore.ErrDatasetNotFound) {
+		t.Fatalf("deleted initial version remains: %v", err)
+	}
+	if next, err := db.NextVersion(ctx, d.ID); err != nil || next != 2 {
+		t.Fatalf("deleted version number reused: %d %v", next, err)
+	}
+}
+
 func TestFailedRunDetailsSurviveHistoryExpiry(t *testing.T) {
 	db, _ := newCatalogDatabase(t)
 	ctx := t.Context()
@@ -139,8 +184,12 @@ func testRunDeletionSharedVersionsAndRecovery(t *testing.T, grouped bool) {
 		t.Fatal(err)
 	}
 	datasetsService := datasets.New(datasets.Config{Files: files, Job: j, DB: db})
-	d, err := datasetsService.Create(ctx, "Shared harbor")
+	// Keep this fixture's existing version numbers as a legacy-data regression.
+	d, err := files.Create(ctx, "Shared harbor")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := datasetsService.Initialize(ctx); err != nil {
 		t.Fatal(err)
 	}
 	directory := d.ID

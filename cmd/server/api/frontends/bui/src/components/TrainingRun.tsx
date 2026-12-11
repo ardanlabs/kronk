@@ -435,6 +435,7 @@ function TrainingRunView({ run, visible, onRefresh }: { run: Run; visible: boole
 
   async function control(action: 'pause' | 'resume') {
     if (disabled) return;
+    if (action === 'pause' && !window.confirm('Stop this training run? Progress will be saved, and you can resume it later.')) return;
     const key = `${runKey(run)}:${action}:${run.control_revision}`;
     const id = trainingControlIDs.get(key) ?? `control-${crypto.randomUUID()}`;
     trainingControlIDs.set(key, id);
@@ -511,11 +512,12 @@ function TrainingRunView({ run, visible, onRefresh }: { run: Run; visible: boole
     </section>;
   } else {
     const queued = run.status === 'queued';
+    const spinning = !queued && !paused && !run.state_stale;
     const remainingSeconds = progress?.remaining_seconds;
     const timing = run.status !== 'running' || paused || pausing ? '' : remainingSeconds ? `About ${timeLeft(remainingSeconds * 1000)} left` : progress && progress.completed >= progress.total ? 'Finishing up…' : 'Estimating time left…';
     card = <section className={`fine-panel live-hero live-hero-${paused ? 'paused' : pausing ? 'pausing' : queued ? 'queued' : 'running'}`} aria-labelledby="train-card-title">
       <div className="live-gauge">
-        <div className={`live-ring${percent === null ? queued || paused ? ' live-ring-idle' : ' live-ring-spin' : ''}`} style={{ '--pct': percent ?? 0 } as React.CSSProperties} aria-hidden="true">
+        <div className={`live-ring${spinning ? ' live-ring-spin' : percent === null ? ' live-ring-idle' : ''}`} style={{ '--pct': percent ?? 0 } as React.CSSProperties} aria-hidden="true">
           {percent !== null ? <><span className="ring-num">{percent}%</span><span className="ring-text">of this step</span></> : <span className="ring-text">{paused ? 'Stopped' : pausing ? 'Stopping…' : queued ? 'Queued' : 'Working'}</span>}
         </div>
         {timing && <p className="live-time">{timing}</p>}

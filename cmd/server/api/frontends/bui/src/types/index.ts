@@ -1479,6 +1479,7 @@ export interface PreparationDataset {
   id: string;
   name: string;
   version: number;
+  initial_version?: boolean;
   record_count: number;
   training_ready: boolean;
   created_at: string;

@@ -15,6 +15,65 @@ import (
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl/uploads"
 )
 
+func TestInitialVersionCompletion(t *testing.T) {
+	for _, grouped := range []bool{false, true} {
+		t.Run(map[bool]string{false: "id-directory", true: "grouped-directory"}[grouped], func(t *testing.T) {
+			ctx := t.Context()
+			cfg := datasets.Config{Root: t.TempDir(), GroupedDirectories: grouped}
+			s, err := datasets.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := s.CreateOperation(ctx, "dataset-new", "New dataset", "create-initial/new", strings.Repeat("a", 64))
+			if err != nil || d.Version != 1 || !d.InitialVersion {
+				t.Fatalf("initial: %+v %v", d, err)
+			}
+			before, err := s.Inspect(ctx, d.ID, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := documentAddition("first", "a", "When does the first harbor open?")
+			if _, err := s.AddAt(ctx, d.ID, 1, first, 2); !errors.Is(err, datasets.ErrDatasetConflict) {
+				t.Fatalf("wrong allocation accepted: %v", err)
+			}
+			saved, err := s.AddAt(ctx, d.ID, 1, first, 1)
+			if err != nil || saved.Version != 1 || saved.InitialVersion || saved.RecordCount != 1 || !reflect.DeepEqual(saved.Versions, []int{1}) {
+				t.Fatalf("completion: %+v %v", saved, err)
+			}
+			completed, err := s.Inspect(ctx, d.ID, 1)
+			if err != nil || completed.ReplacesSHA256 != before.SHA256 || completed.SHA256 == before.SHA256 {
+				t.Fatalf("receipt: %+v %v", completed, err)
+			}
+			second := documentAddition("second", "b", "Where is the second harbor?")
+			if got, err := s.Add(ctx, d.ID, 1, second); err != nil || got.Version != 2 || got.RecordCount != 2 {
+				t.Fatalf("next version: %+v %v", got, err)
+			}
+			s, err = datasets.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if replayed, err := s.Add(ctx, d.ID, 1, first); err != nil || replayed.Version != 1 {
+				t.Fatalf("replay: %+v %v", replayed, err)
+			}
+			if replayed, err := s.CreateOperation(ctx, d.ID, "New dataset", "create-initial/new", strings.Repeat("a", 64)); err != nil || replayed.Version != 1 || replayed.InitialVersion {
+				t.Fatalf("creation replay: %+v %v", replayed, err)
+			}
+			after, err := s.Inspect(ctx, d.ID, 1)
+			if err != nil || after.SHA256 != completed.SHA256 {
+				t.Fatalf("completed version changed: %+v %v", after, err)
+			}
+			latest, err := s.Inspect(ctx, d.ID, 2)
+			if err != nil || latest.ReplacesSHA256 != "" || latest.Dataset.InitialVersion {
+				t.Fatalf("initial receipt leaked to later version: %+v %v", latest, err)
+			}
+			first.Records[0].Target = "Midnight."
+			if _, err := s.Add(ctx, d.ID, 1, first); !errors.Is(err, datasets.ErrDatasetConflict) {
+				t.Fatalf("changed retry accepted: %v", err)
+			}
+		})
+	}
+}
+
 func TestDeleteVersionsPreservesOtherSnapshots(t *testing.T) {
 	ctx := t.Context()
 	s, err := datasets.New(datasets.Config{Root: t.TempDir()})
