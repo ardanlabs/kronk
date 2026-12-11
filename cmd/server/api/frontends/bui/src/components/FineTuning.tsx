@@ -280,7 +280,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
     <div ref={pageTop} className="fine-page fine-preparing">
       <div className="page-header fine-page-header">
         <div>
-          <h2>Fine-Tuning</h2>
+          <h2 tabIndex={-1}>Fine-Tuning</h2>
         </div>
       </div>
 
@@ -444,14 +444,15 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
                 <div className="fine-actions">
                   <button className="btn btn-secondary" type="button" disabled={busy || instructionsLoading || originalInstructions === null || instructionsDatasetID !== datasetID || preparation.instructions === originalInstructions} onClick={() => { if (originalInstructions !== null) setPreparation((current) => ({ ...current, instructions: originalInstructions })); }}>Reset to original prompt</button>
                   <span id="fine-instructions-status" className="fine-action-note" role="status">{instructionsLoading ? 'Loading instructions…' : 'Instructions are saved when you generate a preview.'}</span>
+                  <button className="prep-inline-link fine-back-to-top" type="button" onClick={() => {
+                    pageTop.current?.querySelector('h2')?.focus({ preventScroll: true });
+                    pageTop.current?.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+                  }}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6" /></svg><span>Back to top</span></button>
                 </div>
               </div>
             </section>
 
             {startNotice && <p className="fine-action-note" role="status">{startNotice}</p>}
-          </div>
-          <div className="fine-actions fine-preview-bottom">
-            <button className="btn btn-primary" type="submit" aria-describedby="fine-preview-requirements" disabled={!ready || busy}>{submitting ? 'Submitting…' : `Generate ${previews}`}</button>
           </div>
         </form>
       </div>
