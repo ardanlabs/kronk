@@ -17,8 +17,8 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 )
 
-// Keep the agent example's four tool names and argument shapes. These local
-// implementations bound output and use os.Root instead of unrestricted paths.
+// Keep the agent example's file tools and add two ways to create visual output.
+// Local files stay inside os.Root, including generated output.
 func toolDocuments() []model.D {
 	path := model.D{"type": "string", "description": "Relative path inside the workspace; use . to search the workspace."}
 	return []model.D{
@@ -34,6 +34,12 @@ func toolDocuments() []model.D {
 				"type_change": model.D{"type": "string", "enum": []string{"add", "replace", "delete"}},
 				"line_change": model.D{"type": "string", "description": "Text to insert or replace; empty for delete. May contain newlines."}},
 			"path", "line_number", "type_change", "line_change"),
+		toolDocument("tool_render_response", "Render an answer as a readable slide using HTML/CSS. Creates PNG, PDF and HTML files; returns paths, not image bytes. Use for exact text and numbers. Requires approval. Optional image_path adds an existing workspace PNG/JPEG, including artwork from tool_generate_image. Content is plain text, not HTML or Markdown.",
+			model.D{"title": model.D{"type": "string", "maxLength": 100},
+				"text":       model.D{"type": "string", "maxLength": 3000, "description": "Slide body with paragraph breaks. Summarize long answers; content that cannot fit is rejected, never clipped."},
+				"image_path": model.D{"type": "string", "description": "Optional relative workspace path to an illustration; omit for a text-only slide."}}, "title", "text"),
+		toolDocument("tool_generate_image", "Generate artwork from a visual description using Malina's installed z-image-turbo bundle. Creates a PNG and returns its workspace path. Requires approval. Use tool_render_response instead for exact text, numbers or charts; its image_path can include this artwork.",
+			model.D{"prompt": model.D{"type": "string", "maxLength": 3000, "description": "Describe the desired image, composition and style. Artwork cannot guarantee accurate lettering or numbers."}}, "prompt"),
 	}
 }
 
@@ -66,6 +72,10 @@ func callTool(ctx context.Context, root *os.Root, call model.ResponseToolCall) (
 		LineNumber int    `json:"line_number"`
 		TypeChange string `json:"type_change"`
 		LineChange string `json:"line_change"`
+		Title      string `json:"title"`
+		Text       string `json:"text"`
+		ImagePath  string `json:"image_path"`
+		Prompt     string `json:"prompt"`
 	}
 	// ToolCallArguments marshals as an OpenAI JSON string on the wire.
 	// Convert to a plain map when decoding the argument object locally.
@@ -144,6 +154,12 @@ func callTool(ctx context.Context, root *os.Root, call model.ResponseToolCall) (
 			return nil, err
 		}
 		return model.D{"edited": args.Path, "line_number": args.LineNumber, "type_change": args.TypeChange}, nil
+
+	case "tool_render_response":
+		return renderResponse(ctx, root, args.Title, args.Text, args.ImagePath)
+
+	case "tool_generate_image":
+		return generateImage(ctx, root, args.Prompt)
 	}
 	return nil, fmt.Errorf("unknown tool %q", call.Function.Name)
 }

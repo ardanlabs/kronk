@@ -36,6 +36,7 @@ type chat struct {
 	selecting bool
 	logPath   string
 	showLog   bool
+	showHelp  bool
 	request   model.D
 	image     attachment
 	status    string
@@ -49,19 +50,21 @@ type chat struct {
 	answer    string
 	reasoning string
 	// UI-only reasoning is never added to the model request or disk history.
-	reasoningHistory map[int]string
-	toolCalls        []model.ResponseToolCall
-	toolIndex        int
-	approval         bool
-	rounds           int
-	usage            model.Usage
-	streamErr        error
-	started          time.Time
-	ref              imc.Ref
-	history          bool
-	page             imc.Page
-	cursors          []string
-	selected         int
+	reasoningHistory    map[int]string
+	toolCalls           []model.ResponseToolCall
+	toolIndex           int
+	approval            bool
+	rounds              int
+	usage               model.Usage
+	streamErr           error
+	started             time.Time
+	ref                 imc.Ref
+	history             bool
+	confirmClearHistory bool
+	pendingDelete       imc.Key
+	page                imc.Page
+	cursors             []string
+	selected            int
 }
 
 type streamOpened struct {
@@ -83,6 +86,16 @@ type historyLoaded struct {
 	request model.D
 	ref     imc.Ref
 	err     error
+}
+
+type historyCleared struct {
+	deleted int
+	err     error
+}
+
+type historyDeleted struct {
+	key imc.Key
+	err error
 }
 
 type savedResult struct {
@@ -142,6 +155,13 @@ func (m *chat) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyPressMsg:
 		switch msg.String() {
+		case "f1":
+			m.showHelp = !m.showHelp
+			m.refresh(!m.showHelp)
+			if m.showHelp {
+				m.view.GotoTop()
+			}
+			return m, nil
 		case "f2":
 			m.selecting = !m.selecting
 			m.dragging = false
@@ -180,6 +200,34 @@ func (m *chat) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "pgdown":
 			m.view.PageDown()
+			return m, nil
+		}
+		if m.showHelp {
+			if msg.String() == "esc" {
+				m.showHelp = false
+				m.refresh(true)
+			}
+			return m, nil
+		}
+		if m.pendingDelete.ID != "" {
+			switch msg.String() {
+			case "y":
+				return m, m.deleteHistory()
+			case "n", "esc":
+				m.pendingDelete = imc.Key{}
+				m.status = "History deletion cancelled."
+			}
+			return m, nil
+		}
+		if m.confirmClearHistory {
+			switch msg.String() {
+			case "y":
+				return m, m.clearHistory()
+			case "n", "esc":
+				m.confirmClearHistory = false
+				m.status = "History deletion cancelled."
+				return m, m.input.Focus()
+			}
 			return m, nil
 		}
 		if m.approval {
@@ -268,6 +316,36 @@ func (m *chat) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.input.Focus()
 
+	case historyDeleted:
+		m.busy, m.cancel = false, nil
+		if m.quitting {
+			return m, tea.Quit
+		}
+		if msg.err != nil {
+			m.status = "Delete: " + msg.err.Error() + "; Esc, then /history to refresh"
+			return m, nil
+		}
+		if m.ref.Key == msg.key {
+			m.ref = imc.Ref{}
+		}
+		// Rebuild pagination after deletion instead of retaining stale cursors.
+		m.page, m.selected, m.cursors = imc.Page{}, 0, []string{""}
+		m.refresh(true)
+		return m, m.listPage()
+
+	case historyCleared:
+		m.busy, m.cancel = false, nil
+		m.status = fmt.Sprintf("History deletion stopped (%d confirmed deletions): %v", msg.deleted, msg.err)
+		if msg.err == nil {
+			m.history, m.page, m.cursors, m.selected = false, imc.Page{}, nil, 0
+			m.newConversation()
+			m.status = fmt.Sprintf("Deleted %d saved conversations. Started a new conversation.", msg.deleted)
+		}
+		if m.quitting {
+			return m, tea.Quit
+		}
+		return m, m.input.Focus()
+
 	case historyPage:
 		m.busy = false
 		if m.quitting {
@@ -299,7 +377,7 @@ func (m *chat) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.refresh(true)
 		return m, m.input.Focus()
 	}
-	if m.busy || m.history {
+	if m.busy || m.history || m.confirmClearHistory || m.showHelp {
 		return m, nil
 	}
 	var cmd tea.Cmd
@@ -318,6 +396,13 @@ func (m *chat) submit() (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case text == "/new":
 		m.newConversation()
+		return m, nil
+	case text == "/help":
+		return m.Update(tea.KeyPressMsg{Code: tea.KeyF1})
+	case text == "/clear-history":
+		m.confirmClearHistory = true
+		m.input.Blur()
+		m.status = "Delete all saved history for all models? y delete · n/Esc cancel"
 		return m, nil
 	case text == "/log":
 		m.showLog = true
@@ -349,7 +434,7 @@ func (m *chat) submit() (tea.Model, tea.Cmd) {
 		m.status = "Image ready. Type the question to send with it."
 		return m, nil
 	case strings.HasPrefix(text, "/"):
-		m.status = "/new | /history | /log | /select | /exit | /image PATH | /clear-image | /quit. Alt+Enter: newline."
+		m.status = "/new | /history | /clear-history | /log | /select | /exit | /image PATH | /clear-image | /quit. Alt+Enter: newline."
 		return m, nil
 	}
 	messages := m.request["messages"].([]model.D)
@@ -455,6 +540,12 @@ func (m *chat) historyKey(k string) (tea.Model, tea.Cmd) {
 		m.selected = max(0, m.selected-1)
 	case "down", "j":
 		m.selected = min(max(0, len(m.page.Sessions)-1), m.selected+1)
+	case "d":
+		if len(m.page.Sessions) != 0 {
+			m.pendingDelete = m.page.Sessions[m.selected].Ref.Key
+			m.status = "Delete selected saved conversation? y delete · n/Esc cancel"
+			return m, nil
+		}
 	case "n":
 		if m.page.NextCursor != "" {
 			m.cursors = append(m.cursors, m.page.NextCursor)
@@ -483,6 +574,32 @@ func (m *chat) historyKey(k string) (tea.Model, tea.Cmd) {
 }
 
 func (m *chat) refresh(bottom bool) {
+	if m.showHelp {
+		m.view.SetContent(`Commands
+
+/new             Start fresh; keep saved history
+/history         Browse saved conversations
+/clear-history   Delete all saved history (confirmation required)
+/log             Show and copy the diagnostic log path
+/select          Toggle terminal text selection
+/image PATH      Attach a PNG/JPEG to the next message
+/clear-image     Remove the pending attachment
+/help            Open this command list
+/exit or /quit   Quit while idle
+
+Keyboard
+
+F1               Toggle this list; Esc also closes it
+F2               Toggle terminal text selection
+Enter            Send; Alt+Enter inserts a newline
+PgUp / PgDn      Scroll
+Ctrl+C           Cancel active work; quit when idle
+Ctrl+Q           Cancel active work, then quit
+
+History: ↑/↓ select · Enter open · d delete · n/p pages · Esc back
+Deletion: y confirms permanently · n/Esc cancels`)
+		return
+	}
 	var text strings.Builder
 	label := lipgloss.NewStyle().Bold(true)
 	reasoningStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("#FF5F5F"))
@@ -571,10 +688,19 @@ func (m *chat) View() tea.View {
 		info += fmt.Sprintf(" · revision %d", m.ref.Revision)
 	}
 	composer := m.input.View()
-	help := "Ctrl+Q quit · F2 select · Enter send · PgUp/PgDn scroll · Alt+Enter newline"
+	help := "F1 commands · Ctrl+Q quit · F2 select · Enter send · PgUp/PgDn scroll · Alt+Enter newline"
 	if m.history {
-		composer = "↑/↓ select · Enter open · Esc back\nn next page · p previous page\n"
-		help = "Ctrl+Q quit · F2 select · Latest snapshot per conversation"
+		composer = "↑/↓ select · Enter open · d delete · Esc back\nn next page · p previous page\n"
+		help = "F1 commands · Ctrl+Q quit · F2 select · Latest snapshot per conversation"
+	}
+	if m.pendingDelete.ID != "" {
+		composer = "Delete saved conversation " + terminalText(m.pendingDelete.ID) + "?\ny delete permanently · n / Esc cancel\n"
+	}
+	if m.confirmClearHistory {
+		composer = "Delete ALL saved history for all models?\ny delete permanently · n / Esc cancel\n"
+	}
+	if m.showHelp {
+		composer = "F1 / Esc back · PgUp / PgDn scroll\n\n"
 	}
 	if m.selecting {
 		help = "F2 mouse controls · Text selection enabled · Ctrl+Q quit"
