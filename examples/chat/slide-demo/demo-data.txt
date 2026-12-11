@@ -1,0 +1,14 @@
+Fictional slide demo data. These figures are already calculated; do not invent more.
+
+November operating summary
+Revenue: $127,450
+Revenue change from October: +12.7%
+Operating costs: $83,200
+Operating profit: $44,250
+Operating margin: 34.7% (rounded)
+Support tickets closed: 384
+Median first response time: 42 minutes
+Customer renewals due next month: 7
+
+Priorities: confirm the seven renewals, maintain support response times,
+and review whether revenue growth can continue without increasing costs.

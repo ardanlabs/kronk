@@ -1,6 +1,6 @@
 # Terminal chat
 
-A standalone Bubble Tea chat app using Kronk's public SDK, Bubbles' composer and scrolling viewport, and Lip Gloss styling. It replaces the scanner-based chat example. No server or browser is needed.
+A standalone Bubble Tea chat app using Kronk's public SDK, Bubbles' composer and scrolling viewport, and Lip Gloss styling. It replaces the scanner-based chat example. No server is needed. Optional slide rendering uses an installed Chrome/Chromium browser in headless mode.
 
 ## Run
 
@@ -31,18 +31,19 @@ File tools operate relative to `examples/` when launched with the Make target. T
 | PgUp / PgDn (Mac: Fn+↑ / Fn+↓) | Scroll the conversation |
 | Mouse wheel / trackpad | Scroll when the pointer is over the message window |
 | Click / drag the scrollbar | Jump to a position or drag through the conversation |
+| F1 or `/help` | Open the scrollable command list; F1 or Esc closes it; use Fn+F1 if macOS reserves F1 |
 | F2 or `/select` | Toggle terminal text selection versus mouse scrolling; use Fn+F2 if macOS reserves F2 |
 | Ctrl+C | Cancel generation or stop a tool workflow; quit when idle |
 | Ctrl+Q | Cancel active work, drain the stream, then quit |
 | `/new` | Start with fresh messages; keep saved history |
 | `/history` | Browse this model's saved sessions, eight per page |
+| `/clear-history` | Confirm with y to permanently delete saved history for all models in this app's store and start fresh; n or Esc cancels |
 | `/log` | Show the full absolute log path and copy it to the system clipboard |
 | `/image PATH` | Attach one PNG/JPEG to the next message; paths may contain spaces, without quotes |
 | `/clear-image` | Remove the pending attachment |
-| `/help` | Show the command summary |
 | `/exit` or `/quit` | Quit while idle |
 
-In history, use ↑/↓ (or j/k) to select, Enter to open, n/p for next/previous page, and Esc to return without changing the current conversation. Resize to at least 40 columns × 18 rows.
+In history, use ↑/↓ (or j/k) to select, Enter to open, **d** to delete the selected entry, n/p for next/previous page, and Esc to return without changing the current conversation. Deletion requires **y** to confirm; **n** or **Esc** cancels. After deletion, history returns to the first page. Deleting a saved entry leaves the active conversation open; continuing it can save it again. Resize to at least 40 columns × 18 rows.
 
 Replies stream into the conversation. A scrollbar on the right shows your position when the messages exceed the window height. You can drag its thumb or click its track; scrolling up also stops incoming text from pulling you back to the bottom. Mouse support depends on your terminal forwarding mouse events. F2 or `/select` disables mouse reporting so you can select text and use your terminal's Copy/Paste shortcuts (Cmd+C/Cmd+V on Mac); toggle it again to restore wheel scrolling and dragging.
 
@@ -69,12 +70,20 @@ With a vision model/projector loaded, enter `/image /absolute/path/to/photo.jpg`
 
 Image bytes are embedded in the saved messages and checkpoint media. The source image does not need to exist when the conversation is reopened. After a failed/cancelled request that ran no tools, the question and attachment return to the composer for retry.
 
+## Turn an answer into an image or PDF
+
+The app can render answers as PNG/PDF slides, generate artwork through Malina, or combine both. See the [slide demo](slide-demo/README.md) for setup, prompts to try, template customization and limits.
+
+The template and sample data live in `slide-demo/`. With the default workspace, generated slides and artwork are saved under `examples/chat/slide-demo/output/`, with a separate directory per approved call. The terminal returns file paths for opening in your image/PDF viewer, not inline previews.
+
 ## Persistence and restore
 
 Defaults:
 
 - Snapshots: `~/.kronk/examples/chat/`
 - Storage and model diagnostic log: `~/.kronk/examples/chat.log`
+
+For a clean demo, enter `/clear-history`, then press **y** at the confirmation prompt. This permanently deletes saved conversations for **all models in the configured snapshot store**, then clears the active conversation and pending attachment. Press **n** or **Esc** to cancel without deleting anything. Generated slides, artwork and the diagnostic log remain untouched. Ctrl+C stops deletion in progress, but cannot undo completed deletions; an error leaves the current conversation open. This clears saved history, not the loaded model's RAM cache. Restart the app as well if you need a cold-cache demo.
 
 Use `/log` to see and copy the full configured log path. Clipboard copying uses the host operating system's clipboard service; if it is unavailable, the path remains visible and F2 enables manual selection. Share that file or its path when reporting a problem. The app clears the log on startup, after acquiring the snapshot directory lock, so it contains one run. A second instance using the same snapshot directory fails to start without clearing the active instance's log. Copy it before restarting if you need to retain it. `/new` starts a conversation without clearing this run's log or deleting saved sessions. The same logging function captures backend operations and existing model lifecycle diagnostics with microsecond timestamps. Insecure request/response logging remains disabled.
 
@@ -111,6 +120,14 @@ From the repository root:
 ```shell
 GITHUB_WORKSPACE="$PWD" go -C examples test -race ./chat
 ```
+
+To also exercise the real installed browser, including HTML escaping, PNG/PDF output, an illustrated slide and overflow rejection:
+
+```shell
+GITHUB_WORKSPACE="$PWD" KRONK_CHAT_TEST_RENDER=1 go -C examples test -race ./chat -count=1
+```
+
+The visual-tool tests do not run an image or language model.
 
 This checks history's image/tool/settings preservation and file-tool behavior without loading a model. To include real inference and reopen storage with a fresh model:
 

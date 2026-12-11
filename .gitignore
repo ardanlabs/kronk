@@ -56,6 +56,9 @@ go.work.sum
 # IMC diagnostic logs
 imc_diag_*.log
 
+# Generated chat slides and artwork can contain private conversation data.
+/examples/chat/slide-demo/output/
+
 # Nix
 result
 result-*

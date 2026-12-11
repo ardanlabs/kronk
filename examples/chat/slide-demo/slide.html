@@ -1,0 +1,52 @@
+<!doctype html>
+<!-- Fixed slide template. See README.md in this directory for the demo steps. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>{{.Title}}</title>
+<style>
+@page { size: 1280px 720px; margin: 0; }
+* { box-sizing: border-box; }
+html, body { margin: 0; width: 1280px; height: 720px; }
+body { background: #101d2b; color: #f1f5f8; font-family: Arial, Helvetica, sans-serif; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+main { height: 100%; padding: 48px 56px 32px; display: flex; flex-direction: column; }
+.eyebrow { color: #7ae3c3; font-size: 13px; font-weight: 700; letter-spacing: 3px; margin-bottom: 20px; }
+h1 { font-size: 52px; line-height: 1.08; font-weight: 600; letter-spacing: -1.5px; margin: 0 0 24px; overflow-wrap: anywhere; }
+.rule { height: 2px; background: #2a3c4b; flex-shrink: 0; margin-bottom: 28px; }
+.rule::before { content: ''; display: block; width: 88px; height: 2px; background: #7ae3c3; }
+.layout { display: flex; gap: 40px; flex: 1; min-height: 0; }
+.copy { flex: 1; min-width: 0; min-height: 0; }
+.text { font-size: 30px; line-height: 1.42; white-space: pre-wrap; overflow-wrap: anywhere; color: #d9e3eb; }
+figure { margin: 0; width: 414px; flex-shrink: 0; min-height: 0; }
+img { width: 100%; height: 100%; object-fit: contain; border-radius: 16px; }
+footer { display: flex; justify-content: space-between; flex-shrink: 0; padding-top: 24px; margin-top: 24px; border-top: 1px solid #2a3c4b; font-size: 11px; letter-spacing: 2px; color: #91a4b6; }
+</style>
+</head>
+<body>
+<main>
+  <div class="eyebrow">CONVERSATION / BRIEFING</div>
+  <h1>{{.Title}}</h1>
+  <div class="rule"></div>
+  <div class="layout">
+    <div class="copy"><div class="text">{{.Text}}</div></div>
+    {{if .Image}}<figure><img src="{{.Image}}" alt="Generated illustration"></figure>{{end}}
+  </div>
+  <footer><span>KRONK / CHAT</span><span>RESPONSE → VISUAL</span></footer>
+</main>
+<script>
+// Fit the supplied text without cutting it off. A failed fit is returned to
+// the tool as an error, not a silently truncated slide.
+const heading = document.querySelector('h1');
+while (heading.offsetHeight > 116 && parseFloat(getComputedStyle(heading).fontSize) > 32) {
+  heading.style.fontSize = (parseFloat(getComputedStyle(heading).fontSize) - 1) + 'px';
+}
+const copy = document.querySelector('.copy');
+const text = document.querySelector('.text');
+while (text.offsetHeight > copy.clientHeight && parseFloat(getComputedStyle(text).fontSize) > 18) {
+  text.style.fontSize = (parseFloat(getComputedStyle(text).fontSize) - 1) + 'px';
+}
+document.documentElement.dataset.fit = text.offsetHeight <= copy.clientHeight && document.querySelector('main').scrollHeight <= 720 ? 'ok' : 'overflow';
+</script>
+</body>
+</html>

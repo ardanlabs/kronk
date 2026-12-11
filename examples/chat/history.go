@@ -13,8 +13,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/ardanlabs/kronk/sdk/kronk/imc"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/charmbracelet/x/ansi"
@@ -45,6 +47,49 @@ func loadHistory(ctx context.Context, store imc.Store, ref imc.Ref) (request mod
 	}
 	request["messages"] = append(messages, model.D{"role": "assistant", "content": record.AssistantText})
 	return request, nil
+}
+
+// Deletion runs only while the app is idle, after explicit confirmation. Read
+// the first page repeatedly so removing entries cannot invalidate a cursor or
+// skip sessions. An empty Model filter includes every model in this app's store.
+func (m *chat) clearHistory() tea.Cmd {
+	m.confirmClearHistory = false
+	m.busy, m.status = true, "Deleting saved history... Ctrl+C stops; completed deletions cannot be undone."
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	m.ctx, m.cancel = ctx, cancel
+	store := m.store
+	return func() tea.Msg {
+		defer cancel()
+		deleted := 0
+		for {
+			page, err := store.List(ctx, imc.ListQuery{Limit: 8})
+			if err != nil {
+				return historyCleared{deleted, fmt.Errorf("list saved history: %w", err)}
+			}
+			if len(page.Sessions) == 0 {
+				return historyCleared{deleted, nil}
+			}
+			for _, session := range page.Sessions {
+				if err := store.Delete(ctx, session.Ref.Key); err != nil {
+					return historyCleared{deleted, fmt.Errorf("delete saved conversation: %w", err)}
+				}
+				deleted++
+			}
+		}
+	}
+}
+
+func (m *chat) deleteHistory() tea.Cmd {
+	key := m.pendingDelete
+	m.pendingDelete = imc.Key{}
+	m.busy, m.status = true, "Deleting saved conversation..."
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	m.ctx, m.cancel = ctx, cancel
+	store := m.store
+	return func() tea.Msg {
+		defer cancel()
+		return historyDeleted{key, store.Delete(ctx, key)}
+	}
 }
 
 type attachment struct {
