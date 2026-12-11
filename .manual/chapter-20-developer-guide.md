@@ -1172,9 +1172,15 @@ GOPROXY=<GOPROXY_URL>|https://proxy.golang.org,direct
 Trust: with `DIND_STORAGE=runner` a job can write build cache that later builds on
 the same runner reuse without re-running the step, so it can poison cached layers for
 later jobs on that runner. With `GO_CACHE_SCOPE=mod` or `fleet` a job that writes to
-the shared Go caches affects later jobs on every runner of the fleet. Both are the
-same trust class as the per-runner caches: acceptable only while every job is
+the shared Go caches affects later jobs on every runner of the fleet: a poisoned
+module or build-cache entry is reused fleet-wide, and Go checks modules against
+`go.sum` when it downloads them, not when it reuses the extracted cache. Both are
+the same trust class as the per-runner caches: acceptable only while every job is
 reviewed code.
+
+Between jobs a kept daemon is reset (swarm left, containers, plugins, volumes,
+custom networks and images removed) and then checked; anything left drops the
+whole volume, build cache included, so the next job starts cold.
 
 On a shared Go cache, no job may run `go clean -modcache` or `go clean -cache`: it
 empties the cache for every runner of the fleet, mid-build. Jobs on such a runner see

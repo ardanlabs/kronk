@@ -317,14 +317,34 @@ ensure_network() {
 # DIND_STORAGE=runner: whatever the previous job left in the kept daemon goes
 # before this one starts, except the build cache. Containers with a restart
 # policy come back with the daemon, so they are removed here too.
+#
+# Fail closed: after the prune the daemon must hold nothing a job could leave
+# for the next one (no container, volume, image or plugin, only the default
+# networks, swarm inactive). Anything left makes this false, and prepare then
+# drops the whole volume, build cache included: the next start is cold.
 reset_daemon() {
     docker exec "$dind" sh -c '
         export DOCKER_HOST=tcp://127.0.0.1:2375
+        docker swarm leave --force >/dev/null 2>&1 || true
         ids="$(docker ps -aq)"
         [ -z "$ids" ] || docker rm -f -v $ids
+        plugins="$(docker plugin ls -q)"
+        [ -z "$plugins" ] || docker plugin rm -f $plugins
         docker volume prune -af
         docker network prune -f
         docker image prune -af
+
+        left=""
+        [ -z "$(docker ps -aq)" ] || left="$left containers"
+        [ -z "$(docker volume ls -q)" ] || left="$left volumes"
+        [ -z "$(docker image ls -aq)" ] || left="$left images"
+        [ -z "$(docker plugin ls -q)" ] || left="$left plugins"
+        [ -z "$(docker network ls -q --filter type=custom)" ] || left="$left networks"
+        [ "$(docker info --format "{{.Swarm.LocalNodeState}}")" = inactive ] || left="$left swarm"
+        if [ -n "$left" ]; then
+            echo "kept state not empty after reset:$left" >&2
+            exit 1
+        fi
     ' >/dev/null
 }
 
