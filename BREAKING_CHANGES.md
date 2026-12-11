@@ -2,6 +2,8 @@
 
 ## Index
 
+- [v1.33.5](#v1335)
+  - [OpenVINO Defaults and Compiled Cache](#v1335-openvino-defaults-and-compiled-cache)
 - [v1.33.4](#v1334)
   - [IMC Rollback Forks](#v1334-imc-rollback-forks)
   - [Dedicated GPU Memory Budget](#v1334-dedicated-gpu-memory-budget)
@@ -73,6 +75,29 @@
   - [HTTP Error Response Changes](#v1303-http-error-response-changes)
   - [Session Storage Changes](#v1303-session-storage-changes)
   - [Go SDK Changes](#v1303-go-sdk-changes)
+
+## v1.33.5
+
+### v1.33.5: OpenVINO Defaults and Compiled Cache
+
+The pinned b13171 OpenVINO backend advances the compiled-model cache revision
+from 14 to 17. Rebuild compiled variants in a new `GGML_OPENVINO_CACHE_DIR`
+with `GGML_OPENVINO_SELF_CONTAINED_MMAP=0` before using import-only starts.
+Keep the old directory for rollback.
+
+On Windows, compile-memory spilling is no longer ignored. Eligible CPU/GPU
+paths with `GGML_OPENVINO_MEMORY_OPTIMIZE=1` can now write spill files by
+default. Set `GGML_OPENVINO_COMPILE_MEM_SPILL=0` before startup to retain
+RAM-only loading and compilation.
+
+NPU Q8_0 weights now retain channel-wise INT8 precision when
+`GGML_OPENVINO_NPU_REQUANT_POLICY` is unset, and small classifier heads use
+F16. Memory use and numerical results can change. To retain the previous
+4-bit policy for eligible weights, explicitly set
+`GGML_OPENVINO_NPU_REQUANT_POLICY=group-128`; small classifier heads still
+use F16. Restart and revalidate the intended Intel workload. See
+[Chapter 2](.manual/chapter-02-installation.md#migrating-openvino-to-b13171)
+for migration steps.
 
 ## v1.33.4
 

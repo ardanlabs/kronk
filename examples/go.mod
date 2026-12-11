@@ -14,7 +14,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/gen2brain/malgo v0.11.28
-	github.com/hybridgroup/yzma v1.35.1-0.20261210135356-db96aba774cb
+	github.com/hybridgroup/yzma v1.35.1-0.20261210143818-0c20ccaf8b9f
 	golang.org/x/image v0.49.0
 )
 

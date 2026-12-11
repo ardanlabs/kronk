@@ -443,6 +443,7 @@ func NewModel(ctx context.Context, cfg Config) (_ *Model, err error) {
 
 	var vramDiag string
 	modelInfo.VRAMTotal, modelInfo.SlotMemory, vramDiag = calculateVRAMDiag(cfg, modelInfo)
+	nativeSWALayers, nativeSWALayersAvailable := modelNLayerSWA(mdl)
 
 	// The SDK-side calculation can return slot-memory=0 for architectures
 	// whose head_count_kv is stored as a per-layer ARRAY (notably
@@ -454,6 +455,8 @@ func NewModel(ctx context.Context, cfg Config) (_ *Model, err error) {
 		"vram-total", humanBytes(modelInfo.VRAMTotal),
 		"slot-memory", humanBytes(modelInfo.SlotMemory),
 		"n-swa", modelInfo.NSWA,
+		"native-swa-layers", nativeSWALayers,
+		"native-swa-layers-available", nativeSWALayersAvailable,
 		"diag", vramDiag,
 	)
 
