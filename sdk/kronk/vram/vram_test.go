@@ -637,6 +637,45 @@ func TestCalculateUnifiedLFM2Reservation(t *testing.T) {
 	}
 }
 
+func TestCalculateQwen4SelectionWorkspace(t *testing.T) {
+	// Small contexts expose the row-list padding that dense-mask estimates
+	// miss. For 9 queries and 255 selected cells: two lists of 2048 I32 rows
+	// (16384 bytes), a 2048 × 16 F16 mask (65536), a 5 × 3 × 16 F32 query
+	// copy (960), and up to seven extra 7 × 3 F32 output rows (588).
+	// Add 3168 activation bytes and 6912 pooled-score bytes: 93548 bytes.
+	for _, tt := range []struct {
+		name                        string
+		context, batch, slots, topK int64
+		unified, nonFlash           bool
+		gpu, cpu                    int64
+	}{
+		{"single query", 256, 1, 1, 254, false, false, 2716, 2476},
+		{"eight queries", 256, 8, 1, 254, false, false, 21728, 9056},
+		{"partial prompt group", 256, 9, 1, 254, false, false, 93548, 9996},
+		{"whole group capacity covers shorter ubatches", 256, 16, 1, 254, false, false, 101388, 16576},
+		{"selection crosses 256 cells", 256, 1, 1, 256, false, false, 4252, 2476},
+		{"partitioned fallback", 256, 9, 3, 254, false, false, 34686, 16652},
+		{"unified reserve pools", 256, 9, 3, 254, true, false, 131996, 45836},
+		{"non flash fallback", 256, 9, 1, 254, false, true, 92988, 14604},
+		{"long context keeps dense envelope", 8192, 9, 1, 254, false, false, 452430, 256012},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			result := Calculate(Input{
+				Architecture: "qwen4exp", ComputeKind: modelprofile.ComputeIndexed,
+				ContextWindow: tt.context, NUBatch: tt.batch, Slots: tt.slots,
+				EmbeddingLength: 11, BlockCount: 4, HeadCount: 3,
+				HeadCountKV: 1, KeyLength: 5, ValueLength: 7, BytesPerElement: 2,
+				IndexerKeyLength: 2, IndexerCompression: 2, IndexerTopK: tt.topK,
+				KVUnified: tt.unified, VTransposed: tt.nonFlash,
+			})
+			if result.ComputeMemory.WorkspaceGPU != tt.gpu || result.ComputeMemory.WorkspaceCPU != tt.cpu {
+				t.Fatalf("GPU/CPU workspace: got %d/%d, want %d/%d",
+					result.ComputeMemory.WorkspaceGPU, result.ComputeMemory.WorkspaceCPU, tt.gpu, tt.cpu)
+			}
+		})
+	}
+}
+
 func TestCalculateUnifiedAttentionWorkspace(t *testing.T) {
 	// With three slices, 95 queries reserve 96 rows. K and V have
 	// different widths, so confusing their extents changes the result.
