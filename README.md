@@ -117,25 +117,11 @@ Here are some of the known compatible versions:
 
 | kronk  | yzma    | llama.cpp | bucky  | whisper.cpp | malina | stable-diffusion.cpp |
 | ------ | ------- | --------- | ------ | ----------- | ------ | -------------------- |
+| 1.33.5 | 9ad828d | b13107    | v1.1.7 | v1.9.6      | v1.2.7 | master-1218-1f84309  |
 | 1.33.4 | 9ad828d | b13107    | v1.1.7 | v1.9.6      | v1.2.7 | master-1218-1f84309  |
 | 1.33.3 | fb277bd | b12675    | v1.1.7 | v1.9.6      | v1.2.5 | master-1122-3b12781  |
 | 1.33.2 | 7600f25 | b12283    | v1.1.5 | v1.9.5      | v1.2.1 | master-1088-32d516c  |
 | 1.33.1 | 18f0b31 | b11960    | v1.1.5 | v1.9.5      | v1.1.9 | master-1017-be48649  |
-| 1.33.0 | 4e61a12 | b11797    | v1.1.5 | v1.9.5      | v1.1.8 | master-975-95b3090   |
-
-The 1.33.4 release candidate pins llama.cpp b13107. The updated yzma resolver
-selects the published OpenVINO 2026.5 bundles for Linux and Windows amd64.
-OpenVINO remains an explicit Intel-only preview backend; validate serving
-workloads on the intended Intel device before production use.
-RPC deployments must upgrade remote llama.cpp RPC servers alongside the local
-runtime because b13107 uses protocol 11 instead of 10. See the
-[native upgrade instructions](.manual/chapter-02-installation.md#versions-and-upgrades).
-
-Malina v1.2.7 pins `master-1218-1f84309@sha256:d3e0c33435481a453881c2825e7797429603a005d42152a12ab014c33e13aa28`.
-Its context-local progress and logging ABI is incompatible with the v1.2.6 native bundle.
-Run `kronk malina libs --local` after upgrading, then restart. User-managed
-library paths are read-only to Kronk: rebuild or replace them with the pinned
-revision yourself. Do not mix old bindings with new libraries or vice versa.
 
 ## Documentation and Examples
 
