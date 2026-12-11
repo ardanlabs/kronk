@@ -47,6 +47,7 @@ type Dataset struct {
 	Version          int        `json:"version"`
 	RecordCount      int        `json:"record_count"`
 	TrainingReady    bool       `json:"training_ready"`
+	InitialVersion   bool       `json:"initial_version,omitempty"`
 	CreatedAt        time.Time  `json:"created_at"`
 	UpdatedAt        time.Time  `json:"updated_at"`
 	Versions         []int      `json:"versions"`
@@ -107,10 +108,13 @@ type datasetContribution struct {
 }
 
 type datasetSnapshot struct {
-	Dataset       Dataset               `json:"dataset"`
-	Contributions []datasetContribution `json:"contributions"`
-	Operation     string                `json:"operation"`
-	Digest        string                `json:"digest"`
+	Dataset           Dataset               `json:"dataset"`
+	Contributions     []datasetContribution `json:"contributions"`
+	Operation         string                `json:"operation"`
+	Digest            string                `json:"digest"`
+	ReplacesSHA256    string                `json:"replaces_sha256,omitempty"`
+	CreationOperation string                `json:"creation_operation,omitempty"`
+	CreationDigest    string                `json:"creation_digest,omitempty"`
 }
 
 // DeleteVersions physically removes only the explicitly selected snapshots.
@@ -228,12 +232,15 @@ func (s *Store) create(ctx context.Context, id, name, operation, digest string) 
 		if operation != "" && previous.Operation == operation && previous.Digest == digest {
 			return previous.Dataset, nil
 		}
+		if strings.HasPrefix(operation, "create-initial/") && previous.CreationOperation == operation && previous.CreationDigest == digest {
+			return previous.Dataset, nil
+		}
 		return Dataset{}, ErrDatasetConflict
 	} else if !errors.Is(err, ErrDatasetNotFound) {
 		return Dataset{}, err
 	}
 	now := time.Now().UTC()
-	dataset := Dataset{ID: id, Name: name, Version: 1, CreatedAt: now, UpdatedAt: now, Versions: []int{1}, Documents: []Document{}}
+	dataset := Dataset{ID: id, Name: name, Version: 1, InitialVersion: strings.HasPrefix(operation, "create-initial/"), CreatedAt: now, UpdatedAt: now, Versions: []int{1}, Documents: []Document{}}
 	root, err := os.OpenRoot(s.root)
 	if err != nil {
 		return Dataset{}, err
@@ -441,6 +448,19 @@ func (s *Store) add(ctx context.Context, id string, baseVersion int, addition Ad
 		}
 		// Count only records that survive the combined dataset's question and
 		// evaluation-fact rules. Existing contributions remain unchanged.
+		initialSHA := ""
+		creationOperation, creationDigest := "", ""
+		if snapshot.Dataset.InitialVersion {
+			if baseVersion != 1 || snapshot.Dataset.Version != 1 || len(snapshot.Contributions) != 0 || !strings.HasPrefix(snapshot.Operation, "create-initial/") || (nextVersion != 0 && nextVersion != 1) {
+				return Dataset{}, ErrDatasetConflict
+			}
+			initial, err := s.Inspect(ctx, id, 1)
+			if err != nil {
+				return Dataset{}, err
+			}
+			initialSHA = initial.SHA256
+			creationOperation, creationDigest = snapshot.Operation, snapshot.Digest
+		}
 		records := training.ContributionRecords(snapshot.records(), addition.Records)
 		if len(records) == 0 {
 			return Dataset{}, ErrQuestionsExist
@@ -450,13 +470,19 @@ func (s *Store) add(ctx context.Context, id string, baseVersion int, addition Ad
 		if err := training.ValidateRecords(snapshot.records()); err != nil {
 			return Dataset{}, fmt.Errorf("%w: combined dataset: %s", ErrDatasetConflict, err)
 		}
-		if nextVersion > 0 {
+		switch {
+		case initialSHA != "":
+			snapshot.Dataset.Version = 0
+			snapshot.Dataset.Versions = nil
+		case nextVersion > 0:
 			if nextVersion <= snapshot.Dataset.Version {
 				return Dataset{}, ErrDatasetConflict
 			}
 			snapshot.Dataset.Version = nextVersion - 1
 		}
 		snapshot.advance(operation, digest)
+		snapshot.ReplacesSHA256 = initialSHA
+		snapshot.CreationOperation, snapshot.CreationDigest = creationOperation, creationDigest
 		if err := s.publish(ctx, snapshot); errors.Is(err, ErrDatasetConflict) {
 			continue
 		} else if err != nil {
@@ -532,6 +558,9 @@ func (snapshot datasetSnapshot) records() []training.Record {
 }
 
 func (snapshot *datasetSnapshot) advance(operation, digest string) {
+	snapshot.Dataset.InitialVersion = false
+	snapshot.ReplacesSHA256 = ""
+	snapshot.CreationOperation, snapshot.CreationDigest = "", ""
 	snapshot.Dataset.Version++
 	snapshot.Dataset.UpdatedAt = time.Now().UTC()
 	snapshot.Dataset.Versions = append(snapshot.Dataset.Versions, snapshot.Dataset.Version)
@@ -669,12 +698,32 @@ func (s *Store) publish(ctx context.Context, snapshot datasetSnapshot) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	err = root.Link(staging, filepath.Join(path, strconv.Itoa(snapshot.Dataset.Version)+".json"))
-	if errors.Is(err, os.ErrExist) {
-		return ErrDatasetConflict
-	}
-	if err != nil {
-		return err
+	target := filepath.Join(path, strconv.Itoa(snapshot.Dataset.Version)+".json")
+	switch {
+	case snapshot.ReplacesSHA256 != "":
+		if snapshot.Dataset.Version != 1 || snapshot.Dataset.InitialVersion || !validSHA(snapshot.ReplacesSHA256) {
+			return ErrDatasetConflict
+		}
+		current, err := root.ReadFile(target)
+		if err != nil {
+			return err
+		}
+		hash := sha256.Sum256(current)
+		var previous datasetSnapshot
+		if hex.EncodeToString(hash[:]) != snapshot.ReplacesSHA256 || json.Unmarshal(current, &previous) != nil || !previous.Dataset.InitialVersion || previous.Dataset.ID != snapshot.Dataset.ID || previous.Dataset.Version != 1 || len(previous.Contributions) != 0 || !strings.HasPrefix(previous.Operation, "create-initial/") {
+			return ErrDatasetConflict
+		}
+		if err := root.Rename(staging, target); err != nil {
+			return err
+		}
+	default:
+		err = root.Link(staging, target)
+		if errors.Is(err, os.ErrExist) {
+			return ErrDatasetConflict
+		}
+		if err != nil {
+			return err
+		}
 	}
 	dir, err := root.Open(path)
 	if err != nil {

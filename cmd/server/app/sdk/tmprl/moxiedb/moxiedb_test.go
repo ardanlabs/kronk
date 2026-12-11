@@ -29,6 +29,109 @@ var deletionMigration []byte
 //go:embed migrations/003_dataset_storage.sql
 var storageMigration []byte
 
+func TestInitialVersionCompletionGuards(t *testing.T) {
+	db, setup := testDB(t)
+	for _, name := range []string{"complete", "legacy", "wrong hash", "wrong digest", "existing records", "later tombstone", "deleted initial", "conflicting publication", "training reference", "missing initial"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			id := strings.ReplaceAll(name, " ", "-")
+			d := moxiedb.Dataset{ID: id, Name: name, CurrentVersion: 1}
+			initialID := "create-initial/" + id
+			if name == "legacy" {
+				initialID = "create/" + id
+			}
+			initial := moxiedb.Version{DatasetID: id, Version: 1, SnapshotPath: id + "/1.json", SnapshotSHA256: strings.Repeat("a", 64), SnapshotBytes: 10, PublicationID: initialID}
+			if err := db.BeginPublication(ctx, moxiedb.Publication{ID: initialID, DatasetID: id, Kind: "create", InputDigest: strings.Repeat("b", 64)}); err != nil {
+				t.Fatal(err)
+			}
+			if name == "existing records" {
+				initial.RecordCount = 1
+			}
+			if name != "missing initial" {
+				if err := db.CommitVersion(ctx, d, initial, nil); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.SaveDatasetInstructions(ctx, id, "Keep these instructions."); err != nil {
+					t.Fatal(err)
+				}
+			}
+			operation := "add/" + id
+			digest := strings.Repeat("c", 64)
+			if err := db.BeginPublication(ctx, moxiedb.Publication{ID: operation, DatasetID: id, Kind: "create", InputDigest: digest}); err != nil {
+				t.Fatal(err)
+			}
+			switch name {
+			case "later tombstone":
+				p := moxiedb.Publication{ID: "add/later-" + id, DatasetID: id, Kind: "add", BaseVersion: 1, InputDigest: digest}
+				if err := db.BeginPublication(ctx, p); err != nil {
+					t.Fatal(err)
+				}
+				laterD, laterV := d, initial
+				laterD.CurrentVersion, laterV.Version = 2, 2
+				laterV.SnapshotPath, laterV.PublicationID = id+"/2.json", p.ID
+				if err := db.CommitVersion(ctx, laterD, laterV, nil); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := setup.ExecContext(ctx, `UPDATE dataset_versions SET deleted_at=now() WHERE dataset_id=$1 AND version=2;`, id); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := setup.ExecContext(ctx, `UPDATE datasets SET current_version=1 WHERE dataset_id=$1`, id); err != nil {
+					t.Fatal(err)
+				}
+			case "deleted initial":
+				if _, err := setup.ExecContext(ctx, `UPDATE dataset_versions SET deleted_at=now() WHERE dataset_id=$1 AND version=1`, id); err != nil {
+					t.Fatal(err)
+				}
+			case "conflicting publication":
+				if err := db.MarkPublication(ctx, operation, "conflict", "test_conflict"); err != nil {
+					t.Fatal(err)
+				}
+			case "training reference":
+				if _, err := setup.ExecContext(ctx, `INSERT INTO jobs(job_id,mode,target_dataset_id,base_dataset_version) VALUES($1,'training',$1,1)`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			v := initial
+			v.SnapshotSHA256, v.SnapshotBytes, v.RecordCount, v.PublicationID = strings.Repeat("d", 64), 20, 1, operation
+			docs := []moxiedb.Document{{ID: "source", Name: "source.txt", SourceSHA256: strings.Repeat("e", 64), RecordCount: 1}}
+			if err := db.CommitVersion(ctx, d, v, docs); !errors.Is(err, moxiedb.ErrConflict) {
+				t.Fatalf("ordinary commit allowed replacement: %v", err)
+			}
+			previousSHA := initial.SnapshotSHA256
+			if name == "wrong hash" {
+				previousSHA = strings.Repeat("f", 64)
+			}
+			if name == "wrong digest" {
+				digest = strings.Repeat("f", 64)
+			}
+			err := db.CompleteInitialVersion(ctx, d, v, docs, previousSHA, digest)
+			if name != "complete" {
+				if !errors.Is(err, moxiedb.ErrConflict) {
+					t.Fatalf("unsafe completion accepted: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.CompleteInitialVersion(ctx, d, v, docs, previousSHA, digest); err != nil {
+				t.Fatalf("replay: %v", err)
+			}
+			versions, err := db.ListVersions(ctx, id)
+			if err != nil || len(versions) != 1 || versions[0].Version != 1 || versions[0].SnapshotSHA256 != v.SnapshotSHA256 || versions[0].RecordCount != 1 {
+				t.Fatalf("completed version: %+v %v", versions, err)
+			}
+			if instructions, err := db.DatasetInstructions(ctx, id); err != nil || instructions != "Keep these instructions." {
+				t.Fatalf("instructions changed: %q %v", instructions, err)
+			}
+			v.SnapshotSHA256 = strings.Repeat("f", 64)
+			if err := db.CompleteInitialVersion(ctx, d, v, docs, previousSHA, digest); !errors.Is(err, moxiedb.ErrConflict) {
+				t.Fatalf("second replacement accepted: %v", err)
+			}
+		})
+	}
+}
+
 func TestIsUnavailable(t *testing.T) {
 	for _, test := range []struct {
 		name string

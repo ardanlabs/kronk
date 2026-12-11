@@ -41,7 +41,7 @@ export default function FineTuning() {
 function FineTuningWorkspace({ visible }: { visible: boolean }) {
   const { documents, documentsUploading, submitting, preparationRun, addDocuments, removeDocument: removeSource, cancelPreparation, startPreparations } = useFineTuningRunner();
   const [preparation, setPreparation] = useState<PreparationOptions>({ model: '', goal: 'question_answer', instructions: '', preview_records: 3 });
-  const [maxQuestions, setMaxQuestions] = useState('');
+  const [maxQuestions, setMaxQuestions] = useState('5');
   const [limitExamples, setLimitExamples] = useState(false);
   // Page ranges for PDF documents, by document key. Each PDF may cover different pages.
   const [ranges, setRanges] = useState<Record<string, { use: boolean; start: string; end: string }>>({});
@@ -67,6 +67,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   const datasetPending = useRef(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const preparedInput = useRef<HTMLInputElement>(null);
+  const pageTop = useRef<HTMLDivElement>(null);
   const datasetID = searchParams.get('dataset') || '';
   // Document uploads run on their own, so more documents can be chosen meanwhile.
   const busy = submitting || datasetBusy;
@@ -173,6 +174,16 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   else if (originalInstructions === null || instructionsDatasetID !== datasetID) readinessIssues.push({ message: 'Retry loading preparation instructions.', field: 'fine-preparation-instructions' });
   if (instructionsTooLong) readinessIssues.push({ message: 'Keep preparation instructions within 2000 characters.', field: 'fine-preparation-instructions' });
   if (busy) readinessIssues.push({ message: 'Wait for the current operation to finish.' });
+  const formErrors = [
+    ...documents.filter((item) => item.error).map((item) => `${item.file.name}: ${item.error}`),
+    ...(duplicates.size ? ['Remove the duplicate document.'] : []),
+    ...pageIssues.map((issue) => issue.message),
+    datasetError,
+    catalogError && `Could not load preparation models: ${catalogError}`,
+    capError,
+    instructionsTooLong && 'Preparation instructions must not exceed 2000 characters.',
+    instructionsError,
+  ].filter(Boolean);
   const previews = uploaded.length > 1 ? `${uploaded.length} previews` : 'preview';
   const goToField = (id: string) => {
     const field = document.getElementById(id);
@@ -182,6 +193,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
 
   const start = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    pageTop.current?.scrollIntoView({ block: 'start' });
     if (!ready || datasetPending.current) return;
     datasetPending.current = true;
     setDatasetBusy(true);
@@ -265,7 +277,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   const showPreparation = (run: TrainingRun, replace = false) => setSearchParams({ preparation: run.workflow_id, run: run.run_id }, { replace });
 
   return (
-    <div className="fine-page fine-preparing">
+    <div ref={pageTop} className="fine-page fine-preparing">
       <div className="page-header fine-page-header">
         <div>
           <h2>Fine-Tuning</h2>
@@ -282,9 +294,13 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
       <div className="fine-setup-wrapper">
         <form className="fine-configure-view" onSubmit={start}>
           <div className="fine-preview-action-bar" aria-label="Generate preview">
-            <div id="fine-preview-requirements" className={readinessIssues.length ? 'fine-preview-requirements' : undefined} aria-live="polite">
-              <strong>{ready && !busy ? `Ready to generate ${previews}` : readinessIssues.length ? `${readinessIssues.length} ${readinessIssues.length === 1 ? 'requirement' : 'requirements'} remaining` : 'Complete the steps to generate a preview.'}</strong>
-              {readinessIssues.length > 0 && <div className="fine-preview-remaining">
+            <div id="fine-preview-requirements" className={formErrors.length ? 'fine-preview-errors' : ready && !busy ? 'fine-preview-ready' : 'fine-preview-requirements'} aria-live={formErrors.length ? 'assertive' : 'polite'}>
+              {formErrors.length > 0 ? <>
+                {formErrors.map((error, index) => <p key={index}>{error}</p>)}
+                {catalogError && <button className="btn btn-secondary" type="button" onClick={() => setCatalogAttempt((attempt) => attempt + 1)}>Retry Catalog</button>}
+                {instructionsError && originalInstructions === null && <button className="btn btn-secondary" type="button" disabled={instructionsLoading} onClick={() => setInstructionsAttempt((attempt) => attempt + 1)}>Retry instructions</button>}
+              </> : <strong>{ready && !busy ? `Ready to generate ${previews}` : readinessIssues.length ? `${readinessIssues.length} ${readinessIssues.length === 1 ? 'requirement' : 'requirements'} remaining` : 'Complete the steps to generate a preview.'}</strong>}
+              {!formErrors.length && readinessIssues.length > 0 && <div className="fine-preview-remaining">
                 {readinessIssues.map((issue) => issue.field
                   ? <button key={issue.message} className="fine-readiness-link" type="button" onClick={() => goToField(issue.field!)}>{issue.message}</button>
                   : <span key={issue.message}>{issue.message}</span>)}
@@ -339,9 +355,6 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
                         </span>}
                       </> : <span className="fine-doc-muted">Whole document · page ranges apply to PDFs</span>}
                     </div>}
-                    {(errors.start || errors.end) && <p className="fine-error">{errors.start || errors.end}</p>}
-                    {item.error && <p className="fine-error" role="alert">{item.upload ? `Could not start a preparation for this document: ${item.error}` : `Could not upload this document: ${item.error} Remove it and choose another.`}</p>}
-                    {duplicates.has(item.key) && <p className="fine-error" role="alert">This document is already in the list. Remove one copy.</p>}
                   </li>;
                 })}
               </ul>}
@@ -358,7 +371,6 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
                 <div><strong>{selectedDataset.name}</strong><span>{count(selectedDataset.documents.length, 'document')} · {count(selectedDataset.record_count, 'record')} · version {selectedDataset.version}</span></div>
               </div>}
               {datasetLoading && <p role="status">Loading dataset…</p>}
-              {datasetError && <p className="fine-error" role="alert">{datasetError}</p>}
               {datasetID && !datasetLoading && !datasetError && !selectedDataset && <p className="fine-error" role="alert">This dataset is unavailable. <Link to="/fine-tuning">Return to the dashboard</Link></p>}
               {creationUncertain && <p className="fine-action-note" role="alert">Dataset creation could not be confirmed. Check the dashboard; if the dataset was created, open it and choose Add documents. A new dataset will not be created automatically.</p>}
               {datasetID && <div className="fine-actions"><button className="btn btn-secondary" type="button" disabled={busy || datasetLoading} onClick={() => { setRemoval(null); setDatasetAttempt((value) => value + 1); }}>Refresh dataset</button></div>}
@@ -384,7 +396,6 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
 
           <section className="fine-panel fine-preparation-settings" id="fine-settings" aria-label="Preparation settings">
               <div className="fine-panel-heading"><div><span>Step 3</span><h3>Preparation settings</h3></div></div>
-              {catalogError && <div className="fine-error" role="alert">Could not load preparation models: {catalogError} <button className="btn btn-secondary" type="button" onClick={() => setCatalogAttempt((attempt) => attempt + 1)}>Retry Catalog</button></div>}
               {catalogLoading && <p role="status">Loading preparation models…</p>}
               {!catalogLoading && !catalogError && preparationModels.length === 0 && <p role="status">No installed, validated chat models were reported by the Catalog. Multimodal chat models are supported; standalone MTP drafters, projectors, embedding, reranking, speech, and decision models are excluded. Whisper and Stable Diffusion models are not chat models. Check model installation and validation in the Catalog, then select Refresh Catalog.</p>}
               <div className="form-group" id="fine-model-section" tabIndex={-1}>
@@ -422,8 +433,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
                 </select>
                 {limitExamples && <>
                   <FieldLabel htmlFor="fine-max-questions" tooltipKey="fineTuningMaxQuestions">Requested records</FieldLabel>
-                  <input id="fine-max-questions" className="form-input" type="text" inputMode="numeric" autoComplete="off" data-lpignore="true" required value={maxQuestions} disabled={busy} aria-invalid={!!capError} aria-describedby={`fine-cap-help${capError ? ' fine-cap-error' : ''}`} onChange={(event) => setMaxQuestions(event.target.value)} />
-                  {capError && <p id="fine-cap-error" className="fine-error">{capError}</p>}
+                  <input id="fine-max-questions" className="form-input" type="text" inputMode="numeric" autoComplete="off" data-lpignore="true" required value={maxQuestions} disabled={busy} aria-invalid={!!capError} aria-describedby="fine-cap-help fine-preview-requirements" onChange={(event) => setMaxQuestions(event.target.value)} />
                 </>}
                 <p id="fine-cap-help" className="fine-action-note">Training requires at least 20 records. We recommend starting with 50 records for better results.</p>
               </div>
@@ -435,12 +445,13 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
                   <button className="btn btn-secondary" type="button" disabled={busy || instructionsLoading || originalInstructions === null || instructionsDatasetID !== datasetID || preparation.instructions === originalInstructions} onClick={() => { if (originalInstructions !== null) setPreparation((current) => ({ ...current, instructions: originalInstructions })); }}>Reset to original prompt</button>
                   <span id="fine-instructions-status" className="fine-action-note" role="status">{instructionsLoading ? 'Loading instructions…' : 'Instructions are saved when you generate a preview.'}</span>
                 </div>
-                {instructionsTooLong && <p className="fine-error">Preparation instructions must not exceed 2000 characters.</p>}
-                {instructionsError && <div className="fine-error" role="alert">{instructionsError} {originalInstructions === null && <button className="btn btn-secondary" type="button" disabled={instructionsLoading} onClick={() => setInstructionsAttempt((attempt) => attempt + 1)}>Retry instructions</button>}</div>}
               </div>
             </section>
 
             {startNotice && <p className="fine-action-note" role="status">{startNotice}</p>}
+          </div>
+          <div className="fine-actions fine-preview-bottom">
+            <button className="btn btn-primary" type="submit" aria-describedby="fine-preview-requirements" disabled={!ready || busy}>{submitting ? 'Submitting…' : `Generate ${previews}`}</button>
           </div>
         </form>
       </div>
