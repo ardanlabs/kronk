@@ -88,6 +88,14 @@ runs:
             exit "$install_status"
           fi
 
+          # A runner started with GO_CACHE_SCOPE=mod or fleet shares this
+          # cache with every runner of its fleet (zarf/docker/runner/
+          # start-runners.sh): clearing it would break their jobs mid-run.
+          if [[ -n "${KRONK_RUNNER_SHARED_GO_CACHE:-}" ]]; then
+            echo "::error::Go module cache contains an invalid ZIP and is shared by the runner's fleet (KRONK_RUNNER_SHARED_GO_CACHE=${KRONK_RUNNER_SHARED_GO_CACHE}); not clearing it. Remove the bad module's files under $(go env GOMODCACHE)/cache/download on the host."
+            exit "$install_status"
+          fi
+
           echo "::warning::Go module cache contains an invalid ZIP; clearing it and retrying once"
           go clean -modcache
           go install ./cmd/kronk
