@@ -135,6 +135,7 @@
 .live-main h3 { margin: 4px 0 6px; font-size: 24px; }
 .live-main > .prep-copy { max-width: 68ch; margin-bottom: 0; }
 .live-main .prep-actions { margin-top: 14px; }
+.prep-run-actions > .prep-run-stop:not(:first-child) { margin-left: 24px; }
 .prep-run-detail .live-hero { row-gap: 14px; }
 .prep-review-pending { border: 1px solid var(--color-orange); animation: prep-review-flash 2s ease-in-out infinite; }
 @keyframes prep-review-flash {
@@ -146,7 +147,7 @@
 .live-count { margin-top: 10px; font-size: 14px; color: var(--color-gray-700); }
 .live-count strong { font-size: 16px; color: var(--color-gray-900); }
 .live-time { margin: 0; font-size: 13px; font-weight: 600; color: var(--color-gray-700); text-align: center; font-variant-numeric: tabular-nums; }
-/* The percent ring eases between updates; a step without a percent yet shows a spinning arc. */
+/* The existing ring spins while work runs; its center keeps the reported percent. */
 @property --pct { syntax: '<number>'; inherits: false; initial-value: 0; }
 .live-ring { position: relative; transition: --pct .8s ease-out; }
 .live-ring-spin { background: radial-gradient(closest-side, var(--color-white) 78%, transparent 79% 100%), conic-gradient(var(--color-gray-200) 0 100%); }
@@ -172,6 +173,9 @@
 .live-confirm { grid-column: 1 / -1; margin: 0; }
 
 .fine-panel.done-card { border-color: var(--color-success-border); }
+.fine-panel.done-card-needs-records { padding-bottom: 12px; }
+.prep-next-step { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin-top: 10px; }
+.prep-next-step .prep-copy { margin: 0; font-size: 14px; }
 .prep-done-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .prep-done-header .done-top { flex: 1; min-width: 0; }
 .prep-done-header > .btn { flex-shrink: 0; }

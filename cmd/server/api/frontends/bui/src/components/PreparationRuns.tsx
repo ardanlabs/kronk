@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState } from 'react';
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../services/api';
 import { preparationSteps as steps, requestMessage as message, runStopState, sentence, stepLabel, trainingStepLabels } from '../contexts/FineTuningRunnerContext';
@@ -123,7 +123,7 @@ function progressUnit(run: TrainingRun) {
     if (progress.message === 'Generating evaluation questions' || progress.message === 'Evaluation generation complete') return 'evaluation records';
     if ((run.settings?.max_questions && progress.total === run.settings.max_questions) || progress.message === 'Generating additional records to reach the requested count' || progress.message === 'Generating additional training records to reach the requested count') return 'records';
   }
-  return ({ extract: 'pages read', generate: 'sections', verify: 'records checked' } as Record<string, string>)[progress?.step ?? ''] ?? '';
+  return ({ extract: 'pages read', preview: 'preview records', generate: 'sections', verify: 'records checked', train: 'training steps', evaluate: 'answers' } as Record<string, string>)[progress?.step ?? ''] ?? '';
 }
 
 // Generation reserves half for training records and half for evaluation. Keep
@@ -141,23 +141,27 @@ function progressPercent(run: TrainingRun) {
 export function RunActivity({ run, now }: { run: TrainingRun; now: number }) {
   const progress = run.progress?.stage === run.stage && run.progress?.step === run.step ? run.progress : undefined;
   const label = (run.stage ?? (run.preparation_only ? 'preparation' : 'training')) === 'training' ? trainingStepLabels[run.step ?? ''] ?? 'Training' : stepLabel(run.step);
-  const text = run.status === 'running' && !runStopState(run) ? progress?.message || (run.step === 'extract' ? 'Waiting for document extraction results. Page counts update after a conversion batch finishes.' : 'In progress.')
+  const text = run.status === 'running' && !runStopState(run) ? progress?.message || stepCopy[run.step ?? ''] || 'Waiting for the next work update.'
     : statuses[display(run)].label;
   const units = progressUnit(run) || 'work units completed';
-  const counts = progress && progress.completed > 0 && progress.message !== 'Source extraction complete' ? `${progress.completed}${progress.total > 0 ? ` of ${progress.total}` : ''} ${units}` : '';
+  const counts = progress && (progress.completed > 0 || progress.total > 0) && progress.message !== 'Source extraction complete' ? `${progress.completed}${progress.total > 0 ? ` of ${progress.total}` : ''} ${units}` : '';
   const activity = `${run.state_stale ? 'Last known: ' : ''}${label}: ${text}${counts ? ` · ${counts}` : ''}`;
-  const stamp = progress?.updated_at || run.updated_at || run.started_at;
   const [entries, setEntries] = useState<{ id: number; text: string; time: string }[]>([]);
+  const observedRun = useRef<TrainingRun | null>(null);
   useEffect(() => {
-    setEntries((current) => current[0]?.text === activity ? current : [{ id: (current[0]?.id ?? 0) + 1, text: activity, time: stamp }, ...current.slice(0, 29)]);
-  }, [activity, stamp]);
+    if (observedRun.current === run) return;
+    observedRun.current = run;
+    // Each fetched snapshot is a status check, even when no more work finished.
+    const time = new Date().toISOString();
+    setEntries((current) => [{ id: (current[0]?.id ?? 0) + 1, text: activity, time }, ...current.slice(0, 29)]);
+  }, [run, activity]);
   const stage = run.stages.find((item) => item.name === run.stage);
   const step = stage?.steps.find((item) => item.name === run.step);
   const heartbeat = step?.last_heartbeat_at;
   const age = (value: string) => timeLeft(Math.max(0, now - Date.parse(value)));
   return <section className="fine-panel run-activity" aria-label="Run activity">
     <h3>Activity</h3>
-    <p className="prep-copy">{active(run) ? 'Checks for updates every 5 seconds while this run is open.' : 'This run has ended.'} Recent updates observed on this screen; not a complete log.</p>
+    <p className="prep-copy">{active(run) ? 'Status checks appear every 5 seconds while this run is open, even when the count is unchanged.' : 'This run has ended.'} Recent updates observed on this screen; not a complete log.</p>
     {active(run) && <p className="run-activity-health">{heartbeat ? `Worker heartbeat ${age(heartbeat)} ago.` : 'No worker heartbeat reported yet.'} {progress?.updated_at ? `Last work update ${age(progress.updated_at)} ago.` : 'No work-update timestamp available.'} A heartbeat reports worker liveness, not completed work.</p>}
     <ol className="run-activity-list" role="log" aria-label="Observed run activity" aria-live="polite" aria-relevant="additions">
       {entries.map((entry) => <li key={entry.id}><time dateTime={entry.time} title={entry.time}>{new Date(entry.time).toLocaleTimeString()}</time><span>{entry.text}</span></li>)}
@@ -189,7 +193,19 @@ export function remaining(run: TrainingRun) {
 
 // PreparationRunView shows one preparation run with its controls and preview
 // review. A finished dataset leads on to training or to adding documents.
-export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingRun; visible: boolean; onRefresh: () => void }) {
+export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run: TrainingRun; visible: boolean; onRefresh: () => void }) {
+  const [acceptedReview, setAcceptedReview] = useState<{ run: string; checkpoint: string } | null>(null);
+  const continuing = acceptedReview?.run === runKey(snapshot) && snapshot.step === 'preview' && active(snapshot)
+    && (!snapshot.checkpoint || snapshot.checkpoint.id === acceptedReview.checkpoint);
+  // Acceptance confirms the next step, not that the worker has started it.
+  // Keep Stop/Resume state intact and defer to the next reported step.
+  const run = useMemo<TrainingRun>(() => continuing ? {
+    ...snapshot,
+    step: 'generate',
+    status: snapshot.status === 'waiting' ? 'running' : snapshot.status,
+    checkpoint: undefined,
+    progress: { stage: snapshot.stage ?? 'preparation', step: 'generate', completed: 0, total: 0, message: 'Review accepted. Waiting for the worker to start generating records.' },
+  } : snapshot, [snapshot, continuing]);
   const [notice, setNotice] = useState('');
   const [actionError, setActionError] = useState('');
   const [busy, setBusy] = useState('');
@@ -279,6 +295,7 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
   }
   function control(target: TrainingRun, action: 'pause' | 'resume') {
     if (busy || stopping) return;
+    if (action === 'pause' && !window.confirm('Stop this preparation run? Progress will be saved, and you can resume it later.')) return;
     const key = `${runKey(target)}:${action}:${target.control_revision}`;
     const id = controlIDs.get(key) ?? `control-${crypto.randomUUID()}`;
     controlIDs.set(key, id);
@@ -306,9 +323,10 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
     setReviewError('');
     try {
       await api.continueTrainingPreview(run.workflow_id, run.run_id, { checkpoint_id: checkpoint, submission_id: id, records: reviewRecords });
+      setAcceptedReview({ run: runKey(run), checkpoint });
       setDraft(undefined);
       closeReview();
-      setNotice('Review accepted. Preparation continues; training does not start.');
+      setNotice(paused || stopping ? 'Review accepted. Use Resume to continue preparation once the run is stopped.' : 'Review accepted. Preparation continues; training does not start.');
     } catch (err) {
       if (err instanceof ApiError && err.status >= 400 && err.status < 500) reviewIDs.delete(checkpoint);
       setReviewError(message(err, 'The review was not confirmed. Try again; a repeated send is recognized.'));
@@ -323,6 +341,7 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
   const index = Math.max(0, steps.findIndex(([name]) => name === (stoppedAt ?? run.step))) + 1;
   const stepProgress = state === 'running' && run.progress?.total && run.progress.step === run.step ? run.progress : undefined;
   const percent = stepProgress ? progressPercent(run) : null;
+  const spinning = !run.state_stale && (state === 'running' || state === 'recovering');
   const finishedRun = state === 'failed' || state === 'stopped';
   const left = estimate ? estimate * 1000 - Math.max(0, now - estimateAt) : 0;
   const read = state === 'running' ? pagesRead(run) : 0;
@@ -335,12 +354,18 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
     : state === 'review' ? 'The preview is ready. Check and edit the examples, then accept them to build the full dataset. Nothing else happens until you do.'
     : state === 'paused' ? reviewable(run) ? 'Saved progress is kept. You can still review the preview; after you accept it, the run stays stopped until you select Resume.' : 'Saved progress is kept. Resume picks up where it stopped.'
     : state === 'pausing' ? 'The current unit of work finishes and saves before the run stops. Wait for Stopped before resuming.'
+    : continuing ? 'Review accepted. Waiting for the worker to start generating records.'
     : state === 'recovering' ? 'The worker was lost. The run resumes from its saved progress.'
     : state === 'failed' ? `${failureText(run)} See issues for details.`
     : state === 'stopped' ? 'This run was permanently cancelled and cannot be resumed.'
     : state === 'waiting' ? 'The run is waiting at a checkpoint.' : stepCopy[run.step ?? ''] ?? 'This run keeps going while you browse. Leaving this screen never stops it.';
   const ring = state === 'review' ? 'Your turn' : state === 'queued' ? 'Queued' : state === 'paused' ? 'Stopped' : state === 'pausing' ? 'Stopping…' : state === 'recovering' ? 'Recovering' : state === 'failed' ? '×' : state === 'stopped' ? '■' : 'Working';
-  const nextVersion = run.base_version ? `Will add version ${run.base_version + 1}` : 'Will create version 1';
+  const nextVersion = run.prepared_dataset_version
+    ? `Saved as version ${run.prepared_dataset_version}`
+    : !run.base_version ? 'Will create version 1'
+    : !dataset ? 'Will save this dataset'
+    : dataset.initial_version ? 'Will create version 1'
+    : `Will add version ${run.base_version + 1}`;
   const facts = active(run)
     ? [state === 'queued' ? `Queued ${sincePhrase(run.started_at)} ago` : `Started ${sincePhrase(run.started_at)} ago`, nextVersion, 'Records are saved after the last step']
     : [`Elapsed ${span(run.started_at, run.closed_at) || '—'} (including waiting and pauses)`, run.base_version ? `Version ${run.base_version} unchanged` : 'No version created', 'No records saved'];
@@ -365,6 +390,7 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
   const trainable = finishedRun && !!dataset?.version && dataset.training_ready;
   // The run's own flag was saved when it finished; the dataset reports the current rule for the same version.
   const versionReady = dataset && dataset.version === run.prepared_dataset_version ? dataset.training_ready : run.training_ready;
+  const needsMoreRecords = ready && !versionReady && run.dataset_record_count < 20;
   // Training stays with the opened run's snapshot.
   const trainVersion = datasetVersion;
   const trainPath = datasetID && trainVersion ? setupPath(datasetID, trainVersion, { preparation: run.workflow_id, run: run.run_id }) : '/fine-tuning';
@@ -374,7 +400,7 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
       {notice && <p className="prep-notice" role="status">{notice}</p>}
       {actionError && <p className="prep-field-error prep-action-error" role="alert">{actionError}</p>}
       {run.state_stale && active(run) && <p className="prep-warning" role="status">Showing the last saved status{run.observed_at ? ` from ${date(run.observed_at)}` : ''}. The preparation worker is not reporting right now. Stop and Resume requests are kept and take effect when it reconnects.</p>}
-      {state === 'completed' ? <section className="fine-panel done-card" aria-labelledby="run-card-title">
+      {state === 'completed' ? <section className={`fine-panel done-card${needsMoreRecords ? ' done-card-needs-records' : ''}`} aria-labelledby="run-card-title">
         <div className="prep-done-header">
           <div className="done-top"><span className="dash-done-mark" aria-hidden="true">✓</span><div>
             <h3 id="run-card-title" tabIndex={-1}>Dataset</h3>
@@ -387,12 +413,16 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
         {ready && <dl className="done-inline-stats">
           <div><dt>Records in version</dt><dd>{run.dataset_record_count}<small>{added ? `${added.record_count} added by this run` : 'across all documents'}</small></dd></div>
           <div><dt>Skipped as duplicates</dt><dd>{run.skipped_records ?? 0}<small>already in the dataset</small></dd></div>
-          <div><dt>Version</dt><dd>{run.prepared_dataset_version}<small>{run.base_version ? `was ${run.base_version}` : 'new dataset'}</small></dd></div>
-          <div><dt>Ready to train</dt><dd>{versionReady ? 'Yes' : 'Not yet'}<small>{versionReady ? 'has the 20 training records it needs' : 'needs 20 training records'}</small></dd></div>
+          <div><dt>Version</dt><dd>{run.prepared_dataset_version}<small>{run.base_version && run.base_version !== run.prepared_dataset_version ? `was ${run.base_version}` : 'new dataset'}</small></dd></div>
+          <div><dt>Ready to train</dt><dd>{versionReady ? 'Yes' : 'Not yet'}<small>{versionReady ? 'has the 20 records it needs' : 'needs 20 records'}</small></dd></div>
         </dl>}
+        {needsMoreRecords && datasetID && <div className="prep-next-step">
+          <p className="prep-copy">Add <strong>{20 - run.dataset_record_count} more {run.dataset_record_count === 19 ? 'record' : 'records'}</strong> to reach the 20-record minimum for training.</p>
+          <Link className="btn btn-primary" to={`/fine-tuning?${new URLSearchParams({ view: 'prepare', dataset: datasetID })}`}>Add documents</Link>
+        </div>}
       </section> : <section className={`fine-panel live-hero live-hero-${state}`} aria-labelledby="run-card-title">
         <div className="live-gauge">
-          <div className={`live-ring${percent === null ? state === 'running' || state === 'recovering' ? ' live-ring-spin' : ' live-ring-idle' : ''}`} style={{ '--pct': percent ?? 0 } as React.CSSProperties} aria-hidden="true">
+          <div className={`live-ring${spinning ? ' live-ring-spin' : percent === null ? ' live-ring-idle' : ''}`} style={{ '--pct': percent ?? 0 } as React.CSSProperties} aria-hidden="true">
             {percent !== null ? <><span className="ring-num">{percent}%</span><span className="ring-text">of this step</span></> : <span className="ring-text">{ring}</span>}
           </div>
           {timing && <p className="live-time">{timing}</p>}
@@ -424,7 +454,7 @@ export function PreparationRunView({ run, visible, onRefresh }: { run: TrainingR
           {shownTab === 'dataset' && (!datasetID ? <p className="prep-copy">This run has no dataset.</p> : datasetError && !dataset ? <p className="prep-warning" role="alert">Could not load the dataset: {datasetError}</p> : !dataset ? <p className="prep-copy" role="status">Loading the dataset…</p> : <>
             <div className="ds-documents-heading">
               <h4>Dataset contents</h4>
-              <Link className="btn btn-secondary" to={`/fine-tuning?${new URLSearchParams({ view: 'prepare', dataset: datasetID })}`}>Add documents</Link>
+              <Link className="btn btn-primary" to={`/fine-tuning?${new URLSearchParams({ view: 'prepare', dataset: datasetID })}`}>Add documents</Link>
             </div>
             <div className="catalog-table-wrap prep-table-wrap"><table className="catalog-table prep-table ds-table">
               <caption className="prep-sr-only">Documents in {dataset.name}</caption>

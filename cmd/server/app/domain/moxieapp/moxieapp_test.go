@@ -423,7 +423,7 @@ func testPreparationDatasetRoutes(t *testing.T, db *moxiedb.DB) {
 	}
 	created := request(http.MethodPost, "/v1/training/datasets", `{"name":"Harbor"}`, http.StatusOK)
 	var dataset moxieapp.Dataset
-	if err := json.Unmarshal(created.Body.Bytes(), &dataset); err != nil || dataset.Name != "Harbor" || dataset.Version != 1 {
+	if err := json.Unmarshal(created.Body.Bytes(), &dataset); err != nil || dataset.Name != "Harbor" || dataset.Version != 1 || !dataset.InitialVersion {
 		t.Fatalf("create: %+v, %v", dataset, err)
 	}
 	row := optimization.Record{Prompt: "When does the harbor open?", Target: "Dawn.", Evidence: "The harbor opens at dawn.", SourceDocument: "upload-a"}
@@ -452,22 +452,22 @@ func testPreparationDatasetRoutes(t *testing.T, db *moxiedb.DB) {
 	path := "/v1/training/datasets/" + dataset.ID
 	response := request(http.MethodGet, path, "", http.StatusOK)
 	var counts moxieapp.Dataset
-	if err := json.Unmarshal(response.Body.Bytes(), &counts); err != nil || counts.RecordCount != 20 || counts.TrainingRecords != 20 || counts.ValidationQuestions != 8 || counts.TestQuestions != 16 || len(counts.Documents) != 1 || counts.Documents[0].RecordCount != 20 {
+	if err := json.Unmarshal(response.Body.Bytes(), &counts); err != nil || counts.Version != 1 || counts.InitialVersion || counts.RecordCount != 20 || counts.TrainingRecords != 20 || counts.ValidationQuestions != 8 || counts.TestQuestions != 16 || len(counts.Documents) != 1 || counts.Documents[0].RecordCount != 20 {
 		t.Fatalf("training/evaluation counts: %+v, %v", counts, err)
 	}
 	request(http.MethodGet, "/v1/training/datasets", "", http.StatusOK)
-	before := request(http.MethodGet, path+"/versions/2/download", "", http.StatusOK)
+	before := request(http.MethodGet, path+"/versions/1/download", "", http.StatusOK)
 	originalDownload := before.Body.String()
 	rows, err := optimization.ReadRecords(t.Context(), before.Body)
 	if err != nil || len(rows) != 44 || rows[0] != row || before.Header().Get("Content-Disposition") == "" {
 		t.Fatalf("version download: %+v, %v", rows, err)
 	}
-	request(http.MethodDelete, path+"/documents/run-a?base_version=1", "", http.StatusConflict)
-	removed := request(http.MethodDelete, path+"/documents/run-a?base_version=2", "", http.StatusOK)
-	if err := json.Unmarshal(removed.Body.Bytes(), &dataset); err != nil || dataset.Version != 3 || dataset.RecordCount != 0 || len(dataset.Documents) != 0 {
+	request(http.MethodDelete, path+"/documents/run-a?base_version=2", "", http.StatusConflict)
+	removed := request(http.MethodDelete, path+"/documents/run-a?base_version=1", "", http.StatusOK)
+	if err := json.Unmarshal(removed.Body.Bytes(), &dataset); err != nil || dataset.Version != 2 || dataset.RecordCount != 0 || len(dataset.Documents) != 0 {
 		t.Fatalf("remove: %+v, %v", dataset, err)
 	}
-	after := request(http.MethodGet, path+"/versions/2/download", "", http.StatusOK)
+	after := request(http.MethodGet, path+"/versions/1/download", "", http.StatusOK)
 	if after.Body.String() != originalDownload {
 		t.Fatalf("historical download changed: %s", after.Body)
 	}
@@ -476,9 +476,9 @@ func testPreparationDatasetRoutes(t *testing.T, db *moxiedb.DB) {
 		version, count int
 		ready          bool
 	}{
-		{"", 3, 0, false},
-		{"?version=2", 2, 20, true},
-		{"?version=3", 3, 0, false},
+		{"", 2, 0, false},
+		{"?version=1", 1, 20, true},
+		{"?version=2", 2, 0, false},
 	} {
 		response := request(http.MethodGet, path+test.query, "", http.StatusOK)
 		var snapshot moxieapp.Dataset
@@ -775,7 +775,7 @@ func TestReadSavedDatasetTraining(t *testing.T) {
 }
 
 func TestReadProgressEstimate(t *testing.T) {
-	for _, mode := range []string{"running", "evaluation", "evaluation complete", "untrusted message", "paused", "stale", "wrong step", "old heartbeat"} {
+	for _, mode := range []string{"running", "evaluation", "evaluation complete", "preview generating", "preview checking", "preview ready", "untrusted message", "paused", "stale", "wrong step", "old heartbeat"} {
 		t.Run(mode, func(t *testing.T) {
 			c := new(mocks.Client)
 			api, _ := testAPI(t, c)
@@ -789,6 +789,15 @@ func TestReadProgressEstimate(t *testing.T) {
 				progress.Message, wantMessage = "Generating evaluation questions", "Generating evaluation questions"
 			case "evaluation complete":
 				progress.Message, wantMessage = "Evaluation generation complete", "Evaluation generation complete"
+			case "preview generating", "preview checking", "preview ready":
+				state.Step, progress.Step = "preview", "preview"
+				progress.InitialCompleted, progress.Completed, progress.Total = 0, 0, 3
+				wantMessage = map[string]string{
+					"preview generating": "Generating preview examples",
+					"preview checking":   "Checking preview examples",
+					"preview ready":      "Preview ready for review",
+				}[mode]
+				progress.Message = wantMessage
 			case "untrusted message":
 				progress.Message, wantMessage = "private provider text", ""
 			}
@@ -837,7 +846,7 @@ func TestReadProgressEstimate(t *testing.T) {
 			if got.Progress.RemainingSeconds != want {
 				t.Fatalf("remaining seconds = %d, want %d", got.Progress.RemainingSeconds, want)
 			}
-			if want > 0 && (got.Progress.Message != wantMessage || !got.Progress.UpdatedAt.Equal(start.Add(2*time.Minute))) {
+			if (want > 0 || strings.HasPrefix(mode, "preview")) && (got.Progress.Message != wantMessage || !got.Progress.UpdatedAt.Equal(start.Add(2*time.Minute))) {
 				t.Fatalf("public activity message and timestamp: %+v", got.Progress)
 			}
 		})

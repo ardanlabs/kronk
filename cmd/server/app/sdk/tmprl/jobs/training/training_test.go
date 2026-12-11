@@ -339,6 +339,78 @@ func source(t *testing.T, document bool) (string, string) {
 	return "source.jsonl", data.String()
 }
 
+func TestPreparationCompletesInitialVersion(t *testing.T) {
+	for _, mode := range []string{"file-only", "database"} {
+		t.Run(mode, func(t *testing.T) {
+			var db *moxiedb.DB
+			if mode == "database" {
+				db, _ = newCatalogDatabase(t)
+			}
+			env := newTestEnvironment(t)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			files, err := uploads.New(uploads.Config{Root: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			name, text := source(t, true)
+			upload, err := files.Put(ctx, uploads.Input{Name: name}, strings.NewReader(text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			j, err := job.New(env.Client, job.Config{TaskQueue: env.TaskQueue, Uploads: files, MoxieDB: db, StorageRoot: t.TempDir(), Trainer: &trainer{}, Completer: completer{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := datasets.New(datasets.Config{Files: j.Datasets(), Job: j, DB: db})
+			if err := service.Initialize(ctx); err != nil {
+				t.Fatal(err)
+			}
+			d, err := service.Create(ctx, "First preparation")
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker := j.Jobs().NewWorker()
+			if err := worker.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(worker.Stop)
+			run, err := service.StartRun(ctx, job.Request{PreparationOnly: true, Prepare: &preparation.PreparationRequest{DatasetID: upload.ID, Model: "generator", Goal: preparation.GoalQuestionAnswer, MaxQuestions: 5, TargetDatasetID: d.ID, BaseVersion: 1}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			waiting := waitForCheckpoint(t, ctx, j, run.Execution, "preview-review")
+			for i, action := range []string{"pause", "resume", "pause", "resume"} {
+				if _, err := service.PreparationControl(ctx, run.Execution, tmprl.ControlRequest{RequestID: fmt.Sprintf("initial-%d", i), Action: action, ExpectedRevision: int64(i)}); err != nil {
+					t.Fatalf("%s: %v", action, err)
+				}
+			}
+			if head, err := service.Get(ctx, d.ID, 1); err != nil || !head.InitialVersion || head.RecordCount != 0 {
+				t.Fatalf("preview/control published records: %+v %v", head, err)
+			}
+			payload, err := json.Marshal(preparation.Review{Records: waiting.Artifacts.Preview.Preview})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.ContinuePreview(ctx, run.Execution, tmprl.Decision{CheckpointID: waiting.Checkpoint.ID, SubmissionID: "accept-initial", Payload: payload}); err != nil {
+				t.Fatal(err)
+			}
+			completed, err := j.Jobs().Wait(ctx, run.Execution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			prepared := completed.Artifacts.Preparation
+			if completed.Status != tmprl.StatusCompleted || prepared == nil || prepared.SavedVersion != 1 || prepared.SavedRecordCount != 5 {
+				t.Fatalf("first result: %+v", completed)
+			}
+			head, err := service.Get(ctx, d.ID, 0)
+			if err != nil || head.Version != 1 || head.InitialVersion || len(head.Versions) != 1 || head.RecordCount != 5 {
+				t.Fatalf("first saved dataset: %+v %v", head, err)
+			}
+		})
+	}
+}
+
 func TestPreparationOnlySavedDataset(t *testing.T) {
 	testPreparationOnlySavedDataset(t, nil)
 }
@@ -376,7 +448,7 @@ BEGIN
   RETURN NEW;
 END $$;
 CREATE TRIGGER preparation_receipt_fault BEFORE INSERT ON dataset_versions
-FOR EACH ROW WHEN (NEW.version = 3) EXECUTE FUNCTION preparation_receipt_fault();`)
+FOR EACH ROW WHEN (NEW.version = 2) EXECUTE FUNCTION preparation_receipt_fault();`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,11 +515,11 @@ func testPreparationOnlySavedDataset(t *testing.T, db *moxiedb.DB) {
 		t.Fatal(err)
 	}
 	prepared := result.Artifacts.Preparation
-	if result.Status != tmprl.StatusCompleted || len(result.Stages) != 1 || compute.attempts.Load() != 0 || prepared == nil || prepared.RecordCount != 5 || prepared.SavedRecordCount != 6 || prepared.SavedVersion != 3 {
+	if result.Status != tmprl.StatusCompleted || len(result.Stages) != 1 || compute.attempts.Load() != 0 || prepared == nil || prepared.RecordCount != 5 || prepared.SavedRecordCount != 6 || prepared.SavedVersion != 2 {
 		t.Fatalf("preparation-only did not complete/save independently: %+v", result)
 	}
 	state, err := service.GetRun(ctx, run.Execution)
-	if err != nil || !state.DatasetAvailable || state.DatasetRecordCount != 6 || state.PreparedDatasetID != destination.ID || state.PreparedDatasetVersion != 3 || state.TrainingReady || state.AdapterAvailable || state.EvaluationAvailable {
+	if err != nil || !state.DatasetAvailable || state.DatasetRecordCount != 6 || state.PreparedDatasetID != destination.ID || state.PreparedDatasetVersion != 2 || state.TrainingReady || state.AdapterAvailable || state.EvaluationAvailable {
 		t.Fatalf("saved dataset state must describe the combined version, not just five new records: %+v, %v", state, err)
 	}
 	file, err := service.OpenPreparedDataset(ctx, run.Execution)
@@ -460,7 +532,7 @@ func testPreparationOnlySavedDataset(t *testing.T, db *moxiedb.DB) {
 		t.Fatalf("combined download lost original records or cap: %+v, %v", records, err)
 	}
 	if db != nil {
-		if _, err := service.Remove(ctx, destination.ID, 3, "old-run"); err != nil {
+		if _, err := service.Remove(ctx, destination.ID, 2, "old-run"); err != nil {
 			t.Fatal(err)
 		}
 		file, err := service.OpenPreparedDataset(ctx, run.Execution)
@@ -472,7 +544,7 @@ func testPreparationOnlySavedDataset(t *testing.T, db *moxiedb.DB) {
 		if err != nil || len(rows) != 6 || rows[0] != original {
 			t.Fatalf("job download selected newer head instead of exact output: %+v %v", rows, err)
 		}
-		path := filepath.Join(j.Datasets().Path(), destination.ID, "3.json")
+		path := filepath.Join(j.Datasets().Path(), destination.ID, "2.json")
 		if err := os.Rename(path, path+".missing"); err != nil {
 			t.Fatal(err)
 		}
@@ -484,7 +556,7 @@ func testPreparationOnlySavedDataset(t *testing.T, db *moxiedb.DB) {
 			t.Fatal(err)
 		}
 		versions, err := db.ListVersions(ctx, destination.ID)
-		if err != nil || len(versions) != 4 {
+		if err != nil || len(versions) != 3 {
 			t.Fatalf("activity retry duplicated publication or history disappeared: %+v %v", versions, err)
 		}
 	}

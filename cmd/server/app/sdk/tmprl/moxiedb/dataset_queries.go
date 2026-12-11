@@ -8,6 +8,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -161,6 +162,20 @@ func (db *DB) MarkPublication(ctx context.Context, id, state, code string) error
 // CommitVersion atomically publishes a verified snapshot. All file work must have
 // finished before this call. Existing immutable rows must match on replay.
 func (db *DB) CommitVersion(ctx context.Context, d Dataset, v Version, docs []Document) error {
+	return db.commitVersion(ctx, d, v, docs, "", "")
+}
+
+// CompleteInitialVersion finishes only a new, empty creation reservation.
+// The caller holds the file publication lock and supplies the verified file's
+// replacement receipt. Ordinary CommitVersion never rewrites an existing row.
+func (db *DB) CompleteInitialVersion(ctx context.Context, d Dataset, v Version, docs []Document, previousSHA, digest string) error {
+	if v.Version != 1 || v.RecordCount <= 0 || len(docs) != 1 || len(previousSHA) != 64 || len(digest) != 64 {
+		return ErrConflict
+	}
+	return db.commitVersion(ctx, d, v, docs, previousSHA, digest)
+}
+
+func (db *DB) commitVersion(ctx context.Context, d Dataset, v Version, docs []Document, previousSHA, digest string) error {
 	if d.ID != v.DatasetID || d.CurrentVersion != v.Version {
 		return ErrConflict
 	}
@@ -188,6 +203,12 @@ func (db *DB) CommitVersion(ctx context.Context, d Dataset, v Version, docs []Do
 	if p.DatasetID != d.ID || (p.TargetVersion != 0 && p.TargetVersion != v.Version) || (p.SnapshotPath != "" && p.SnapshotPath != v.SnapshotPath) || (p.SnapshotSHA256 != "" && p.SnapshotSHA256 != v.SnapshotSHA256) || p.State == "conflict" {
 		return ErrConflict
 	}
+	if previousSHA != "" && (p.Kind != "create" || p.BaseVersion != 0 || !strings.HasPrefix(p.ID, "add/") || p.InputDigest != digest) {
+		return ErrConflict
+	}
+	if previousSHA == "" && p.Kind == "create" && strings.HasPrefix(p.ID, "add/") {
+		return ErrConflict
+	}
 	var head int
 	var name string
 	err = tx.QueryRowContext(ctx, `SELECT current_version,name FROM datasets WHERE dataset_id=$1 FOR UPDATE`, d.ID).Scan(&head, &name)
@@ -197,16 +218,35 @@ func (db *DB) CommitVersion(ctx context.Context, d Dataset, v Version, docs []Do
 	if err == nil && name != d.Name {
 		return ErrConflict
 	}
+	writeDocuments, completedInitial := false, false
 	stored, e := scanVersion(tx.QueryRowContext(ctx, `SELECT `+versionColumns+` FROM dataset_versions WHERE dataset_id=$1 AND version=$2`, v.DatasetID, v.Version))
 	switch {
 	case e == nil:
 		stored.CreatedAt = time.Time{}
 		v.CreatedAt = time.Time{}
 		if stored != v {
-			return ErrConflict
+			if previousSHA == "" || v.Version != 1 || head != 1 || stored.RecordCount != 0 || stored.TrainingReady || stored.SnapshotSHA256 != previousSHA || !strings.HasPrefix(stored.PublicationID, "create-initial/") || p.State == "committed" {
+				return ErrConflict
+			}
+			var occupied bool
+			err := tx.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT FROM dataset_versions WHERE dataset_id=$1 AND version<>1)
+ OR EXISTS(SELECT FROM dataset_version_documents WHERE dataset_id=$1 AND version=1)
+ OR EXISTS(SELECT FROM jobs WHERE target_dataset_id=$1 AND base_dataset_version=1 AND mode='training')`, d.ID).Scan(&occupied)
+			if err != nil {
+				return err
+			}
+			if occupied {
+				return ErrConflict
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE dataset_versions SET snapshot_path=$2,snapshot_sha256=$3,snapshot_bytes=$4,record_count=$5,training_ready=$6,publication_id=$7 WHERE dataset_id=$1 AND version=1`, d.ID, v.SnapshotPath, v.SnapshotSHA256, v.SnapshotBytes, v.RecordCount, v.TrainingReady, v.PublicationID)
+			if err != nil {
+				return dbError(err)
+			}
+			writeDocuments, completedInitial = true, true
 		}
 	case errors.Is(e, ErrNotFound):
-		if p.State == "committed" || v.Version != head+1 || p.BaseVersion > head {
+		if previousSHA != "" || p.State == "committed" || v.Version != head+1 || p.BaseVersion > head {
 			return ErrConflict
 		}
 		switch p.Kind {
@@ -227,14 +267,17 @@ func (db *DB) CommitVersion(ctx context.Context, d Dataset, v Version, docs []Do
 		if err != nil {
 			return dbError(err)
 		}
+		writeDocuments = true
+	default:
+		return e
+	}
+	if writeDocuments {
 		for _, doc := range docs {
 			_, err = tx.ExecContext(ctx, `INSERT INTO dataset_version_documents(dataset_id,version,document_id,name,source_sha256,position,page_start,page_end,record_count) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, v.DatasetID, v.Version, doc.ID, doc.Name, doc.SourceSHA256, doc.Position, doc.PageStart, doc.PageEnd, doc.RecordCount)
 			if err != nil {
 				return dbError(err)
 			}
 		}
-	default:
-		return e
 	}
 	// Compare the entire document set, including count and ordering, on replay.
 	rows, err := tx.QueryContext(ctx, `SELECT document_id,name,source_sha256,position,page_start,page_end,record_count FROM dataset_version_documents WHERE dataset_id=$1 AND version=$2 ORDER BY position,document_id`, v.DatasetID, v.Version)
@@ -260,7 +303,7 @@ func (db *DB) CommitVersion(ctx context.Context, d Dataset, v Version, docs []Do
 	if !slices.Equal(actual, expected) {
 		return ErrConflict
 	}
-	if head < v.Version {
+	if head < v.Version || completedInitial {
 		_, err = tx.ExecContext(ctx, `INSERT INTO datasets(dataset_id,name,current_version,created_at,updated_at) VALUES ($1,$2,$3,COALESCE($4,now()),COALESCE($5,now())) ON CONFLICT(dataset_id) DO UPDATE SET current_version=EXCLUDED.current_version,updated_at=EXCLUDED.updated_at,deleted_at=NULL`, d.ID, d.Name, v.Version, nullableTime(d.CreatedAt), nullableTime(d.UpdatedAt))
 		if err != nil {
 			return dbError(err)
@@ -337,6 +380,47 @@ func (db *DB) NextVersion(ctx context.Context, id string) (int, error) {
 	var next int
 	err := db.sql.QueryRowContext(ctx, `SELECT COALESCE(max(version),0)+1 FROM dataset_versions WHERE dataset_id=$1`, id).Scan(&next)
 	return next, err
+}
+
+// PlanAddition selects publication metadata while the caller holds the file lock.
+// A retry keeps its original kind, base and target even after initial completion.
+func (db *DB) PlanAddition(ctx context.Context, id string, base int, operation, digest string, initial bool) (Publication, int, error) {
+	p, err := db.GetPublication(ctx, operation)
+	if err == nil {
+		validBase := p.Kind == "add" && p.BaseVersion == base
+		validBase = validBase || p.Kind == "create" && p.BaseVersion == 0 && base == 1
+		if p.DatasetID != id || p.InputDigest != digest || !validBase || p.State == "conflict" {
+			return Publication{}, 0, ErrConflict
+		}
+		switch {
+		case p.TargetVersion > 0:
+			return p, p.TargetVersion, nil
+		case p.Kind == "create":
+			return p, 1, nil
+		default:
+			next, err := db.NextVersion(ctx, id)
+			return p, next, err
+		}
+	}
+	if !errors.Is(err, ErrNotFound) {
+		return Publication{}, 0, err
+	}
+	next, err := db.NextVersion(ctx, id)
+	if err != nil {
+		return Publication{}, 0, err
+	}
+	p = Publication{ID: operation, DatasetID: id, Kind: "add", BaseVersion: base, InputDigest: digest}
+	if initial {
+		v, err := db.GetVersion(ctx, id, 1)
+		if err != nil {
+			return Publication{}, 0, err
+		}
+		if base != 1 || next != 2 || v.RecordCount != 0 || v.TrainingReady || !strings.HasPrefix(v.PublicationID, "create-initial/") {
+			return Publication{}, 0, ErrConflict
+		}
+		p.Kind, p.BaseVersion, next = "create", 0, 1
+	}
+	return p, next, nil
 }
 
 // Deletion retains metadata only; the caller owns physical deletion and recovery.

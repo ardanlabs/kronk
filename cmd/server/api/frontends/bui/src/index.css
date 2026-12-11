@@ -8851,7 +8851,11 @@ button.autotest-detail-log-header:focus-visible {
 .fine-preview-action-bar > div { min-width: 0; display: grid; gap: 2px; font-size: 13px; }
 .fine-preview-action-bar > .btn { flex-shrink: 0; }
 .fine-preview-remaining { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; }
-.fine-preview-requirements, .fine-preview-requirements .fine-readiness-link { color: var(--color-error); }
+.fine-preview-requirements, .fine-preview-requirements .fine-readiness-link { color: var(--color-warning-text-alt); }
+.fine-preview-action-bar > .fine-preview-ready { color: var(--color-success-dark); font-size: 15px; }
+.fine-preview-errors { color: var(--color-error); overflow-wrap: anywhere; }
+.fine-preview-errors p { margin: 0; }
+.fine-preview-bottom { justify-content: flex-end; }
 .fine-readiness-link {
     border: 0;
     padding: 0;

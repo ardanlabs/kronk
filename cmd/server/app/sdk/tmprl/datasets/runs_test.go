@@ -150,7 +150,7 @@ func TestCatalogExactDatasetOutput(t *testing.T) {
 	}
 	e := tmprl.Execution{WorkflowID: a.WorkflowID, RunID: a.RunID.String}
 	state, err := service.GetRun(t.Context(), e)
-	if err != nil || !state.DatasetAvailable || state.PreparedDatasetVersion != 2 || state.DatasetRecordCount != 1 {
+	if err != nil || !state.DatasetAvailable || state.PreparedDatasetVersion != 1 || state.DatasetRecordCount != 1 {
 		t.Fatalf("catalog selected head instead of exact result: %+v %v", state, err)
 	}
 	// Download the exact published version without Temporal, not the newer head.
@@ -191,21 +191,21 @@ func TestCatalogExactDatasetOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, err = restarted.GetRun(t.Context(), e)
-	if err != nil || !state.DatasetAvailable || state.PreparedDatasetID != d.ID || state.PreparedDatasetVersion != 2 {
+	if err != nil || !state.DatasetAvailable || state.PreparedDatasetID != d.ID || state.PreparedDatasetVersion != 1 {
 		t.Fatalf("restart lost exact result: %+v %v", state, err)
 	}
 	// Without an uploads store the source stays unnamed; the read still succeeds.
 	if state.TargetDatasetName != "Catalog output" || state.SourceDocument != "" {
 		t.Fatalf("restart identity: %q %q", state.TargetDatasetName, state.SourceDocument)
 	}
-	if versions, err := db.ListVersions(t.Context(), d.ID); err != nil || len(versions) != 3 {
+	if versions, err := db.ListVersions(t.Context(), d.ID); err != nil || len(versions) != 2 {
 		t.Fatalf("restart changed catalog versions: %d %v", len(versions), err)
 	}
 	all, err := restarted.List(t.Context())
 	if err != nil || len(all) != 1 {
 		t.Fatalf("restart duplicated datasets: %d %v", len(all), err)
 	}
-	path := filepath.Join(files.Path(), d.ID, "2.json")
+	path := filepath.Join(files.Path(), d.ID, "1.json")
 	original, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
