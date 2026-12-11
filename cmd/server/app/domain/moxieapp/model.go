@@ -386,11 +386,12 @@ type Dataset struct {
 	Versions      []int             `json:"versions"`
 	Documents     []DatasetDocument `json:"documents"`
 	// Training records and the evaluation questions the dataset holds and needs.
-	TrainingRecords     int `json:"training_records"`
-	ValidationQuestions int `json:"validation_questions"`
-	ValidationNeeded    int `json:"validation_needed"`
-	TestQuestions       int `json:"test_questions"`
-	TestNeeded          int `json:"test_needed"`
+	TrainingRecords     int  `json:"training_records"`
+	ValidationQuestions int  `json:"validation_questions"`
+	ValidationNeeded    int  `json:"validation_needed"`
+	TestQuestions       int  `json:"test_questions"`
+	TestNeeded          int  `json:"test_needed"`
+	InitialVersion      bool `json:"initial_version,omitempty"`
 }
 
 type DatasetDocument struct {
@@ -434,7 +435,8 @@ func (d *NewDataset) Decode(data []byte) error {
 
 func toAppDataset(d datasetstore.Dataset) Dataset {
 	result := Dataset{ID: d.ID, Name: d.Name, Version: d.Version, RecordCount: d.TrainingRecords, TrainingReady: d.TrainingReady,
-		CreatedAt: d.CreatedAt, UpdatedAt: d.UpdatedAt, Versions: slices.Clone(d.Versions), Documents: make([]DatasetDocument, len(d.Documents)),
+		InitialVersion: d.InitialVersion,
+		CreatedAt:      d.CreatedAt, UpdatedAt: d.UpdatedAt, Versions: slices.Clone(d.Versions), Documents: make([]DatasetDocument, len(d.Documents)),
 		TrainingRecords: d.TrainingRecords, ValidationQuestions: d.ValidationQuestions, ValidationNeeded: d.ValidationNeeded, TestQuestions: d.TestQuestions, TestNeeded: d.TestNeeded}
 	for i, document := range d.Documents {
 		result.Documents[i] = DatasetDocument{ID: document.ID, Name: document.Name, RecordCount: document.TrainingRecords, PageStart: document.PageStart, PageEnd: document.PageEnd}
@@ -574,6 +576,7 @@ func publicProgressMessage(message string) string {
 	case "Reading source document", "Converting PDF pages; waiting for the next completed page batch",
 		"Converting Word document; waiting for extraction results", "Page batch extracted; continuing document conversion",
 		"Source extraction complete", "Generated batch saved; verification still required",
+		"Generating preview examples", "Checking preview examples", "Preview ready for review",
 		"Generating training examples", "Generating additional records to reach the requested count",
 		"Generating additional training records to reach the requested count",
 		"Generating evaluation questions", "Evaluation generation complete", "Verifying prepared records":

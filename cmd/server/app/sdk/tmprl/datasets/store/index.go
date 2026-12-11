@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/training"
@@ -23,6 +24,7 @@ import (
 type SnapshotInfo struct {
 	Dataset                         Dataset
 	Path, SHA256, Operation, Digest string
+	ReplacesSHA256                  string
 	Size                            int64
 	Documents                       []DocumentInfo
 }
@@ -94,6 +96,13 @@ func (s *Store) Inspect(ctx context.Context, id string, version int) (SnapshotIn
 		return SnapshotInfo{}, err
 	}
 	info := SnapshotInfo{Dataset: dataset, Path: filepath.ToSlash(filepath.Join(directory, strconv.Itoa(dataset.Version)+".json")), Operation: snapshot.Operation, Digest: snapshot.Digest}
+	info.ReplacesSHA256 = snapshot.ReplacesSHA256
+	if dataset.InitialVersion && (dataset.Version != 1 || len(snapshot.Contributions) != 0 || !strings.HasPrefix(snapshot.Operation, "create-initial/")) {
+		return SnapshotInfo{}, fmt.Errorf("invalid initial dataset version: %s", id)
+	}
+	if snapshot.ReplacesSHA256 != "" && (!validSHA(snapshot.ReplacesSHA256) || dataset.InitialVersion || dataset.Version != 1 || len(snapshot.Contributions) != 1 || !strings.HasPrefix(snapshot.Operation, "add/") || !strings.HasPrefix(snapshot.CreationOperation, "create-initial/") || !validSHA(snapshot.CreationDigest)) {
+		return SnapshotInfo{}, fmt.Errorf("invalid initial completion receipt: %s", id)
+	}
 	for i, contribution := range snapshot.Contributions {
 		doc := contribution.Document
 		if doc != dataset.Documents[i] || doc.RecordCount != len(contribution.Records) || doc.ID == "" || doc.Name == "" || !validSHA(contribution.SHA256) || !((doc.PageStart == 0 && doc.PageEnd == 0) || (doc.PageStart > 0 && doc.PageEnd >= doc.PageStart)) {

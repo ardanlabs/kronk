@@ -93,6 +93,155 @@ func catalogDB(t *testing.T) *moxiedb.DB {
 	return db
 }
 
+func TestInitialPublicationRecovery(t *testing.T) {
+	for _, point := range []string{"before-file", "after-file-initialize", "after-file-read"} {
+		t.Run(point, func(t *testing.T) {
+			db, ctx := catalogDB(t), t.Context()
+			files, err := store.New(store.Config{Root: filepath.Join(t.TempDir(), "preparation-datasets"), GroupedDirectories: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := datasets.New(datasets.Config{Files: files, DB: db})
+			d, err := service.Create(ctx, "New dataset")
+			if err != nil || !d.InitialVersion {
+				t.Fatalf("initial: %+v %v", d, err)
+			}
+			if _, err := service.SavePreparationInstructions(ctx, d.ID, "Keep my instructions."); err != nil {
+				t.Fatal(err)
+			}
+			first := addition("first", "a")
+			data, err := json.Marshal(first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, next, err := db.PlanAddition(ctx, d.ID, 1, "add/"+first.PublicationID, fmt.Sprintf("%x", sha256.Sum256(data)), true)
+			if err != nil || next != 1 || p.Kind != "create" || p.BaseVersion != 0 {
+				t.Fatalf("plan: %+v %d %v", p, next, err)
+			}
+			if err := db.BeginPublication(ctx, p); err != nil {
+				t.Fatal(err)
+			}
+			switch point {
+			case "before-file":
+				if err := service.Initialize(ctx); err != nil {
+					t.Fatalf("pending completion blocked startup: %v", err)
+				}
+				if head, err := service.Get(ctx, d.ID, 1); err != nil || !head.InitialVersion || head.RecordCount != 0 {
+					t.Fatalf("initial data lost: %+v %v", head, err)
+				}
+				if _, err := service.Add(ctx, d.ID, 1, addition("other", "b")); !errors.Is(err, store.ErrDatasetConflict) {
+					t.Fatalf("another operation stole reservation: %v", err)
+				}
+			default:
+				if _, err := files.AddAt(ctx, d.ID, 1, first, next); err != nil {
+					t.Fatal(err)
+				}
+				if v, err := db.GetVersion(ctx, d.ID, 1); err != nil || v.RecordCount != 0 {
+					t.Fatalf("crash fixture already committed: %+v %v", v, err)
+				}
+				if point == "after-file-initialize" {
+					if err := service.Initialize(ctx); err != nil {
+						t.Fatalf("startup recovery: %v", err)
+					}
+				} else {
+					if _, err := service.Get(ctx, d.ID, 1); err != nil {
+						t.Fatalf("read recovery: %v", err)
+					}
+				}
+			}
+			for range 2 {
+				saved, err := service.Add(ctx, d.ID, 1, first)
+				if err != nil || saved.Version != 1 || saved.InitialVersion || saved.RecordCount != 1 {
+					t.Fatalf("retry: %+v %v", saved, err)
+				}
+			}
+			if instructions, err := service.PreparationInstructions(ctx, d.ID); err != nil || instructions != "Keep my instructions." {
+				t.Fatalf("instructions: %q %v", instructions, err)
+			}
+			if versions, err := db.ListVersions(ctx, d.ID); err != nil || len(versions) != 1 {
+				t.Fatalf("phantom version: %+v %v", versions, err)
+			}
+			if pending, err := db.PendingPublications(ctx); err != nil || len(pending) != 0 {
+				t.Fatalf("pending completion remains: %+v %v", pending, err)
+			}
+			if _, err := os.Stat(filepath.Join(files.Path(), d.StorageDirectory, "2.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("first preparation created 2.json: %v", err)
+			}
+		})
+	}
+}
+
+func TestInitialPublicationConcurrentAdditions(t *testing.T) {
+	db, ctx := catalogDB(t), t.Context()
+	files, err := store.New(store.Config{Root: filepath.Join(t.TempDir(), "preparation-datasets")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := datasets.New(datasets.Config{Files: files, DB: db})
+	d, err := service.Create(ctx, "Concurrent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for i, hash := range []string{"a", "b"} {
+		wg.Go(func() {
+			if _, err := service.Add(ctx, d.ID, 1, addition(fmt.Sprintf("source-%d", i), hash)); err != nil {
+				t.Errorf("concurrent publication: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	head, err := service.Get(ctx, d.ID, 0)
+	if err != nil || head.Version != 2 || head.RecordCount != 2 || head.InitialVersion {
+		t.Fatalf("lost addition: %+v %v", head, err)
+	}
+	first, err := files.Inspect(ctx, d.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := service.Add(ctx, d.ID, 2, addition("third", "c")); err != nil || got.Version != 3 || got.RecordCount != 3 {
+		t.Fatalf("later addition: %+v %v", got, err)
+	}
+	if after, err := files.Inspect(ctx, d.ID, 1); err != nil || after.SHA256 != first.SHA256 {
+		t.Fatalf("completed version was rewritten: %+v %v", after, err)
+	}
+}
+
+func TestInitialPublicationRejectsUnboundReplacement(t *testing.T) {
+	for _, invalid := range []string{"missing-publication", "wrong-digest"} {
+		t.Run(invalid, func(t *testing.T) {
+			db, ctx := catalogDB(t), t.Context()
+			files, err := store.New(store.Config{Root: filepath.Join(t.TempDir(), "preparation-datasets")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := datasets.New(datasets.Config{Files: files, DB: db})
+			d, err := service.Create(ctx, "Unbound")
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := addition("first", "a")
+			if invalid == "wrong-digest" {
+				if err := db.BeginPublication(ctx, moxiedb.Publication{ID: "add/" + first.PublicationID, DatasetID: d.ID, Kind: "create", InputDigest: strings.Repeat("f", 64)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := files.AddAt(ctx, d.ID, 1, first, 1); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.Get(ctx, d.ID, 1); err == nil {
+				t.Fatal("unbound file accepted")
+			}
+			if err := service.Initialize(ctx); err == nil {
+				t.Fatal("unbound file silently imported")
+			}
+			if v, err := db.GetVersion(ctx, d.ID, 1); err != nil || v.RecordCount != 0 {
+				t.Fatalf("failed recovery modified SQL: %+v %v", v, err)
+			}
+		})
+	}
+}
+
 func TestGroupedDatasetCatalogDirectory(t *testing.T) {
 	db := catalogDB(t)
 	files, err := store.New(store.Config{Root: filepath.Join(t.TempDir(), "preparation-datasets"), GroupedDirectories: true})
@@ -204,7 +353,7 @@ func TestCatalogImportRelocationAndIntegrity(t *testing.T) {
 	}
 }
 
-func TestCatalogPublicationAndRecovery(t *testing.T) {
+func TestLegacyCatalogPublicationAndRecovery(t *testing.T) {
 	db, ctx := catalogDB(t), t.Context()
 	files, err := store.New(store.Config{Root: filepath.Join(t.TempDir(), "preparation-datasets")})
 	if err != nil {
@@ -214,8 +363,12 @@ func TestCatalogPublicationAndRecovery(t *testing.T) {
 	if err := service.Initialize(ctx); err != nil {
 		t.Fatal(err)
 	}
-	dataset, err := service.Create(ctx, "Harbor")
+	// Import the old scaffold shape to keep legacy numbering and history covered.
+	dataset, err := files.Create(ctx, "Harbor")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Initialize(ctx); err != nil {
 		t.Fatal(err)
 	}
 	first := addition("harbor", "a")
