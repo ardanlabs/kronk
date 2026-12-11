@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.5](#v1335)
+  - [DeepSeek V4.1 Prefill Numerics](#v1335-deepseek-v41-prefill-numerics)
   - [OpenVINO Defaults and Compiled Cache](#v1335-openvino-defaults-and-compiled-cache)
 - [v1.33.4](#v1334)
   - [IMC Rollback Forks](#v1334-imc-rollback-forks)
@@ -77,6 +78,26 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.5
+
+### v1.33.5: DeepSeek V4.1 Prefill Numerics
+
+The pinned llama.cpp b13171 changes DeepSeek V4.1 prompt processing. The
+same prompt can produce different logits and generated text after the upgrade,
+and changing batch boundaries can change results even with a fixed seed or
+greedy sampling. Tokens processed in earlier batches remain visible where
+the new prefill path masks older tokens in the current batch.
+
+Rebaseline DeepSeek V4.1 output checks after upgrading. Keep `nbatch`,
+`nubatch`, `prefill-batch-size`, and `prefill-batch-size-while-generating`
+fixed when comparing runs, and compare isolated and concurrent requests:
+available batch space and active generation can change prompt chunking.
+Fixed settings alone do not guarantee identical batching under concurrency.
+
+DeepSeek V4.1 workspace estimates now include additional prefill mask and
+row-copy buffers without assuming pruning saves memory. Estimates and pool
+reservations can increase; recheck available memory and configured model
+concurrency. Persistent KV/compressor-state sizing is unchanged. This upgrade
+does not enable DeepSeek V4.1 DSpark support in Kronk.
 
 ### v1.33.5: OpenVINO Defaults and Compiled Cache
 

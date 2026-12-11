@@ -1662,6 +1662,62 @@ func TestFromBytesDeepSeek41Compute(t *testing.T) {
 	}
 }
 
+func TestDeepSeek41PrefillPruningWorkspace(t *testing.T) {
+	// Adding consumer layers after the last KV source leaves the old graph's
+	// workspace peak unchanged, but permits b13171 pruning. The new envelope
+	// keeps full-batch masks and copies, even for a five-token SWA window.
+	// For the 9-token F16 case: two 256-cell masks cost 9,216 bytes; source
+	// top-k/candidate copies cost 180 bytes; residual/pre-mix/position and
+	// index copies cost 648 bytes. Host adds two raw masks and 108 index bytes.
+	for _, tt := range []struct {
+		name                         string
+		context, batch, slots, ratio int64
+		candidate, consumers         int64
+		unified, transposed          bool
+		gpu, cpu                     int64
+	}{
+		{"F16 masks", 256, 9, 1, 1, 0, 1, false, false, 10044, 9324},
+		{"shared sources counted once", 256, 9, 1, 1, 0, 3, false, false, 10044, 9324},
+		{"F32 masks", 256, 9, 1, 1, 0, 1, false, true, 19260, 18540},
+		{"partitioned streams", 257, 9, 3, 1, 0, 1, false, false, 14652, 9324},
+		{"unified capacity", 257, 9, 3, 1, 0, 1, true, false, 23868, 9324},
+		{"ratio two", 257, 9, 3, 2, 0, 1, false, false, 10044, 9324},
+		{"single query prefix mask", 256, 1, 1, 1, 0, 1, false, false, 1116, 1036},
+		{"no candidate selection", 256, 9, 1, 1, -1, 1, false, false, 9972, 9324},
+		{"candidate after KV source", 256, 9, 1, 1, 1, 1, false, false, 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			input := Input{
+				ComputeKind:   modelprofile.ComputeDeepSeek41,
+				ContextWindow: tt.context, NUBatch: tt.batch, Slots: tt.slots,
+				BlockCount: max(tt.candidate+1, 1), EmbeddingLength: 6, HyperConnections: 2,
+				KeyLength: 4, IndexerKeyLength: 2, IndexerTopK: 3, SlidingWindow: 5,
+				CandidateSourceLayer: tt.candidate, CandidateBlockSize: 8, CandidateTopKBlocks: 2,
+				BytesPerElement: 2, KVUnified: tt.unified, VTransposed: tt.transposed,
+			}
+			for layer := range input.BlockCount {
+				input.CompressRatios = append(input.CompressRatios, tt.ratio)
+				input.KVSources = append(input.KVSources, 0)
+				input.IndexerSources = append(input.IndexerSources, layer)
+			}
+			baseline := Calculate(input)
+			for range tt.consumers {
+				input.BlockCount++
+				input.CompressRatios = append(input.CompressRatios, tt.ratio)
+				input.KVSources = append(input.KVSources, 0)
+				input.IndexerSources = append(input.IndexerSources, 0)
+			}
+			result := Calculate(input)
+			if got := result.ComputeMemory.WorkspaceGPU - baseline.ComputeMemory.WorkspaceGPU; got != tt.gpu {
+				t.Errorf("GPU pruning reservation: got %d, want %d", got, tt.gpu)
+			}
+			if got := result.ComputeMemory.WorkspaceCPU - baseline.ComputeMemory.WorkspaceCPU; got != tt.cpu {
+				t.Errorf("host pruning reservation: got %d, want %d", got, tt.cpu)
+			}
+		})
+	}
+}
+
 func TestFromBytesKimiK31Memory(t *testing.T) {
 	for _, tt := range []struct {
 		name         string

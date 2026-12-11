@@ -6,7 +6,7 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 )
 
-// deepseek41ComputeMemory estimates an uncalibrated, leading-order b11901
+// deepseek41ComputeMemory estimates an uncalibrated, leading-order b13171
 // workspace. No full V4.1 model was available for measuring allocator peaks.
 // Weights, raw/compressed K caches, compressor state, and Engram token history
 // belong to residency/cache accounting, not this per-context compute arena.
@@ -27,7 +27,7 @@ func deepseek41ComputeMemory(input Input) ComputeMemory {
 
 // deepseek41Workspace follows src/models/deepseek41.cpp build_attention41 and
 // graph, deepseek4.cpp build_raw_attention/build_hc_*, and llama-graph.cpp
-// build_inp_dsv4 at https://github.com/ggml-org/llama.cpp/tree/b11901/src.
+// build_inp_dsv4 at https://github.com/ggml-org/llama.cpp/tree/b13171/src.
 // Layer-local work uses a peak, not a layer multiplier. Source rows/top-k and
 // upfront host Engram gathers can survive across layers and are summed instead.
 // This is an inventory envelope, not a simulation of graph tensor lifetimes,
@@ -65,7 +65,17 @@ func deepseek41Workspace(input Input) (gpu, cpu int64) {
 		4*batch*(2*key*heads+key+max(input.QueryRank, 0)+max(input.OutputRank, 0)*max(input.OutputGroups, 0))
 	mask := maskWidth * raw * batch
 	cpu = mask + 4*input.EmbeddingLength*hc*batch
-	var retained, peak int64
+	// b13171 can prune after the last compressed-KV source. Runtime output
+	// positions, embedding mode and later PLE layers can disable pruning;
+	// reserve both paths whenever the source topology permits it.
+	pruneLayer := int64(-1)
+	for layer, source := range input.KVSources {
+		if source == int64(layer) {
+			pruneLayer = int64(layer)
+		}
+	}
+	canPrune := pruneLayer >= 0 && pruneLayer+1 < input.BlockCount && input.CandidateSourceLayer <= pruneLayer
+	var retained, peak, prunedSelections int64
 	stagedRows := raw * slots
 	ratios := make(map[int64]bool)
 	for layer, ratio := range input.CompressRatios {
@@ -114,6 +124,9 @@ func deepseek41Workspace(input Input) (gpu, cpu int64) {
 		}
 		if input.IndexerSources[layer] == int64(layer) {
 			retained += 4 * selected * batch
+			if int64(layer) <= pruneLayer {
+				prunedSelections += 4 * selected * batch
+			}
 			// Unfused indexer chunks near 2^26 head-score elements, with
 			// at most 64 chunks. Fused lightning-indexer needs less scratch.
 			streams := min(slots, batch)
@@ -136,7 +149,21 @@ func deepseek41Workspace(input Input) (gpu, cpu int64) {
 		pin := 4 * blocks * batch
 		cpu += pin
 		retained += pin + 4*min(blocks, input.CandidateTopKBlocks)*batch
+		prunedSelections += 4 * min(blocks, input.CandidateTopKBlocks) * batch
 		peak += 4 * (blocks*input.CandidateBlockSize + blocks) * batch
+	}
+	var pruning int64
+	if canPrune {
+		// The original inputs remain in the graph. Bound kept rows by the
+		// full batch, not SWA alone: rollback extends the keep window and
+		// a pruned-prefix mask can be needed without removing any rows.
+		// Include raw/compressed mask copies, prior source selections,
+		// residual/pre-mix/position copies and I64 K / I32 output indices.
+		pruning = mask + prunedSelections + 4*(input.EmbeddingLength*hc+hc+4)*batch
+		// The new raw-mask input and its packed host copy coexist with
+		// the original. Index inputs are host-backed as well. Small host
+		// planning vectors remain in the backend/bookkeeping allowance.
+		cpu += 2*maskWidth*raw*batch + 12*batch
 	}
 	// Engram rows are gathered on the host up front, then transferred for
 	// their layer's projection. Reserve the retained rows on both sides;
@@ -163,7 +190,7 @@ func deepseek41Workspace(input Input) (gpu, cpu int64) {
 	logits := 4 * input.VocabularySize * min(rows, batch)
 	// Input masks coexist, whereas attention and vocabulary projection reuse
 	// the arena. Retained-source sums deliberately err on the cautious side.
-	gpu = activation + mask + retained + max(peak, logits)
+	gpu = activation + mask + retained + pruning + max(peak, logits)
 	return gpu, cpu
 }
 
