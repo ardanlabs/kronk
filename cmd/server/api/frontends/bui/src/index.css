@@ -8798,6 +8798,9 @@ button.autotest-detail-log-header:focus-visible {
 .fine-preparation-settings #fine-cap-help + .fine-action-note,
 .fine-preparation-instructions > .fine-actions { margin-top: 16px; }
 .fine-preparation-instructions { margin-top: 20px; }
+.fine-panel.fine-preparation-settings { padding-bottom: 10px; }
+.fine-preparation-settings .fine-preparation-instructions { margin-bottom: 0; }
+.fine-actions .fine-back-to-top { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; font-size: 16px; font-weight: 500; min-height: 28px; text-decoration: underline; text-underline-offset: 3px; }
 .fine-source-scope { border-top: 1px solid var(--color-gray-200); padding-top: 16px; margin-top: 16px; }
 /* One card per source document: its file and its pages share one region. */
 .fine-doc-list { display: grid; gap: 10px; margin: 0 0 12px; padding: 0; list-style: none; }
@@ -8855,7 +8858,6 @@ button.autotest-detail-log-header:focus-visible {
 .fine-preview-action-bar > .fine-preview-ready { color: var(--color-success-dark); font-size: 15px; }
 .fine-preview-errors { color: var(--color-error); overflow-wrap: anywhere; }
 .fine-preview-errors p { margin: 0; }
-.fine-preview-bottom { justify-content: flex-end; }
 .fine-readiness-link {
     border: 0;
     padding: 0;
