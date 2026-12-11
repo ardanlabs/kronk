@@ -254,8 +254,8 @@ schema = 3
     version = "v1.9.0"
     hash = "sha256-sRr/50k8Wra0PJLCJgSkIxvR+ce3PItx4HpFvVijGYk="
   [mod."github.com/hybridgroup/yzma"]
-    version = "v1.35.1-0.20261210135356-db96aba774cb"
-    hash = "sha256-8Hr+R95uzP3u6N2ili321x7aQzxM7JAJPyXwri9CtgM="
+    version = "v1.35.1-0.20261210143818-0c20ccaf8b9f"
+    hash = "sha256-Gb4/9MWvK9EykMUzyOL+3pFSBi3U5GZZ3GHAFCVVL6U="
   [mod."github.com/icza/bitio"]
     version = "v1.1.0"
     hash = "sha256-CtV/dr1L46cZ65EnK9DrBduZCaMnTGf4N2MnElCymtM="

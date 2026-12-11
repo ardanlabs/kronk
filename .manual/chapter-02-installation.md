@@ -491,12 +491,12 @@ installation, and removal. The compatibility matrix is kept in the repository
 environment settings and their restart requirements are covered in
 [Chapter 3](https://www.kronkai.com/manual#native-backend-environment-settings).
 
-The 1.33.4 release candidate pins llama.cpp b13107. Install the pinned bundle
+The 1.33.5 release candidate pins llama.cpp b13171. Install the pinned bundle
 with `kronk libs --local`, then restart Kronk. User-managed library directories
 must be rebuilt or replaced manually with the matching native version.
 
 If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers
-alongside Kronk's native runtime. b13107 uses RPC protocol 11; it cannot connect
+alongside Kronk's native runtime. b13171 uses RPC protocol 11; it cannot connect
 to servers using protocol 10. Using the same llama.cpp build on both ends is
 the simplest way to keep them compatible. This does not change Kronk's HTTP API
 or affect inference using only local CPUs/GPUs.
@@ -534,7 +534,7 @@ Intel GPU, or Intel NPU. They do not provide acceleration for AMD or NVIDIA
 GPUs; use ROCm or Vulkan for AMD GPUs and CUDA for NVIDIA GPUs.
 
 The updated yzma resolver selects the published OpenVINO 2026.5 archives for
-b13107. No archive-name workaround is required. Linux hosts still
+b13171. No archive-name workaround is required. Linux hosts still
 need the OpenMP runtime (`libgomp1` on Debian/Ubuntu); Windows hosts need the
 Microsoft Visual C++ 2015–2022 x64 Redistributable. The bundles supply the
 OpenVINO, TBB and OpenCL loader libraries, but not the Intel GPU/NPU host drivers.
@@ -722,6 +722,30 @@ Preserve old cache directories for rollback; no Kronk IMC reset is required.
 Restart after changing native settings. A successful archive installation does
 not validate Intel device execution, cold/warm/import-only cache starts or
 spill behavior; run the opt-in probe and serving checks on the target system.
+
+##### Migrating OpenVINO to b13171
+
+b13171 retains OpenVINO 2026.5 and advances the compiled-model cache revision
+from 14 to 17. Use a new directory such as `$HOME/.cache/kronk/openvino-b13171`
+for `GGML_OPENVINO_CACHE_DIR`. Rebuild the required variants with
+`GGML_OPENVINO_SELF_CONTAINED_MMAP=0` before enabling import-only starts.
+Preserve the previous directory for rollback.
+
+Compile-memory spilling now also works on Windows. Set
+`GGML_OPENVINO_COMPILE_MEM_SPILL_DIR` to a writable directory on real storage;
+Windows uses temporary file backing without the fractional resident-memory
+limit available on Linux. With `GGML_OPENVINO_MEMORY_OPTIMIZE=1`, eligible
+CPU/GPU paths enable spilling by default on Windows too. Set
+`GGML_OPENVINO_COMPILE_MEM_SPILL=0` to avoid disk writes. Cache-only mode still
+disables spilling.
+
+On the NPU, Q8_0 weights now retain channel-wise INT8 precision when
+`GGML_OPENVINO_NPU_REQUANT_POLICY` is unset, and small classifier heads use
+F16. This can change memory use and numerical results. Explicitly set
+`GGML_OPENVINO_NPU_REQUANT_POLICY=group-128` to retain the previous 4-bit
+policy for eligible weights, or `int8` to request channel-wise INT8. Small
+classifier heads still use F16. Restart after changing these settings and
+revalidate the intended workload on the target Intel device.
 
 #### Bucky and Malina libraries
 
