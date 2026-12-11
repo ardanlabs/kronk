@@ -8823,7 +8823,6 @@ button.autotest-detail-log-header:focus-visible {
 .fine-doc-range { display: inline-flex; align-items: center; gap: 8px; color: var(--color-gray-600); }
 .fine-doc-range .form-input { width: 84px; min-height: 32px; padding: 4px 8px; }
 .fine-doc .fine-error { margin: 8px 0 0; }
-.fine-document-management { border-top: 1px solid var(--color-gray-200); padding-top: 12px; }
 .fine-preparing .fine-panel-heading h3 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .fine-preparing .fine-panel-heading h3 label { margin: 0; font: inherit; }
 .fine-preparing .fine-doc-list { margin-top: 12px; }

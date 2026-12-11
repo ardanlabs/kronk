@@ -216,6 +216,11 @@
 .ds-training-heading .prep-copy { flex: 1 1 280px; margin: 0; }
 .ds-training-empty .btn { margin-top: 18px; }
 .prep-workspace .ds-table td { vertical-align: middle; }
+.prep-workspace .ds-table td:has(.ds-remove) { padding-top: 6px; padding-bottom: 6px; }
+.ds-document-actions { display: flex; align-items: center; justify-content: flex-end; gap: 20px; }
+.prep-workspace .ds-remove { min-height: 0; padding: 6px 14px; font-size: 13px; line-height: inherit; }
+.prep-workspace .ds-remove:disabled { background: var(--color-gray-200); color: var(--color-gray-600); cursor: not-allowed; }
+.run-delete-dialog.document-remove-dialog { margin: 28px auto auto; }
 .ds-table tr.ds-this-run td { font-weight: 600; }
 .ds-tag { display: inline-block; padding: 3px 8px; border-radius: 4px; font-size: 12px; font-weight: 600; color: var(--color-success-dark); background: var(--color-success-bg); white-space: nowrap; }
 .ds-tag-pending { color: var(--color-warning-text-alt); background: var(--color-warning-bg); }
