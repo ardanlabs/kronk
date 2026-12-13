@@ -15,147 +15,157 @@
 
 ---
 
-This chapter is a symptom-first guide to common failures. For configuration
-details, follow the links to the chapter that owns that subsystem.
+Start with the failing server. The examples use the native loopback defaults.
+Substitute your server's address and ports. For protected management commands,
+set `KRONK_TOKEN` to an admin token in a separate client shell. Keep that
+token out of applications and problem reports.
 
 ### 17.1 Start with Diagnostics
 
-Run the built-in diagnostic before changing configuration:
+#### Is the API reachable?
+
+These checks need no token and do not load a model:
 
 ```shell
-kronk diagnose
+curl -i --max-time 5 http://127.0.0.1:11435/v1/liveness
+curl -i --max-time 5 http://127.0.0.1:11435/v1/readiness
 ```
 
-It reports Kronk and yzma versions, host hardware, the active llama.cpp
-installation, detected compute devices, and a small benchmark. It does not
-download anything unless `--install` is supplied. Useful variants are:
+- **Liveness** returns `200 OK` with JSON containing `"status":"up"` and the
+  build. Check that this is the version you intended to start.
+- **Readiness** returns `204 No Content` with an empty body. Accept `204` in
+  your health check. Neither endpoint verifies inference, memory or GPU access.
+- **Connection refused or timed out:** check startup logs and
+  [the listening ports](#179-ports-processes-and-permissions). If the checks
+  work locally but not through a proxy, check its upstream address and route.
+
+If both checks pass, confirm the [installed model ID](#173-models-catalog-and-storage)
+and [test a request](https://www.kronkai.com/manual#27-verify-the-installation)
+with that model. Keep the unauthenticated debug port private; it is not
+needed for these checks.
+
+#### Does the local installation work?
+
+Run this under the server account with the same data root, library path and
+environment. It checks the machine running the command, not a remote API.
 
 ```shell
 kronk diagnose --no-bench
-kronk diagnose --format json
-kronk diagnose --format yaml
 ```
 
-Run the server in the foreground to see JSON logs on stdout:
+Read the hints, versions, detected devices and **ENGINE** section, not just
+the exit code. Look for `loaded : true` and the expected backend. A CUDA
+bundle with `backend : cpu` did not find a usable GPU. If llama.cpp is
+missing or cannot load, see [§17.2](#172-libraries-and-devices).
 
-```shell
-kronk server start
-```
+`--no-bench` skips the benchmark. Without it, `kronk diagnose` can benchmark
+an installed model. Downloads require `--install`. Add `--format json` or
+`--format yaml` for a structured report.
 
-For a server started with `-d`, follow its log file with:
+#### Where is the error logged?
 
-```shell
-kronk server logs
-```
+Check the terminal running `kronk server start`, or use `kronk server logs`
+with the same data root for a detached server. For a container named `kronk`,
+use `docker logs --tail 100 kronk`. For managed services, see
+[§17.9](#179-ports-processes-and-permissions). Do not start a second server
+to inspect the first one.
 
-`--insecure-logging` includes prompts, responses, and detailed model
-configuration. Use it only for local diagnosis because the output can contain
-sensitive data. `--llama-log 1` enables lower-level llama.cpp messages;
-`--llama-log 0` disables them.
-
-The main API exposes two unauthenticated process health checks:
-
-```shell
-curl http://localhost:11435/v1/liveness
-curl -i http://localhost:11435/v1/readiness
-```
-
-Readiness currently returns an empty `200 OK` when the HTTP service is running.
-It does not verify libraries, devices, memory, loaded models, or inference.
-Metrics and profiles are served from the unauthenticated debug server; see
-[Chapter 15](https://www.kronkai.com/manual#151-debug-and-health-endpoints) before
-exposing that port.
+Match `trace_id` across JSON records for the failed request. If needed, set
+`--llama-log 1` at startup for native logs and return to `0` afterward.
+Avoid `--insecure-logging`: it can expose prompts, responses and detailed
+configuration. See [Logging](https://www.kronkai.com/manual#156-logging).
 
 ### 17.2 Libraries and Devices
 
-#### `unable to load library`
+#### Unable to load library
 
-Install the bundle selected for the current operating system, architecture,
-and processor:
+Check the installed bundles and published combinations first:
+
+```shell
+kronk libs --local --list-installs
+kronk libs --local --list-combinations
+```
+
+If the selected llama.cpp bundle is missing, stop the server, install it
+under the same account and check the device list:
 
 ```shell
 kronk libs --local
 kronk devices
 ```
 
-If detection selected the wrong backend, install explicitly:
+If another supported bundle detects the GPU, select it for **both** the
+installation and the server. For example, on a supported CUDA host:
 
 ```shell
-KRONK_PROCESSOR=metal kronk libs --local
 KRONK_PROCESSOR=cuda kronk libs --local
-KRONK_PROCESSOR=rocm kronk libs --local
-KRONK_PROCESSOR=vulkan kronk libs --local
-KRONK_PROCESSOR=cpu kronk libs --local
+KRONK_PROCESSOR=cuda kronk diagnose --no-bench
 ```
 
-`kronk diagnose` probes every installed bundle independently. When the selected
-backend reports no GPU but a same-version installed alternative detects one, the
-report recommends the corresponding `KRONK_PROCESSOR` override. Restart Kronk
-after applying it.
-
-Not every combination is published. Check the live matrix with
-`kronk libs --list-combinations`. See
-[Chapter 2: Libraries](https://www.kronkai.com/manual#24-libraries) for installation
-and path details.
+These assignments affect only those commands. Set `KRONK_PROCESSOR=cuda` in
+the service environment too, check for a conflicting `KRONK_LIB_PATH` or
+startup flag, then restart. The diagnostic's `--processor` flag selects the
+benchmark processor, not the engine check. For Bucky or Malina errors, check
+the corresponding [media libraries](https://www.kronkai.com/manual#24-libraries)
+instead of reinstalling llama.cpp.
 
 #### NVIDIA is visible but llama.cpp uses the CPU
 
-`nvidia-smi` proves that the driver is available, but a native CUDA bundle also
-needs the CUDA runtime libraries against which it was linked. On Linux, find
-the active library path in `kronk diagnose`, then inspect the backend for
-unresolved dependencies:
+`nvidia-smi` checks the driver, not the CUDA runtime. On Linux, change to
+the trusted bundle directory shown as `libPath` in the diagnostic and run:
 
 ```shell
-ldd <lib-path>/libggml-cuda.so | grep -iE 'not found|cudart|cublas'
+nvidia-smi -L
+ldd ./libggml-cuda.so | grep -iE 'not found|cudart|cublas'
 ```
 
-Install the matching CUDA runtime packages for the bundle and operating system.
-For containers, use the current `latest-cuda` image and grant GPU access with
+Expect the GPU to be listed and runtime dependencies to resolve to files.
+For missing CUDA libraries, install the runtime matching the bundle and OS.
+For containers, use the matching `-cuda` image and grant GPU access with
 `--runtime=nvidia --gpus all`, or with Compose use
 `compose.cuda.yaml` from [8.7 Container Operations](https://www.kronkai.com/manual#87-container-operations);
 the required runtime libraries are included in that image.
 
-#### Container fails with `unknown or invalid runtime name: nvidia`
+#### Container fails with unknown or invalid runtime name: nvidia
 
 Docker does not know the `nvidia` runtime that `--runtime=nvidia` and
 `compose.cuda.yaml` request. Install the
 [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html),
-register the runtime, and restart Docker:
+register the runtime, and restart Docker during a maintenance window. On a
+systemd host, restarting Docker can interrupt other containers:
 
 ```shell
 sudo nvidia-ctk runtime configure --runtime=docker
 sudo systemctl restart docker
 ```
 
-#### Permission denied on `/dev/dri` or `/dev/kfd` in a container
+#### Permission denied on /dev/dri or /dev/kfd in a container
 
-The container user reaches GPU devices through the `render` and `video`
-groups, which the image maps to GIDs 110 and 44. If the host uses other GIDs,
-look them up and pass them to Compose:
+Check the numeric group owners of the host devices and compare them with
+the groups of the running container user:
 
 ```shell
+ls -ln /dev/dri/renderD*
 getent group render video
-KRONK_RENDER_GID="<render-GID>" KRONK_VIDEO_GID="<video-GID>" docker compose -f compose.vulkan.yaml up -d
+docker exec kronk id
 ```
 
-With `docker run`, pass the numbers to `--group-add` instead. On hosts with
+For ROCm also check `ls -ln /dev/kfd`. Set `KRONK_RENDER_GID` and
+`KRONK_VIDEO_GID` to the corresponding host group numbers in the Compose
+`.env` file. Recreate the container with the same GPU and override files
+used to start it. With `docker run`, use `--group-add` for each GID. On hosts with
 SELinux in enforcing mode, also check the audit log for denied device access.
 
 #### A library update introduced crashes or bad output
 
-The normal CLI installs Kronk's pinned default. `--upgrade` and the server's
-`--allow-upgrade=true` opt into newer llama.cpp releases. List installed
-bundles and pin a known-good version when investigating a regression:
-
-```shell
-kronk libs --list-installs
-kronk libs --local --version=b5490
-kronk server start --lib-version=b5490
-```
-
-Unset `KRONK_LIB_VERSION` after the pinned default contains the required fix.
-Libraries are not hot-reloaded; restart the server after switching
-`KRONK_LIB_PATH`.
+Compare the diagnostic versions with the build pinned for your Kronk release.
+Check `KRONK_LIB_PATH`, `KRONK_LIB_VERSION` and startup flags. `--upgrade`
+and `--allow-upgrade=true` can select a newer, incompatible build. Turning
+off upgrades and running `kronk libs --local` does **not** automatically
+downgrade a newer installation. Stop the server, select the matching build
+explicitly with `kronk libs --local --version=VERSION` (replace `VERSION`
+with the release tag), align the server settings and restart. See
+[Versions and upgrades](https://www.kronkai.com/manual#versions-and-upgrades).
 
 Also check native backend environment values. Starting with b11696,
 `GGML_CUDA_ENABLE_UNIFIED_MEMORY`, `GGML_CUDA_NO_PINNED`, and
@@ -165,10 +175,7 @@ changing these settings. See
 [Native backend environment settings](https://www.kronkai.com/manual#native-backend-environment-settings)
 for details.
 
-Native kernel changes can alter floating-point rounding without changing
-Kronk's embedding or sampling algorithms. For example, b11696 changes
-CUDA/HIP RMSNorm reductions and adds an eligible Metal BF16 Flash Attention
-path. Exact embeddings, logits, and generated text can differ across native
+Exact embeddings, logits, and generated text can differ across native
 versions, even with a fixed seed. Compare representative output quality and
 numerical tolerances rather than requiring byte-for-byte equality. Crashes,
 NaNs, or materially degraded results are not ordinary rounding differences;
@@ -179,47 +186,55 @@ reproduction steps.
 
 #### A downloaded model is not listed
 
-Kronk stores data beneath `KRONK_BASE_PATH`, which defaults to `~/.kronk`.
-The Windows service defaults to `%ProgramData%\Kronk` instead; use its installed
-base path explicitly for local management commands, or query the running API.
-Inspect the model index rather than relying on a hard-coded directory:
+Check the running server first. Make sure `KRONK_WEB_API_HOST` points to
+the same API as your application:
 
 ```shell
-kronk model list --local
-kronk model index --local
+kronk catalog list
+kronk model list
+kronk model ps
 ```
 
-Indexing scans model files and checks available size and SHA metadata. An
-arbitrary GGUF without corresponding checksum metadata cannot receive the same
-integrity validation as a model downloaded by Kronk.
+The catalog can include models not yet downloaded. Use the **installed ID**
+from `model list` in requests, not the GGUF filename. `model ps` shows loaded
+models only; an empty list before the first request is normal.
+
+If `kronk model list --local` shows a different list, check the host,
+account, container volume and `KRONK_BASE_PATH`. The native default is
+`~/.kronk`; the Windows service defaults to `%ProgramData%\Kronk`. A local
+pull on a workstation does not install a model on a remote server.
 
 #### A model is missing, incomplete, or corrupt
 
-Pull it again using any supported source form:
+For an interrupted transfer, repeat the original pull on the server.
+Substitute your source for this example:
 
 ```shell
-kronk model pull <model-id> --local
+kronk model pull unsloth/Qwen3-0.6B-Q8_0
+kronk model list
 ```
 
-For canonical `provider/modelID` sources, `model pull` checks the specified
-provider when unresolved. URLs, exact file pins, and supported quantization
-shorthands also work. A separate `model resolve` step is
-not normally required. Interrupted downloads are resumable; if a file remains
-invalid, remove that model through Kronk and pull it again:
+For a stopped installation, add `--local` to both commands under the server
+account. For a gated repository, confirm that the Hugging Face account has
+access. Supply its read token via `KRONK_HF_TOKEN` to the **downloading
+process** (the server for a remote pull, the CLI for `--local`). This is
+not the Kronk API token.
 
-```shell
-kronk model remove <model-id> --local
-kronk model pull <model-id> --local
-```
+An ordinary pull reuses complete files. `--update` checks for upstream
+changes; it is not a forced reinstall. If files exist but the index looks
+wrong, run `kronk model index` during a quiet period. This rebuilds the
+index and checks files against available checksum metadata. It can read
+many gigabytes. For a stopped server use `kronk model index --local`.
+Look for individual check errors in the server logs or local output even
+if the command prints `Index rebuilt successfully`. A successful rebuild
+does not establish the integrity of a GGUF with no published checksum.
 
-For a gated or private Hugging Face repository, provide a read token:
+Only for confirmed damage, verify that you can download the exact files
+again, back up any irreplaceable files and unload the idle model. Then use
+`kronk model remove <id>` to **delete the installed files** and repeat the
+original pull. Do not remove the catalog entry.
 
-```shell
-export KRONK_HF_TOKEN=hf_xxx
-kronk model pull <model-id> --local
-```
-
-#### `catalog.yaml` was hand-edited and no longer parses
+#### The edited catalog.yaml no longer parses
 
 The default catalog is `<base>/catalog/catalog.yaml`. Restore valid YAML from a
 backup before running catalog commands; those commands must parse the file and
@@ -231,27 +246,47 @@ Catalog administration is covered in
 
 ### 17.4 Memory and Performance
 
-#### `unable to init context` or `unable to get memory`
+#### HTTP 429 for insufficient memory or 503 because the pool is busy
 
-The model, runtime buffers, and configured context do not fit. Change one
-variable at a time:
+Check loaded models and the server's memory budget. For protected management
+add `-H "Authorization: Bearer $KRONK_TOKEN"` to the curl command.
+
+```shell
+kronk model ps
+curl -i http://127.0.0.1:11435/v1/pool/budget
+```
+
+If the model exceeds the entire budget, retrying unchanged will not help.
+Reduce the model's requirements below. If it fits but space is occupied,
+wait for active requests to finish or
+[unload idle models](https://www.kronkai.com/manual#84-model-pool-and-resource-budgets),
+including audio or image models. Unloading clears the model's in-memory
+conversation cache but keeps the files. The budget is an estimate, not a
+measurement of free memory.
+
+#### Unable to init context or unable to get memory
+
+Check the preceding native error for unsupported settings or a failed
+allocation. For memory pressure, change one model setting at a time and
+reload the model before testing:
 
 1. Reduce `context-window`.
 2. Reduce `nseq-max`.
-3. Use a quantized KV cache such as `q8_0`.
+3. Try `q8_0` for `cache-type-k` and `cache-type-v` if supported. Quantized
+   values require `flash-attention: auto` or `enabled`.
 4. Move KV state or model layers to CPU.
 5. Choose a smaller or more heavily quantized GGUF.
 
 Use the BUI VRAM Calculator for a model-specific estimate and retain headroom.
 See [Chapter 3: Memory Planning](https://www.kronkai.com/manual#36-memory-planning-and-quantization).
 
-#### `input tokens [N] exceed context window [M]`
+#### Input tokens exceed the context window
 
 The rendered prompt is already larger than the configured context. Shorten the
 conversation or system prompt, or increase `context-window` if memory permits.
 Cached prefix tokens still consume context capacity.
 
-#### `the context window is full`
+#### The context window is full
 
 Input plus generated tokens exhausted the context during inference. Request
 fewer output tokens, shorten the input, or increase the context. YaRN may extend
@@ -260,7 +295,7 @@ supported RoPE models, but it is not a generic memory fix; follow
 
 #### Slow inference or slow time to first token
 
-Start with `kronk diagnose` and confirm that llama.cpp sees the expected GPU.
+Start with `kronk diagnose --no-bench` and check the backend in the server logs.
 A cold request includes model loading, and a large uncached prompt includes
 prefill. Partial CPU offload can reduce token throughput. Compare representative
 requests after the model is warm rather than relying on the first request.
@@ -275,24 +310,27 @@ require enough lockable RAM and are not general cold-start optimizations. See
 [Chapter 3 §3.4](https://www.kronkai.com/manual#model-weight-loading) before
 changing the mode.
 
-Use Chapter 15's request, queue, prefill, TTFT, token-rate, and pool metrics to
-separate loading, waiting, prompt processing, and generation. IMC-specific
-diagnosis is below.
+Compare client time with [server metrics](https://www.kronkai.com/manual#157-diagnosing-performance-and-availability).
+Low slot wait does not rule out a delay before admission. Server time to
+first token covers successful chats only. Check failed requests and
+cancellations too. For cache reuse, see [§17.7](#177-imc).
 
 ### 17.5 Requests and Streaming
 
-#### `context deadline exceeded`
+#### Context deadline exceeded
 
-The source of the deadline matters:
+Compare elapsed time with the client, proxy and server deadlines. Before a
+response starts, the first timeout to expire determines the outcome:
 
-- a client or reverse proxy may cancel first;
-- admission waits are capped at three minutes before model processing starts;
-- the inference deadline defaults to 60 minutes, covering admission,
-  preparation, slot waiting, and generation;
-- the HTTP server defaults to a 30-second read timeout and a 61-minute write
-  timeout.
+- **429 admission timeout:** the per-model `admission-timeout` defaults to
+  `3m`. Reduce concurrent requests and retry after the burst passes.
+- **504 inference timeout:** `--inference-timeout` defaults to `60m`,
+  including admission, preparation, slot waiting and generation.
+- **Client disconnect or proxy timeout:** compare a direct request with
+  one through the proxy. Check upload time, idle limits and buffering.
 
-`--read-timeout` covers reading the request, not model execution. Increase
+`--read-timeout` (`30s`) covers reading the request, not model execution.
+`--write-timeout` defaults to `61m`. Increase
 the inference deadline only for intentionally longer operations, and keep a
 nonzero write timeout greater than it:
 
@@ -300,117 +338,118 @@ nonzero write timeout greater than it:
 kronk server start --inference-timeout 90m --write-timeout 91m
 ```
 
-Check client and proxy timeouts separately. Large prompts and queued requests
-should be diagnosed with the timing metrics rather than masking them with a
-larger HTTP read timeout.
+Apply these flags when restarting, not by starting another instance. A
+longer inference deadline does not extend the separate admission timeout.
 
 #### A stream stops or does not parse
 
-OpenAI-compatible chat streaming uses SSE records of the form:
+For `/v1/chat/completions` with `"stream": true`, add `-i -N` to your curl
+request to see headers and unbuffered output. Expect `text/event-stream`
+and records separated by blank lines. For example, a stream can end with:
 
 ```text
-data: {"id":"...","choices":[...]}
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
 
 data: [DONE]
 ```
 
-Kronk sends an SSE comment every 15 seconds as a keepalive. Clients must ignore
-comment lines and handle normal `finish_reason` values. `/v1/messages` uses
-named `event:` records instead of the OpenAI chat format.
-
-A missing `[DONE]` commonly means the client disconnected, a proxy timed out,
-or the server encountered an error. Correlate the request with its `trace_id`
-in the JSON logs.
+Ignore `: keep-alive` comments sent every 15 seconds. Handle a final usage
+record with empty `choices` if requested. Inspect `finish_reason` and check
+for an `error` record: **even a failed stream** can return `200` and end in
+`[DONE]`. If `[DONE]` is missing, check for cancellation, proxy timeouts
+and write failures in logs with the same `trace_id`. Do not replay tool
+actions just because a stream ended early. `/v1/messages` and `/v1/responses`
+use different [stream formats](https://www.kronkai.com/manual#chapter-9-api-endpoints).
 
 ### 17.6 Authentication
 
-HTTP clients receive a generic authentication failure. The server's JSON log
-contains the specific cause, commonly one of these:
+#### A token works for model discovery but not for inference
 
-- no authorization header — add a bearer token;
-- `invalid token:` — the JWT is malformed, expired, or signed by an unknown
-  key;
-- `not authorized:` — the token lacks the endpoint grant;
-- `rate limit exceeded:` — the grant's current window is exhausted.
-
-Use the generated master token for administration on a default local setup:
+In an application client shell, set `KRONK_TOKEN` to the **user token**
+under test. Check discovery without loading a model:
 
 ```shell
-export KRONK_TOKEN=$(cat ~/.kronk/keys/master.jwt)
+curl -i http://127.0.0.1:11435/v1/models \
+  -H "Authorization: Bearer $KRONK_TOKEN"
 ```
 
-Create a replacement user token with only the required grants:
+With an enforcing provider, `200 OK` confirms the token only in
+`authenticated` and `full-protected` modes. Discovery is public in `open`
+and `management`. Discovery never tests an inference grant. Read the status
+and message from the **failing endpoint** together:
 
-```shell
-kronk security token create \
-  --duration 720h \
-  --endpoints chat-completions,decision,embeddings,rerank,responses,messages,tokenize,transcriptions,image-generations
-```
+- **401 Unauthorized:** check the `Bearer ` prefix, token expiry, issuer
+  and signing key. Check that the proxy forwards the authorization header.
+- **403 Forbidden:** in `full-protected`, obtain the matching grant, such
+  as `chat-completions` for `/v1/chat/completions`. Protected management
+  commands such as `kronk model list` require an admin token instead.
+- **429 Too Many Requests:** for an exhausted endpoint quota, wait for
+  the next UTC reset. For admission or memory errors, reduce concurrent
+  work or [check capacity](#174-memory-and-performance) instead.
 
-Rate limits use forms such as `chat-completions:10000/day`. Token creation,
-key rotation, and production hardening are covered in
-[Chapter 12](https://www.kronkai.com/manual#chapter-12-security-and-authentication).
+If requests unexpectedly succeed without a token, check both the server
+mode and any external provider's enforcement settings. See
+[Chapter 12](https://www.kronkai.com/manual#chapter-12-security-and-authentication)
+for least-privilege tokens, key rotation and provider errors.
 
 ### 17.7 IMC
 
-IMC is enabled by default. It externalizes cached session state to the built-in
-RAM store. See
-[Chapter 5](https://www.kronkai.com/manual#chapter-5-message-caching) for its lifecycle and settings.
+Incremental Message Cache (IMC) is on by default for ordinary generation.
+The server's cache is temporary: unloading a model or restarting the server
+clears its entries.
 
 #### Every turn rebuilds the cache
 
-Common causes are changed earlier messages, changed template inputs, a prompt
-below `cache-min-tokens`, or cache pressure. Relevant JSON logs use status
-`plan-ready`; inspect `match_kind` (`exact`, `append`, `anchor`, or `rebuild`),
-`match_reason`, and the reusable/extension token counts. Status `plan-fallback`
-identifies prompts that cannot use the token planner safely.
+For Chat Completions, send a long conversation, wait for the answer, then
+resend the full history including the answer and a follow-up. Check
+`usage.prompt_tokens_details.cached_tokens` on the second turn. For streaming,
+request `"stream_options": {"include_usage": true}`. A positive count shows
+actual reuse. If it stays at zero:
 
-Keep earlier conversation messages stable and use a deterministic template.
-Increase `nseq-max` only when additional inference concurrency and its memory
-cost are both appropriate; IMC maintains more session identities than active
-decode slots.
+1. Check `incremental-cache` and remove `imc_ignore: true` from the request.
+2. Check the reusable part of the formatted text prompt against
+   `cache-min-tokens` (default `100`). Keep earlier messages, tool definitions,
+   media and template settings stable.
+3. Check **IMC Sessions** in the BUI for other conversations displacing
+   entries. To retain more conversations, consider `imc-session-capacity`
+   if RAM permits. It defaults to the admission limit, not just `nseq-max`.
+   See [Chapter 5](https://www.kronkai.com/manual#chapter-5-message-caching).
 
-#### `server busy processing other requests, try again shortly`
+#### Server busy processing other requests, try again shortly
 
-No IMC session was available. Kronk returns this retryable error immediately
-rather than waiting at the session-planning stage. Wait and retry from the
-client. If it is frequent, inspect long-running requests and queue/cache
-metrics before increasing `nseq-max`.
+If the error mentions IMC, the requested cache entry may have changed or
+no session was available. Let concurrent work finish, then retry a safe
+request. Avoid overlapping turns for the same conversation. Increasing
+`nseq-max` also increases execution capacity and can increase memory use.
 
-#### `imc restore failed` or `imc extend stale`
+#### Cache restore errors or imc extend stale
 
-The current request fails. Retry it from the client; the server does not
-automatically repeat the request. Repeated restore failures warrant checking
-memory pressure and nearby low-level errors.
-Reducing `context-window` or concurrency can lower memory pressure.
+If the request failed, try the same history with `"imc_ignore": true` to
+bypass reuse for one request. If only cached requests fail repeatedly,
+check memory pressure and capture the error and request timing. Report
+whether the failure depends on concurrent requests or media input.
 
 ### 17.8 MCP
 
-The endpoint is `http://localhost:9000/mcp` without a trailing slash and uses
-Streamable HTTP. Common failures are:
+If inference works but MCP does not, check the client's Streamable HTTP URL:
+`http://localhost:9000/mcp` without a trailing slash. The API health checks
+do not test MCP.
 
-- **404 after a server restart:** discard the stale in-memory session ID and
-  initialize a new MCP session.
+- **Connection refused:** check port `9000` and the startup logs.
+  `KRONK_MCP_ENABLED=false` or a nonempty `KRONK_MCP_HOST` disables embedded
+  MCP. The host setting does not proxy requests to another server.
+- **Unknown tool:** list tools in a fresh session and check how the client
+  prefixes their names. The server names are `fuzzy_edit` and `web_search`.
 - **Brave authentication failure:** set `KRONK_MCP_BRAVE_API_KEY` for embedded
   mode or `MCP_MCP_BRAVE_API_KEY` for standalone mode before startup.
-- **Unknown `kronk_fuzzy_edit`:** with the shipped OpenCode configuration, the
-  exposed names are `kronk_fuzzy_edit` and `kronk_web_search`.
-- **`old_string not found`:** read the current file and provide one unique
-  block; the same error also covers ambiguous matches.
-- **Embedded server absent:** `KRONK_MCP_ENABLED=false` or a non-empty
-  `KRONK_MCP_HOST` disables it. The host setting does not configure a proxy or
-  client connection.
-- **401 Unauthorized:** when MCP authentication is enabled, send the same
-  Kronk admin bearer token on every request, including session initialization
-  and notifications. Inference-scoped application tokens are not accepted.
 
-MCP authentication is disabled by default, and `fuzzy_edit` has the process's
-filesystem access. Keep it on loopback unless bearer authentication, TLS, and
-network restrictions are configured. See
-[Chapter 16](https://www.kronkai.com/manual#chapter-16-mcp-service) for configuration and the complete
-handshake.
+Keep MCP on loopback. For `401`, stale sessions after restart, file errors
+and a complete connection check, follow
+[Chapter 16](https://www.kronkai.com/manual#chapter-16-mcp-service).
 
 ### 17.9 Ports, Processes, and Permissions
+
+#### Address already in use
 
 Default listeners are `11435` for the API, `11445` for model-server debugging,
 and `9000` for embedded MCP. Standalone MCP also starts a debug listener on
@@ -418,23 +457,40 @@ and `9000` for embedded MCP. Standalone MCP also starts a debug listener on
 
 ```shell
 lsof -nP -iTCP:11435 -sTCP:LISTEN
+lsof -nP -iTCP:11445 -sTCP:LISTEN
 lsof -nP -iTCP:9000 -sTCP:LISTEN
 ```
 
-Move the API or debug listener with `--api-host` or `--debug-host`. Standalone
+Check the command and PID before stopping anything. If another service needs
+the port, move Kronk to a free loopback address with `--api-host` or
+`--debug-host` and update clients or monitoring accordingly. Standalone
 MCP uses `MCP_MCP_HOST` and `MCP_WEB_DEBUG_HOST`.
 
-Detached mode stores `kronk.pid` and `kronk.log` under `KRONK_BASE_PATH`. If
-`kronk server stop` encounters a stale PID, verify that no Kronk process owns
-the API or debug port before removing only the stale PID file.
+#### Stale PID or database lock
 
-BadgerDB also permits only one model-server process to use the rate-limit
-database. A lock error means another process owns `<base>/badger`; stop that
-process. Do not delete Badger's `LOCK` file while a server may be running.
+Detached mode stores `kronk.pid` and `kronk.log` under the data root. On
+macOS or Linux, check the recorded PID before using `kronk server stop`:
+
+```shell
+ps -p "$(cat "${KRONK_BASE_PATH:-$HOME/.kronk}/kronk.pid")" -o pid,user,comm
+```
+
+If the PID now belongs to another program, **do not run the stop command**.
+Verify that no Kronk process is starting, running or shutting down with that
+data root before removing only the stale PID file.
+
+Only one process can use the rate-limit database at `<base>/badger` at
+a time. On a lock error, check for an existing service or a server still
+shutting down. Wait for shutdown or use separate data roots. Do not delete
+the database lock file.
+
+#### Permission denied or service fails to start
 
 For permission errors, make the selected base path writable by the service
-user. The server enforces mode `0700` on `<base>/keys` and `0600` on private
+user. On Unix, use mode `0700` on `<base>/keys` and `0600` on private
 key files. Avoid recursively making credentials readable by other users.
+
+#### Linux user service failures
 
 For the Linux user service, use `kronk systemd status` and
 `kronk systemd logs`, not the detached-server commands. A failure to connect
@@ -449,6 +505,8 @@ your interactive shell, check the service's `PATH`, native library paths,
 device permissions, and GPU environment settings in `kronk.env` (§8.8).
 After five failed starts within five minutes, fix the journal's reported
 error, run `systemctl --user reset-failed kronk`, then `kronk systemd start`.
+
+#### macOS LaunchAgent failures
 
 For the macOS LaunchAgent, use `kronk launchd status` and
 `kronk launchd logs`. A failure to find the `gui/<uid>` domain means a
@@ -470,7 +528,7 @@ Use `kronk service status` and `kronk service logs`, not detached-server
 commands. `status` is SCM state, not HTTP readiness: probe
 `http://localhost:11435/v1/liveness` (or your configured address), then test
 inference separately. Real Windows validation has not yet been performed;
-see the [Windows 11 acceptance procedure in §8.12](https://www.kronkai.com/manual#812-running-as-a-windows-service).
+see [how to verify the Windows 11 installation in §8.12](https://www.kronkai.com/manual#812-running-as-a-windows-service).
 
 - **Access denied during service management:** use an elevated terminal.
   Installation sets protected data ACLs; verify the selected service account
@@ -521,7 +579,7 @@ Whisper-specific failures are listed in
 
 Include:
 
-- `kronk diagnose --format json` output, or `--no-bench` if benchmarking fails;
+- `kronk diagnose --no-bench --format json` output from the affected host;
 - the Kronk version and relevant JSON log records;
 - operating system, architecture, GPU, and driver/runtime versions;
 - model ID and non-default configuration;
@@ -532,21 +590,11 @@ Include:
 Remove tokens, prompts, responses, filesystem secrets, and other sensitive
 values before sharing diagnostic output.
 
-For a suspected API-contract problem — constrained decoding, tool-call parsing,
-speculative decoding, logprobs, the Anthropic or Responses translations, or parameter
-validation — reproduce it with the adversarial harness from a clone of the repository and
-attach the relevant part of the report:
-
-```shell
-make test-adversarial ARGS="--tier=smoke"
-```
-
-Findings land in `.tools/adversarial/output/findings.txt`, which includes the full
-request and response of every flagged call. Name individual probe groups to narrow the
-run, and see
-[Chapter 20.4.2](https://www.kronkai.com/manual#2042-server-adversarial-probes) for tiers,
-environment variables, and the full output layout.
+For API problems include the endpoint, HTTP status, `trace_id`, expected
+result and the smallest request that reproduces the issue with synthetic
+data. For streaming, include the last few sanitized records and whether the
+same request works without streaming or without a proxy.
 
 ---
 
-_Next: [Chapter 18: Bucky (Audio Transcription)](https://www.kronkai.com/manual#chapter-18-bucky-audio-transcription)_
+Next: [Chapter 18: Bucky (Audio Transcription)](https://www.kronkai.com/manual#chapter-18-bucky-audio-transcription)

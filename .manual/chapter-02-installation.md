@@ -43,8 +43,9 @@ kronk libs --local
 model, and catalog commands that support this flag otherwise use a running
 server by default.
 
-Kronk detects the operating system, architecture, and available GPU backend.
-It selects Metal, CUDA, ROCm, or Vulkan when supported and falls back to CPU.
+Kronk selects a library bundle for your operating system, architecture, and
+detected hardware. If GPU detection is inconclusive or a library fails to load,
+Kronk may not switch to CPU. See [Section 2.4](#24-libraries) to select CPU explicitly.
 
 **3. Download a starter model**
 
@@ -66,6 +67,17 @@ kronk server start --api-host=127.0.0.1:11435 -d
 The explicit host keeps this unauthenticated quick-start server reachable only
 from the local machine. The API listens on `http://localhost:11435`. The
 Browser UI (BUI) is enabled by default at `http://localhost:11435/admin/`.
+
+The command can return while Kronk is still starting. Check the API before
+opening the BUI:
+
+```shell
+curl --fail --show-error http://127.0.0.1:11435/v1/liveness
+```
+
+Wait for a response containing `"status":"up"`. If the connection fails,
+retry after a few seconds. If it keeps failing, check
+[the server logs](#26-running-the-server).
 
 **5. Try the model**
 
@@ -93,7 +105,10 @@ kronk server stop
 
 ### 2.2 Choose an Installation Method
 
-The prerequisites depend on how you install Kronk:
+The CLI can run before you install inference libraries or download a model.
+To generate a response, Kronk needs compatible libraries, the model files on
+disk, and enough memory to load the model. The server normally installs missing
+libraries at startup and loads a requested model on first use.
 
 | Method            | Platforms                                                   | Prerequisite                                          |
 | ----------------- | ----------------------------------------------------------- | ----------------------------------------------------- |
@@ -357,8 +372,10 @@ docker compose -f compose.vulkan.yaml up -d   # AMD or Intel with Vulkan, needs 
 ```
 
 To use the `latest-all` image, set the GPU file's image to
-`ghcr.io/ardanlabs/kronk:latest-all`, retaining its device access and processor
-settings.
+`ghcr.io/ardanlabs/kronk:latest-all` and keep its device access settings.
+The GPU Compose files leave processor selection automatic. To require a
+specific llama.cpp backend, add `KRONK_PROCESSOR=cuda`, `KRONK_PROCESSOR=rocm`,
+or `KRONK_PROCESSOR=vulkan` to the service's `environment` list.
 
 Settings, server options such as authentication, GPU details, and upgrades are
 covered in [8.7 Container Operations](https://www.kronkai.com/manual#87-container-operations).
@@ -419,21 +436,20 @@ The default location is:
 ~/.kronk/libraries/<os>/<arch>/<processor>/
 ```
 
-Examples include `darwin/arm64/metal` and `linux/amd64/cuda`. Multiple bundles
-can coexist. During automatic selection, Kronk first resolves the preferred
-processor for the host. A CUDA 13 bundle requires every visible NVIDIA GPU to
-have compute capability 7.5 or newer. If the visible devices are older, or
-`CUDA_VISIBLE_DEVICES` leaves no CUDA device visible, Kronk selects a supported
-ROCm or Vulkan host runtime when one is available and otherwise selects CPU.
-An inconclusive NVIDIA probe retains CUDA rather than silently changing the
-backend.
+Examples include `darwin/arm64/metal` and `linux/amd64/cuda`. You can install
+several bundles side by side. Installing one does not make it the default.
 
-After installation, Kronk probes the preferred accelerator bundle before
-loading it. If that bundle positively reports no accelerator and another
-installed bundle for the same llama.cpp version positively reports a device,
-Kronk selects the working installed bundle. This second check does not download
-another bundle. Startup logs report the preferred processor, selected
-processor, and reason for either retaining or changing it.
+Automatic selection favors a supported accelerator. CUDA 13 requires compute
+capability 7.5 or newer on every visible NVIDIA GPU. If any GPU is too old or
+`CUDA_VISIBLE_DEVICES` hides them all, Kronk prefers a supported ROCm or Vulkan
+runtime and otherwise selects CPU. If detection is inconclusive, Kronk retains
+CUDA.
+
+If the preferred accelerator bundle reports no device, the server can switch
+to another installed bundle of the same llama.cpp version that reports a
+working accelerator. It does not download alternatives or guarantee CPU
+fallback. Check the startup logs for the preferred and selected processors
+and the reason for the selection.
 
 `KRONK_ARCH` and `KRONK_OS` select the bundle's target architecture and
 operating system. Set `KRONK_PROCESSOR` when automatic backend selection is
@@ -456,12 +472,22 @@ KRONK_PROCESSOR=cpu kronk libs --local
 KRONK_PROCESSOR=cpu kronk server start
 ```
 
-For server startup, `KRONK_LIB_PATH` or `--lib-path` can name an existing
-versioned Kronk bundle or a user-managed library directory. A non-empty
-user-managed directory without `version.json` is treated as read-only: Kronk
-loads from it but does not install, upgrade, or replace its contents. Changing
-the selected processor or library path requires a process restart; native
-libraries are not hot-reloaded.
+Use `KRONK_LIB_PATH` or `--lib-path` to select a specific llama.cpp library
+directory. Restart the server after changing the processor or library path.
+
+Kronk treats a non-empty directory without `version.json` as a read-only,
+user-managed build. Default startup checks fail because the installation
+metadata is missing. For a trusted build you have verified yourself, start
+the server with both automatic downloads and managed verification disabled:
+
+```shell
+kronk server start --lib-path=/path/to/llama-libraries \
+  --lib-download-enabled=false --lib-verify-enabled=false
+```
+
+**Disabling verification also affects Bucky and Malina.** You are responsible
+for verifying the libraries and replacing your custom build with a compatible
+version when you upgrade Kronk.
 
 Linux CUDA bundles depend on CUDA runtime libraries supplied by the host. A
 working `nvidia-smi` confirms the driver but not necessarily the CUDA runtime.
@@ -491,9 +517,18 @@ installation, and removal. The compatibility matrix is kept in the repository
 environment settings and their restart requirements are covered in
 [Chapter 3](https://www.kronkai.com/manual#native-backend-environment-settings).
 
-The 1.33.5 release candidate pins llama.cpp b13171. Install the pinned bundle
-with `kronk libs --local`, then restart Kronk. User-managed library directories
-must be rebuilt or replaced manually with the matching native version.
+The 1.33.5 release candidate pins llama.cpp b13171. If you installed a newer
+build and need to restore this release's pinned bundle, stop the server and
+run the following command while online, then restart the server:
+
+```shell
+kronk libs --local --version=b13171@sha256:ec74c96447c9e537009b1194c217725751df0c5ff7404c5eaf65ed452c344f15
+```
+
+Remove any conflicting `KRONK_LIB_VERSION` or automatic upgrade setting before
+restarting. For other Kronk releases, use their matching native version.
+
+##### Remote GPUs with RPC
 
 If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers
 alongside Kronk's native runtime. b13171 uses RPC protocol 11; it cannot connect
@@ -501,29 +536,11 @@ to servers using protocol 10. Using the same llama.cpp build on both ends is
 the simplest way to keep them compatible. This does not change Kronk's HTTP API
 or affect inference using only local CPUs/GPUs.
 
-##### RPC packaging with b13098
-
-b13098 retains RPC protocol 11. RPC support depends on the selected native
-bundle or user-managed build; do not assume every download includes an RPC
-backend or server. The b13098 Linux amd64 CPU, Vulkan, ROCm and OpenVINO bundles
-include `libggml-rpc.so` and `ggml-rpc-server`. Their RPC libraries do not require
-`libibverbs` or `librdmacm`. The inspected Linux CUDA amd64/arm64 and CPU arm64
-bundles do not include RPC.
-
-On minimal Debian/Ubuntu hosts, install the OpenMP runtime required by these
-Linux amd64 libraries:
-
-```shell
-sudo apt-get update
-sudo apt-get install libgomp1
-```
-
-Custom Linux builds with RDMA enabled now require both `libibverbs` and
-`librdmacm`. On Debian/Ubuntu, install `libibverbs-dev` and `librdmacm-dev` when
-building, and `libibverbs1` and `librdmacm1` on the runtime host. RDMA also needs
-compatible host drivers, hardware and network configuration. A TCP-only build
-does not need these RDMA packages. Check a user-managed build's dependencies
-with `ldd /path/to/libggml-rpc.so` before starting Kronk or the remote server.
+Check that your local bundle includes the RPC backend and the remote host has
+the RPC server. Availability varies by build. On Linux, check dependencies with
+`ldd /path/to/libggml-rpc.so`. On Debian/Ubuntu, install `libgomp1` for OpenMP.
+RDMA builds also require `libibverbs1`, `librdmacm1`, and compatible hardware,
+drivers, and networking. TCP-only builds do not need the RDMA packages.
 
 #### OpenVINO preview bundles
 
@@ -533,25 +550,19 @@ improve inference performance by targeting an Intel CPU, integrated or discrete
 Intel GPU, or Intel NPU. They do not provide acceleration for AMD or NVIDIA
 GPUs; use ROCm or Vulkan for AMD GPUs and CUDA for NVIDIA GPUs.
 
-The updated yzma resolver selects the published OpenVINO 2026.5 archives for
-b13171. No archive-name workaround is required. Linux hosts still
-need the OpenMP runtime (`libgomp1` on Debian/Ubuntu); Windows hosts need the
-Microsoft Visual C++ 2015–2022 x64 Redistributable. The bundles supply the
-OpenVINO, TBB and OpenCL loader libraries, but not the Intel GPU/NPU host drivers.
+Linux hosts need the OpenMP runtime (`libgomp1` on Debian/Ubuntu). Windows
+hosts need the Microsoft Visual C++ 2015–2022 x64 Redistributable. The bundles
+include the OpenVINO runtime. Install Intel GPU or NPU drivers separately and
+give the account running Kronk access to the device.
 
-OpenVINO remains an explicit, preview backend. It is not selected automatically,
-and performance and compatibility depend on the model, quantization, workload,
-and target device. Benchmark against Kronk's standard `cpu` backend when using
-an Intel CPU, and validate complete serving workloads on the target system before
-production use. Successfully loading one model is not confirmation that every
-model or serving feature is supported.
-
-Two environment variables select the runtime:
+Kronk never selects OpenVINO automatically. Set these environment variables
+before starting Kronk and restart after changing them:
 
 - `KRONK_PROCESSOR=openvino` selects the OpenVINO llama.cpp bundle.
 - `GGML_OPENVINO_DEVICE=CPU|GPU|GPU.<index>|NPU` selects the device used by
-  OpenVINO within the Intel family. OpenVINO defaults to `CPU` when this variable
-  is unset, but setting it explicitly makes the intended target clear.
+  OpenVINO. The default is `CPU`. With b13171, requesting an unavailable device
+  reports an error listing the available devices. OpenVINO does not silently
+  switch to CPU.
 
 For example:
 
@@ -562,190 +573,57 @@ kronk libs --local --install \
   --os=linux \
   --processor=openvino
 
-# Select the bundle and an Intel GPU for one server process.
+# Check which devices the bundle exposes, then start on the Intel GPU.
+KRONK_PROCESSOR=openvino GGML_OPENVINO_DEVICE=GPU kronk devices
 KRONK_PROCESSOR=openvino \
 GGML_OPENVINO_DEVICE=GPU \
 kronk server start
 ```
 
-The OpenVINO runtime reads `GGML_OPENVINO_DEVICE` once during initialization;
-restart Kronk after changing it. GPU and NPU targets require the corresponding
-Intel host drivers and device permissions. If a requested device is not
-available, upstream OpenVINO can fall back to CPU, so validate the installation
-with the opt-in probe from a Kronk source checkout:
+Check the device list and startup logs, then send a [chat request](#27-verify-the-installation)
+with the model and settings you plan to use. The first request can take longer
+while OpenVINO compiles the model. Listing a device alone does not establish
+that a particular model runs on it. Compare performance with `KRONK_PROCESSOR=cpu`
+before choosing OpenVINO for CPU inference.
 
-```shell
-make test-openvino                         # CPU
-make test-openvino OPENVINO_DEVICE=GPU
-make test-openvino OPENVINO_DEVICE=GPU.0
-make test-openvino OPENVINO_DEVICE=NPU
-```
+##### Memory and disk space
 
-The probe requires a source checkout and Linux/Windows amd64. It downloads the
-pinned bundle and a small diagnostic model, tests inference, and fails if
-OpenVINO reports a fallback to CPU. Passing it is a smoke test, not validation
-of every model or serving feature.
+Keep loaded GGUF files available and unchanged until you unload the model.
+On Linux GPUs, OpenVINO can release host memory and later read the files again.
+Set `GGML_OPENVINO_RELEASE_WEIGHTS=0` to retain those weights in RAM.
 
-##### Migrating OpenVINO from b12728 to b12898
+On Linux and Windows, `GGML_OPENVINO_MEMORY_OPTIMIZE=1` can use temporary disk
+space during CPU or GPU model loading and compilation. Allow more free space
+than the model size on a writable disk. Use `GGML_OPENVINO_COMPILE_MEM_SPILL_DIR`
+to choose the directory or `GGML_OPENVINO_COMPILE_MEM_SPILL=0` to avoid these
+writes at the cost of potentially higher RAM use. Windows does not support
+the fractional RAM limit available on Linux 5.4 and newer.
 
-These changes apply when installing the b12898 llama.cpp bundle. Set native
-environment variables before starting Kronk and restart after changing them.
-They are process-wide settings, not model YAML fields.
+##### Reusing compiled models after an upgrade
 
-Remove these obsolete variables from shell profiles, service environments, and
-container configuration; b12898 warns that they are unknown and ignores them:
+Set `GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR` to reuse compiled models across
+starts. `GGML_OPENVINO_CACHE_DIR` controls a separate plugin cache. Neither
+cache stores conversation history or requires clearing Kronk's IMC.
 
-```shell
-unset GGML_OPENVINO_NPU_PARALLEL_COMPILE GGML_OPENVINO_SELF_CONTAINED_BLOB
-unset GGML_OPENVINO_NPU_SHARED_BANK GGML_OPENVINO_NPU_WEIGHTLESS_BANK
-```
-
-NPU weightless caching is now enabled automatically when
-`GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR` is set. There is no replacement toggle
-for the removed weightless-bank variable.
-
-`GGML_OPENVINO_KV_SLICE` now accepts whole numbers: `0` disables KV slicing,
-`1` selects the default 1024-token base window, and a positive multiple of 256
-selects a custom base window. The unset default is `1`. Other values, including
-`true`, `false`, and negative numbers, stop backend initialization.
-
-Compiled-model cache identities change in b12898. Existing compiled blobs may
-not be reusable. For NPU deployments, rebuild with
-`GGML_OPENVINO_SELF_CONTAINED_MMAP=0` before enabling import-only operation.
-Use a separate directory to preserve the old cache without deleting it:
+When upgrading to b13171, use a new directory and keep the old one for rollback.
+For example, to build the cache for an Intel NPU on Linux:
 
 ```shell
 KRONK_PROCESSOR=openvino \
 GGML_OPENVINO_DEVICE=NPU \
-GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b12898" \
+GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13171" \
 GGML_OPENVINO_SELF_CONTAINED_MMAP=0 \
 kronk server start
 ```
 
-Load and use the intended model so its compiled variants are cached. For later
-starts, keep the same cache directory, model, context size, and compilation
-settings. Optionally set `GGML_OPENVINO_SELF_CONTAINED_MMAP=1` to import cached
-variants without compiling; a missing or incompatible required variant then
-fails with instructions to rebuild using `0`. This compiled-model cache is
-separate from Kronk's incremental message cache (IMC).
+Run each intended workload once. Keep the same model, device, context size,
+cache directory, and compilation settings on later starts. On NPU, you can
+then set `GGML_OPENVINO_SELF_CONTAINED_MMAP=1` to reduce peak RAM use. With
+the compiled-model cache enabled, this setting fails if a required model is
+missing from the cache. Set it back to `0` to rebuild.
 
-`GGML_OPENVINO_KV_ONLY_PREFILL` now defaults to `1`. It applies on the static
-execution path, normally NPU, to eligible models with shared KV layers and no
-recurrent state. If a batch requires multiple output tokens or the output step
-fails, the backend warns and falls back to full prefill. Set it to `0` before
-startup to disable the optimization.
-
-On the target Intel system, validate cold and warm cache starts, import-only
-starts, and representative serving requests after upgrading. Include long and
-chunked prompts, shared-KV models, recurrent models, and speculative or other
-multiple-output workloads where used. The opt-in probe above does not establish
-those workload-specific guarantees.
-
-##### Migrating OpenVINO to b12972
-
-The b12972 bundles move to OpenVINO 2026.5. GPU in-place 4-D KV binding is now
-enabled automatically on this runtime. Leave `GGML_OPENVINO_ENABLE_KV_4D` unset
-unless diagnosing a problem; forcing it off can cause resource failures when
-running multiple models concurrently on an OpenVINO GPU.
-
-On Linux GPUs, eligible mmap-backed host weight buffers are now released by
-default after the compiled model has its own copy. Later graph compilation or
-host reads can reopen the GGUF to restore those weights. Keep loaded model files
-available and unchanged until their models are unloaded. To retain the host
-weights instead, set this before startup:
-
-```shell
-GGML_OPENVINO_RELEASE_WEIGHTS=0 kronk server start
-```
-
-The default release behavior applies when neither `GGML_OPENVINO_RELEASE_WEIGHTS`
-nor `GGML_OPENVINO_MEMORY_OPTIMIZE` overrides it. This page-release behavior does
-not apply on Windows or to weights loaded without mmap.
-
-Compiled-model cache identities change again. Use a new cache directory, such
-as `$HOME/.cache/kronk/openvino-b12972`, and rebuild the required variants with
-`GGML_OPENVINO_SELF_CONTAINED_MMAP=0` before enabling import-only starts. Preserve
-the previous cache directory if you need to roll back. This does not require
-clearing Kronk's IMC.
-
-`GGML_OPENVINO_DISABLE_FUSED_RECURRENCE=1` now disables OpenVINO recurrent replay
-translation; replay operations then need another eligible backend. Leave it
-unset for normal use. Restart after changing native settings, and revalidate
-multi-slot recurrent/IMC serving, model reloads, vision and speculative workloads
-on the intended Intel device. A successful installation alone does not validate
-those behaviors.
-
-##### Migrating OpenVINO to b13098
-
-b13098 keeps OpenVINO 2026.5 but changes native settings and defaults. Remove
-these old names from the process environment; they are ignored with a warning:
-
-| Removed setting | Replacement |
-| --- | --- |
-| `GGML_OPENVINO_SPILL_DIR` | Set `GGML_OPENVINO_COMPILE_MEM_SPILL=1` and `GGML_OPENVINO_COMPILE_MEM_SPILL_DIR` to the old directory to retain file backing without a resident-memory limit |
-| `GGML_OPENVINO_ROPE_F32_ANGLE=1` | Set `GGML_OPENVINO_ROPE_SINCOS=device_f32` to retain device-side f32 angle calculation |
-
-`GGML_OPENVINO_COMPILE_MEM_SPILL` accepts a number from 0 to 1. Zero disables
-disk backing; 1 enables it without a resident-memory limit. A fraction such as
-`0.1` also limits the spilled weights kept in RAM during loading and compilation
-on Linux 5.4 or newer. Values outside this range stop backend initialization.
-Spill files default to `/var/tmp`; use a writable directory on real storage,
-not tmpfs. Allow more free disk space than the model size, plus CPU KV storage
-when applicable. Spilling adds disk writes and can increase startup latency.
-When disk allocation fails or the directory is on tmpfs, the backend warns and
-falls back to RAM. Spilling is ignored on Windows and in cache-only mode.
-
-On eligible Linux CPU/GPU paths, `GGML_OPENVINO_MEMORY_OPTIMIZE=1` now enables
-spill fraction `0.1` unless explicitly overridden. To retain the other memory
-optimizations without enabling disk writes, set this before startup:
-
-```shell
-KRONK_PROCESSOR=openvino \
-GGML_OPENVINO_MEMORY_OPTIMIZE=1 \
-GGML_OPENVINO_COMPILE_MEM_SPILL=0 \
-kronk server start
-```
-
-`GGML_OPENVINO_ROPE_SINCOS` accepts `auto` (default), `host`, `device` or
-`device_f32`. Auto uses host-generated sin/cos tables on eligible static NPU
-graphs and device calculation elsewhere. Set `device` to request the previous
-device calculation without f32 angles. NPU host embedding gather also defaults
-on; set `GGML_OPENVINO_NPU_HOST_GATHER=0` to disable it. These defaults can change
-memory use, latency and numerical rounding, so revalidate the intended workload.
-
-Compiled-model cache revision advances to 14, and the effective RoPE mode is
-part of the cache identity. Use a separate directory such as
-`$HOME/.cache/kronk/openvino-b13098`, then rebuild the required variants with
-`GGML_OPENVINO_SELF_CONTAINED_MMAP=0` before enabling import-only starts. Keep
-the model, context size, RoPE mode and other compilation settings aligned.
-Preserve old cache directories for rollback; no Kronk IMC reset is required.
-Restart after changing native settings. A successful archive installation does
-not validate Intel device execution, cold/warm/import-only cache starts or
-spill behavior; run the opt-in probe and serving checks on the target system.
-
-##### Migrating OpenVINO to b13171
-
-b13171 retains OpenVINO 2026.5 and advances the compiled-model cache revision
-from 14 to 17. Use a new directory such as `$HOME/.cache/kronk/openvino-b13171`
-for `GGML_OPENVINO_CACHE_DIR`. Rebuild the required variants with
-`GGML_OPENVINO_SELF_CONTAINED_MMAP=0` before enabling import-only starts.
-Preserve the previous directory for rollback.
-
-Compile-memory spilling now also works on Windows. Set
-`GGML_OPENVINO_COMPILE_MEM_SPILL_DIR` to a writable directory on real storage;
-Windows uses temporary file backing without the fractional resident-memory
-limit available on Linux. With `GGML_OPENVINO_MEMORY_OPTIMIZE=1`, eligible
-CPU/GPU paths enable spilling by default on Windows too. Set
-`GGML_OPENVINO_COMPILE_MEM_SPILL=0` to avoid disk writes. Cache-only mode still
-disables spilling.
-
-On the NPU, Q8_0 weights now retain channel-wise INT8 precision when
-`GGML_OPENVINO_NPU_REQUANT_POLICY` is unset, and small classifier heads use
-F16. This can change memory use and numerical results. Explicitly set
-`GGML_OPENVINO_NPU_REQUANT_POLICY=group-128` to retain the previous 4-bit
-policy for eligible weights, or `int8` to request channel-wise INT8. Small
-classifier heads still use F16. Restart after changing these settings and
-revalidate the intended workload on the target Intel device.
+For other device-specific settings and restrictions, see the
+[OpenVINO guide for b13171](https://github.com/ggml-org/llama.cpp/blob/b13171/docs/backend/OPENVINO.md).
 
 #### Bucky and Malina libraries
 
@@ -834,10 +712,17 @@ Stop a foreground server with Ctrl-C. To run in the background instead:
 kronk server start --api-host=127.0.0.1:11435 -d
 ```
 
-The background process writes logs to `~/.kronk/kronk.log`. Manage it with:
+The background process writes logs to `~/.kronk/kronk.log` by default.
+To see the last ten lines and follow new output, run:
 
 ```shell
 kronk server logs
+```
+
+Press Ctrl-C to stop following the logs. The server keeps running. To stop
+the background server, run:
+
+```shell
 kronk server stop
 ```
 
@@ -916,27 +801,46 @@ default account is `NT AUTHORITY\LocalService`, with data under
 `%ProgramData%\Kronk`; it does not reuse your interactive profile's data.
 Use `kronk service stop` and `kronk service logs`, not detached-server
 commands. `status` reports Windows Service Control Manager state, not HTTP
-readiness. This command family is Windows-only; the Linux and macOS workflows
-above are unchanged. See [Chapter 8 §8.12](https://www.kronkai.com/manual#812-running-as-a-windows-service)
-for account selection, protected configuration, logs, and a Windows 11
-acceptance procedure. Real Windows validation has not yet been performed.
+readiness. The service workflow is unverified on Windows. Before relying on it,
+follow the Windows 11 acceptance procedure in
+[Chapter 8 §8.12](https://www.kronkai.com/manual#812-running-as-a-windows-service).
 
 ### 2.7 Verify the Installation
+
+For a native installation, check the CLI and local bundles first. For a
+container or remote server, skip to the HTTP checks and use the server's URL.
+
+```shell
+kronk --version
+kronk libs --local --list-installs
+```
+
+The first command prints the installed Kronk version. The second lists managed
+bundles on this machine. An installed bundle does not guarantee that the server
+can load it or use the intended accelerator.
+
+If authentication is enabled, add `-H "Authorization: Bearer $KRONK_TOKEN"`
+to protected requests. Health endpoints remain public.
 
 Check server liveness:
 
 ```shell
-curl http://localhost:11435/v1/liveness
+curl --fail http://localhost:11435/v1/liveness
 ```
 
-List models visible to the server:
+A healthy server returns HTTP 200 with `"status":"up"`. This confirms the API
+is responding. Next, check which models the server recognizes:
 
 ```shell
-curl http://localhost:11435/v1/models
+curl --fail http://localhost:11435/v1/models
 ```
 
-Test the starter model from Section 2.1, or substitute the ID of another
-downloaded chat model:
+Look for the downloaded model's `id` in the `data` array. If it is missing,
+check that the download finished and that the server and local commands use
+the same [data root](#25-models-and-data-paths).
+
+Test the starter model from Section 2.1, or substitute another downloaded
+chat model's ID:
 
 ```shell
 curl http://localhost:11435/v1/chat/completions \
@@ -948,11 +852,9 @@ curl http://localhost:11435/v1/chat/completions \
   }'
 ```
 
-If authentication is enabled, add
-`-H "Authorization: Bearer $KRONK_TOKEN"` to protected API requests, using a
-token with the required permissions. Health endpoints remain public. A
-successful health check confirms the API is responding, not that a particular
-model can load and generate; the chat request checks that separately.
+A successful response contains a `choices` array with an assistant message.
+This confirms that the server can load the selected model and generate a
+response. The wording varies by model and sampling settings.
 
 ### 2.8 Security and Next Steps
 

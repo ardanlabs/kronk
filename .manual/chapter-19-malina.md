@@ -14,175 +14,147 @@
 
 ---
 
-**Experimental:** Malina's public SDK API is subject to change.
+Use Malina to turn a prompt into a PNG or change an existing image. To ask
+questions about an image and get a text answer instead, use
+[multimodal chat](https://www.kronkai.com/manual#113-sending-an-image).
 
 ### 19.1 Overview
 
-Malina is Kronk's image-generation subsystem, powered by
-[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp). It needs
-both compatible native libraries and a supported model bundle. A bundle can be
-a single checkpoint or several pipeline components; downloading a language-model
-GGUF does not supply an image-generation pipeline.
+Malina needs both the [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)
+libraries for your machine and an image model bundle. A language model and
+its vision projector cannot replace either one.
 
-| Surface | Supported workflows |
-| ------- | ------------------- |
-| Model server and BUI | Text-to-image and image editing; PNG results, request progress, and cancellation |
-| Local CLI | Library and curated model-bundle installation, listing, and removal |
-| SDK | Image generation/editing plus ControlNet, ADetailer, video generation, upscaling, and Motion-JPEG encoding |
-
-The server shares memory admission and retention controls with the language
-and Bucky backends. Advanced SDK features are not additional HTTP routes.
-
-### 19.2 Install Stable Diffusion Libraries
-
-Install the pinned bundle for the current host:
+For a first image, run these commands on the server machine as the user who
+will run Kronk. Allow about 4.3 GB for the SD 1.5 model plus space for the
+libraries and temporary downloads.
 
 ```shell
 kronk malina libs --local
+kronk malina model pull sd-1.5 --local
+kronk malina model list --local
+kronk server start
+```
+
+Check that the list includes `sd-1.5`. Leave the server running and use the
+[Image Generator](#195-browser-ui) or the [API](#196-image-generation-and-editing-api)
+from a second terminal. If the server is already running, you can install a
+model through the browser instead of starting a second server.
+
+The Malina CLI requires `--local`. It manages files on the machine where
+you run it, not on a remote server. It does not generate images. The server
+and browser support generation and editing. The experimental Malina SDK
+also supports [other workflows](#198-limitations-and-developer-resources).
+
+### 19.2 Install Stable Diffusion Libraries
+
+The server normally installs and verifies compatible libraries at startup.
+To check platform support, install the default release for this machine and
+see which releases are on disk, run:
+
+```shell
 kronk malina libs --list-combinations --local
+kronk malina libs --local
 kronk malina libs --list-installs --local
 ```
 
-The Malina CLI currently requires `--local`. Server-side management is available
-through the BUI and `/v1/malina/...` APIs, not through default CLI web mode.
-Run `kronk malina libs --help` for version selection, installation for another
-platform triple, and removal.
+The host install reports the version and path after it loads the libraries.
+The default directory is `~/.kronk/malina-libraries/<os>/<arch>/<processor>/`.
 
-Libraries normally live under
-`~/.kronk/malina-libraries/<os>/<arch>/<processor>/`. Supported combinations
-for the pinned release include:
+| Operating system | Architecture | Processors                         |
+| ---------------- | ------------ | ---------------------------------- |
+| `darwin` (macOS) | `arm64`      | `cpu`, `metal`                     |
+| `linux`          | `amd64`      | `cpu`, `vulkan`, `rocm`            |
+| `windows`        | `amd64`      | `cpu`, `cuda`, `vulkan`, `rocm`    |
 
-| Operating system | Architecture | Processors |
-| ---------------- | ------------ | ---------- |
-| macOS | `arm64` | `cpu`, `metal` |
-| Linux | `amd64` | `cpu`, `vulkan`, `rocm` |
-| Windows | `amd64` | `cpu`, `cuda`, `vulkan`, `rocm` |
+The macOS choices share a Metal-capable archive. Selecting `cpu` does not
+force CPU execution. The Linux archives target Ubuntu 24.04. Other systems
+need compatible system libraries, even for CPU execution. GPU builds also
+need compatible drivers and runtimes. There is no Linux CUDA archive in
+this release.
 
-Use `--list-combinations` for the installed release's current list. The macOS
-`cpu` and `metal` choices use the same Metal-capable archive; selecting its CPU
-directory alone does not force CPU execution. This pin has no Linux CUDA or
-Linux/Windows arm64 bundle.
+To install for a specific platform, supply all three values. For example:
 
-The Linux CPU, Vulkan, and ROCm archives are built on Ubuntu 24.04. GPU bundles
-also need a compatible driver/runtime; the ROCm archive targets ROCm 10.1.0.
-The previous pin's Ubuntu 26.04/glibc 2.43 requirement does not describe this
-release. Other distributions still need binary compatibility with the selected
-archive; CPU fallback does not bypass operating-system library requirements.
+```shell
+kronk malina libs --local --install --os=darwin --arch=arm64 --processor=metal
+```
 
-| Variable | Purpose |
-| -------- | ------- |
-| `KRONK_BASE_PATH` | Select the data root without migrating existing files |
-| `KRONK_MALINA_LIB_PATH` | Select an exact stable-diffusion.cpp library directory |
-| `MALINA_LIB` | Legacy fallback for the Malina library path |
-| `KRONK_ARCH`, `KRONK_OS`, `KRONK_PROCESSOR` | Runtime-selection preferences; compatibility checks can select a fallback |
+Use `--remove-install` instead of `--install` with the same three values
+to remove a managed installation you no longer use.
 
-An explicit library path is authoritative. A nonempty directory without
-`version.json` is a read-only user-managed build, not a managed installation.
-Default verified server startup requires managed metadata and can reject it.
-Using independently trusted custom builds requires an advanced verification
-exception; do not disable verification as routine recovery.
+| Setting                  | Effect                                                                 |
+| ------------------------ | ---------------------------------------------------------------------- |
+| `KRONK_BASE_PATH`        | Changes the data root for libraries and models. Does not move files.    |
+| `KRONK_OS`, `KRONK_ARCH`, `KRONK_PROCESSOR` | Set platform preferences. Kronk may select a compatible fallback. |
+| `KRONK_MALINA_LIB_PATH`  | Sets the exact server library directory and bypasses automatic selection. |
 
-Use the libraries pinned to this Kronk release. Newer native libraries are not
-necessarily ABI-compatible; upgrade bindings and libraries together. Offline
-managed installations must match the requested pin and platform. Installation
-is staged so a failed download does not replace the working bundle. Restart
-after changing the selected libraries; the process does not hot-reload them.
+For a server override, specify the installation directory, not its parent.
+An empty directory can receive a new installation. Kronk treats a nonempty
+directory without `version.json` as read-only. Default verification requires
+managed metadata. The local install command uses the data root, so check
+that the server actually selects the directory you installed.
 
-After upgrading Kronk, run `kronk malina libs --local` again. A managed bundle
-recorded for the previous pin is replaced, even if its files still exist; an
-arbitrary newer build is not accepted by default either. User-managed library
-paths are never upgraded automatically. Rebuild or replace those libraries
-from the pinned revision, especially when an upgrade changes the native ABI.
-
-Malina v1.2.7 requires native release `master-1218-1f84309`, authenticated by
-manifest SHA-256 `d3e0c33435481a453881c2825e7797429603a005d42152a12ab014c33e13aa28`.
-This release replaces the native progress callbacks and changes the logging
-callback ABI. The v1.2.6 native bundle (`master-1171-f93d45b`) and v1.2.7 bindings
-are not interchangeable, in either direction. Upgrade the bindings and native
-libraries together, then restart before generating. Existing Kronk image and
-video request/result types remain compatible.
-
-With default verification enabled, installation or verification failures stop
-server startup. Repair the managed bundle locally, then restart. A later native
-initialization failure can instead leave Malina unavailable while the server
-continues; BUI repair is useful only if the server actually remains running.
+**Upgrades and offline use.** Malina v1.2.7 uses `master-1218-1f84309`.
+After upgrading Kronk, run `kronk malina libs --local` again and restart
+the server. This replaces an older managed release when needed. Neither an
+older nor a newer library is necessarily compatible. Use the default rather
+than `--upgrade` (latest) or `--version` (explicit release) unless you have
+verified compatibility. Before going offline, install the matching release
+for the target platform and download the model. Kronk does not hot-reload
+libraries or update user-managed builds.
 
 ### 19.3 Manage Model Bundles
 
-Use the curated catalog rather than an arbitrary repository layout:
+The catalog lists available bundles, file counts, licenses, access restrictions
+and descriptions. The installed list shows sizes and local paths.
 
 ```shell
 kronk malina model catalog --local
 kronk malina model pull sd-1.5 --local
 kronk malina model list --local
-kronk malina model remove sd-1.5 --local
 ```
 
-Models normally live under `~/.kronk/malina-models/<bundle>/`. The catalog
-reports component files, licenses, gating, and download sizes. Budget disk for
-multi-gigabyte downloads and installation staging, not just inference memory.
-Complete installations are reused on subsequent runs.
+Bundles live under `~/.kronk/malina-models/<bundle>/` by default. A bundle
+can be a single checkpoint or several matching files. Pull the bundle ID,
+not a repository URL or individual component. Complete downloads are reused.
+To delete the example **after** you finish using it, run
+`kronk malina model remove sd-1.5 --local`.
 
-| Bundle | Intended use |
-| ------ | ------------ |
-| `sd-1.5`, `sdxl-base-1.0` | Single-checkpoint image generation |
-| `z-image-turbo`, `llada-image-turbo`, `moss-image-sft` | Component-based image generation |
-| `flux2-klein-4b`, `flux2-klein-9b` | Component-based, license-gated image generation |
-| `flux2-klein-base-4b` | Undistilled component-based image generation |
-| `qwen-image-2.1` | Component-based image generation; research/evaluation license |
-| `moss-image-edit-hq` | Image editing with an explicit LoRA; SDK, API, and BUI |
-| `controlnet-canny-sd1.5`, `controlnet-union-sdxl`, `z-image-turbo-controlnet-union` | SDK ControlNet workflows |
-| `adetailer-face-yolov8n` | SDK face refinement |
-| `animatediff-sd1.5`, `wan2.2-s2v-14b` | SDK video workflows |
-| `realesrgan-x4-anime` | SDK upscaling |
-| `kandinsky-imagesr-2.0` | Download-only diffusion super-resolution bundle; execution is not exposed by Kronk |
-| `nucleus-image`, `fastwan2.2-ti2v-5b` | Download-only bundles; their generation presets are not exposed by Kronk |
+The API defaults to **20 steps** and **CFG scale 7** unless noted below.
+Steps control how many sampling iterations you request. CFG scale controls
+how strongly the prompt guides generation. Recommended settings in the table
+are not automatic overrides.
 
-For gated FLUX.2 bundles, accept the provider's license and supply a read token
-through `KRONK_HF_TOKEN` or `HF_TOKEN`. Review each model's license for your use;
-availability in the catalog is not a grant of commercial rights.
+| Bundle                                   | Use and starting settings                                                     |
+| ---------------------------------------- | ----------------------------------------------------------------------------- |
+| `sd-1.5`, `sdxl-base-1.0`               | General generation and editing. Start with the defaults.                       |
+| `z-image-turbo`                         | Set 8 steps and CFG 1.                                                        |
+| `llada-image-turbo`                     | Set 4 steps and CFG 1. Its separate reference editing mode is not available.   |
+| `moss-image-sft`                        | Try CFG 3 and dimensions divisible by 16.                                      |
+| `flux2-klein-4b`, `flux2-klein-9b`      | Gated, distilled models. Set 4 steps.                                         |
+| `flux2-klein-base-4b`                   | Undistilled generation and reference editing. Defaults to 20 steps and CFG 4. |
+| `qwen-image-2.1`                        | Generation and reference editing. Defaults to 20 steps and CFG 6. Use multiples of 32. |
+| `moss-image-edit-hq`                    | Editing only. Requires a source image. Use multiples of 16.                    |
 
-Image requests default to 20 steps and CFG 7, except Klein Base defaults to
-CFG 4 and Qwen Image 2.1 to CFG 6. The BUI resets these settings on model
-selection. Apply other model-specific recommendations explicitly:
-
-- **Z-Image-Turbo:** 8 steps and CFG scale 1.
-- **LLaDA-Image-Turbo:** 4 steps and CFG scale 1. Its distinct native
-  reference-image instruction-editing path is not exposed by Kronk.
-- **MOSS-Image-SFT:** dimensions divisible by 16 and CFG scale 3. The curated
-  bundle has not been locally inference-validated.
-- **FLUX.2 Klein Base 4B:** 20 steps and CFG scale 4; do not use the distilled
-  Klein sampling defaults for this undistilled model.
-- **Qwen Image 2.1:** 20 steps and CFG 6, with output dimensions divisible by 32.
-  Editing uses reference conditioning and the included vision projector.
-
-The server maps the required component roles for supported generation bundles;
-operators do not need to configure individual component paths.
-
-For SDK SDXL Union generation, install `controlnet-union-sdxl` with
-`kronk malina model pull controlnet-union-sdxl --local`. Load its `model` and
-`control_net` paths with `model.WithModelPath` and `model.WithControlNetPath`.
-Supply a preprocessed control image in `GenerateParams.ControlImage` and select
-`ControlType` explicitly: `model.ControlTypeOpenPose`, `model.ControlTypeDepth`,
-`model.ControlTypeScribble`, `model.ControlTypeCanny`, `model.ControlTypeNormal`,
-or `model.ControlTypeSegment` for this six-task checkpoint. For example,
-`params.ControlType = model.ControlTypeCanny` selects edge-map guidance.
-`model.ParseControlType` accepts task names and aliases such as `"lineart"` and
-`"hed"`, rejecting unknown names without requiring native libraries to be loaded.
-The zero value leaves task selection unset; both unset and `model.ControlTypeNone`
-are accepted by ordinary ControlNet but rejected by SDXL Union. Task selection
-does not preprocess the input; use `Canny` for built-in edge detection or supply
-your own map. The Canny-only SD 1.5 bundle does not need a task selector.
-The bundle's ~9.5 GB download size is not a VRAM estimate.
+For gated FLUX.2 downloads, accept the license on Hugging Face and set
+`KRONK_HF_TOKEN` or `HF_TOKEN` to a token with read access in the environment
+of the process downloading the model. For browser downloads that means the
+server, not the browser. Qwen Image 2.1 is for research and evaluation unless
+you obtain a separate commercial license. Check each bundle's terms.
 
 ### 19.4 Server Configuration and Resources
 
-Enable media backends and restart after installation.
-`--media-backends-enabled=false` / `KRONK_MEDIA_BACKENDS_ENABLED=false` skips
-both Malina and Bucky downloads and native initialization. Installing files
-alone does not override this setting.
+Media backends are enabled by default. `--media-backends-enabled=false` or
+`KRONK_MEDIA_BACKENDS_ENABLED=false` skips startup downloads and initialization
+for **both Malina and Bucky**. Installing files does not enable a disabled
+backend. To enable both on startup:
 
-Configure bundles under `malina-models` in the versioned model configuration:
+```shell
+kronk server start --media-backends-enabled=true
+```
+
+To let two requests wait behind one running SD 1.5 request, merge this
+example into `~/.kronk/models/model_config.yaml`. Replace `malina-models: {}`
+if present, keep the other sections and restart the server.
 
 ```yaml
 version: 2
@@ -194,50 +166,57 @@ malina-models:
     cpu-threads: 0
 ```
 
-Merge this mapping into the existing file rather than replacing its other
-sections. `concurrency` defaults to 1. Each additional slot loads another
-native model context and increases RAM/VRAM use substantially. Queue depth
-adds waiting requests without adding execution capacity; it defaults to 0.
-Additional callers can wait for admission up to the configured timeout,
-default three minutes. Restart after changing configuration.
+| Setting             | Default | Meaning                                                                 |
+| ------------------- | ------- | ----------------------------------------------------------------------- |
+| `concurrency`       | `1`     | Simultaneous generations. Each additional slot loads another model copy. |
+| `queue-depth`       | `0`     | Extra requests admitted to wait. Does not increase generation speed.     |
+| `admission-timeout` | `3m`    | Maximum wait to enter a full queue or take a free slot.                  |
+| `cpu-threads`       | `0`     | Use the library default. Set a positive count to override it.            |
 
-The shared server pool defaults to ten entries per backend with idle expiry
-disabled. Memory pressure and count limits can still evict idle Malina models.
-The three backend pools share a budget but evict only their own idle entries;
-an idle language model is not automatically unloaded to admit an image model.
-See [Chapter 8](https://www.kronkai.com/manual#84-model-pool-and-resource-budgets).
+In this example a fourth request can wait up to three minutes **to enter**
+the queue. Even with `queue-depth: 0`, callers can wait for admission.
+The separate `--inference-timeout` (default `60m`) covers the entire POST,
+including waits and generation.
+
+Download size is not a RAM or VRAM estimate. Start with one slot. The
+server normally retains up to ten models per backend with no idle expiry.
+The backends share a memory budget, but Malina can evict only its own idle
+models. An idle language model can still prevent an image model from loading.
+See [Model Pool and Resource Budgets](https://www.kronkai.com/manual#84-model-pool-and-resource-budgets).
 
 ### 19.5 Browser UI
 
-Use the library and model-management pages to prepare a compatible installation.
-In **Image Generator**, select an installed generation model, enter a prompt,
-and set dimensions, steps, CFG scale, and seed. Upload a PNG/JPEG to select
-image-to-image; choose strength for workflows that use it. The result shows dimensions and can be
-downloaded as PNG.
+1. Open `http://localhost:11435/admin/`. Check **Malina → Libs → Manage**
+   and **Malina → Models → List**. Choose **Pull** if the model is missing.
+2. Open **Apps → Image Generator**. Select an installed generation model.
+   Changing models resets **Steps** and **CFG scale** to the API defaults.
+3. Choose **Text to image** and describe the result, or **Image to image**,
+   upload a PNG or JPEG and describe the change. MOSS Image Edit HQ selects
+   image mode automatically.
+4. Leave **Size** on **Automatic** or choose an output size. Open
+   **Generation settings** to adjust sampling, seed and, where available,
+   edit strength.
+5. Choose **Generate Image** or **Transform Image**. Check the dimensions
+   beside the result and choose **Download PNG** to save it.
 
-The progress panel reports only the current request, including workflow stage,
-units, and sampling pass when available. Unknown totals display indeterminate
-progress. **Cancel generation** aborts the HTTP request and requests cooperative
-native cancellation; resource release may take time.
-
-MOSS Image Edit HQ is available only in image mode and requires a source image.
-Its dimensions align to multiples of 16. Qwen Image 2.1 and Klein Base use the
-upload as a reference for instruction-based editing, not an img2img starting
-latent. These three workflows do not use the generic strength control. Qwen's
-research/evaluation license requires separate commercial permission.
-See Chapter 13 for browser authentication.
+The progress panel follows this request only. An indeterminate bar means
+the total is not known yet. **Cancel generation** asks the server to stop.
+The slot may remain busy until the current operation stops.
 
 ### 19.6 Image Generation and Editing API
 
-All image routes follow inference authorization. `authenticated` requires a
-valid token; `full-protected` additionally requires `image-generations`.
-Inference is public in `open` and `management` modes.
+The `/v1/images/` routes are public in `open` and `management` modes.
+`authenticated` requires a valid token. `full-protected` also requires the
+`image-generations` grant. For protected requests, add
+`-H "Authorization: Bearer $KRONK_TOKEN"` to each `curl` command below.
 
-Create an image with JSON:
+#### Generate and save a PNG
+
+Send JSON to `POST /v1/images/generations`. These shell examples use `jq`
+and `base64` to save just the PNG rather than print the encoded image.
 
 ```shell
-curl http://localhost:11435/v1/images/generations \
-  -H "Authorization: Bearer $KRONK_TOKEN" \
+curl -fsS http://localhost:11435/v1/images/generations \
   -H 'Content-Type: application/json' \
   -d '{
     "model": "sd-1.5",
@@ -247,264 +226,197 @@ curl http://localhost:11435/v1/images/generations \
     "cfg_scale": 7,
     "seed": 42,
     "response_format": "b64_json"
-  }'
+  }' -o generation.json &&
+jq -er '.data[0].b64_json' generation.json | base64 -d > lighthouse.png
 ```
 
-Omit Authorization for an unprotected local server. Unknown JSON fields are
-rejected. Request controls are:
-
-| Field | Default | Contract |
-| ----- | ------- | -------- |
-| `model` | Required | Installed generation bundle ID |
-| `prompt` | Required | Nonempty text prompt |
-| `negative_prompt` | Empty | Undesired features |
-| `size` | `512x512` for generation | `WIDTHxHEIGHT`; multiples of 8, each 64–1024, at most 1,048,576 pixels |
-| `steps` | `20` | 1–1,000 |
-| `cfg_scale` | `7` | Positive finite value; follow model recommendations |
-| `seed` | `-1` | `-1` requests random selection |
-| `n` | `1` | Only one image is supported |
-| `response_format` | `b64_json` | Only base64 PNG output is supported; no URL response |
-
-The response has `created` and a one-element `data` array containing
-`b64_json`, `seed`, `width`, and `height`. Decode `b64_json` to save the PNG.
-The returned seed retains the requested value, including `-1`; it does not
-expose a resolved random seed. Do not expect identical pixels across model,
-backend, or native-library changes.
-
-Transform an image with multipart form fields:
+The response contains `created` (Unix seconds) and a one-element `data`
+array. Inspect the dimensions and seed without displaying the image data:
 
 ```shell
-curl http://localhost:11435/v1/images/edits \
-  -H "Authorization: Bearer $KRONK_TOKEN" \
-  -F model=sd-1.5 \
-  -F prompt='A watercolor illustration at sunset' \
-  -F image=@source.png \
-  -F strength=0.6 \
-  -F steps=20
+jq '.data[0] | {width, height, seed}' generation.json
 ```
 
-Editing accepts the same generation controls plus required PNG/JPEG `image`
-and optional `strength` (default `0.75`, greater than zero through 1). Uploads
-are limited to 25 MiB and decoded images to 32 Mi pixels. Without `size`, the
-server preserves aspect ratio, scales down to at most 1024 pixels per side,
-and rounds dimensions down to multiples of eight. Explicit dimensions resize
-the source to that size. The response has the same base64 PNG shape.
+Expect `width` and `height` of `512` and `seed` of `42`. The response echoes
+the requested seed, including `-1` for random selection. It does not reveal
+the random seed used. Set a fixed seed to compare settings. Changing models,
+libraries or hardware can change the result even with the same seed.
 
-Both operations use the server's inference deadline. Cancellation requests
-native work to stop but can take time to finish; it is not a guarantee of
-immediate resource release.
+#### Request fields
+
+Use these fields for either operation. Generation rejects unknown JSON fields.
+
+| Field             | Default       | Accepted values                                                               |
+| ----------------- | ------------- | ----------------------------------------------------------------------------- |
+| `model`           | Required      | Installed bundle ID for the operation                                         |
+| `prompt`          | Required      | Nonblank description or editing instruction                                    |
+| `negative_prompt` | Empty         | Features to avoid. Neither prompt may contain a NUL character.                 |
+| `size`            | Automatic     | `WIDTHxHEIGHT`, 64–1024 each, multiples of 8 unless stricter rules apply below |
+| `steps`           | `20`          | Integer from 1 to 1,000                                                        |
+| `cfg_scale`       | `7`, `4` or `6` | Positive finite number. See [bundle defaults](#193-manage-model-bundles).   |
+| `seed`            | `-1`          | Signed 64-bit integer. Use `-1` for a random result.                            |
+| `n`               | `1`           | One image only. Zero also selects the default.                                 |
+| `response_format` | `b64_json`    | Base64 PNG only. No URL output.                                               |
+| `stream`          | `false`       | `true` for [progress and result events](#197-progress-and-administration)     |
+| `user`            | Empty         | Optional string. Does not select a model or grant access.                     |
+
+Omit `size` for automatic sizing. Text generation defaults to `512x512`.
+Qwen Image 2.1 requires multiples of 32 for both operations.
+
+#### Edit an image
+
+Send `multipart/form-data` to `POST /v1/images/edits`. This example uses the
+PNG from the previous request. The response has the same JSON format.
+
+```shell
+curl -fsS http://localhost:11435/v1/images/edits \
+  -F model=sd-1.5 \
+  -F prompt='A watercolor illustration at sunset' \
+  -F image=@lighthouse.png \
+  -F strength=0.6 \
+  -F steps=20 -o edit.json &&
+jq -er '.data[0].b64_json' edit.json | base64 -d > watercolor.png
+```
+
+Supply one PNG or JPEG in `image`. The file limit is 25 MiB, the entire
+multipart body limit is 26 MiB and the decoded image limit is 33,554,432
+pixels. The server determines output dimensions and uses the upload
+differently depending on the model:
+
+| Workflow                           | How the upload is used                                                        | Output alignment |
+| ---------------------------------- | ----------------------------------------------------------------------------- | ---------------- |
+| Standard image-to-image            | Resizes the source to the output size and uses it as the starting image.       | 8 pixels         |
+| `moss-image-edit-hq`               | Resizes the source for the bundled editing workflow. No strength control.      | 16 pixels        |
+| `qwen-image-2.1`                   | Uses the source as a reference for the instruction. No strength control.       | 32 pixels        |
+| `flux2-klein-base-4b`              | Uses the source as a reference for the instruction. No strength control.       | 8 pixels         |
+
+For standard edits, `strength` defaults to `0.75`. Use a finite number
+greater than 0 and at most 1. Lower values retain more of the original.
+Omit `strength` for MOSS Image Edit HQ and reference edits.
+
+With automatic sizing, the server scales down proportionally to fit within
+1024×1024, then rounds each side down to the required multiple. For example,
+1600×901 becomes 1024×576 with SD 1.5. A 139×119 source becomes 128×112
+with MOSS Image Edit HQ or 128×96 with Qwen. If a side falls below 64 pixels,
+crop or resize the source first.
+
+An explicit `size` must already be aligned. It can stretch a standard or
+MOSS edit if the proportions differ. For reference edits it sets the output
+size, not the reference size. The server scales the reference down only if
+a side exceeds 1024 pixels.
 
 ### 19.7 Progress and Administration
 
-Set `stream: true` in a generation JSON body, or `stream=true` in edit multipart
-fields, to receive `text/event-stream` on the POST response. Named `progress`
-events contain `scope: "request"`, `stage`, `detail`, `unit`, `sample_pass`,
-`step`, `steps`, and `percent`. A zero `steps` means an unknown total; do not
-interpret its percentage as measurable completion. The final `result` event
-contains the normal image response. An `error` event contains an error code
-and message. Without streaming, the JSON response is unchanged. Closing the
-request requests cancellation. Errors before streaming starts use HTTP errors.
+#### Follow one request
 
-`GET /v1/images/events` is an SSE stream reporting `scope: "global"`, `step`,
-`steps`, `percent`, and `seconds_per_step`. Progress is process-global and not
-request-correlated; it must not be treated as the completion signal for an
-individual request. Use the POST response for that result.
+Set `"stream": true` in generation JSON or add `-F stream=true` to an edit.
+Use `curl -N` to see server-sent events as they arrive. This example saves
+the stream, including the large final image, to `generation.sse`:
 
-SDK callers can set `Progress` on `model.GenerateParams`, `model.DetailParams`,
-or `model.VideoParams` for request-specific, context-local events:
-
-```go
-params := model.NewGenerateParams()
-params.Prompt = "A lighthouse during a thunderstorm"
-params.Progress = func(event model.GenerationProgress) {
-    if event.Total == 0 {
-        fmt.Printf("%s %s: %d %s (total unknown)\n",
-            event.Stage, event.Detail, event.Completed, event.Unit)
-        return
-    }
-    fmt.Printf("%s pass %d: %d/%d %s\n",
-        event.Stage, event.SamplePass, event.Completed, event.Total, event.Unit)
-}
-result, err := mln.Generate(ctx, params)
+```shell
+curl -NsS http://localhost:11435/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"sd-1.5","prompt":"A lighthouse at dusk","stream":true}' \
+  -o generation.sse
 ```
 
-Events retain `Stage`, `Detail`, `Unit`, `SamplePass`, `Completed`, and `Total`.
-Totals reflect the actual native schedule, not necessarily the requested step
-count. `Total == 0` means unknown; do not divide by it. Sampling passes count
-from one per request; preparatory events can have pass zero. Callbacks run
-synchronously and must not panic or reenter the model. Different model contexts
-may invoke callbacks concurrently. Handlers are cleared before context reuse,
-including after cancellation or failure. Legacy `malina.WithProgress` remains
-available for process-global sampling progress only, including video and DGL
-sampling. Its seconds-per-step value measures the completed native step, not a
-running average. Loading events require the request-local callback. Passing nil
-or `malina.DiscardProgress` disables the global handler; neither restores native
-terminal progress. Context-local SDK events do not change the global HTTP/BUI
-stream, which likewise reports sampling only.
+The POST returns `text/event-stream` instead of a single JSON document.
+Each named event has a JSON `data` payload:
 
-Malina v1.2.7 also provides context-local preview options, preview frames,
-per-step timing, and loading-byte/elapsed-time payloads. Kronk's SDK progress
-type and HTTP progress events retain the stage, detail, unit, pass, and work
-counts only; preview configuration and the additional payloads are not exposed.
-Use Malina's raw `sd.SetGenerationProgressCallbackWithOptions` when building
-an application that owns its native contexts and needs those payloads.
+| Event      | Meaning                                                                                 |
+| ---------- | --------------------------------------------------------------------------------------- |
+| `progress` | `scope: "request"`, `status: "progress"`, `step`, `steps` and `percent` for current work |
+| `result`   | The complete image response, including `data[0].b64_json`                                |
+| `error`    | Generation failed. Check `error.code`, `error.type` and `error.message`.                 |
 
-Canceling the request context requests cooperative native cancellation for
-image generation, ADetailer, AnimateDiff, and MOSS editing. Calls retain their
-admission slot until native execution and cancellation have stopped, then clear
-progress handlers before context reuse. Cancellation is not an immediate
-interruption of every native operation. ESRGAN upscaling cannot currently be
-interrupted after entering native code; a canceled result is discarded.
+Progress can include `stage`, `detail`, `unit` and `sample_pass`. A total
+of `steps: 0` means unknown. The total can differ from the requested sampling
+steps or change between stages. A stage reaching 100% does not mean the PNG
+is ready. Wait for `result`. Errors before streaming starts, including input
+validation failures, use HTTP errors. Closing the POST requests cancellation.
 
-Management APIs require administrator access in every authorization mode except
-`open`:
+#### Watch server-wide sampling
 
-| Method and path | Purpose |
-| --------------- | ------- |
-| `GET /v1/malina/libs` | Active native library installation |
-| `GET /v1/malina/libs/integrity` | Verify the selected library bundle |
-| `GET /v1/malina/libs/combinations` | Supported platform combinations |
-| `GET /v1/malina/libs/installs` | Installed bundles |
-| `POST /v1/malina/libs/pull` | Install libraries |
-| `DELETE /v1/malina/libs/installs` | Remove an installation |
-| `GET /v1/malina/models` | Installed model bundles |
-| `GET /v1/malina/models/catalog` | Curated model catalog |
-| `POST /v1/malina/models/pull` | Download a bundle |
-| `DELETE /v1/malina/models/{model}` | Remove a model bundle |
+```shell
+curl -N http://localhost:11435/v1/images/events
+```
 
-See Chapter 9 for API conventions and Chapter 15 for server logs and metrics.
+This separate stream sends an initial `connected` status, then unnamed
+events with `scope: "global"`, `status: "progress"`, `step`, `steps`,
+`percent` and `seconds_per_step`. It reports sampling across all requests,
+not loading stages or individual results. Closing this stream stops monitoring,
+not generation. Neither stream provides preview images.
+
+#### Manage the server installation
+
+The `/v1/malina/` routes require administrator access except in `open` mode.
+This includes listing installed models, even when image generation is public.
+
+| Method and path                         | Purpose                                                                |
+| --------------------------------------- | ---------------------------------------------------------------------- |
+| `GET /v1/malina/libs`                   | Inspect the selected library installation.                              |
+| `GET /v1/malina/libs/integrity`         | Verify that installation.                                               |
+| `GET /v1/malina/libs/combinations`      | List supported platforms.                                               |
+| `GET /v1/malina/libs/installs`          | List installed libraries.                                               |
+| `POST /v1/malina/libs/pull`             | Install for the host or specify `os`, `arch` and `processor` together as query parameters. |
+| `DELETE /v1/malina/libs/installs`       | Remove the installation named by `os`, `arch` and `processor` query parameters. |
+| `GET /v1/malina/models`                 | List installed bundles, sizes and supported image operations.             |
+| `GET /v1/malina/models/catalog`         | List available bundles, files, licenses and access restrictions.          |
+| `POST /v1/malina/models/pull`           | Download a bundle with a JSON body such as `{"source":"sd-1.5"}`.         |
+| `DELETE /v1/malina/models/{model}`      | Remove a bundle by ID.                                                   |
+
+For example, to see which installed bundles can generate or edit images:
+
+```shell
+curl -fsS http://localhost:11435/v1/malina/models |
+  jq '.models[] | {id, basic_text_to_image, image_to_image}'
+```
 
 ### 19.8 Limitations and Developer Resources
 
-The server exposes basic text-to-image and image-to-image only. ControlNet,
-ADetailer, video, upscaling, and AVI encoding remain SDK workflows. A feature
-in upstream stable-diffusion.cpp does not establish a supported Kronk workflow
-or a curated, licensed model bundle. The catalog is intentionally bounded.
+The catalog includes more than the server can run. A successful pull means
+the files are installed, not that the bundle works with `/v1/images/`.
+Image Generator lists only installed bundles with `basic_text_to_image` or
+`image_to_image` enabled.
 
-SDK video results retain the effective frame rate, generated audio, and
-generation metadata; AVI encoding remains video-only.
+| Bundle                                                         | Availability outside the image API                                         |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `controlnet-canny-sd1.5`, `controlnet-union-sdxl`, `z-image-turbo-controlnet-union` | SDK only. Guide generation with a control image. |
+| `adetailer-face-yolov8n`                                       | SDK only. Refine faces with SD 1.5.                                        |
+| `animatediff-sd1.5`, `wan2.2-s2v-14b`                          | SDK only. Generate video with AnimateDiff or audio-conditioned Wan.         |
+| `realesrgan-x4-anime`                                          | SDK only. Upscale an image with Real-ESRGAN.                                |
+| `kandinsky-imagesr-2.0`, `nucleus-image`, `fastwan2.2-ti2v-5b` | Download only. Neither the Kronk SDK nor the server offers these workflows. |
 
-The SDK's `NewGenerateParams()` defaults to 512×512, 20 steps, CFG scale 7,
-a random seed, image-to-image strength 0.75, and ControlNet strength 1.
-The HTTP API and BUI use the bundle-specific CFG defaults described above. Set
-`params.Canny = model.NewCannyParams()` to enable Canny preprocessing on a
-control image; a zero `CannyParams` disables it. Preprocessing does not mutate
-the caller's image.
+SDXL Union requires a prepared control image and an explicit task: pose,
+depth, scribble, Canny edges, surface normals or segmentation. Selecting a
+task does not prepare the input. The SD 1.5 Canny bundle needs no task
+selection. ADetailer inpainting and AnimateDiff output dimensions must be
+multiples of 64. AnimateDiff does not accept image or audio conditioning.
+Video results can include audio, but Motion-JPEG AVI export is video-only.
 
-ADetailer accepts an SD 1.5 checkpoint and detector. `NewDetailParams()` defaults
-to 64×64 inpainting, 20 steps, CFG 7, strength 0.75, a random seed, confidence
-0.3, detector input size 640, four regions, padding 32, and mask blur 4. Override
-these through the typed `DetailParams` fields, not an `ExtraArgs` string.
-Inpaint dimensions must be multiples of 64. AnimateDiff likewise requires an
-SD 1.5 checkpoint and output dimensions divisible by 64; its bundled workflow
-does not support image or audio conditioning.
-These workflows create reusable execution contexts before loading weights;
-model-file errors can surface on the first generation rather than construction.
-Their `ModelInfo.ModelVersion` is empty.
-
-MOSS editing uses `Generate` with an `InitImage` and output dimensions divisible
-by 16. Configure diffusion weights, LLM, vision projector, tokenizer, VAE, and
-`MOSSImageEditLoraPath` from the `moss-image-edit-hq` bundle. Its LoRA weight is
-1; generic img2img `Strength` does not control this workflow. ControlNet is not
-supported for MOSS editing.
-
-For Qwen Image 2.1 and FLUX.2 Klein Base instruction editing, pass source images
-in `GenerateParams.RefImages`, not `InitImage`. Reference images condition the
-output without setting its starting latent. Qwen output dimensions must be
-divisible by 32. The HTTP edit endpoint maps its single upload to this reference
-collection for these bundles.
-
-Upscaling uses the loaded model's actual scale and retains native generation
-metadata through `UpscaleWithInfo`. Image pixels, video frames, audio samples,
-and generation metadata returned by the SDK remain valid after model unloading.
-`GeneratedVideo.Audio` is a value: empty `Audio.Data` means no generated audio.
-Copying result structs does not deep-copy their pixel or sample slices.
-
-`GenerationInfo` on image, video, and upscale results contains the executed DGL
-source, not JSON. `Seed` retains the requested seed, including -1 for random.
-Call Malina's `sd.GenerationMetadata(result.GenerationInfo)` for best-effort
-inferred image-parameter JSON; video and upscale workflows may return `{}`.
-GenerationInfo is separate from PNG/AVI output. Treat DGL as executable code:
-do not run untrusted source; it has the process's file permissions.
-
-Malina provides `sd.RunDGLWithInputs` for named image, string, and byte
-inputs, but Kronk does not expose arbitrary DGL execution through its SDK or
-HTTP API. Existing typed workflows continue to supply image inputs without
-losing result metadata. No application-controlled file or URL resolver is added.
-
-The `kandinsky-imagesr-2.0` bundle can be downloaded with
-`kronk malina model pull kandinsky-imagesr-2.0 --local` (MIT; about 8.1 GB).
-Its transformer and matching FLUX VAE implement diffusion-based 2×/4× image
-super-resolution, not ESRGAN. Kronk's `Upscaler` cannot load this bundle and
-the generation pool rejects it. Executing it requires Malina's separate
-`sd.UpscaleKandinskyImage` workflow; Kronk does not yet provide its scale
-selection, tiled-output memory budgeting, SDK operation, HTTP endpoint, or BUI
-generation controls. The generic bundle weight estimate is not an inference
-memory guarantee for this workflow; the full output accumulator still consumes
-memory despite tiling.
-
-`nucleus-image` (Apache-2.0; about 18 GB) and `fastwan2.2-ti2v-5b`
-(Apache-2.0; about 15.1 GB) can also be downloaded with
-`kronk malina model pull <bundle> --local`. They are not selectable in Image
-Generator and the generation pool rejects them before reserving memory.
-Nucleus is a 17B-total sparse MoE model (about 2B active); its text-only preset
-uses 24 steps, CFG 4.5, Euler/discrete sampling, and flow shift 1.0. Those model
-defaults and text-only restrictions are not integrated into Kronk's generator,
-so this release exposes its download rather than claiming a supported workflow.
-FastWan
-needs a three-step text/image-to-video workflow, distinct from the existing
-AnimateDiff and audio-conditioned Wan workflows. Download sizes and the generic
-weight estimate do not establish an inference memory budget for either bundle.
-
-Malina's `sd.VideoFrameCount` can query a model's effective frame count, and
-`sd.DecodeVideo` can decode in-memory video and its soundtrack. Kronk does not
-add video uploads, a frame-count query, or new media formats in this upgrade;
-its existing video results already retain the actual returned frames and FPS.
-`sd.DeviceMemory` supplies backend memory estimates, possibly zero when unknown;
-it does not replace Kronk's shared resource budget or model-memory estimates.
-Per-upscaler progress callbacks, the new INT8/Sol attention selector, and
-Ideogram4.6 dev workflows are also not exposed by Kronk. Existing flash/Sage
-attention settings remain available; an upstream option does not add a new
-Kronk configuration field or a curated model bundle.
-
-RelayVSR and SeedVR2 video upscaling are not bound by Malina and are not exposed
-by Kronk. The existing upscaler supports ESRGAN-style image upscaling, not those
-video workflows. Upstream MiniMax-H3-Image and HyperFlow capabilities do not add
-curated Kronk bundles or establish verified server support.
-
-MiniMax ClipProj encoder variants, pi-H3 audio/video generation, frame-indexed
-guides, and audio/video continuation are not exposed as Kronk workflows. Native
-DGL media decoding and FFmpeg-backed encoding do not add new Kronk upload or
-export formats; `SaveAVI` remains video-only Motion-JPEG AVI.
-
-Interleaved `<image:source>` prompt-image resolution is not exposed by Kronk's
-SDK or HTTP API. It is distinct from image-to-image editing and requires a
-compatible vision conditioner, additional model components, input limits, and
-an application-controlled image resolver. A prompt marker does not authorize
-Kronk to read a local file or fetch a URL. The curated bundles and memory
-estimates do not claim support for that additional workflow.
-
-Use the generated Malina SDK reference and `examples/malina*` for application
-development. Source-checkout targets include `make example-malina`,
-`make example-malina-img2img`, `make example-malina-controlnet`,
-`make example-malina-adetailer`, `make example-malina-animatediff`,
-`make example-malina-s2v`, and `make example-malina-upscale`. These can download
-multi-gigabyte model bundles and execute native inference. They are not
-required steps for operating the HTTP server.
+The server does not accept masks, multiple reference uploads, video inputs
+or arbitrary generation scripts. A prompt containing a path or URL does
+not upload an image. Use the multipart edit endpoint. For SDK-specific
+options, see the Malina and Malina Model references in the browser's SDK
+documentation. The SDK is experimental and its interface may change.
 
 ### 19.9 Troubleshooting
 
-| Symptom | Action |
-| ------- | ------ |
-| Startup fails during library installation or verification | Install the pinned managed bundle locally, inspect the error, then restart. Do not routinely disable verification. |
-| No compatible host bundle | Check `kronk malina libs --list-combinations --local`; use a published platform/backend. |
-| Files exist but image inference is unavailable | Enable media backends and restart; inspect native initialization errors. |
-| Custom libraries cannot be upgraded or removed | Directories without managed metadata are read-only; manage them independently. |
-| Gated download returns 401/403 | Accept the provider's license and supply a read token privately. |
-| Invalid generation request | Check installed bundle ID, prompt, dimensions, steps, CFG scale, and edit strength. |
-| Black/white images or NaN diagnostics | Verify the pinned library/model combination and model-specific guidance; report backend, format, and settings rather than changing unrelated defaults. |
-| Admission timeout or server busy | Inspect running work and shared memory; reduce concurrency/sizing or unload unused models. Increase waiting only if callers can tolerate it. |
-| Library path changed but behavior did not | Restart; native libraries are not hot-reloaded. |
+| Symptom | What to check |
+| ------- | ------------- |
+| Startup stops during installation or verification | Run `kronk malina libs --local` on the server host. Check the version and path, remove unintended path overrides and restart. Keep verification enabled. |
+| Server runs but images are unavailable | Check startup logs for a disabled backend, unsupported runtime or initialization failure. Check `kronk malina libs --list-combinations --local` and driver compatibility. Restart after repairs. |
+| Files exist but Image Generator has no model | Compare `kronk malina model list --local` with `GET /v1/malina/models`. Check the server user, data root and image operation flags. Reload the page after a CLI download. |
+| A model download returns 401 or 403 | Check license acceptance and the Hugging Face read token on the downloading machine. For a Kronk management route, check administrator access instead. |
+| The request is rejected | Check the bundle ID, nonblank prompt, output alignment and upload limits. Use `/v1/images/edits` for MOSS Image Edit HQ. Remove unsupported JSON fields. |
+| The edit looks stretched or changes too much | Try automatic sizing. For standard edits, reduce `strength`. For reference edits, describe what should stay the same. |
+| Images are black or white, or logs report NaN | Check the pinned runtime and bundle settings. Record the processor, bundle, dimensions, steps, CFG and fixed seed when reporting the problem. |
+| Requests time out or the model will not load | Check active requests and available memory. Unload unused models and try one slot and a smaller image. A deeper queue cannot free memory. |
+| Progress reaches 100% but no PNG appears | Check the POST for a final `result` or `error`. Global progress cannot identify your request. |
+
+See [Chapter 15](https://www.kronkai.com/manual#157-diagnosing-performance-and-availability)
+for logs, metrics and checks that distinguish a running server from one
+that can serve your request.
 
 ---
 

@@ -16,47 +16,45 @@
 
 ---
 
-Bucky is Kronk's speech-to-text subsystem. It uses
-[`whisper.cpp`](https://github.com/ggerganov/whisper.cpp) and is available
-through:
-
-- the `/v1/audio/transcriptions` and `/v1/audio/translations` HTTP endpoints;
-- the Browser UI (BUI) Translator;
-- the `kronk bucky` management commands; and
-- the Go packages under `sdk/bucky`.
-
-Using Bucky requires both a compatible whisper.cpp library bundle and a
-Whisper model. The libraries run the inference engine; the model contains the
-speech-recognition weights.
-
-Developer-level package, lifecycle, and test information belongs in
-[Chapter 20: Developer Guide](https://www.kronkai.com/manual#chapter-20-developer-guide).
+Bucky turns speech into text in the original language or translates it into
+English. Use **Apps → Translator** for a recording or upload, or send a file
+to the [audio API](#1861-request-and-response) for text, JSON or subtitles.
+The `kronk bucky` commands manage libraries and models, not transcription.
 
 ### 18.1 Overview
 
-Bucky supports these common workflows:
+You need a compatible whisper.cpp library bundle and a Whisper GGML `.bin`
+model. A chat model in GGUF format cannot substitute for either. To try a
+small multilingual model on a machine without a running server:
 
-- transcribe an uploaded or recorded audio file;
-- translate speech from a supported language into English;
-- return plain text, JSON, SRT, or WebVTT;
-- transcribe separate audio channels as separate speakers through the SDK; and
-- consume partial and final transcript events from live audio through the SDK.
+```sh
+kronk bucky model pull tiny --local
+kronk server start
+```
 
-The HTTP endpoint follows the OpenAI audio transcription request shape. It is
-protected by Kronk's `transcriptions` endpoint grant in `full-protected` mode.
-`authenticated` requires a valid token without grants; `open` and `management`
-leave inference public. See Chapter 12.
+By default the server installs or verifies the libraries at startup and loads
+`tiny` on the first request. If the server is already running, use
+`kronk bucky model pull tiny` instead. In another terminal, replace
+`speech.wav` with a local recording and request plain text:
 
-Whisper models use GGML `.bin` files and are separate from the GGUF models used
-by Kronk's language-model backend. Bucky models and language models share the
-server's memory budget and pool controls.
+```sh
+curl -sS http://localhost:11435/v1/audio/transcriptions \
+  -F model=tiny -F file=@speech.wav -F response_format=text
+```
+
+The examples assume the default `open` mode. For protected requests, add
+`-H "Authorization: Bearer $KRONK_TOKEN"` to curl. Both audio routes are public
+in `management` mode. `authenticated` requires a valid token; `full-protected`
+requires the `transcriptions` grant for non-admin tokens on **both** routes.
+See [Chapter 12](https://www.kronkai.com/manual#chapter-12-security-and-authentication).
 
 ### 18.2 Install Whisper Libraries
 
-Install the default library bundle for the current host:
+To prepare the server host before startup, install the default bundle locally:
 
 ```sh
-kronk bucky libs
+kronk bucky libs --local
+kronk bucky libs --list-installs --local
 ```
 
 Bucky v1.1.7 defaults to whisper.cpp v1.9.6 with this authenticated pin:
@@ -68,13 +66,13 @@ v1.9.6@sha256:65201f945ec1c04b8a7da162675ce3f89c017f5fc5df12c9f418e70d3fbbd99a
 The digest authenticates the release manifest; each downloaded archive is
 verified against that manifest.
 
-The supported bundles are:
+Use `kronk bucky libs --list-combinations --local` to check available builds:
 
-| Operating system | Architecture   | Processors              |
-| ---------------- | -------------- | ----------------------- |
-| macOS            | `amd64`, `arm64` | `cpu`, `metal`        |
-| Linux            | `amd64`, `arm64` | `cpu`, `cuda`, `cuda12`, `cuda13`, `vulkan` |
-| Windows          | `amd64`          | `cpu`, `cuda`, `cuda12` |
+| OS (`--os`)      | `--arch`         | `--processor`                               |
+| ---------------- | ---------------- | ------------------------------------------- |
+| macOS (`darwin`) | `amd64`, `arm64` | `cpu`, `metal`                              |
+| `linux`          | `amd64`, `arm64` | `cpu`, `cuda`, `cuda12`, `cuda13`, `vulkan` |
+| `windows`        | `amd64`          | `cpu`, `cuda`, `cuda12`                     |
 
 The v1.9.6 Linux CPU, Vulkan, and CUDA 13 binaries use Ubuntu 26.04
 (glibc 2.43) as their supported runtime baseline. For older distributions,
@@ -82,17 +80,11 @@ use a matching container or build the pinned native revision for that host;
 do not assume these binaries will load. CUDA 12 bundles retain their older
 build baselines: Ubuntu 24.04 for `amd64` and Ubuntu 22.04 for `arm64`.
 
-Use the CLI as the current source of truth for available combinations:
+Without `--local`, commands manage the running server. For example:
 
 ```sh
-kronk bucky libs --list-combinations
-```
-
-Other useful operations are:
-
-```sh
-# Install a particular version for the current host.
-kronk bucky libs --version=v1.9.6
+# Install the server's default bundle.
+kronk bucky libs
 
 # Install another bundle alongside the active one.
 kronk bucky libs --install --arch=amd64 --os=linux --processor=cuda
@@ -100,26 +92,20 @@ kronk bucky libs --install --arch=amd64 --os=linux --processor=cuda
 # Install the Linux CUDA 13 bundle alongside CUDA 12.
 kronk bucky libs --install --arch=amd64 --os=linux --processor=cuda13
 
-# List or remove installed bundles.
+# List bundles and remove an unused CUDA 12 installation.
 kronk bucky libs --list-installs
 kronk bucky libs --remove-install --arch=amd64 --os=linux --processor=cuda
 ```
 
-The commands use the running model server by default. Add `--local` to manage
-the files directly without a server. Pass `--base-path` to manage bundles under
-`<base-path>/bucky-libraries`. An explicit path takes precedence over
-`KRONK_BASE_PATH`.
+The default library root is `~/.kronk/bucky-libraries/`. For local commands,
+`--base-path` takes precedence over `KRONK_BASE_PATH`. Use the same base path
+and account as the server. `kronk bucky libs --local` uses this library root,
+not the server's `KRONK_BUCKY_LIB_PATH` override. Installing another bundle
+does not switch the running server to it. Restart after changing libraries.
 
-The BUI's **Whisper Libraries** screen provides the same installation and
-removal operations when the server is running. Default library installation or
-verification failures stop startup; install a compatible managed bundle with
-`kronk bucky libs --local`, then **restart the server**. If startup reached native
-initialization but Bucky failed, the server can remain running in degraded mode
-and the BUI can manage libraries. It does not automatically retry initialization.
+#### Automatic selection
 
-Libraries are installed below `~/.kronk/bucky-libraries/` by default. Kronk
-normally treats the detected processor as a preference and verifies that the
-corresponding whisper.cpp bundle can run on the host. CPU and Metal are retained
+Kronk treats the detected processor as a preference. CPU and Metal are retained
 when published for the platform. CUDA is retained only when `nvidia-smi`
 reports a compatible driver and every GPU visible through
 `CUDA_VISIBLE_DEVICES` meets the bundle's compute-capability requirement:
@@ -159,11 +145,13 @@ ROCm artifact, so a shared `KRONK_PROCESSOR=rocm` preference resolves to Vulkan
 on a usable Linux Vulkan host and otherwise to CPU. Startup logs report the
 preferred runtime, selected runtime, and reason.
 
-To select a specific installed bundle or user-managed build authoritatively,
-set its directory before starting the server:
+#### Selecting a specific bundle
+
+To use an installed bundle, set its directory before starting the server:
 
 ```sh
-export KRONK_BUCKY_LIB_PATH=~/.kronk/bucky-libraries/linux/amd64/cuda
+export KRONK_BUCKY_LIB_PATH="$HOME/.kronk/bucky-libraries/linux/amd64/cuda"
+kronk server start
 ```
 
 For CUDA 13, use the corresponding `linux/amd64/cuda13` or
@@ -176,27 +164,23 @@ If the directory contains `version.json`, Kronk adopts its recorded platform
 metadata unless explicitly overridden. A non-empty existing directory without
 that file is treated as a read-only user-managed build and is not installed,
 upgraded, or replaced. Default verified startup requires managed installation
-metadata and fails for such a build. Independently trusted custom builds require
-an advanced startup path with managed verification explicitly disabled; this
-is not routine recovery for a broken installation.
+metadata and fails for such a build. Only use `--lib-verify-enabled=false`
+for independently trusted builds. It disables verification for **all enabled
+backends**, not just Bucky.
 
-The default downloader installs the authenticated whisper.cpp version bound
-to this Bucky dependency, replacing older or arbitrary newer managed bundles
-rather than assuming numerical version order implies ABI compatibility. An
-offline installation must match the requested pin and platform. `--version`
-and `--upgrade` explicitly opt out of the default pin. Restart after replacing
-libraries. If a future upgrade changes the ABI, rebuild or replace user-managed
-libraries yourself; Kronk never mutates a read-only build. Do not mix ggml
-files from independently built Whisper and llama.cpp bundles.
+#### Upgrades and offline use
 
-For v1.9.5 → v1.9.6, the Whisper C API and parameter layouts are unchanged,
-but the bundled ggml library major changes from 0 to 1. Replace the complete
-bundle, including backend libraries and symlinks. When using both SDKs in one
-process, call `kronk.Init` before `bucky.Init`; after Whisper has loaded first,
-Kronk rejects llama initialization and requires a process restart. Equal ggml
-library major versions do not make independently built bundles interchangeable.
+Default startup can replace a managed bundle even if it is **newer** than
+the pinned release. Before going offline, install the exact pin for the target
+platform. `kronk bucky libs --version=v1.9.6` requests a bare release tag, not
+the authenticated pin above. `--upgrade` tracks the latest release instead
+of requiring the default. Prefer the default for compatibility.
 
-The library tools also recognize these platform overrides:
+When upgrading from v1.9.5 to v1.9.6, replace the entire bundle, including
+backend libraries and symlinks. The ggml library major changed from 0 to 1.
+Do not mix files from independently built Whisper and llama.cpp bundles.
+
+#### Platform overrides
 
 | Variable          | Values                                  |
 | ----------------- | --------------------------------------- |
@@ -206,9 +190,7 @@ The library tools also recognize these platform overrides:
 
 Only combinations listed by `--list-combinations` can be installed. Platform
 variables remain preferences during automatic Bucky selection; use
-`KRONK_BUCKY_LIB_PATH` when the selected directory must be exact. Library
-selection is process-wide, so restart the CLI process or server after changing
-it.
+`KRONK_BUCKY_LIB_PATH` when the selected server directory must be exact.
 
 The shared environment spellings `cuda-12` and `cuda-13` map to Bucky's
 `cuda12` and `cuda13` processors. For Bucky install commands, use the
@@ -237,22 +219,22 @@ The transcription models currently included in that catalog are:
 | `large-v3`       | 2.9 GB           | Multilingual; highest accuracy           |
 | `large-v3-turbo` | 1.5 GB           | Multilingual; faster large-model variant |
 
-The catalog also contains `silero-vad`, an auxiliary voice-activity detection
-model. It is not a transcription model. SDK streaming uses its built-in energy
-detector unless the application explicitly selects the Silero model.
+The catalog also contains `silero-vad`, an optional voice-activity detector
+for [live audio](#187-capability-boundaries-and-developer-resources). It can
+appear in the installed list as `silero-v5.1.2`. Do not select it as a
+transcription model.
 
-Pull, list, and remove models with:
+To install a model and confirm its ID on the running server:
 
 ```sh
 kronk bucky model pull tiny
 kronk bucky model list
-kronk bucky model remove tiny
 ```
 
-The pull command accepts a catalog name, a GGML filename such as
-`ggml-tiny.bin`, or a complete download URL. The catalog name `tiny` and the
-filename `ggml-tiny.bin` identify the same multilingual model. English-only
-models use the `.en` suffix, such as `base.en`.
+The pull command accepts a catalog name, a catalog filename such as
+`ggml-tiny.bin`, or an HTTP or HTTPS URL to a compatible `.bin` file. Use
+the installed ID for requests and configuration. For example, `ggml-tiny.bin`
+appears as `tiny`. To delete its file, run `kronk bucky model remove tiny`.
 
 Add `--local` to any model command to operate directly on disk. Installed
 models are stored below `~/.kronk/bucky-models/` by default, using filenames
@@ -260,17 +242,10 @@ such as `ggml-tiny.bin` and `ggml-base.en.bin`.
 
 ### 18.4 Server Configuration
 
-Start the model server normally after installing the libraries and at least
-one model. Bucky uses the standard server address, whose default is:
-
-```text
-http://localhost:11435
-```
-
-The server discovers installed `.bin` files and loads a model when it is first
-requested. Configure each model under the top-level `bucky-models` mapping in
-`~/.kronk/models/model_config.yaml`, using the short ID shown by
-`kronk bucky model list`:
+Models work without a configuration entry. To change the defaults, edit
+`~/.kronk/models/model_config.yaml` and restart the server. Put `bucky-models`
+at the top level, alongside `kms` and `models`, using the short ID shown by
+`kronk bucky model list`. For example:
 
 ```yaml
 version: 2
@@ -282,19 +257,21 @@ bucky-models:
     nthreads: 0
 ```
 
-`nseq-max` controls the number of concurrent operations. Increasing it increases
-runtime memory without duplicating the model weights. `queue-depth` adds waiting
-requests without adding inference capacity. `nthreads` controls native threads
-per operation; zero preserves the whisper.cpp default. Restart the server after
-changing these settings.
+| Setting             | Default | Meaning                                                          |
+| ------------------- | ------- | ---------------------------------------------------------------- |
+| `nseq-max`          | `1`     | Concurrent operations on this model. Must be at least 1.          |
+| `queue-depth`       | `0`     | Additional requests admitted to wait. Cannot be negative.        |
+| `admission-timeout` | `3m`    | Time to wait for admission, not completion. Must be positive.     |
+| `nthreads`          | `0`     | Nonnegative thread count per operation. Zero uses the library default. |
 
-Bucky uses the server's shared pool settings:
+The example lets two requests run and four more wait. Further requests can
+wait up to three minutes for admission before receiving HTTP `429`, unless
+the request ends sooner. Increasing `nseq-max` uses more memory without
+duplicating the weights. Increasing `queue-depth` does not increase throughput.
 
-| Setting          | Server default | Purpose                              |
-| ---------------- | -------------- | ------------------------------------ |
-| Models in pool   | `10`           | Maximum cached models                |
-| Pool TTL         | `0`            | Idle expiration disabled by default; count/memory eviction still applies |
-| Memory budget    | Shared         | Bucky, language, and Malina models compete for the shared budget |
+Bucky shares a memory budget with language and image models. The server's
+`--models-in-pool` limit (default `10`) applies separately to each pool.
+`--pool-ttl=0` disables idle expiry by default, not eviction under pressure.
 
 `--media-backends-enabled=false` / `KRONK_MEDIA_BACKENDS_ENABLED=false` skips
 both Bucky and Malina library downloads and initialization. Installing libraries
@@ -302,59 +279,48 @@ alone does not re-enable inference: enable media backends and restart. Library
 installation/verification failures normally stop startup; native initialization
 failures can leave Bucky unavailable while the server continues.
 
-Server startup constructs the Bucky library manager from `KRONK_BASE_PATH` and
-`KRONK_BUCKY_LIB_PATH`, downloads or verifies the selected bundle, and passes
-the manager's resolved directory to the whisper runtime. This keeps a moved
-base path and an explicit Bucky library path consistent across installation and
-inference. The llama.cpp `--lib-path`/`KRONK_LIB_PATH` setting does not select
-whisper.cpp libraries; use `KRONK_BUCKY_LIB_PATH` for Bucky.
+Use `--bucky-lib-path` or `KRONK_BUCKY_LIB_PATH` to select a whisper.cpp
+directory. `--lib-path` and `KRONK_LIB_PATH` select llama.cpp only.
 
 ### 18.5 Browser UI
 
-The BUI provides three Bucky-related areas:
+Open `http://localhost:11435/admin/`. Use **Bucky → Libs → Manage** to
+install or remove bundles and **Bucky → Models → List → Pull** to download
+a model. Then open **Apps → Translator**:
 
-1. **Whisper Libraries** installs and removes compatible library bundles.
-2. **Whisper Models** browses the catalog and manages downloaded models.
-3. **Translator** records or uploads audio and displays its transcript.
+1. Select an installed Whisper model. Leave **Source language** on
+   **Auto-detect** or choose the language spoken in the recording.
+2. For English output from another language, select **Translate to English**
+   with a multilingual model. Optionally enter names or terms in **Decoder prompt**.
+3. Drop a file onto the page or select **Record from microphone**. Allow
+   microphone access and stop when finished. Recording stops automatically
+   after **30 seconds**. This timer does not apply to file uploads.
+4. Select **Transcribe** or **Translate**. Expand **Segments** for timings.
+   Copy the text or download it as plain text, SRT or WebVTT.
 
-In Translator:
-
-1. Select an installed model.
-2. Upload an audio file or record from the microphone.
-3. Leave the source language on **Auto-detect**, or select a language hint.
-4. Optionally enable translation to English or provide a decoder prompt.
-5. Select **Transcribe** or **Translate**.
-
-Translator requests `verbose_json` and displays the text and segment timing.
-It does not expose every field or response format supported by the HTTP API.
-Use the API directly when you need plain text, SRT, WebVTT, or explicit
-timestamp options.
+Translator submits the completed recording, not live audio. The same file
+size and decoding requirements apply as for the API. Use the API directly
+for word timestamps or sampling options.
 
 ### 18.6 Transcriptions and Translations API
 
 #### 18.6.1 Request and Response
 
-Send a `multipart/form-data` request to:
+Send `multipart/form-data` to one of these routes:
 
-```text
-POST /v1/audio/transcriptions
-```
+| Route                           | Output                                      |
+| ------------------------------- | ------------------------------------------- |
+| `POST /v1/audio/transcriptions` | Original language unless `translate=true`   |
+| `POST /v1/audio/translations`   | English, even if you send `translate=false` |
 
-To translate supported source speech into English, use the OpenAI-compatible
-translation route instead:
+Both routes limit the **file to 25 MiB** and the **entire request to 26 MiB**,
+including form fields and multipart headers. The total request timeout is
+`--inference-timeout` / `KRONK_WEB_INFERENCE_TIMEOUT` (default `60m`).
 
-```text
-POST /v1/audio/translations
-```
-
-The uploaded file is limited to **25 MiB**. Transcription and translation use
-the shared `--inference-timeout` / `KRONK_WEB_INFERENCE_TIMEOUT`, default `60m`.
-
-WAV, MP3, and FLAC decode in-process. Browser recordings and formats such as
-WebM/Opus, MP4/AAC, OGG, and M4A require `ffmpeg` on the **server's PATH**, including
-inside its container or service environment. Installing it only on the browser's
-machine is not sufficient. Restart after fixing PATH or installing ffmpeg if
-the running process has already failed to find it.
+WAV, MP3 and FLAC need no external decoder. Other formats, including WebM/Opus,
+MP4/AAC, OGG and M4A, require `ffmpeg` on the **server's PATH**. This applies
+to browser recordings in those formats, even if the browser plays them locally.
+Audio is converted to 16 kHz mono.
 
 | Field                       | Required | Purpose |
 | --------------------------- | -------- | ------- |
@@ -367,7 +333,7 @@ the running process has already failed to find it.
 | `temperature_inc`           | No       | Temperature increase used for fallback decoding |
 | `entropy_threshold`         | No       | Entropy threshold for deciding whether to retry a decode |
 | `logprob_threshold`         | No       | Average log-probability threshold for deciding whether to retry a decode |
-| `no_speech_threshold`       | No       | Probability threshold used to classify a segment as silence |
+| `no_speech_threshold`       | No       | Silence probability threshold. Only positive values override the default. |
 | `greedy_best_of`            | No       | Number of candidates considered by greedy sampling |
 | `beam_size`                 | No       | Positive beam size that selects beam-search sampling |
 | `beam_search_patience`      | No       | Patience used by beam-search sampling |
@@ -375,47 +341,48 @@ the running process has already failed to find it.
 | `response_format`           | No       | `json` (default), `verbose_json`, `text`, `srt`, or `vtt` |
 | `timestamp_granularities[]` | No       | `word` enables word-level timestamps in `verbose_json` |
 
-Omitted sampling fields retain the defaults supplied by the loaded
-whisper.cpp library. Sampling fields must contain valid numeric values.
+Omit sampling fields to use library defaults. `greedy_best_of` and `beam_size`
+accept signed 32-bit decimal integers. Other sampling fields require finite
+numbers. Empty numeric fields are invalid. Decoding is greedy unless
+`beam_size` is positive.
 
-Example:
+For a transcript with word timings, replace `speech.wav` with your file:
 
 ```sh
-curl -X POST http://localhost:11435/v1/audio/transcriptions \
-  -H "Authorization: Bearer $KRONK_TOKEN" \
-  -F file=@samples/jfk.wav \
-  -F model=tiny \
+curl -sS http://localhost:11435/v1/audio/transcriptions \
+  -F file=@speech.wav -F model=tiny \
   -F temperature=0 \
-  -F response_format=json
+  -F response_format=verbose_json \
+  -F 'timestamp_granularities[]=word'
 ```
 
-The default JSON response is:
+For English subtitles from a Spanish recording:
+
+```sh
+curl -fsS http://localhost:11435/v1/audio/translations \
+  -F file=@spanish.mp3 -F model=tiny -F language=es \
+  -F response_format=vtt -o english.vtt
+```
+
+By default, both routes return a JSON object with one field, `text`:
 
 ```json
 {"text":"And so my fellow Americans..."}
 ```
 
-The translation route accepts the same options above and always enables
-source-to-English translation, so it does
-not require the Kronk-specific `translate` field. Its default JSON response has
-the same `text` shape. A `verbose_json` translation identifies its task as
-`translate` and its output language as `english`.
-Prefer this route when verbose output must identify the translation task;
-the transcription route's `translate=true` extension retains its transcription
-task label.
+`verbose_json` adds `task`, `language`, audio `duration` and `segments`.
+Each segment includes `id`, `text`, `start`, `end` and `no_speech_prob`.
+With `timestamp_granularities[]=word`, the response also includes a top-level
+`words` array with `word`, `start` and `end`. Durations and times are in
+seconds. Segment `seek`, `tokens`, `temperature`, `avg_logprob` and
+`compression_ratio` are zero or empty placeholders, not measurements.
 
-`verbose_json` adds the detected language, duration, and timestamped segments.
-When `timestamp_granularities[]=word` is requested, it also includes a `words`
-array whose entries contain `word`, `start`, and `end` fields.
-Segment `tokens`, `temperature`, `avg_logprob`, and `compression_ratio` are
-compatibility placeholders (empty or zero), not measured decoder results. Do
-not use them as confidence filters.
-The `text`, `srt`, and `vtt` formats return their corresponding non-JSON media
-types.
+The route determines the metadata. `/translations` reports `task: translate`
+and `language: english`. `/transcriptions` reports `task: transcribe` and the
+specified or detected source language, even with `translate=true`.
 
-English-only models (`tiny.en`, `base.en`, `small.en`, and `medium.en`) only
-accept an empty language hint or `en`. Use a multilingual model for other
-languages or translation.
+`text`, `srt` and `vtt` return UTF-8 content directly, with media types
+`text/plain`, `application/x-subrip` and `text/vtt`, respectively.
 
 #### 18.6.2 Bucky Management Endpoints
 
@@ -435,21 +402,26 @@ The CLI and BUI use these management routes:
 | `GET /v1/bucky/models/{model}/details`     | Show model header and file details |
 | `DELETE /v1/bucky/models/{model}`          | Remove a model |
 
-Mutating management routes require administrator authorization when
-authentication is enabled.
+All these routes, including list and details requests, require an admin token
+outside `open` mode. For example, to download `tiny` and see progress:
+
+```sh
+curl -sSN http://localhost:11435/v1/bucky/models/pull \
+  -H 'Content-Type: application/json' -d '{"source":"tiny"}'
+```
 
 ### 18.7 Capability Boundaries and Developer Resources
 
-HTTP and BUI support uploaded or recorded-file transcription and translation.
-Channel-separated diarization and continuous partial/final streaming are
-SDK-only; they are not audio HTTP streaming routes. The Translator records
-audio before uploading it rather than exposing the SDK's continuous stream.
+The audio API and Translator return one result per upload. They do not label
+speakers or stream partial transcripts. The Bucky SDK offers two additional
+workflows:
 
-Application developers should use the generated Bucky SDK reference and the
-`examples/bucky` and `examples/bucky-stream` programs. The source-checkout
-targets `make example-bucky` and `make example-bucky-stream` run those examples;
-`make example-bucky-stream-vad` additionally downloads and selects Silero VAD.
-These commands can download libraries/models and run inference or capture audio.
+- **Separate channels.** For WAV, MP3 or FLAC with one speaker per channel,
+  each channel can have its own transcript. This does not identify speakers
+  mixed on one channel. Formats requiring `ffmpeg` are mixed down to mono.
+- **Live audio.** Partial transcripts can change as more speech arrives.
+  Silence can finalize an utterance. The default energy detector needs no
+  extra model; Silero voice detection is optional.
 
 ### 18.8 Languages
 
@@ -459,22 +431,34 @@ to auto-detect the language.
 
 Use a multilingual model (`tiny`, `base`, `small`, `medium`, `large-v3`, or
 `large-v3-turbo`) for non-English speech. Models ending in `.en` are English
-only. Whisper translation converts supported source speech to English; it does
-not translate into arbitrary target languages.
+only. They accept `en` or an omitted or empty hint and reject translation,
+even with `language=en`. For translation, `language` identifies the **source**;
+the target is always English.
 
 ### 18.9 Troubleshooting
 
 | Symptom | Action |
 | ------- | ------ |
 | Server logs `bucky init failed, running in degraded mode` | Install a library bundle compatible with the host, then restart the server. |
-| Transcription reports an unknown model | Run `kronk bucky model list`; pull the required model if it is absent. |
+| Transcription reports an unknown model | Run `kronk bucky model list` against the running server. Pull the missing model there, not on the client with `--local`. |
+| Translator cannot list models but audio requests work | Model listing is a management operation. Check the browser session and admin access. |
+| HTTP `429` while waiting for admission | Reduce simultaneous requests or retry later. Check `admission-timeout` before increasing the total request timeout. |
 | An English-only model rejects the language | Use `en`, omit the hint, or switch to a multilingual model. |
 | The upload is rejected for its size | Keep the audio file at or below 25 MiB. Split long recordings or re-encode them at a lower bitrate. |
 | Audio decodes to no samples | The file may be corrupt or unsupported. Re-encode it as a 16 kHz mono WAV and retry. |
 | GPU inference is unexpectedly slow | Check `KRONK_BUCKY_LIB_PATH` and the active bundle. A CPU bundle runs without GPU acceleration. |
 | Browser recordings fail to decode | Make ffmpeg available on the server/container PATH and restart after a previous failed lookup. |
-| Server startup fails during library installation or verification | Install the compatible managed bundle locally, inspect the verification error, then restart; do not routinely disable verification. |
+| Server startup fails during library installation or verification | Check the selected directory and error. To reinstall a damaged managed bundle, use `kronk bucky libs --install --local` with its `--arch`, `--os` and `--processor`. Restart with verification enabled. |
 | Libraries exist but audio inference is unavailable | Check `KRONK_MEDIA_BACKENDS_ENABLED`, enable it if needed, and restart. |
+
+To convert an upload locally before sending it, run:
+
+```sh
+ffmpeg -i recording.webm -ac 1 -ar 16000 -c:a pcm_s16le speech.wav
+```
+
+Check the resulting size before uploading. Uncompressed WAV can be larger
+than the original recording.
 
 ---
 

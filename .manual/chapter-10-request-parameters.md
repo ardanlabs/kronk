@@ -13,157 +13,265 @@
 
 ---
 
-This chapter covers generation parameters used by Chat Completions and the Go
-SDK. Other API formats expose compatible subsets or translate their own field
-names into these parameters. See [Chapter 9](https://www.kronkai.com/manual#chapter-9-api-endpoints) for
-endpoint-specific request formats and streaming behavior.
+Request parameters control what a model generates and how Kronk returns the
+answer. They cannot change the loaded model's context capacity, device
+placement, or concurrency. See [Chapter 3](https://www.kronkai.com/manual#chapter-3-model-configuration)
+for those settings.
 
-## 10.1 Scope and Defaults
+### 10.1 Scope and Defaults
 
-The defaults below are Kronk's baseline values. When present, a model's GGUF
-sampling recommendations take precedence over those baselines. A model
-configuration can provide different sampling defaults, and a request can
-override them. The precedence order is request, model configuration, GGUF
-recommendation, then Kronk baseline. See
-[Chapter 3 §3.7](https://www.kronkai.com/manual#37-advanced-features)
-for per-model `sampling-parameters`.
+The tables use Chat Completions JSON field names unless otherwise indicated.
+Responses supports many of the same controls, with its own fields for output
+length, reasoning, and structured output. Messages accepts a smaller subset.
+See [Chapter 9](https://www.kronkai.com/manual#chapter-9-api-endpoints) for
+request formats, tool selection, and streaming events.
 
-This precedence has zero-value exceptions. Some zero-valued model configuration
-fields are treated as unset and fall back to GGUF recommendations or Kronk
-baselines. Explicit request zeros work for controls such as `temperature`,
-`top_k`, and `min_p`, but `dry_multiplier: 0` and `xtc_probability: 0` currently
-fall back to the resolved model default rather than disabling an enabled sampler.
+#### Which value applies?
 
-GGUF recommendations are used when present for `temperature`, `top_k`,
-`top_p`, `min_p`, `repeat_last_n`, `xtc_probability`, and `xtc_threshold`.
-Malformed or absent metadata falls back to Kronk's baseline. Model
-configuration and explicit request values take precedence subject to the
-zero-value exceptions above.
+For each sampling parameter, start at the top and use the first applicable
+value. The **baseline** in each table is the fallback, so two models can
+behave differently with the same request.
 
-JSON requests use `number`, `integer`, `boolean`, and `string` values. The Go
-SDK accepts the corresponding Go values in `model.D`.
+```diagram
+Highest   Explicit request value
+                    │
+                    ▼
+          Model or variant configuration
+                    │
+                    ▼
+          GGUF sampling recommendation
+                    │
+                    ▼
+Lowest    Kronk baseline
+```
 
-Avoid changing several samplers at once. Start with the model's defaults,
-change one parameter, and evaluate the result against representative prompts.
-Parameters that improve creative prose can reduce the reliability of JSON and
-tool calls.
+Kronk uses GGUF recommendations for `temperature`, `top_k`, `top_p`, `min_p`,
+`repeat_last_n`, `xtc_probability`, and `xtc_threshold`. Missing or malformed
+recommendations fall back to the baseline. A matching conversation can also
+supply a retained [seed](#102-core-sampling).
 
-## 10.2 Core Sampling
+Use `sampling-parameters` for supported model defaults and `chat-template-kwargs`
+for template defaults. Send request-only controls such as `adaptive_p_target`,
+`stream`, `stop`, `logprobs`, and `imc_ignore` in the request body. See
+[Chapter 3 §3.7](https://www.kronkai.com/manual#37-advanced-features) for
+configuration examples.
 
-These parameters control how Kronk selects the next token:
+#### Zero and omission have different meanings
 
-| JSON key      | Type      | Baseline | Behavior |
-| ------------- | --------- | -------- | -------- |
-| `temperature` | number    | `1.0`    | Rescales token probabilities. Higher values generally increase variation. |
-| `top_k`       | integer   | `20`     | Keeps only the K most probable candidates. |
-| `top_p`       | number    | `0.95`   | Keeps the smallest candidate set whose cumulative probability reaches P. |
-| `min_p`       | number    | `0.0`    | Removes candidates below `min_p × probability_of_most_likely_token`; `0` disables it. |
-| `seed`        | integer   | random    | Initializes sampling randomness; values from `0` through `4294967295` request repeatable sampling. |
+Omit a field to inherit its default. In model configuration, zero often means
+unset. For example, `temperature: 0` in `sampling-parameters` allows the model's
+recommendation or the baseline to apply. To request greedy generation, send
+`"temperature": 0` in the request itself.
 
-Explicit request values override model-specific sampling defaults, including
-`top_p: 1`, which disables nucleus filtering. When `temperature`, `top_k`, or
-`top_p` is omitted, Kronk uses the configured value, GGUF recommendation, or
-baseline default in that order. Set `temperature: 0` explicitly to request
-greedy generation. Set `top_k: 0` to disable top-k filtering.
+| Request field set to `0`                                     | Effect                                                                                                     |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `temperature`                                                | Select the most likely remaining token.                                                                    |
+| `top_k`, `min_p`                                             | Disable the corresponding filter.                                                                          |
+| `top_p`                                                      | Keep only the most likely candidate. Use `1` to disable this filter.                                       |
+| `repeat_last_n`                                              | Disable the history window for repeat, frequency, and presence penalties.                                  |
+| `dry_penalty_last_n`                                         | Disable the DRY history window.                                                                            |
+| `dry_multiplier`, `dry_base`, `dry_allowed_length`           | Use the resolved model default for that field.                                                             |
+| `xtc_probability`, `xtc_threshold`, `xtc_min_keep`           | Use the resolved model default for that field.                                                             |
+| `repeat_penalty`                                             | Use `1.0`, disabling this penalty only.                                                                    |
+| `frequency_penalty`, `presence_penalty`, `adaptive_p_target` | Disable the corresponding control.                                                                         |
+| `max_tokens`, `max_completion_tokens`, `max_output_tokens`   | Use the resolved output limit on Chat Completions or Responses. Messages requires a positive `max_tokens`. |
+| `seed`                                                       | Use zero as an explicit seed. This also works in model configuration.                                      |
 
-When `seed` is omitted, Kronk uses the model's configured `sampling-parameters.seed`
-default, or generates a random master seed when no default is configured. A matched
-Incremental Message Cache session retains that master seed across conversation turns.
-Resetting or reassigning the session clears it so the next conversation receives a new
-random seed. Requests without a matched session continue to receive a new random seed.
-An explicit request seed, including `seed: 0`, overrides the configured or retained seed
-and becomes the session's retained seed. Seeded requests do not consume one
-another's sampling randomness.
-Repeatability requires the same Kronk and native-library builds, model files,
-request, sampling settings, backend and devices, speculative mode, and
-equivalent batching conditions. It is not guaranteed across software versions,
-backends, quantizations, sampler changes, or different batching schedules.
+For example, if the model enables DRY, sending `"dry_multiplier": 0` restores
+that strength. Send `"dry_penalty_last_n": 0` to prevent DRY from penalizing
+repeated sequences for this request. Similarly, `"xtc_probability": 0` does
+not disable XTC when the resolved probability is positive.
 
-## 10.3 Repetition Control
+### 10.2 Core Sampling
 
-Kronk supports both token penalties and DRY n-gram penalties:
+Start with the model's defaults and change one control at a time. Compare
+results on representative prompts, including any tool calls or structured
+answers your application needs.
 
-| JSON key             | Type    | Baseline | Behavior |
-| -------------------- | ------- | -------- | -------- |
-| `repeat_penalty`     | number  | `1.0`    | Multiplies penalties for tokens seen in the recent window; `1.0` disables it. |
-| `repeat_last_n`      | integer | `64`     | Number of recent tokens considered by repetition penalties; `0` disables them and `-1` uses the full context. |
-| `frequency_penalty`  | number  | `0.0`    | Penalizes tokens in proportion to how often they appeared. |
-| `presence_penalty`   | number  | `0.0`    | Applies a flat penalty to tokens that appeared at least once. |
-| `dry_multiplier`     | number  | `0.0`    | Enables DRY and controls its strength. Baseline disabled; see the zero-value caveat in §10.1. |
-| `dry_base`           | number  | `1.75`   | Exponential penalty growth for longer repeated sequences. |
-| `dry_allowed_length` | integer | `2`      | Minimum repeated sequence length before DRY applies. |
-| `dry_penalty_last_n` | integer | `-1`     | Recent-token window for DRY; `0` disables it and `-1` uses the full context. |
+| JSON key      | Type    | Baseline | Behavior                                                                                                                                |
+| ------------- | ------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `temperature` | number  | `1.0`    | Lower values favor likely tokens. Higher values give less likely candidates more opportunity. `0` requests greedy generation.           |
+| `top_k`       | integer | `20`     | Keep at most the K most likely tokens. Smaller positive values narrow the choice. `0` disables the filter.                              |
+| `top_p`       | number  | `0.95`   | Keep the smallest set of likely tokens whose cumulative probability reaches P. Lower values narrow the choice. `1` disables the filter. |
+| `min_p`       | number  | `0.0`    | Drop tokens below a fraction of the leading token's probability. Higher values exclude more candidates. `0` disables the filter.        |
+| `seed`        | integer | random   | Select a repeatable source of randomness. Valid values are 0 through 4294967295 inclusive.                                              |
 
-The repetition and DRY samplers are disabled by default because penalties can
-also suppress structural tokens needed by tool-call and JSON formats. Enable
-them only after testing the selected model and template.
+The filters work together. With `top_k: 20`, `top_p` can narrow the choice
+below 20 tokens. If the leading candidate has probability 0.4, `min_p: 0.1`
+excludes candidates below 0.04. Raising the temperature cannot bring back
+excluded candidates.
 
-## 10.4 Advanced Sampling
+#### Greedy generation and seeded sampling
 
-XTC probabilistically removes likely candidates to increase diversity:
+For a greedy Chat Completions request, use:
 
-| JSON key         | Type    | Baseline | Behavior |
-| ---------------- | ------- | -------- | -------- |
-| `xtc_probability` | number  | `0.0`    | Probability that XTC runs for a token. Baseline disabled; see the zero-value caveat in §10.1. |
-| `xtc_threshold`   | number  | `0.1`    | Probability threshold used when culling candidates. |
-| `xtc_min_keep`    | integer | `1`      | Minimum candidates retained by XTC. |
+```json
+{
+  "model": "unsloth/Qwen3-1.7B-UD-Q8_K_XL",
+  "messages": [{ "role": "user", "content": "Suggest a name for a bakery." }],
+  "temperature": 0
+}
+```
 
-Adaptive-P dynamically adjusts a probability threshold as generation
-continues:
+To sample among candidates while keeping the source of randomness fixed for
+comparisons, send the same prompt with a positive temperature and a seed:
 
-| JSON key           | Type   | Baseline | Behavior |
-| ------------------ | ------ | -------- | -------- |
-| `adaptive_p_target` | number | `0.0`    | Target probability; values above `0` enable Adaptive-P. |
-| `adaptive_p_decay`  | number | `0.0`    | Controls how quickly the adaptive state changes. |
+```json
+{
+  "model": "unsloth/Qwen3-1.7B-UD-Q8_K_XL",
+  "messages": [{ "role": "user", "content": "Suggest a name for a bakery." }],
+  "temperature": 0.8,
+  "seed": 42
+}
+```
 
-These samplers are specialized controls. Leave them disabled unless you can
-measure an improvement for a specific workload.
+Kronk selects the seed in this order:
 
-## 10.5 Generation and Reasoning
+1. The explicit request `seed`, including `0`.
+2. The seed retained by a matching Incremental Message Cache (IMC) session.
+3. The model's `sampling-parameters.seed`.
+4. A newly generated random seed.
 
-| JSON key           | Type    | Baseline | Behavior |
-| ------------------ | ------- | -------- | -------- |
-| `max_tokens`       | integer | model-dependent | Legacy/common maximum output-token field. |
-| `max_completion_tokens` | integer | model-dependent | Chat Completions output limit; takes precedence over `max_tokens`. |
-| `max_output_tokens` | integer | model-dependent | Responses API output limit; takes precedence over `max_tokens`. |
-| `enable_thinking`  | boolean | `true`   | Requests thinking from models and templates that support it. |
-| `reasoning_effort` | string  | template default | Requests a model-specific reasoning level, commonly `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. |
+A participating session retains the selected seed across turns. An explicit
+request seed replaces its previous seed. Resetting or reassigning the session
+clears the retained value. Without a match, the configured seed still applies.
 
-If neither the request nor model configuration supplies a positive output
-limit, Kronk uses the model's configured context window. The actual output can
-be shorter because the prompt and generated text share that window, the model
-can stop naturally, or another limit can end generation. See Chapter 9 for the
-limit and termination fields returned by each API format.
+Seeded requests do not consume each other's randomness. For repeatability,
+keep the request, sampling settings, model files, Kronk and library versions,
+backend, devices, speculative mode, and batching conditions the same. A seed
+does not guarantee identical results when these change.
 
-Reasoning controls are model- and template-dependent. Kronk accepts any string
-for `reasoning_effort` so newer templates can add levels without requiring a
-server change. Unsupported models may ignore the value, a parser can normalize
-it, and a strict template can reject values it does not support.
+### 10.3 Repetition Control
 
-When `reasoning_effort` is omitted from both the request and model
-configuration, Kronk leaves it undefined so the selected chat template can
-apply its native default.
+Token penalties discourage individual tokens. DRY discourages repeated
+sequences. Both can consider prompt tokens as well as generated tokens, so
+penalties can make it harder to copy names, quote text, or repeat JSON keys.
 
-The Kimi K3/K3.1 template uses native `thinking` and `thinking_effort` variables.
-Pass them through `chat_template_kwargs`, for example
-`{"thinking": true, "thinking_effort": "high"}`. Supported native efforts are
-`low`, `high`, and `max`; the template defaults to thinking enabled and effort
-`max`. Set `chat_template_kwargs: {"thinking": false}` to disable thinking,
-including for grammar- or JSON-constrained output. These values can also be
-set as model-level `chat-template-kwargs` defaults; request kwargs override
-those defaults. Kronk does not translate `enable_thinking` or `reasoning_effort`
-into these model-specific variables.
+| JSON key             | Type    | Baseline | Behavior                                                                                                                    |
+| -------------------- | ------- | -------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `repeat_penalty`     | number  | `1.0`    | Values above `1` discourage recently seen tokens. `1` disables the penalty.                                                 |
+| `repeat_last_n`      | integer | `64`     | Recent tokens considered by repeat, frequency, and presence penalties. `0` disables the window; `-1` uses the full context. |
+| `frequency_penalty`  | number  | `0.0`    | Positive values discourage a token in proportion to its recent count. Negative values encourage frequent tokens.            |
+| `presence_penalty`   | number  | `0.0`    | Positive values discourage a token once it has appeared, regardless of count. Negative values encourage reuse.              |
+| `dry_multiplier`     | number  | `0.0`    | Positive values enable DRY and set its strength.                                                                            |
+| `dry_base`           | number  | `1.75`   | Controls how quickly the penalty grows as a repeated sequence gets longer.                                                  |
+| `dry_allowed_length` | integer | `2`      | Number of tokens a sequence can repeat before DRY discourages its continuation.                                             |
+| `dry_penalty_last_n` | integer | `-1`     | Separate DRY history window. `0` disables the window; `-1` uses the full context.                                           |
 
-## 10.6 Structured Output
+For example, a token that occurred five times receives the same presence
+penalty as one that occurred once, but five times the frequency penalty.
+Changing `repeat_last_n` does not change the DRY window. See
+[§10.1](#101-scope-and-defaults) before using zero to override model defaults.
 
-Kronk can convert JSON Schema to a GBNF grammar and constrain emitted tokens.
-For OpenAI-compatible clients, prefer `response_format`:
+### 10.4 Advanced Sampling
+
+XTC occasionally excludes highly probable candidates to encourage less
+predictable continuations. Increasing `xtc_probability` makes this happen
+more often. Raising `xtc_threshold` makes fewer candidates eligible for
+exclusion.
+
+| JSON key          | Type    | Baseline | Behavior                                                                                             |
+| ----------------- | ------- | -------- | ---------------------------------------------------------------------------------------------------- |
+| `xtc_probability` | number  | `0.0`    | Probability of applying XTC at a generation step. A request value of `0` inherits the model default. |
+| `xtc_threshold`   | number  | `0.1`    | Probability threshold for considering a candidate for exclusion.                                     |
+| `xtc_min_keep`    | integer | `1`      | Minimum number of candidates to retain.                                                              |
+
+Adaptive-P adjusts sampling as generation proceeds to favor tokens near a
+target probability. Use it when you want to control how predictable the
+continuation is over time. Both fields are request-only.
+
+| JSON key            | Type   | Baseline | Behavior                                                       |
+| ------------------- | ------ | -------- | -------------------------------------------------------------- |
+| `adaptive_p_target` | number | `0.0`    | Target probability. A positive value enables Adaptive-P.       |
+| `adaptive_p_decay`  | number | `0.0`    | Controls how much earlier selections influence the adjustment. |
+
+#### Effect on speculative decoding
+
+Classic, DSpark, and DFlash2 use the target model alone when a request uses
+grammar constraints, Adaptive-P, DRY, XTC, nonzero frequency or presence
+penalties, or a `repeat_penalty` other than `1.0`. Check inherited values as
+well as explicit request fields. Disabling a history window does not reset
+the corresponding penalty strength. MTP has different restrictions. See
+[Chapter 6 §6.6](https://www.kronkai.com/manual#66-sampling-media-and-message-caching).
+
+### 10.5 Generation and Reasoning
+
+#### Output limits
+
+| API              | Preferred integer field | Behavior                                                                                                 |
+| ---------------- | ----------------------- | -------------------------------------------------------------------------------------------------------- |
+| Chat Completions | `max_completion_tokens` | Overrides `max_tokens`. Reaching the limit gives `finish_reason: "length"`.                              |
+| Responses        | `max_output_tokens`     | Overrides `max_tokens`. Reaching the limit gives `status: "incomplete"` with reason `max_output_tokens`. |
+| Messages         | `max_tokens`            | Required and positive. Reaching the limit gives `stop_reason: "max_tokens"`.                             |
+
+On Chat Completions and Responses, an omitted or nonpositive limit uses the
+model's `max_tokens` default. If that default is not positive, Kronk uses the
+configured context window. The prompt and output share that window, and
+reasoning and tool-call tokens count toward the output limit. The visible
+answer can therefore be shorter than the requested maximum.
+
+#### Stopping and delivery
+
+| JSON key                       | Type                       | Baseline | Behavior                                                                                                             |
+| ------------------------------ | -------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------- |
+| `stop`                         | string or array of strings | none     | Chat Completions and Responses stop at a matching sequence and omit the match. Supply at most four nonempty strings. |
+| `n`                            | integer                    | `1`      | Chat Completions returns one choice. Omit the field or send `null` or `1`. Other values are rejected.                |
+| `stream`                       | boolean                    | `false`  | Request Server-Sent Events instead of a single JSON response.                                                        |
+| `stream_options.include_usage` | boolean                    | `false`  | On streaming Chat Completions, request a final usage chunk with empty `choices` before `[DONE]`.                     |
+
+For example, `"stop": ["END", "\nUser:"]` stops at either sequence. An
+empty array or `null` supplies no custom stop. Chat Completions reports a
+matched sequence as `finish_reason: "stop"`. Messages rejects custom
+`stop_sequences`.
+
+Responses automatically includes usage in `response.completed` or
+`response.incomplete`. Messages supplies cumulative totals in `message_delta`.
+See [Chapter 9 §9.1](https://www.kronkai.com/manual#91-api-conventions) for
+how to recognize successful and interrupted streams.
+
+#### Reasoning and template arguments
+
+| JSON key               | Type    | Baseline         | Behavior                                                                                        |
+| ---------------------- | ------- | ---------------- | ----------------------------------------------------------------------------------------------- |
+| `enable_thinking`      | boolean | `true`           | Requests or suppresses thinking on compatible models. Structured output changes the default.    |
+| `reasoning_effort`     | string  | template default | Requests a model-specific level such as `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. |
+| `chat_template_kwargs` | object  | model defaults   | Supplies variables used by the selected chat template.                                          |
+
+On Responses, top-level `reasoning_effort` takes precedence over
+`reasoning.effort`. When neither the request nor the model supplies an effort,
+the template chooses its default. Kronk accepts strings beyond the examples
+above. A model can ignore, normalize, or reject an unsupported value.
+
+Request `chat_template_kwargs` override matching keys in the model's
+`chat-template-kwargs`. The object cannot contain another `chat_template_kwargs`
+key. Top-level `enable_thinking` wins over `enable_thinking` in the merged
+template arguments. Other template variables only affect templates that use
+them. For example, setting `temperature` inside `chat_template_kwargs` does
+not change sampling. Put sampling controls at the top level.
+
+Model-specific examples:
+
+- Strict Mistral templates that support only `none` and `high` treat other
+  nonempty efforts as `high`.
+- Beam treats `none` as `minimal`.
+- Kimi K3/K3.1 uses `thinking` and `thinking_effort` in `chat_template_kwargs`.
+  It defaults to thinking enabled and effort `max`. Supported efforts are
+  `low`, `high`, and `max`. Kronk does not translate `enable_thinking` or
+  `reasoning_effort` into these variables. To disable thinking, even for
+  structured output, send `"chat_template_kwargs": {"thinking": false}`.
+
+### 10.6 Structured Output
+
+Use `response_format` for Chat Completions or `text.format` for Responses.
+Choose `text` for unconstrained text, `json_object` when any JSON object is
+acceptable, or `json_schema` to constrain the shape and values. For example,
+this Chat Completions request requires both a language name and a year:
 
 ```json
 {
   "model": "unsloth/Qwen3-1.7B-UD-Q8_K_XL",
   "messages": [
-    {"role": "user", "content": "Return a language and its year of creation."}
+    { "role": "user", "content": "Return a language and its year of creation." }
   ],
   "response_format": {
     "type": "json_schema",
@@ -172,8 +280,8 @@ For OpenAI-compatible clients, prefer `response_format`:
       "schema": {
         "type": "object",
         "properties": {
-          "name": {"type": "string"},
-          "year": {"type": "integer"}
+          "name": { "type": "string" },
+          "year": { "type": "integer" }
         },
         "required": ["name", "year"]
       }
@@ -182,22 +290,37 @@ For OpenAI-compatible clients, prefer `response_format`:
 }
 ```
 
-Supported `response_format.type` values are `text`, `json_object`, and
-`json_schema`. Kronk also accepts a schema directly in the top-level
-`json_schema` field and accepts a custom GBNF string in `grammar`. Use one
-structured-output mechanism per request. For `response_format.type: "json_schema"`,
-the sibling `response_format.schema` is accepted when `json_schema` is absent;
-an explicit `json_schema` wrapper takes precedence, even when empty.
+#### Which constraint applies?
 
-The supported schema subset is:
+Prefer one format control per request. When several are present, the order
+from highest to lowest priority is:
+
+1. Top-level `json_schema`, containing the schema directly.
+2. A nonempty `grammar` in GBNF, including a model grammar inherited when the
+   request omits `grammar`.
+3. `response_format`.
+4. `text.format` on Responses.
+
+For example, `response_format: {"type":"text"}` alone does not clear an
+inherited grammar. Send `"grammar": ""` to clear it for that request. On
+Responses, `text.format` must still be valid even if another control wins.
+See [Chapter 9 §9.4](https://www.kronkai.com/manual#94-responses-api) for the
+Responses schema format.
+
+For `response_format.type: "json_schema"`, Kronk also accepts the schema
+directly in `response_format.json_schema` or, when that field is absent, in
+`response_format.schema`. An explicit `json_schema` takes precedence over
+its sibling `schema`, even when the former is an empty object.
+
+#### Supported JSON Schema subset
 
 - Basic `object`, `array`, `string`, `number`, `integer`, `boolean`, and `null`
   types, and nonempty `enum` lists. A declared type filters enum values.
 - Objects with schema-valued `properties` and unique string `required` names
-  referring to those properties. Declared properties are generated in sorted
-  key order; optional properties may be omitted without leaving commas.
-- Arrays with a single schema object in `items` (or unrestricted items when
-  omitted).
+  referring to those properties. Declared properties appear in sorted key
+  order. Optional properties may be omitted.
+- Arrays with a single schema object in `items`, or unrestricted items when
+  `items` is omitted.
 - Boolean `additionalProperties`. Objects with declared properties emit only
   those properties, even when additional properties are allowed. An object
   without declared properties permits arbitrary JSON properties unless
@@ -206,100 +329,99 @@ The supported schema subset is:
 Empty schema objects allow any JSON value. Annotation keywords (`title`,
 `description`, `default`, `examples`, `$schema`, `$id`, `$comment`, `deprecated`,
 `readOnly`, `writeOnly`, `contentEncoding`, `contentMediaType`, and `contentSchema`)
-are accepted but do not constrain generation. `strict` is retained as format
-metadata; it does not expand this supported subset.
+are accepted but do not constrain generation. `strict` does not expand the
+supported subset.
 
-Unsupported or malformed assertions return an invalid-request error instead
-of being silently ignored. These include `allOf`/`anyOf`/`oneOf`, references,
-union-type arrays, boolean schemas, numeric bounds, string length/`pattern`/
-`format`, array length/uniqueness, schema-valued `additionalProperties`, and
-unknown keywords. Combining `enum` with object/array structural constraints is
-also rejected. Use a supported schema or custom GBNF for these requests.
+Unsupported or malformed assertions return an invalid-request error.
+These include `allOf`/`anyOf`/`oneOf`, references, union-type arrays, boolean
+schemas, numeric bounds, string length, `pattern`, `format`, array length or
+uniqueness, schema-valued `additionalProperties`, and unknown keywords.
+Combining `enum` with object or array structural constraints is also rejected.
 
-When a constraint is present and `enable_thinking` is omitted, Kronk disables
-thinking automatically so free-form reasoning does not precede the structured
-answer. Explicitly enabling thinking overrides that default, but is generally
-counterproductive for constrained output.
+#### Thinking and incomplete answers
 
-A grammar restricts which tokens can be emitted; it does not guarantee a
-complete result. A response cut short by `max_tokens`, context limits, or
-cancellation can still contain an incomplete JSON value.
+When a grammar or schema constrains output, Kronk disables thinking unless
+`enable_thinking` is explicit at the top level or in the merged template
+arguments. Enabling it can conflict with a constraint that requires the
+answer to begin with JSON. See [§10.5](#105-generation-and-reasoning) for
+Kimi's separate `thinking` control.
 
-Custom GBNF token rules match whole tokenizer tokens. Token IDs can be listed
-or grouped into inclusive ranges, for example `<[1000,1005-1010]>`; prefixing
-the expression with `!` negates the set. IDs are specific to the model's
-vocabulary, not portable between models.
+A constraint limits what the model can emit. It cannot guarantee that a year
+is accurate or that a response finishes. A token limit, stop sequence,
+context limit, or cancellation can leave an incomplete JSON value. Check the
+termination reason and validate the result before using it.
 
-With the pinned llama.cpp b13171 runtime, any token explicitly named in a token
-rule is excluded from character rules throughout that grammar, including `.*`
-and character classes. A token rule also cannot match after a character rule
-has consumed part of that token's text. When upgrading custom grammars that mix
-token terminals with character rules, add explicit token alternatives wherever
-those named tokens must be accepted; do not rely on a wildcard to consume them.
-Character-only grammars, including Kronk's generated JSON-schema grammars, do
-not need this token-rule migration.
+#### Custom GBNF token rules
 
-## 10.7 Token Log Probabilities
+Token rules match whole tokens. List token IDs or inclusive ranges, for
+example `<[1000,1005-1010]>`. Prefix the expression with `!` to negate the
+set. IDs depend on the selected model's vocabulary.
 
-Set `logprobs: true` to return the log probability of each generated token.
-`top_logprobs` requests likely alternatives and is clamped to the range 0–5.
-Any positive `top_logprobs` value implicitly enables `logprobs`.
+Tokens explicitly named in a token rule cannot match character rules anywhere
+in that grammar, including `.*` and character classes. A token rule cannot
+match after a character rule consumes part of that token's text. Include
+explicit token alternatives wherever those named tokens must be accepted.
+This restriction does not affect character-only grammars.
+
+### 10.7 Token Log Probabilities
+
+On Chat Completions, set `logprobs: true` to request token log probabilities.
+`logprobs` defaults to `false` and `top_logprobs` defaults to `0`. Kronk
+clamps `top_logprobs` to 0–5. A positive value enables `logprobs` even if
+you explicitly set it to `false`.
 
 ```json
 {
   "model": "unsloth/Qwen3-1.7B-UD-Q8_K_XL",
-  "messages": [
-    {"role": "user", "content": "What is 2 + 2?"}
-  ],
+  "messages": [{ "role": "user", "content": "What is 2 + 2?" }],
   "logprobs": true,
-  "top_logprobs": 3,
-  "max_tokens": 10
+  "top_logprobs": 2,
+  "max_completion_tokens": 10
 }
 ```
 
-Each entry in `choices[].logprobs.content` contains the generated `token`, its
-`logprob`, its UTF-8 `bytes`, and up to `top_logprobs` alternatives. Values
-closer to zero were more probable under that generation step, but they are not
-proof of factual correctness.
+Streaming responses attach these entries to individual chunks. Non-streaming
+responses collect them in the final choice. An example entry from
+`choices[0].logprobs.content` is:
 
-Streaming responses attach logprob data to individual delta chunks.
-Non-streaming responses collect the entries in the final choice. This data is
-useful for token-level diagnostics and comparative scoring; it does not alter
-sampling after generation has occurred.
+```json
+{
+  "token": "4",
+  "logprob": -0.02,
+  "bytes": "NA==",
+  "top_logprobs": [
+    { "token": "4", "logprob": -0.02, "bytes": "NA==" },
+    { "token": "5", "logprob": -5.3, "bytes": "NQ==" }
+  ]
+}
+```
 
-## 10.8 Cache Control
+The HTTP response encodes `bytes` as a base64 string. The top candidates
+can include the chosen token. Values closer to zero indicate higher model
+probability after token suppression, before temperature and sampling filters.
+They do not necessarily represent the final chance of selection or the
+likelihood that the answer is correct.
 
-`imc_ignore` and `imc_readonly` are request booleans (both default `false`)
-for Chat Completions, Responses, and SDK chat. They let one loaded model serve
-normal conversations and one-shot requests without changing its IMC configuration.
+### 10.8 Cache Control
 
-Set `imc_ignore: true` for a one-shot request that should not participate in IMC.
-The request processes its complete prompt without looking up or importing an
-IMC checkpoint, reusing a live resident prefix, publishing a checkpoint, or
-saving its conversation history to configured IMC storage. Existing IMC sessions
-and persisted records remain unchanged. The request may replace disposable live
-state in its execution slot. This applies to text and media requests and takes
-precedence over `imc_readonly`.
+Chat Completions and Responses accept two request booleans, `imc_readonly`
+and `imc_ignore`. Both default to `false`. Neither enables IMC on a model
+that has it disabled.
 
-Set `imc_readonly: true` on a text side request to
-reuse a matching resident conversation prefix without advancing it or saving
-the side request's history. Other requests can reuse the same checkpoint in
-their own slots. If no prefix matches when the slot starts, the request
-prefills in full without changing the cache.
+| Request              | Can reuse cached history?                            | Can update cached history?                   |
+| -------------------- | ---------------------------------------------------- | -------------------------------------------- |
+| Default              | Yes, when eligible                                   | Yes, except for automatic read-only branches |
+| `imc_readonly: true` | Eligible text conversation history already in memory | No                                           |
+| `imc_ignore: true`   | No                                                   | No                                           |
 
-Supported Qwen hybrid and Gemma4 text models can also reuse an earlier rollback checkpoint.
-Any request served through that checkpoint runs as a read-only fork, even when
-`imc_readonly` is false or omitted. Set `imc_readonly: true` explicitly when the
-request must also avoid writes if no rollback checkpoint matches. See
-[Rollback forks](https://www.kronkai.com/manual#523-rollback-forks).
+Use `imc_readonly` for a side request, such as generating a conversation
+title. It can reuse an eligible earlier rollback point, but cannot use the
+System cache, a checkpoint available only in persistent storage, or a media
+prefix. If no eligible history matches, Kronk processes the full prompt
+without saving it. Read-only media requests bypass IMC.
 
-Read-only requests do not reuse the System cache, load durable-only checkpoints,
-or reuse media prefixes. Media requests with `imc_readonly: true` bypass IMC.
-Both controls leave generation available when IMC is disabled on the model.
-
-The pre-release name `cache_read_only` from PR #1214 has been replaced by
-`imc_readonly`; it was not part of v1.33.3. There is no compatibility alias.
-Callers using the pre-release Go field `model.Params.CacheReadOnly` must use
-`model.Params.IMCReadOnly` instead.
-SDK callers can use `model.Params{IMCIgnore: true}` or
-`model.Params{IMCReadOnly: true}` with `model.AddParams`.
+Use `imc_ignore` for a one-shot request that must bypass IMC entirely. It
+takes precedence when both flags are `true`. Existing sessions and persisted
+records remain unchanged. See [Chapter 5 §5.5](https://www.kronkai.com/manual#55-request-level-cache-controls)
+for examples and [§5.3](https://www.kronkai.com/manual#53-system-prompts-and-conversation-branches)
+for automatic read-only branches.

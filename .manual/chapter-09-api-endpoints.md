@@ -25,24 +25,33 @@ their wire contracts and the Kronk-specific details needed to use them. See
 [Chapter 10](https://www.kronkai.com/manual#chapter-10-request-parameters) for generation and sampling
 parameters.
 
-## 9.1 API Conventions
+### 9.1 API Conventions
 
 The examples use the default server address, `http://localhost:11435`. JSON
 endpoints accept `Content-Type: application/json`. Streaming endpoints use
 Server-Sent Events (SSE).
 
-Inference and model discovery are public in `open` and `management` modes.
-`authenticated` requires a valid bearer token; `full-protected` additionally
-requires the inference endpoint's grant:
+#### Authorization
+
+| Mode             | Model discovery | Inference                     | Management  |
+| ---------------- | --------------- | ----------------------------- | ----------- |
+| `open` (default) | Public          | Public                        | Public      |
+| `management`     | Public          | Public                        | Admin token |
+| `authenticated`  | Valid token     | Valid token                   | Admin token |
+| `full-protected` | Valid token     | Endpoint grant or admin token | Admin token |
+
+Send a token in the request header when required. The examples assume open
+access unless they show this header:
 
 ```text
 Authorization: Bearer <token>
 ```
 
-Management routes require an administrator token in every mode except `open`.
 External auth providers must also be configured to enforce authentication. See
 [Chapter 12](https://www.kronkai.com/manual#chapter-12-security-and-authentication)
 for token creation, endpoint grants, and rate limits.
+
+#### HTTP errors
 
 Application errors use an OpenAI-style error object (the Messages API uses its
 Anthropic error format):
@@ -57,44 +66,66 @@ Anthropic error format):
 }
 ```
 
-The HTTP status reflects the error. Depending on the failure, clients may see
-statuses such as 400, 401, 403, 404, 409, 429, 500, 501, or 503.
+Use the status and error message together to choose the next action:
+
+| HTTP status | What to do                                                                                             |
+| ----------- | ------------------------------------------------------------------------------------------------------ |
+| 400         | Correct the request or select a model that supports the operation.                                     |
+| 401 / 403   | Check the token, its expiry, and the required grant or admin access.                                   |
+| 404         | Check the route, installed model ID, and URL encoding.                                                 |
+| 409         | Resolve the conflict with the current resource state before retrying.                                  |
+| 429         | Wait for a quota or admission limit to clear. For memory or model limits, reduce the workload instead. |
+| 500 / 501   | Check the server logs for a failure or select a supported operation.                                   |
+| 503         | Wait for capacity or unload an idle model.                                                             |
+| 504         | Shorten the request or review the inference deadline and queue time.                                   |
+
+See [Chapter 8 §8.11](https://www.kronkai.com/manual#811-diagnosing-server-and-resource-problems)
+for resource and timeout errors.
+
+#### Recognizing a complete response
 
 Errors before streaming begins use the JSON error format and HTTP status above.
 Once SSE headers have been sent, a generation failure is reported inside the
 stream and the HTTP status cannot change. Clients must check stream error
 records rather than treating HTTP 200 as successful completion.
 
-## 9.2 Endpoint Overview
+| API                                | Normal end                                          | What else to check                                                                                     |
+| ---------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Chat Completions                   | A final choice, optional usage chunk, then `[DONE]` | An `error` record can also precede `[DONE]`. Inspect `finish_reason` for an output limit or tool call. |
+| Responses                          | `response.completed`                                | `response.incomplete` reports an output limit; `error` reports a failure.                              |
+| Messages                           | `message_stop`                                      | Check `stop_reason` in `message_delta` and watch for an `error` event.                                 |
+| Streaming image generation or edit | `result`                                            | `error` reports a failure. The separate global progress feed has no per-request result.                |
+| Speech                             | Complete audio body                                 | Errors return JSON. Speech does not support SSE.                                                       |
 
-| Endpoint                       | Method | Purpose                                |
-| ------------------------------ | ------ | -------------------------------------- |
-| `/v1/chat/completions`         | POST   | OpenAI-style chat completions          |
-| `/v1/responses`                | POST   | OpenAI Responses API                   |
-| `/v1/messages`                 | POST   | Anthropic Messages API                 |
-| `/v1/embeddings`               | POST   | Text embeddings                        |
-| `/v1/rerank`                   | POST   | Document reranking                     |
-| `/v1/reranking`                | POST   | Alias for `/v1/rerank`                 |
-| `/v1/systemone`                | POST   | Evaluate typed decision questions      |
-| `/v1/decide`                   | POST   | Alias for `/v1/systemone`              |
-| `/v1/tokenize`                 | POST   | Count tokens for text                  |
-| `/v1/models`                   | GET    | List locally available models          |
-| `/v1/models/{model}`           | GET    | Retrieve one locally available model   |
-| `/v1/images/generations`       | POST   | Generate an image with Malina           |
-| `/v1/images/edits`             | POST   | Transform an image with Malina          |
-| `/v1/images/events`            | GET    | Stream server-wide Malina progress      |
-| `/v1/audio/speech`             | POST   | Generate buffered speech audio          |
-| `/v1/audio/transcriptions`     | POST   | Transcribe audio with Bucky            |
-| `/v1/audio/translations`       | POST   | Translate audio into English with Bucky |
+Treat a disconnected stream without its expected terminal record as interrupted.
 
-Sections 9.11 through 9.14 inventory the administration, diagnostics, and
-evaluation endpoints used by the CLI and BUI. Administration endpoints are
-open when administration authentication is disabled. When it is enabled, they
-require an administrator token. `GET /v1/models` and
-`GET /v1/models/{model}` instead follow inference authentication and do not
-require a separate endpoint grant.
+### 9.2 Endpoint Overview
 
-## 9.3 Chat Completions and Tool Calls
+| Method and path                 | Purpose                           | Grant in `full-protected` |
+| ------------------------------- | --------------------------------- | ------------------------- |
+| `POST /v1/chat/completions`     | OpenAI-style chat                 | `chat-completions`        |
+| `POST /v1/responses`            | OpenAI-style responses            | `responses`               |
+| `POST /v1/messages`             | Anthropic-style messages          | `messages`                |
+| `POST /v1/embeddings`           | Embed text                        | `embeddings`              |
+| `POST /v1/rerank`               | Rank documents                    | `rerank`                  |
+| `POST /v1/reranking`            | Alias for `/v1/rerank`            | `rerank`                  |
+| `POST /v1/systemone`            | Evaluate decision questions       | `decision`                |
+| `POST /v1/decide`               | Alias for `/v1/systemone`         | `decision`                |
+| `POST /v1/tokenize`             | Count tokens                      | `tokenize`                |
+| `GET /v1/models`                | List available models             | None                      |
+| `GET /v1/models/{model}`        | Retrieve one model                | None                      |
+| `POST /v1/images/generations`   | Generate an image                 | `image-generations`       |
+| `POST /v1/images/edits`         | Edit an image                     | `image-generations`       |
+| `GET /v1/images/events`         | Follow server-wide image progress | `image-generations`       |
+| `POST /v1/audio/speech`         | Generate buffered speech          | `speech`                  |
+| `POST /v1/audio/transcriptions` | Transcribe audio                  | `transcriptions`          |
+| `POST /v1/audio/translations`   | Translate audio into English      | `transcriptions`          |
+
+Model discovery requires a valid token in both protected inference modes,
+even though it has no endpoint grant. Sections 9.11 through 9.14 cover
+management routes. Speech requests are described in [§9.15](#915-text-to-speech).
+
+### 9.3 Chat Completions and Tool Calls
 
 `POST /v1/chat/completions` accepts an OpenAI-style `model` and `messages`
 request:
@@ -103,18 +134,19 @@ request:
 {
   "model": "unsloth/Qwen3-1.7B-UD-Q8_K_XL",
   "messages": [
-    {"role": "system", "content": "Be concise."},
-    {"role": "user", "content": "What is the capital of France?"}
+    { "role": "system", "content": "Be concise." },
+    { "role": "user", "content": "What is the capital of France?" }
   ]
 }
 ```
 
-A non-streaming response contains one or more `choices`, an assistant
-`message`, a `finish_reason`, and token `usage`. Thinking models can also return
+A non-streaming response contains one entry in `choices` with an assistant
+`message` and a `finish_reason`. The response also includes token `usage`.
+Thinking models can return
 `reasoning_content`. Set the top-level `enable_thinking` boolean to request or
 suppress thinking when the model and its chat template support that option.
 
-Kronk currently generates one choice per request. The optional `n` field may be
+The optional `n` field may be
 omitted, `null`, or `1`; other values are rejected because multiple choices are
 not supported.
 
@@ -140,18 +172,18 @@ By default, streaming chunks omit `usage`. To request usage, set
 empty `choices` array and the final usage totals. This option affects the
 streaming response; it does not change generation or server-side accounting.
 
-Compatible tool-call parsers emit an OpenAI-style activity delta as soon as a
-function name is known. Once parsing completes, Kronk emits the completed
-arguments in a nonterminal tool-call delta followed by an empty terminal delta
-with `finish_reason: "tool_calls"`.
+For a streamed tool call, group `delta.tool_calls` by `index`. The function
+name can arrive before its arguments. Append argument strings in arrival order
+and wait for `finish_reason: "tool_calls"` before parsing and validating the
+arguments. The final delta can be empty.
 
 `usage.completion_tokens` includes all generated tokens, including reasoning,
-control, and tool-call syntax that a parser may buffer instead of exposing as
+control, and tool-call syntax that does not appear as
 assistant text. `usage.completion_tokens_details.reasoning_tokens` reports the
 reasoning subset. `usage.total_tokens` is the sum of `prompt_tokens` and
 `completion_tokens`.
 
-### Tool calls
+#### Tool calls
 
 Add OpenAI-style function definitions in `tools` and use
 `"tool_choice": "auto"` to let the model select one. Tool calling requires a
@@ -162,8 +194,31 @@ compatible model template, or the OpenAI forced-function object to limit the
 request to one declared function. Required and forced selection remain subject
 to the model and template honoring the requested mode.
 
-When a tool is selected, the assistant message contains `tool_calls` and uses
-an empty string for `content`:
+For example, send this request to `POST /v1/chat/completions`:
+
+```json
+{
+  "model": "unsloth/Qwen3-1.7B-UD-Q8_K_XL",
+  "messages": [{ "role": "user", "content": "What is the weather in Paris?" }],
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "Get current weather for a city.",
+        "parameters": {
+          "type": "object",
+          "properties": { "location": { "type": "string" } },
+          "required": ["location"]
+        }
+      }
+    }
+  ],
+  "tool_choice": "auto"
+}
+```
+
+If the model requests the tool, `choices[0].message` can look like this:
 
 ```json
 {
@@ -182,13 +237,43 @@ an empty string for `content`:
 }
 ```
 
-Execute the function in your application, then append the assistant message
-and a `role: "tool"` message containing the result and matching
-`tool_call_id`. Send the full conversation in the next request. Tool calls can
-also stream incrementally. Chat Completions selects a specific function with
-`{"type":"function","function":{"name":"get_weather"}}`.
+Your application validates and executes the requested function. Append the
+assistant message and one `tool` result per call, matching each `tool_call_id`
+to the returned `id`. Send the full conversation to the same endpoint:
 
-## 9.4 Responses API
+```json
+{
+  "model": "unsloth/Qwen3-1.7B-UD-Q8_K_XL",
+  "messages": [
+    { "role": "user", "content": "What is the weather in Paris?" },
+    {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_abc123",
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "arguments": "{\"location\":\"Paris\"}"
+          }
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_abc123",
+      "content": "18 °C and sunny"
+    }
+  ]
+}
+```
+
+Read the answer from `choices[0].message.content`. Include `tools` again if
+you want to allow more calls. To select a specific declared function, set
+`tool_choice` to `{"type":"function","function":{"name":"get_weather"}}`.
+
+### 9.4 Responses API
 
 `POST /v1/responses` accepts `input` as a string:
 
@@ -210,6 +295,30 @@ the full conversation and function-call results in `input`;
 `previous_response_id` does not retrieve earlier turns, and `store` does not
 enable response persistence. File and `input_file` content parts are rejected.
 
+For example, after executing a returned `function_call`, send its `arguments`
+and `call_id` back with the original user message and a `function_call_output`
+that references the same `call_id`. Use the call ID, not the output item's `id`:
+
+```json
+{
+  "model": "unsloth/Qwen3-1.7B-UD-Q8_K_XL",
+  "input": [
+    { "role": "user", "content": "What is the weather in Paris?" },
+    {
+      "type": "function_call",
+      "call_id": "call_abc123",
+      "name": "get_weather",
+      "arguments": "{\"location\":\"Paris\"}"
+    },
+    {
+      "type": "function_call_output",
+      "call_id": "call_abc123",
+      "output": "18 °C and sunny"
+    }
+  ]
+}
+```
+
 Responses-native `text.format` supports `text`, `json_object`, and `json_schema`.
 For `json_schema`, provide a nonempty `name` and a `schema` object; optional
 `description` and `strict` are retained in response metadata. The supported
@@ -220,11 +329,13 @@ For example:
 {
   "model": "unsloth/Qwen3-1.7B-UD-Q8_K_XL",
   "input": "Return a language name.",
-  "text": {"format": {
-    "type": "json_schema",
-    "name": "language",
-    "schema": {"type": "string"}
-  }}
+  "text": {
+    "format": {
+      "type": "json_schema",
+      "name": "language",
+      "schema": { "type": "string" }
+    }
+  }
 }
 ```
 
@@ -255,7 +366,7 @@ omitted from the output. When the output-token limit is reached, the response
 has `status: "incomplete"`, `completed_at: null`, and:
 
 ```json
-{"incomplete_details": {"reason": "max_output_tokens"}}
+{ "incomplete_details": { "reason": "max_output_tokens" } }
 ```
 
 Output items have the same `incomplete` status. Usage reports all generated
@@ -264,9 +375,10 @@ output tokens in `output_tokens`, including reasoning and tool-call syntax;
 `total_tokens` includes both input and output.
 
 With `"stream": true`, each SSE record has a named event and matching JSON
-payload. Streaming usage is omitted unless the request sets
-`"stream_options": {"include_usage": true}`. A text response commonly
-includes:
+payload. Read `response.usage` from `response.completed` or
+`response.incomplete`. Unlike Chat Completions, Responses includes these
+totals automatically, without `stream_options.include_usage`. A text response
+commonly includes:
 
 ```text
 event: response.created
@@ -289,7 +401,7 @@ stream ends with `response.incomplete` instead of `response.completed` and its
 embedded response carries the same incomplete details as a non-streaming
 response.
 
-## 9.5 Anthropic Messages API
+### 9.5 Anthropic Messages API
 
 `POST /v1/messages` provides an Anthropic-style interface. `model` and a
 positive `max_tokens` are required:
@@ -299,9 +411,7 @@ positive `max_tokens` are required:
   "model": "unsloth/Qwen3-1.7B-UD-Q8_K_XL",
   "max_tokens": 256,
   "system": "Be concise.",
-  "messages": [
-    {"role": "user", "content": "What is the capital of France?"}
-  ]
+  "messages": [{ "role": "user", "content": "What is the capital of France?" }]
 }
 ```
 
@@ -346,7 +456,7 @@ reaches `max_tokens` returns `stop_reason: "max_tokens"`; natural completion
 uses `end_turn`, and a completed tool call uses `tool_use`. Streaming and
 non-streaming responses use the same mapping.
 
-## 9.6 Embeddings
+### 9.6 Embeddings
 
 `POST /v1/embeddings` accepts one string or an array of strings:
 
@@ -366,7 +476,7 @@ Set `truncate: true` to truncate them; the default
 `truncate_direction: "right"` drops the end, while `"left"` drops the beginning.
 The effective limit can include batch limits as well as the context window.
 
-## 9.7 Reranking
+### 9.7 Reranking
 
 `POST /v1/rerank` and `POST /v1/reranking` are equivalent. Supply a reranker
 model, a query, and a nonempty string array:
@@ -393,9 +503,13 @@ Results are sorted by descending relevance and returned in `data`, not
   "created": 1738857600,
   "model": "gpustack/bge-reranker-v2-m3-Q8_0",
   "data": [
-    {"index": 0, "relevance_score": 0.91, "document": "Machine learning is a branch of artificial intelligence."}
+    {
+      "index": 0,
+      "relevance_score": 0.91,
+      "document": "Machine learning is a branch of artificial intelligence."
+    }
   ],
-  "usage": {"prompt_tokens": 24, "total_tokens": 24}
+  "usage": { "prompt_tokens": 24, "total_tokens": 24 }
 }
 ```
 
@@ -403,7 +517,7 @@ Documents are omitted from results by default. Set `return_documents` to
 `true` when the response should include their text. `top_n` defaults to all
 documents.
 
-### Model compatibility and scores
+#### Model compatibility and scores
 
 Reranking requires a GGUF with a supported relevance-scoring head. A model name
 containing `rerank` is not sufficient; incompatible files fail to load instead of
@@ -423,28 +537,28 @@ does not contain a reranking head and is not supported by this endpoint. Use a
 GGUF converted with the required reranking output; renaming a file or supplying
 a chat template does not add that output.
 
-BGE-style scalar classifier scores are mapped to `[0, 1]` with sigmoid.
-Without an embedded rerank prompt, the query and document are encoded as a pair
-with the model's separator and boundary tokens. Scores are model-specific:
+BGE-style scores range from 0 to 1. Scores are model-specific:
 do not reuse filtering thresholds across rerankers without evaluating them on
 representative queries and documents.
 
 Each formatted query-document pair, including prompt and special tokens, must
-fit the context window and native batch token limits. Oversized pairs return an
-error; they are not silently truncated, because truncation can remove required
-scoring instructions or boundary tokens. Shorten or split the document, or
+fit the context window and batch token limits. Kronk rejects oversized pairs
+without truncation. Shorten or split the document, or
 increase `context-window`, `prefill-batch-size`, and `physical-batch-size` as
 needed within the model's supported limits.
 
-## 9.8 Decisions
+### 9.8 Decisions
 
-`POST /v1/systemone` and `POST /v1/decide` are equivalent. Both evaluate
-typed questions independently against one shared `state` value and require a
-model recognized as a decision model. Use `/v1/decide` for the descriptive
-Kronk route name or `/v1/systemone` for SystemOne compatibility.
+`POST /v1/decide` and `POST /v1/systemone` accept the same request and return
+one answer per question about a shared `state`. Use a decision model. Its
+protocol determines which inputs it accepts, how it scores answers, and
+whether asking several questions together can change the results.
 
-The request contains a model ID, any JSON-compatible shared state, and a
-nonempty object of named questions:
+#### Decision requests
+
+Supply a model ID, shared JSON state, and a nonempty `questions` object.
+Choose a distinct ID for each question. For example, save this request as
+`decision.json`:
 
 ```json
 {
@@ -476,55 +590,123 @@ nonempty object of named questions:
 }
 ```
 
-Question types have different criteria and response fields:
+Send it to the server with the decision model installed:
 
-| Type | Request criteria | Response |
-| ---- | ---------------- | -------- |
-| `choice` | Object whose keys are option names and values describe each option | Selected `choice`, option `probabilities`, and `confidence` |
-| `score` | Ordered array of 2 through 10 levels | Numeric `score`, level `legend`, level `probabilities`, and `confidence` |
-| `noul` | Optional object with `false` and `true` descriptions | Calibrated `noul` probability from 0 through 1 |
+```shell
+curl --fail-with-body http://localhost:11435/v1/decide \
+  -H 'Content-Type: application/json' \
+  --data-binary @decision.json
+```
 
-Object order is part of the decision-model input. Kronk preserves the incoming
-order of state fields, questions, choice options, instructions, and nested
-criteria rather than normalizing them through unordered maps. Protocols may
-apply their model's normalization rules: decision2 sorts structured state keys,
-while Clef sorts choice options.
+#### Question types
 
-#### Decision images
+Each question needs a `type` and, unless the protocol allows a default,
+`instructions`. Use `criteria` to define the possible answers.
 
-Vision-capable Clef models accept an optional top-level `images` array of base64
-strings or image data URLs, such as `data:image/jpeg;base64,...`. Remote URLs
-are not fetched. In the Go SDK, set `DecisionRequest.Images` to an ordered
-`[][]byte` containing encoded JPEG, PNG, GIF, or WebP files.
+| Type     | Request criteria                                                                | Response                                                                 |
+| -------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `choice` | Object whose keys are option names and values describe each option              | Selected `choice`, option `probabilities`, and `confidence`              |
+| `score`  | Ordered array of 2–10 levels, or 1–255 for H2O Lightning within its label limit | Numeric `score`, level `legend`, level `probabilities`, and `confidence` |
+| `noul`   | Optional object with `false` and `true` descriptions                            | Probability of `true` in `noul`, from 0 through 1                        |
 
-All images appear before `state`, in array order, outside question and option
-spans. Image-shaped values inside `state` remain ordinary structured data;
-Kronk does not extract chat-message attachments from decision state.
+Choice questions accept 1–255 options unless the protocol imposes a tighter
+limit. Field order can affect results. Keep the order of state fields,
+questions, instructions, and criteria stable when comparing runs. Decision2
+sorts structured state keys, and Clef sorts choice options.
 
-This requires a compatible projector configured through `ProjFile` and a Clef
-GGUF whose `systemone` template supports images. A projection file alone does
-not enable images for other decision protocols. LFM3-d1-omni supports image and
-audio inputs as described below; OpenJEV and the remaining protocols stay
-text-only. Video inputs are unsupported.
+#### Decision responses
 
-The complete text-plus-image prompt must fit both the context window and one
-physical batch. Expanded image rows count toward `usage.input_tokens` and the
-batch budget. Oversized inputs are rejected, never truncated; increase
-`context-window` or `prefill-batch-size` as indicated by the error. Decoding
-images also consumes memory proportional to their dimensions, so applications
-accepting untrusted images should bound payload sizes, dimensions, and count.
+Match `answers` to your question IDs. Score levels start at zero, so the
+four urgency levels below run from 0 to 3. A fractional score is possible
+even when every level is an integer. For example:
 
-#### LFM3-d1-omni inputs
+```json
+{
+  "model": "chaoliangUNSW/Jev-Style-0.8B-Decision-v3-Q8_0",
+  "answers": {
+    "route": {
+      "type": "choice",
+      "choice": "billing",
+      "probabilities": {
+        "billing": 0.96,
+        "technical_support": 0.03,
+        "sales": 0.01
+      },
+      "confidence": 0.94
+    },
+    "urgency": {
+      "type": "score",
+      "score": 2.69,
+      "legend": {
+        "0": "not urgent",
+        "1": "normal",
+        "2": "urgent",
+        "3": "critical"
+      },
+      "probabilities": {
+        "0": 0.01,
+        "1": 0.04,
+        "2": 0.2,
+        "3": 0.75
+      },
+      "confidence": 0.69
+    },
+    "requires_human": {
+      "type": "noul",
+      "noul": 0.83
+    }
+  },
+  "usage": {
+    "input_tokens": 132,
+    "output_tokens": 0
+  }
+}
+```
 
-LFM3-d1-omni models with a compatible projector accept an optional top-level
-`files` array containing nonempty base64 strings or image/audio data URLs, such
-as `data:image/png;base64,...` and `data:audio/wav;base64,...`. The existing
-`images` field remains image-only. Images appear first, followed by `files` in
-array order, before state. Remote URLs are not fetched and video data URLs are
-rejected. Encoded media formats and protocol/projector support are validated by
-the SDK.
+Decision answers do not generate text, so `usage.output_tokens` is zero.
+`confidence` measures how strongly the model favors an answer. It need not
+equal the winning probability. Evaluate thresholds on representative data
+before applying them to a different model or protocol.
 
-A question can use audio instructions instead of text or structured data:
+#### Protocol compatibility
+
+Kronk selects the protocol from the installed model. Unless noted below,
+provide instructions for every question and use text or structured JSON
+without media attachments.
+
+| Protocol or family           | Request and answer behavior                                                                                                                                                                   |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OpenJEV and Jev-Style        | Choice confidence compares the winning probability with a uniform distribution. Score confidence reflects how closely the probabilities cluster around the most likely level.                 |
+| Laya/Julia, Lev, Kev, Nimble | Text and structured inputs only. Use the model's supported criteria and check the returned legend for scores.                                                                                 |
+| Clef                         | Vision-capable models accept images with a compatible projector and image-capable `systemone` template.                                                                                       |
+| `cloudflare-clef-omni`       | Accepts image and audio state with a compatible projector. Spoken instructions are unsupported.                                                                                               |
+| `pplx-decider`               | Evaluates each question independently.                                                                                                                                                        |
+| `granite-switch`             | Requires non-null state and a model with the embedded decision adapter and template. Evaluates questions independently and reports the probability-weighted mean score.                       |
+| `h2o-lightning`              | Requires non-null state. Omitted or empty instructions use the default question. Choice and score counts cannot exceed the model's label count or 255. Scores are probability-weighted means. |
+| `lfm2-d1`                    | Returns model-calibrated option probabilities.                                                                                                                                                |
+| `lfm2-d1-omni`               | Accepts null state. Text only, even with a projector. Reports the probability-weighted mean score.                                                                                            |
+| `lfm3-d1`                    | Reports the median score level. Choice and score confidence equal the highest answer probability.                                                                                             |
+| `lfm3-d1-omni`               | Same scoring as `lfm3-d1`, with image and audio state and spoken instructions when a compatible projector is installed.                                                                       |
+| `vllm-decision2`             | Requires text, object, or array state and at least two choice options. Confidence measures how concentrated the answer probabilities are using normalized entropy.                            |
+| `vllm-d3`                    | Omitted or empty instructions use the default question. Uses the same confidence measure as Decision2.                                                                                        |
+
+#### Images and audio
+
+Send media separately from `state`. Use nonempty base64 strings or base64
+data URLs such as `data:image/jpeg;base64,...` and `data:audio/wav;base64,...`.
+Kronk does not fetch remote URLs or interpret attachments nested inside
+`state`. Video is unsupported. A projector alone cannot enable media on a
+text-only model. See [Chapter 11](https://www.kronkai.com/manual#chapter-11-multimodal-models)
+for media and projector requirements.
+
+| Model               | Top-level fields and order before `state`                                                          |
+| ------------------- | -------------------------------------------------------------------------------------------------- |
+| Vision-capable Clef | `images` only, in array order. Use JPEG, PNG, GIF, or WebP.                                        |
+| LFM3 d1 Omni        | `images` first, then the image and audio entries in `files` in array order.                        |
+| Clef Omni           | `images` and mixed `files`. All images precede all audio clips, preserving order within each kind. |
+
+Only LFM3 d1 Omni accepts spoken question instructions. Replace the placeholder
+with the encoded audio in this example:
 
 ```json
 {
@@ -543,208 +725,42 @@ A question can use audio instructions instead of text or structured data:
 Only an instructions object with the exact `type` value `input_audio` triggers
 audio decoding; other structured instructions and state remain ordinary JSON.
 
-#### Clef-omni inputs
+#### Input limits and concurrency
 
-The `cloudflare-clef-omni` protocol accepts image and audio state through the
-same `images` and `files` fields with a compatible projector. All images precede
-all audio clips, preserving the original order within each media kind. Media
-precedes state; the model's bundled template supplies image separators.
-Video and spoken question instructions are not supported. Instructions must
-remain text or structured data.
+Kronk rejects oversized decision inputs without truncating them. The formatted
+prompt must fit the context window. Media counts toward `usage.input_tokens`
+and the prompt limit. For Clef and Clef Omni, the entire prompt must also fit
+one physical batch. Limit the number and dimensions of images from untrusted
+sources. See [Chapter 3](https://www.kronkai.com/manual#chapter-3-model-configuration)
+for context and batch settings.
 
-The complete prompt, including expanded media rows, must fit both the context
-window and one physical batch. These rows count toward `usage.input_tokens`;
-oversized inputs are rejected without truncation. Clef-omni uses batch-local
-attention without a persistent KV cache. Its GGUF must declare
-`clef-omni.decision.type=cloudflare-clef-omni` and include a compatible
-`systemone` template. For an explicit SDK override, use
-`model.WithDecisionProtocol(model.DecisionProtocolClefOmni)`.
+- H2O Lightning limits state to 32,000 tokens before escaping special tokens.
+- LFM2 d1 Omni limits a prompt to the smaller of 16,384 tokens and the context
+  window. For `n` options, the question budget is `B = max(96, min(24 × n + 32, 8192))`
+  tokens, including its control token. Each option allows
+  `max(2, floor((B - 3 × n) / n))` tokens, including its leading space and key.
+  Two options allow 96 question tokens and 45 tokens per option. State must
+  fit the remaining prompt budget.
+- Decision2, D3, LFM2 d1 Omni, and both LFM3 d1 protocols can require more
+  memory as the context window increases, even with a small prefill batch.
+  Increasing `nseq-max` does not increase parallel execution for D3, LFM2 d1
+  Omni, or either LFM3 d1 protocol.
 
-#### Decision protocols
+With a compatible runtime, LFM3 d1 and LFM3 d1 Omni can evaluate up to 16
+questions together within one request. Groups also split at the context
+limit. `usage.input_tokens` counts shared state and media once per group.
+Probabilities and confidence can differ from asking each question separately.
+For independent comparisons, submit one question per request.
 
-Kronk selects the decision protocol from the model's metadata and bundled
-template. Use a compatible decision model rather than an ordinary chat model.
-OpenJEV, Jev-Style, Laya/Julia, Lev, Kev, Nimble, and Clef are supported, along
-with the following protocols:
+Requests with spoken instructions and runtimes without grouping support
+evaluate questions separately. Grouping never combines different requests
+or raises the limit for a single question. Concurrent requests to the same
+LFM3 d1 model run one at a time.
 
-| Protocol | User-visible behavior |
-| --- | --- |
-| `pplx-decider` | Independent decisions for each question |
-| `granite-switch` | Text-only decisions with a non-null state and required instructions; uses the model's embedded decision adapter |
-| `h2o-lightning` | Text-only decisions with a non-null state, optional instructions, and model-declared labels; supports 1–255 score levels within the model's label limit |
-| `lfm2-d1` | Model-calibrated option probabilities |
-| `lfm2-d1-omni` | Text-only whole-prompt decisions; permits null state, requires instructions, and applies per-question and per-option token budgets |
-| `lfm3-d1` | Median score; confidence is maximum answer probability |
-| `lfm3-d1-omni` | LFM3-d1 semantics with image/audio state and spoken instructions; requires a compatible projector |
-| `cloudflare-clef-omni` | Joint Clef decisions with image/audio state; no video or spoken instructions; requires a compatible projector for media |
-| `vllm-decision2` | Requires at least two choice options and text, object, or array state |
-| `vllm-d3` | Allows omitted or empty instructions, using the template's default question |
+### 9.9 Tokenization
 
-These protocols apply model-provided temperatures and score-level biases.
-Decision2 and D3 return normalized entropy concentration as `confidence` for
-choice and score questions; `noul` still returns the true-option probability.
-Decision2 requires at least two choice options and a state that is text, an
-object, or an array. D3 and H2O Lightning permit omitted or empty instructions,
-using the template's default question; the other protocols require instructions.
-
-Granite Switch requires a GGUF with the embedded decision adapter and its
-bundled decision template; a separate LoRA file is not required. Each question
-is evaluated independently. Structured state, instructions, and option
-descriptions retain their JSON values, and ordered objects retain their field
-order. Score answers use the probability-weighted mean level. Inputs that
-exceed the configured context window are rejected rather than truncated.
-Automatic selection uses the GGUF's `graniteswitch.decision.type` metadata.
-For an explicit SDK override, use
-`model.WithDecisionProtocol(model.DecisionProtocolGraniteSwitch)`.
-
-H2O Lightning requires a converted decision GGUF with its bundled `systemone`
-template and decision labels. Kronk preserves label order and whitespace for
-probability readout; the template supplies the displayed labels. Structured
-state uses compact Python-compatible JSON, instructions use indented ASCII
-JSON, and option descriptions use spaced Unicode JSON. Ordered objects retain
-their field order. Text matching the vocabulary's control or user-defined
-tokens is quoted so it remains data. Score answers use the probability-weighted
-mean level; Noul returns the true-option probability.
-
-H2O state is limited to 32,000 tokens before special-token quoting, and each
-complete prompt must also fit the configured context window. Unlike
-llama-server's head/tail truncation, Kronk rejects oversized inputs without
-discarding state. Choice and score option counts cannot exceed the GGUF's
-label count or Kronk's 255-option limit. For an explicit SDK override, use
-`model.WithDecisionProtocol(model.DecisionProtocolH2OLightning)`.
-
-LFM2-D1-Omni requires a converted decision GGUF with its bundled `systemone`
-template and three-output decision head. Structured state, instructions, and
-descriptions retain their JSON values and ordered field order. Control-token
-spellings and decision markers in user data are escaped. Choice probabilities
-follow the original option order; Score returns the probability-weighted mean
-level, and Noul returns the true-option probability.
-
-Despite its name, Kronk's `lfm2-d1-omni` implementation is text-only. Images,
-audio state, and spoken instructions are rejected even with a projector.
-Each complete prompt is limited to 16,384 tokens or the configured context
-window, whichever is smaller. Question and option budgets also apply: for
-`n` options, let `B = max(96, min(24 × n + 32, 8192))`. The question piece,
-including its control token, permits `max(16, B)` tokens. Each option-text
-piece, including its leading space and key, permits
-`max(2, floor((B - 3 × n)/n))` tokens. For two options, these limits are 96 and
-45 tokens respectively. State occupies the remaining whole-prompt budget.
-Unlike llama-server, Kronk rejects oversized pieces or prompts without
-truncation. Automatic selection uses `lfm2.decision.type=lfm2-d1-omni`; an SDK
-override is `model.WithDecisionProtocol(model.DecisionProtocolLfm2D1Omni)`.
-
-Decision2, D3, LFM2-D1-Omni, and LFM3 d1 evaluate each complete prompt in a single
-physical batch, regardless of the configured prefill batch size. D3,
-LFM2-D1-Omni, and LFM3 d1 use one execution sequence even when `NSeqMax` is
-larger. Large context windows can
-therefore increase working memory requirements for these models. LFM3 d1 does
-not reuse persistent sequence state; question sets and concurrent requests
-are serialized through that single execution sequence.
-
-LFM3 d1 preserves structured JSON state and option descriptions, returns the
-median score level rather than an expected level, and uses maximum answer
-probability for choice and score `confidence`. The `lfm3-d1-omni` protocol
-shares these semantics and supports image/audio state and spoken instructions
-with a compatible projector. All expanded media rows count toward usage and
-the whole-prompt budget; inputs are never truncated.
-
-With the pinned runtime's attention-scope support, LFM3 d1 and LFM3 d1 Omni
-automatically pack up to 16 text-instruction questions from one request into
-each shared-state set. Sets also split at the configured context-window
-limit. State and media are evaluated once per set, and `usage.input_tokens`
-counts the actual evaluated rows rather than repeating the state for every
-question. Questions still retain their own options and answer IDs. The
-full-attention mask blocks direct attention between different question groups;
-shared-state rows remain visible to all questions. Packed probabilities and
-confidence can differ from evaluating the same questions individually.
-
-Requests containing spoken instructions, and runtimes without attention-scope
-support, continue evaluating questions independently. Packing does not combine
-unrelated requests, apply to other decision protocols, or increase the maximum
-size of an individual prompt.
-
-Model-backed compatibility has been exercised for LFM3 d1 text and Omni media
-decisions, not decision quality. The other additional protocols, including
-Granite Switch, H2O Lightning, and LFM2-D1-Omni, still need model-backed
-validation. Protocol support alone is not a quality guarantee.
-
-A response is keyed by the caller's question IDs:
-
-```json
-{
-  "model": "chaoliangUNSW/Jev-Style-0.8B-Decision-v3-Q8_0",
-  "answers": {
-    "route": {
-      "type": "choice",
-      "choice": "billing",
-      "probabilities": {
-        "billing": 0.96,
-        "technical_support": 0.03,
-        "sales": 0.01
-      },
-      "confidence": 0.96
-    },
-    "urgency": {
-      "type": "score",
-      "score": 2.7,
-      "legend": {
-        "0": "not urgent",
-        "1": "normal",
-        "2": "urgent",
-        "3": "critical"
-      },
-      "probabilities": {
-        "0": 0.01,
-        "1": 0.04,
-        "2": 0.2,
-        "3": 0.75
-      },
-      "confidence": 0.75
-    },
-    "requires_human": {
-      "type": "noul",
-      "noul": 0.83
-    }
-  },
-  "usage": {
-    "input_tokens": 132,
-    "output_tokens": 0
-  }
-}
-```
-
-Decision models read logits directly rather than generating text, so
-`output_tokens` is zero. Exact scores and probabilities depend on the model
-and request. In `full-protected` mode, both aliases require the same
-`decision` endpoint grant.
-
-Call either route with curl:
-
-```shell
-make curl-kronk-decide
-make curl-kronk-systemone
-```
-
-### SDK examples
-
-The bundled SDK reference documents typed decision requests and responses.
-Runnable examples are in `examples/decision`, `examples/decision-image`, and
-`examples/decision-audio`. From a source checkout:
-
-```shell
-make example-decision
-make example-decision-image
-make example-decision-audio
-```
-
-These examples can download models and projectors into the normal Kronk store
-and run inference. Media decisions require a compatible decision model,
-projector, and systemone template; a text-only conversion cannot accept images
-or audio merely because the request includes media.
-
-## 9.9 Tokenization
-
-`POST /v1/tokenize` returns a token **count**, not token IDs:
+`POST /v1/tokenize` requires a nonempty input string and returns a token
+**count**, not token IDs:
 
 ```json
 {
@@ -769,17 +785,30 @@ applied and defaults to `true`.
 }
 ```
 
-## 9.10 Models, Image Generation, and Audio Transcription
+### 9.10 Models, Image Generation, and Audio Transcription
+
+#### Model discovery
 
 `GET /v1/models` returns an OpenAI-style list of models and configured model
-extensions available locally. It is not limited to models currently loaded in
-memory. Each item includes `id`, `object`, `created`, and `owned_by`. The `id`
-uses the canonical `provider/modelID` form.
+variants whose base models are installed locally. A catalog entry alone does
+not make a model available. An installed model need not be loaded in memory.
+Use `GET /v1/kronk/models/ps` to see loaded models. Each discovery item
+includes `id`, `object`, `created`, and `owned_by`. The `id` uses the
+canonical `provider/modelID` form, including any variant suffix.
 `owned_by` comes from model metadata when available and otherwise defaults to
 `kronk`.
 
 `GET /v1/models/{model}` returns the corresponding OpenAI-style model object
 for one model ID. It returns `404 Not Found` when the model is not available.
+For routes with `{model}`, encode the entire ID as one URL path segment.
+For example, use `unsloth/Qwen3-0.6B-Q8_0` in JSON but encode `/` as `%2F`
+in the URL:
+
+```shell
+curl --fail-with-body http://localhost:11435/v1/models/unsloth%2FQwen3-0.6B-Q8_0
+```
+
+#### Image generation and editing
 
 `POST /v1/images/generations` accepts an OpenAI-style text-to-image request
 and generates one PNG with a locally installed Malina model bundle:
@@ -804,13 +833,14 @@ Only `n: 1`, `response_format: "b64_json"`, and PNG output are supported.
 `POST /v1/images/edits` accepts the same controls as multipart form fields and
 requires an `image` PNG or JPEG file. The optional `strength` field controls
 how far the result may depart from the source and defaults to `0.75`; its range
-is greater than zero through `1`. When `size` is omitted, Kronk preserves the
-source aspect ratio, scales dimensions down to at most 1024 pixels per side,
-and aligns them to multiples of eight. Uploads are limited to 25 MiB. Both image
+is greater than zero through `1`. When `size` is omitted, Kronk scales the
+source proportionally to fit within 1024 pixels per side, then rounds down
+to the model's required multiple (normally eight). The file must be at most
+25 MiB and the decoded image must contain at most 33,554,432 pixels. Both image
 routes support `negative_prompt`, `steps`, `cfg_scale`, and `seed` and require
 the `image-generations` inference permission in `full-protected` mode.
 
-```sh
+```shell
 curl http://localhost:11435/v1/images/edits \
   -F model=sd-1.5 \
   -F prompt='A watercolor illustration at sunset' \
@@ -819,21 +849,19 @@ curl http://localhost:11435/v1/images/edits \
   -F steps=20
 ```
 
-`GET /v1/images/events` is a persistent server-sent event stream for Malina
-model-loading and image-generation progress. Each event reports `scope:
-"global"`, `step`, `steps`, `percent`, and `seconds_per_step`. The native
-callback is process-global, so an event describes server-wide Malina activity
-and is not attributable to the client or request consuming the stream. This
-route also requires the `image-generations` inference permission in
-`full-protected` mode.
+`GET /v1/images/events` streams server-wide Malina model-loading and
+image-generation progress. Events report `scope: "global"`, `status`, `step`,
+`steps`, `percent`, and `seconds_per_step`. They do not identify the request
+or client that caused the activity.
 
 For request-local progress instead, set `stream: true` in the generation JSON
 body or `stream=true` in the edit multipart fields. The POST returns SSE with
-named `progress` events (`scope: "request"`, `stage`, `detail`, `unit`,
-`sample_pass`, `step`, `steps`, `percent`), followed by a `result` event containing
+named `progress` events with `scope: "request"`, `step`, `steps`, and `percent`.
+Events may also include `stage`, `detail`, `unit`, and `sample_pass`.
+The stream ends with a `result` event containing
 the normal image response or an `error` event containing `code` and `message`.
-A zero `steps` means unknown total work. Disconnecting requests cooperative
-native cancellation. Requests without streaming retain their JSON response.
+A zero `steps` means unknown total work. Disconnecting requests cancellation,
+which may take time. Requests without streaming return JSON.
 
 MOSS Image Edit HQ requires `/v1/images/edits` and dimensions divisible by 16.
 Qwen Image 2.1 requires dimensions divisible by 32; Qwen and Klein Base edit
@@ -842,8 +870,11 @@ align to each model's required multiple. Generic `strength` does not control
 these three editing workflows. Klein Base defaults to CFG 4 and Qwen to CFG 6;
 both default to 20 steps. Other image models retain CFG 7.
 
-ControlNet, ADetailer, video generation, and upscaling remain available through
-the Malina SDK rather than the model-server API.
+The HTTP API does not offer ControlNet, ADetailer, video generation, or
+upscaling. See [Chapter 19](https://www.kronkai.com/manual#chapter-19-malina-image-generation)
+for Malina model requirements and capabilities.
+
+#### Audio transcription and translation
 
 `POST /v1/audio/transcriptions` accepts multipart audio uploads and uses the
 Bucky speech-to-text runtime. `POST /v1/audio/translations` accepts the same
@@ -852,23 +883,23 @@ speech from a supported language into English. Their request fields, formats,
 and administrative operations are documented in
 [Chapter 18](https://www.kronkai.com/manual#1861-request-and-response).
 
-## 9.11 Kronk Administration
+### 9.11 Kronk Administration
 
 These routes manage the llama.cpp runtime, local GGUF models, and the personal
 model catalog. Mutating routes may stream progress or perform network and disk
 operations. Clients should use the exact `/v1/kronk/...` prefix; the shorter
 `/v1/libs`, `/v1/models/pull`, and `/v1/catalog` forms are not aliases.
 
-### Libraries
+#### Libraries
 
-| Method and path | Purpose |
-| ---------------- | ------- |
-| `GET /v1/kronk/libs` | Show the active llama.cpp library installation and upgrade state |
-| `GET /v1/kronk/libs/integrity` | Hash and verify the selected llama.cpp bundle against Yzma's release manifest |
-| `GET /v1/kronk/libs/combinations` | List supported operating-system, architecture, and processor combinations |
-| `GET /v1/kronk/libs/installs` | List installed library bundles |
-| `POST /v1/kronk/libs/pull` | Install a library bundle and stream progress |
-| `DELETE /v1/kronk/libs/installs` | Remove the bundle selected by `arch`, `os`, and `processor` query parameters |
+| Method and path                   | Purpose                                                                       |
+| --------------------------------- | ----------------------------------------------------------------------------- |
+| `GET /v1/kronk/libs`              | Show the active llama.cpp library installation and upgrade state              |
+| `GET /v1/kronk/libs/integrity`    | Hash and verify the selected llama.cpp bundle against Yzma's release manifest |
+| `GET /v1/kronk/libs/combinations` | List supported operating-system, architecture, and processor combinations     |
+| `GET /v1/kronk/libs/installs`     | List installed library bundles                                                |
+| `POST /v1/kronk/libs/pull`        | Install a library bundle and stream progress                                  |
+| `DELETE /v1/kronk/libs/installs`  | Remove the bundle selected by `arch`, `os`, and `processor` query parameters  |
 
 `POST /v1/kronk/libs/pull` accepts optional `arch`, `os`, `processor`, and
 `version` query parameters. Supply `arch`, `os`, and `processor` together for a
@@ -902,29 +933,72 @@ Verification requires a Yzma install record and a release manifest containing
 per-file hashes. A release or upstream asset with archive hashes only returns
 an error rather than claiming the installed files are verified.
 
-### Models
+#### Models
 
-| Method and path | Purpose |
-| ---------------- | ------- |
-| `GET /v1/kronk/models` | List locally installed GGUF models with Kronk metadata |
-| `GET /v1/kronk/models/integrity` | List local artifact digests and persisted verification evidence without hashing model files |
-| `GET /v1/kronk/models/integrity/{model}` | Return integrity information for one local model without inspecting other models |
-| `GET /v1/kronk/models/{model}` | Show detailed metadata and effective configuration for one model |
-| `GET /v1/kronk/models/ps` | List models currently loaded in the pool |
-| `GET /v1/kronk/models/imc-sessions` | List active incremental-message-cache sessions |
-| `POST /v1/kronk/models/index` | Rebuild the local model index |
-| `POST /v1/kronk/models/pull` | Download a model and optional companion files and stream progress |
-| `POST /v1/kronk/models/autotune` | Resolve an automatically tuned runtime configuration for a model |
-| `POST /v1/kronk/models/vram` | Estimate model memory use for the requested runtime settings |
-| `POST /v1/kronk/models/unload` | Unload a model or playground instance from the pool |
-| `DELETE /v1/kronk/models/{model}` | Remove a locally installed model |
+| Method and path                          | Purpose                                                                                     |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `GET /v1/kronk/models`                   | List locally installed GGUF models with Kronk metadata                                      |
+| `GET /v1/kronk/models/integrity`         | List local artifact digests and persisted verification evidence without hashing model files |
+| `GET /v1/kronk/models/integrity/{model}` | Return integrity information for one local model without inspecting other models            |
+| `GET /v1/kronk/models/{model}`           | Show detailed metadata and effective configuration for one model                            |
+| `GET /v1/kronk/models/ps`                | List models currently loaded in the pool                                                    |
+| `GET /v1/kronk/models/slots`             | Inspect processing slots and their current activity by model                                |
+| `GET /v1/kronk/models/imc-sessions`      | List active incremental-message-cache sessions                                              |
+| `GET /v1/kronk/models/imc-system-caches` | Inspect cached system prompts by model                                                      |
+| `POST /v1/kronk/models/index`            | Rebuild the local model index                                                               |
+| `POST /v1/kronk/models/pull`             | Download a model and optional companion files and stream progress                           |
+| `POST /v1/kronk/models/autotune`         | Resolve an automatically tuned runtime configuration for a model                            |
+| `POST /v1/kronk/models/vram`             | Estimate model memory use for the requested runtime settings                                |
+| `POST /v1/kronk/models/unload`           | Unload a model or playground instance from the pool                                         |
+| `DELETE /v1/kronk/models/{model}`        | Remove a locally installed model                                                            |
 
-The native model list and detail routes are distinct from the OpenAI-compatible
-`GET /v1/models` and `GET /v1/models/{model}` routes. Use the native routes for
-administration metadata and effective Kronk configuration.
+Use `GET /v1/kronk/models?extended-config=true` to include resolved model
+settings where available. For discovery without administrative metadata, use
+[§9.10](#910-models-image-generation-and-audio-transcription). See
+[Chapter 5](https://www.kronkai.com/manual#chapter-5-message-caching) for
+the difference between conversation sessions and shared system caches.
+
+#### Download or update a model
+
+Send a catalog ID or a model source in `model_url`. This example checks for
+updates even if the server already has a complete copy:
+
+```shell
+curl --fail-with-body -N http://localhost:11435/v1/kronk/models/pull \
+  -H 'Content-Type: application/json' \
+  -d '{"model_url":"unsloth/Qwen3-0.6B-Q8_0","update":true}'
+```
+
+Omit `update` to reuse complete files. To override a projector, supply
+`proj_url`. A `draft` override requires both `method` and `url`. For example,
+send this JSON to the same endpoint to select a specific companion:
+
+```json
+{
+  "model_url": "ggml-org/Inkling-2-Mini-Q8_0",
+  "draft": {
+    "method": "dflash2",
+    "url": "https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf"
+  }
+}
+```
+
+Read each SSE `data` record as JSON. Progress records can include `meta`
+and `progress`. A successful pull ends with `status: "downloaded"` and
+`model_files`, even when files were reused. `proj_file` and `draft_file`
+identify installed companions when present. A failure after HTTP 200 can
+appear as an error message in `status`. Do not assume success if the stream
+closes without the success record.
+
+Unload a running model before expecting it to use updated files. See
+[Chapter 8 §8.6](https://www.kronkai.com/manual#86-catalog-operations) for
+source selection and updates, and [Chapter 6](https://www.kronkai.com/manual#chapter-6-speculative-decoding-and-mtp)
+for draft compatibility.
+
+#### Model integrity
 
 `GET /v1/kronk/models/integrity` returns each indexed physical model with its
-weight shards, projection, and MTP artifacts. Each artifact includes the local
+weight shards and any projector or draft companion. Each artifact includes the local
 filename and size, its Hugging Face SHA-256 digest when available, and one of
 these evidence states. For example:
 
@@ -962,10 +1036,8 @@ these evidence states. For example:
 }
 ```
 
-Use `GET /v1/kronk/models/integrity/{model}` when only one model is needed. It
-reads the index and inspects sidecars and filesystem metadata only for that
-model. The response is the matching model object directly, without the list
-envelope:
+`GET /v1/kronk/models/integrity/{model}` returns one model object without
+the list envelope. For example, a model with only verified weights returns:
 
 ```json
 {
@@ -994,78 +1066,74 @@ large model inventory when a caller needs only one model.
 
 The response envelope and model fields are:
 
-| Field | Meaning |
-| ----- | ------- |
-| `object` | Always `model_integrity.list`. |
-| `data` | Models physically present in the local model index. Configured extension aliases are not duplicated here. |
-| `id` | Kronk model ID from the local index. |
-| `owned_by` | Provider or organization directory containing the model. |
-| `model_family` | Model-family directory containing the artifacts. |
-| `status` | Least trustworthy status among the model's required artifacts: `unavailable`, then `stale`, then `unverified`, then `verified`. |
-| `verified` | `true` only when every required artifact has status `verified`. |
-| `artifacts` | Physical weight shards followed by an optional projection and optional MTP drafter. |
+| Field          | Meaning                                                                                                                         |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `object`       | Always `model_integrity.list`.                                                                                                  |
+| `data`         | Models physically present in the local model index. Configured extension aliases are not duplicated here.                       |
+| `id`           | Kronk model ID from the local index.                                                                                            |
+| `owned_by`     | Provider or organization directory containing the model.                                                                        |
+| `model_family` | Model-family directory containing the artifacts.                                                                                |
+| `status`       | Least trustworthy status among the model's required artifacts: `unavailable`, then `stale`, then `unverified`, then `verified`. |
+| `verified`     | `true` only when every required artifact has status `verified`.                                                                 |
+| `artifacts`    | Weight shards followed by an optional projector and optional draft companion.                                                   |
 
 Each artifact provides:
 
-| Field | Meaning |
-| ----- | ------- |
-| `role` | `weights`, `projection`, or `mtp`. Each weight shard is a separate artifact. |
-| `filename` | Basename of the local artifact. |
-| `digest` | Hugging Face Git LFS SHA-256 identity in `sha256:<hex>` form. Omitted when unavailable. |
-| `size` | Current local file size in bytes. It is `0` when an indexed file is absent. |
-| `status` | Current evidence state described below. |
-| `verified` | Convenience boolean that is `true` only for status `verified`. |
-| `verified_at` | UTC time of the last successful full-file verification. Omitted when no usable verification record exists. |
-| `reason` | Machine-readable explanation when applicable: `digest_unavailable` or `file_metadata_changed`. |
+| Field         | Meaning                                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------------------------- |
+| `role`        | `weights`, `projection`, `mtp`, or `draft` for a non-MTP companion. Each weight shard is a separate artifact. |
+| `filename`    | Basename of the local artifact.                                                                               |
+| `digest`      | Hugging Face Git LFS SHA-256 identity in `sha256:<hex>` form. Omitted when unavailable.                       |
+| `size`        | Current local file size in bytes. It is `0` when an indexed file is absent.                                   |
+| `status`      | Current evidence state described below.                                                                       |
+| `verified`    | Convenience boolean that is `true` only for status `verified`.                                                |
+| `verified_at` | UTC time of the last successful full-file verification. Omitted when no usable verification record exists.    |
+| `reason`      | Machine-readable explanation when applicable: `digest_unavailable` or `file_metadata_changed`.                |
 
 Artifact statuses mean:
 
-- `verified` — the published digest, persisted verification record, and current
-  file size and modification time agree;
-- `unverified` — a published digest exists, but no persisted verification
-  record exists;
-- `stale` — persisted verification or current file metadata no longer agrees;
-- `unavailable` — the published digest sidecar is missing or malformed.
+- `verified`: the published digest, previous verification, file size, and
+  modification time agree.
+- `unverified`: a published digest exists without a verification record.
+- `stale`: the earlier verification no longer matches the digest or file metadata.
+- `unavailable`: the published digest is missing or malformed.
 
-This endpoint reads only the model index, small sidecar files, and filesystem
-metadata. It does not hash model contents or freshly verify their bytes. A
-`verified` result means Kronk previously hashed that artifact successfully and
-the tracked file metadata has not changed since. It does not prove the current
-bytes through a new content read.
+**Neither model integrity route performs a fresh checksum.** A `verified`
+result describes a previous successful check with unchanged file metadata.
 
-### Catalog
+#### Catalog
 
-| Method and path | Purpose |
-| ---------------- | ------- |
-| `GET /v1/kronk/catalog` | List personal catalog entries and local validation state |
-| `GET /v1/kronk/catalog/{id...}` | Show one catalog entry; the ID may contain slashes |
-| `POST /v1/kronk/catalog/lookup` | List GGUF files for a HuggingFace repository or URL |
-| `POST /v1/kronk/catalog/resolve` | Resolve a model source to canonical download files without downloading |
-| `POST /v1/kronk/catalog/reconcile` | Reconcile catalog metadata with locally installed models |
-| `DELETE /v1/kronk/catalog/{id...}` | Remove a catalog entry and its downloaded and cached files |
+| Method and path                    | Purpose                                                                |
+| ---------------------------------- | ---------------------------------------------------------------------- |
+| `GET /v1/kronk/catalog`            | List personal catalog entries and local validation state               |
+| `GET /v1/kronk/catalog/{id...}`    | Show one catalog entry; the ID may contain slashes                     |
+| `POST /v1/kronk/catalog/lookup`    | List GGUF files for a HuggingFace repository or URL                    |
+| `POST /v1/kronk/catalog/resolve`   | Resolve a model source to canonical download files without downloading |
+| `POST /v1/kronk/catalog/reconcile` | Reconcile catalog metadata with locally installed models               |
+| `DELETE /v1/kronk/catalog/{id...}` | Remove a catalog entry and its downloaded and cached files             |
 
 `POST /v1/kronk/catalog/lookup` accepts `{"input":"..."}`. The resolve route
 accepts `{"source":"..."}` and may add successfully resolved metadata to the
 personal catalog even though it does not download model files.
 
-## 9.12 Bucky and Malina Administration
+### 9.12 Bucky and Malina Administration
 
 The Bucky management API mirrors the library and model lifecycle for the
 whisper.cpp backend:
 
-| Method and path | Purpose |
-| ---------------- | ------- |
-| `GET /v1/bucky/libs` | Show the active whisper.cpp library installation |
-| `GET /v1/bucky/libs/integrity` | Hash and verify the selected whisper.cpp bundle against Bucky's release manifest |
-| `GET /v1/bucky/libs/combinations` | List supported platform combinations |
-| `GET /v1/bucky/libs/installs` | List installed library bundles |
-| `POST /v1/bucky/libs/pull` | Install a library bundle and stream progress |
-| `DELETE /v1/bucky/libs/installs` | Remove the selected library bundle |
-| `GET /v1/bucky/models` | List installed whisper models |
-| `GET /v1/bucky/models/catalog` | List the bundled short-name model catalog |
-| `POST /v1/bucky/models/pull` | Download a whisper model and stream progress |
-| `GET /v1/bucky/models/{model}/details` | Show model header and file details |
-| `DELETE /v1/bucky/models/{model}` | Remove an installed whisper model |
+| Method and path                        | Purpose                                                                          |
+| -------------------------------------- | -------------------------------------------------------------------------------- |
+| `GET /v1/bucky/libs`                   | Show the active whisper.cpp library installation                                 |
+| `GET /v1/bucky/libs/integrity`         | Hash and verify the selected whisper.cpp bundle against Bucky's release manifest |
+| `GET /v1/bucky/libs/combinations`      | List supported platform combinations                                             |
+| `GET /v1/bucky/libs/installs`          | List installed library bundles                                                   |
+| `POST /v1/bucky/libs/pull`             | Install a library bundle and stream progress                                     |
+| `DELETE /v1/bucky/libs/installs`       | Remove the selected library bundle                                               |
+| `GET /v1/bucky/models`                 | List installed whisper models                                                    |
+| `GET /v1/bucky/models/catalog`         | List the bundled short-name model catalog                                        |
+| `POST /v1/bucky/models/pull`           | Download a whisper model and stream progress                                     |
+| `GET /v1/bucky/models/{model}/details` | Show model header and file details                                               |
+| `DELETE /v1/bucky/models/{model}`      | Remove an installed whisper model                                                |
 
 `POST /v1/bucky/libs/pull` accepts the same optional platform and `version`
 query parameters as the Kronk library route. Bucky always verifies the selected
@@ -1083,46 +1151,60 @@ See [Chapter 18](https://www.kronkai.com/manual#chapter-18-bucky-audio-transcrip
 for installation, model naming, transcription formats, and Bucky-specific
 runtime behavior.
 
-### Malina Models and Runtime Integrity
+#### Malina Models and Runtime Integrity
 
-The Malina management API exposes installed text-to-image bundles and the
-selected stable-diffusion.cpp runtime identity:
+Use the catalog to find available bundles and the installed list to see which
+ones are on disk. Check `basic_text_to_image` and `image_to_image` separately:
+an editing bundle can support edits without supporting generation from text.
 
-| Method and path | Purpose |
-| ---------------- | ------- |
-| `GET /v1/malina/models` | List installed model bundles intended for basic text-to-image generation |
-| `GET /v1/malina/libs/integrity` | Hash and verify the selected stable-diffusion.cpp bundle against Malina's trusted manifest |
+| Method and path                    | Purpose                                                                                    |
+| ---------------------------------- | ------------------------------------------------------------------------------------------ |
+| `GET /v1/malina/libs`              | Show the active stable-diffusion.cpp installation                                          |
+| `GET /v1/malina/libs/integrity`    | Hash and verify the selected stable-diffusion.cpp bundle against Malina's trusted manifest |
+| `GET /v1/malina/libs/combinations` | List supported platform combinations                                                       |
+| `GET /v1/malina/libs/installs`     | List installed library bundles                                                             |
+| `POST /v1/malina/libs/pull`        | Install a library bundle and stream progress                                               |
+| `DELETE /v1/malina/libs/installs`  | Remove the selected library bundle                                                         |
+| `GET /v1/malina/models`            | List installed model bundles and their capabilities                                        |
+| `GET /v1/malina/models/catalog`    | List available bundles, licenses, access restrictions, capabilities, and files             |
+| `POST /v1/malina/models/pull`      | Download a catalog bundle and stream progress                                              |
+| `DELETE /v1/malina/models/{model}` | Remove an installed model bundle from disk                                                 |
+
+For a model pull, send the catalog ID as `{"source":"sd-1.5"}`. The final
+success status is `downloaded:sd-1.5` for this example. For a library pull,
+omit the platform to use the active one or supply `arch`, `os`, and `processor`
+together. `version` is optional. Specify all three platform parameters when
+removing a library installation.
 
 The integrity endpoint accepts an optional `version` query parameter, including
 `VERSION@sha256:<64-hex-digest>`. Its response uses the same canonical bundle
 identity and per-file evidence as the llama.cpp and whisper.cpp endpoints and
 reports `backend` as `stable-diffusion`.
 
-## 9.13 Operations and Evaluation
+### 9.13 Operations and Evaluation
 
-| Method and path | Purpose |
-| ---------------- | ------- |
-| `GET /v1/pool/budget` | Report shared host and device memory budgets and current reservations |
-| `GET /v1/devices` | List detected compute devices |
-| `GET /v1/diagnose` | Return the JSON diagnostic report; use `bench=true` to include a benchmark |
-| `GET /v1/accuracy/functions` | List functions available to the code-recall accuracy test |
-| `POST /v1/accuracy/test` | Run one code-recall comparison using `model` and `function` |
-| `POST /v1/efficiency/run` | Warm a model, run one prompt, and report throughput measurements |
+| Method and path              | Purpose                                                                    |
+| ---------------------------- | -------------------------------------------------------------------------- |
+| `GET /v1/pool/budget`        | Report shared host and device memory budgets and current reservations      |
+| `GET /v1/devices`            | List detected compute devices                                              |
+| `GET /v1/diagnose`           | Return the JSON diagnostic report; use `bench=true` to include a benchmark |
+| `GET /v1/accuracy/functions` | List functions available to the code-recall accuracy test                  |
+| `POST /v1/accuracy/test`     | Run one code-recall comparison using `model` and `function`                |
+| `POST /v1/efficiency/run`    | Warm a model, run one prompt, and report throughput measurements           |
 
 `GET /v1/diagnose` also accepts optional `model` and `processor` query
 parameters for its benchmark. The accuracy request body is
 `{"model":"...","function":"..."}`. The efficiency request body contains
-`model`, `prompt`, and an optional positive `max_tokens`, which defaults to
-512. These evaluation routes can load models and may take several minutes.
+`model`, `prompt`, and an optional positive `max_tokens`, which defaults to 512. These evaluation routes can load models and may take several minutes.
 
-## 9.14 Security Administration
+### 9.14 Security Administration
 
-| Method and path | Purpose |
-| ---------------- | ------- |
-| `POST /v1/security/token/create` | Create a token with administrator status or endpoint grants and quotas |
-| `GET /v1/security/keys` | List signing keys |
-| `POST /v1/security/keys/add` | Create a signing key |
-| `POST /v1/security/keys/remove/{keyid}` | Remove a non-master signing key and revoke its tokens |
+| Method and path                         | Purpose                                                                |
+| --------------------------------------- | ---------------------------------------------------------------------- |
+| `POST /v1/security/token/create`        | Create a token with administrator status or endpoint grants and quotas |
+| `GET /v1/security/keys`                 | List signing keys                                                      |
+| `POST /v1/security/keys/add`            | Create a signing key                                                   |
+| `POST /v1/security/keys/remove/{keyid}` | Remove a non-master signing key and revoke its tokens                  |
 
 These routes are authorized by the authentication service. In protected modes
 they require an administrator token. Token creation accepts `admin`, `duration`,
@@ -1130,28 +1212,28 @@ and an `endpoints` map of endpoint grants and rate limits. See
 [Chapter 12](https://www.kronkai.com/manual#chapter-12-security-and-authentication)
 for the request model, key rotation, and the effects of deleting a signing key.
 
-## 9.15 Text-to-Speech
+### 9.15 Text-to-Speech
 
 `POST /v1/audio/speech` generates speech from text using an installed Kronk
 speech model and its matching audio decoder. It does not use Bucky. All four
 supported bundles, installation commands, and model-specific text limits are
-listed in [§11.9](https://www.kronkai.com/manual#119-text-to-speech-sdk).
+listed in [§11.9](https://www.kronkai.com/manual#119-text-to-speech).
 
-### Request
+#### Request
 
 Send `Content-Type: application/json`. In `full-protected` mode, a nonadmin
 token needs the independent `speech` grant; `transcriptions` is not sufficient.
 See [Chapter 12](https://www.kronkai.com/manual#124-endpoint-grants-and-rate-limits).
 
-| Field | Type | Behavior |
-| ----- | ---- | -------- |
-| `model` | string, required | Installed model ID, such as `ggml-org/Kokoro-82M-F32` |
-| `input` | string, required | Nonblank UTF-8 text without NUL bytes, at most 64 KiB; model-specific limits also apply |
-| `voice` | string, required | `default` or a supported preset in the selected bundle; names are case-sensitive |
-| `response_format` | string, optional | `wav` (default), `pcm`, `mp3`, `opus`, `aac`, or `flac`; omission, empty string, or null selects WAV |
-| `stream_format` | string, optional | Omission, empty string, null, or `audio` returns buffered audio; `sse` is not supported |
-| `speed` | any JSON value, optional | Accepted and ignored; no speed control |
-| `instructions` | any JSON value, optional | Accepted and ignored; no style control |
+| Field             | Type                     | Behavior                                                                                             |
+| ----------------- | ------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `model`           | string, required         | Installed model ID, such as `ggml-org/Kokoro-82M-F32`                                                |
+| `input`           | string, required         | Nonblank UTF-8 text without NUL bytes, at most 64 KiB; model-specific limits also apply              |
+| `voice`           | string, required         | `default` or a supported preset in the selected bundle; names are case-sensitive                     |
+| `response_format` | string, optional         | `wav` (default), `pcm`, `mp3`, `opus`, `aac`, or `flac`; omission, empty string, or null selects WAV |
+| `stream_format`   | string, optional         | Omission, empty string, null, or `audio` returns buffered audio; `sse` is not supported              |
+| `speed`           | any JSON value, optional | Accepted and ignored; no speed control                                                               |
+| `instructions`    | any JSON value, optional | Accepted and ignored; no style control                                                               |
 
 The complete JSON body is limited to 1 MiB, allowing JSON escaping of the
 64 KiB decoded text limit. Missing, null, or empty required fields, non-string
@@ -1159,7 +1241,7 @@ values for stored string fields, malformed/trailing JSON, and invalid UTF-8
 return 400. Unknown fields are ignored; they do not enable language selection,
 reference audio, voice cloning, chat sampling, or a `max_frames` override.
 
-### Generate and save a WAV
+#### Generate and save a WAV
 
 Install a bundle first (use `--local` on the same machine and data root as the
 server), then send the request. Set `KRONK_TOKEN` to a speech-enabled token for
@@ -1192,25 +1274,25 @@ same signed 16-bit little-endian mono samples without a WAV header or
 resampling. A raw PCM player must be configured for the model's sample rate
 (24 kHz for these bundles), mono, and signed 16-bit little-endian samples.
 
-### Additional formats through ffmpeg
+#### Additional formats through ffmpeg
 
 MP3, Opus, AAC, and FLAC require `ffmpeg` on the **server's PATH**, with the
 corresponding encoder available. WAV and PCM do not require ffmpeg. For example,
 install it with `brew install ffmpeg` on macOS or `sudo apt-get install ffmpeg`
 on Debian/Ubuntu, and ensure the service/container can find that executable.
 
-| `response_format` | Content-Type | Container / encoding |
-| ----------------- | ------------ | -------------------- |
-| `mp3` | `audio/mpeg` | MP3 (`libmp3lame`) |
-| `opus` | `audio/ogg` | Ogg Opus (`libopus`); reports a 48 kHz playback rate |
-| `aac` | `audio/aac` | AAC in ADTS, not M4A/MP4 |
-| `flac` | `audio/flac` | Lossless FLAC |
+| `response_format` | Content-Type | Container / encoding                                 |
+| ----------------- | ------------ | ---------------------------------------------------- |
+| `mp3`             | `audio/mpeg` | MP3 (`libmp3lame`)                                   |
+| `opus`            | `audio/ogg`  | Ogg Opus (`libopus`); reports a 48 kHz playback rate |
+| `aac`             | `audio/aac`  | AAC in ADTS, not M4A/MP4                             |
+| `flac`            | `audio/flac` | Lossless FLAC                                        |
 
 Set `"response_format": "mp3"` in the request above and change the output
 filename to `speech.mp3`; use the other format names and matching extensions
 in the same way. MP3, AAC, and FLAC retain the generated 24 kHz mono rate;
-Opus uses its codec-specific playback rate. Encoding uses memory and pipes,
-not temporary files. Installing ffmpeg on the client alone is not sufficient.
+Opus uses its codec-specific playback rate. Installing ffmpeg on the client
+alone is not sufficient.
 
 If ffmpeg cannot be found, a compressed-format request returns an actionable
 400 before loading a model. A missing encoder or other encoding failure
@@ -1224,17 +1306,17 @@ Failures return JSON instead of a successful partial audio response. When
 using curl, inspect the exit status before playing the output file: an HTTP
 error saved by `--fail-with-body` contains JSON, not audio.
 
-### Errors and compatibility
+#### Errors and compatibility
 
-| HTTP status | Meaning |
-| ----------- | ------- |
-| 400 | Invalid request, unknown voice, unsupported format/stream format, missing ffmpeg for a compressed format, model-specific input limit, or model without supported speech capability |
-| 401 / 403 | Missing/invalid token or missing speech grant in a protected mode |
-| 404 | Model not installed |
-| 429 | Endpoint quota, admission/resource capacity, or autoregressive frame limit exceeded |
-| 503 | Pool busy with no evictable model |
-| 504 | Request deadline exceeded |
-| 500 | Internal synthesis, response-conversion, or ffmpeg encoding failure |
+| HTTP status | Meaning                                                                                                                                                                            |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400         | Invalid request, unknown voice, unsupported format/stream format, missing ffmpeg for a compressed format, model-specific input limit, or model without supported speech capability |
+| 401 / 403   | Missing/invalid token or missing speech grant in a protected mode                                                                                                                  |
+| 404         | Model not installed                                                                                                                                                                |
+| 429         | Endpoint quota, admission/resource capacity, or autoregressive frame limit exceeded                                                                                                |
+| 503         | Pool busy with no evictable model                                                                                                                                                  |
+| 504         | Request deadline exceeded                                                                                                                                                          |
+| 500         | Internal synthesis, response-conversion, or ffmpeg encoding failure                                                                                                                |
 
 Unknown-voice errors list supported choices, including the `default` alias.
 An autoregressive frame-limit failure returns no partial audio; split long

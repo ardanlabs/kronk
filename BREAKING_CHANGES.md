@@ -102,9 +102,10 @@ does not enable DeepSeek V4.1 DSpark support in Kronk.
 ### v1.33.5: OpenVINO Defaults and Compiled Cache
 
 The pinned b13171 OpenVINO backend advances the compiled-model cache revision
-from 14 to 17. Rebuild compiled variants in a new `GGML_OPENVINO_CACHE_DIR`
-with `GGML_OPENVINO_SELF_CONTAINED_MMAP=0` before using import-only starts.
-Keep the old directory for rollback.
+from 14 to 17. Rebuild compiled variants in a new
+`GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR`. On NPU, set
+`GGML_OPENVINO_SELF_CONTAINED_MMAP=0` for the rebuild. Keep the old directory
+for rollback.
 
 On Windows, compile-memory spilling is no longer ignored. Eligible CPU/GPU
 paths with `GGML_OPENVINO_MEMORY_OPTIMIZE=1` can now write spill files by
@@ -117,7 +118,7 @@ F16. Memory use and numerical results can change. To retain the previous
 4-bit policy for eligible weights, explicitly set
 `GGML_OPENVINO_NPU_REQUANT_POLICY=group-128`; small classifier heads still
 use F16. Restart and revalidate the intended Intel workload. See
-[Chapter 2](.manual/chapter-02-installation.md#migrating-openvino-to-b13171)
+[Chapter 2](.manual/chapter-02-installation.md#reusing-compiled-models-after-an-upgrade)
 for migration steps.
 
 ## v1.33.4
@@ -176,7 +177,7 @@ For projectors with a different earlier maximum, choose the supported budget
 needed by your workload explicitly. Larger budgets can increase startup memory,
 encoding time and prompt token use. Increasing only
 `image-batch-token-capacity` does not change preprocessing or restore detail.
-See [image preprocessing configuration](.manual/chapter-03-model-configuration.md#image-preprocessing-with-llamacpp-b13098)
+See [image preprocessing configuration](.manual/chapter-03-model-configuration.md#image-preprocessing-and-token-budgets)
 for an example and capacity constraints.
 
 ### v1.33.4: OpenVINO Configuration and Compiled Cache
@@ -202,8 +203,8 @@ Kronk's IMC.
 Eligible nonrecurrent shared-KV models now use KV-only prefill by default on the
 OpenVINO static path. Set `GGML_OPENVINO_KV_ONLY_PREFILL=0` before startup to
 disable it. Restart Kronk after environment changes and revalidate the serving
-workloads on the target Intel system. See the [OpenVINO migration instructions](.manual/chapter-02-installation.md#migrating-openvino-from-b12728-to-b12898)
-for a cache-rebuild example and validation scope.
+workloads on the target Intel system. See the
+[current cache rebuild example](.manual/chapter-02-installation.md#reusing-compiled-models-after-an-upgrade).
 
 With b12972 and OpenVINO 2026.5, GPU 4-D KV binding is enabled automatically.
 On Linux GPUs, eligible mmap-backed host weights are released by default and
@@ -213,7 +214,7 @@ Keep loaded GGUF files available and unchanged until unload, or set
 Compiled-cache identities change again; rebuild the required variants before
 import-only starts. `GGML_OPENVINO_DISABLE_FUSED_RECURRENCE=1` now disables
 OpenVINO replay translation and requires another eligible backend for replay
-operations. See the [b12972 migration instructions](.manual/chapter-02-installation.md#migrating-openvino-to-b12972).
+operations. See [current memory requirements](.manual/chapter-02-installation.md#memory-and-disk-space).
 
 With b13098, `GGML_OPENVINO_SPILL_DIR` and `GGML_OPENVINO_ROPE_F32_ANGLE` are
 removed and ignored with a warning. Replace the former with
@@ -226,7 +227,7 @@ NPU host embedding gather now defaults on, and the default RoPE mode can use
 host-generated sin/cos tables on NPU. Set `GGML_OPENVINO_NPU_HOST_GATHER=0` and
 `GGML_OPENVINO_ROPE_SINCOS=device` to request the previous paths without f32
 angles. Compiled-cache revision 14 requires rebuilding variants before
-import-only starts. See the [b13098 migration instructions](.manual/chapter-02-installation.md#migrating-openvino-to-b13098)
+import-only starts. See [current OpenVINO requirements](.manual/chapter-02-installation.md#openvino-preview-bundles)
 for settings, disk requirements and cache migration.
 
 ### v1.33.4: Remote GPU RPC Protocol

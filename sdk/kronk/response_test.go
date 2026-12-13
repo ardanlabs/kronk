@@ -93,6 +93,8 @@ func TestResponseValidatesMessagesBeforeAdmission(t *testing.T) {
 		{name: "empty input", d: model.D{"input": []any{}}, want: model.ErrMessagesMissing},
 		{name: "nil input", d: model.D{"input": nil}, want: model.ErrMessagesInvalid},
 		{name: "scalar input", d: model.D{"input": 42}, want: model.ErrMessagesInvalid},
+		{name: "scalar tool output", d: model.D{"input": []model.D{{"type": "function_call_output", "output": 42}}}, want: model.ErrInvalidRequest},
+		{name: "invalid tool part", d: model.D{"input": []model.D{{"type": "function_call_output", "output": []any{model.D{"type": "input_text", "text": "sunny"}, 42}}}}, want: model.ErrInvalidRequest},
 		{name: "required without tools", d: model.D{"input": "hello", "tool_choice": "required"}, want: model.ErrInvalidRequest},
 	}
 
@@ -124,6 +126,41 @@ func TestConvertInputToMessagesPreservesStop(t *testing.T) {
 		if diff := cmp.Diff(value, got["stop"]); diff != "" {
 			t.Errorf("stop mismatch (-want +got):\n%s", diff)
 		}
+	}
+}
+
+func TestResponseStreamingRequestsUsage(t *testing.T) {
+	for _, d := range []model.D{{"input": "hello"}, {"input": "hello", "stream": true}} {
+		want := d.ShallowClone()
+		for _, stream := range []bool{false, true} {
+			got, err := prepareResponseRequest(d, stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if usage := streamIncludeUsage(got, false); usage != stream {
+				t.Errorf("include_usage: got %t, want %t", usage, stream)
+			}
+			if diff := cmp.Diff(want, d); diff != "" {
+				t.Errorf("caller request changed (-want +got):\n%s", diff)
+			}
+		}
+	}
+}
+
+func TestResponseStreamingUsageChunk(t *testing.T) {
+	ss := streamState{}
+	finish := model.FinishReasonStop
+	ss.process(model.ChatResponse{Choices: []model.Choice{{FinishReasonPtr: &finish}}})
+	chunk := model.ChatResponse{Usage: &model.Usage{PromptTokens: 17, CompletionTokens: 6, TotalTokens: 23}}
+	ss.process(chunk)
+	events := ss.complete(chunk)
+	last := events[len(events)-1]
+	if last.Type != "response.completed" || last.Response == nil {
+		t.Fatalf("terminal event: got %+v, want response.completed with response", last)
+	}
+	want := ResponseUsage{InputTokens: 17, OutputTokens: 6, TotalTokens: 23}
+	if diff := cmp.Diff(want, last.Response.Usage); diff != "" {
+		t.Errorf("usage mismatch (-want +got):\n%s", diff)
 	}
 }
 
@@ -355,12 +392,42 @@ func TestConvertInputToMessagesFunctionCallOutput(t *testing.T) {
 				t.Fatalf("unmarshal: %v", err)
 			}
 
+			want := []model.D{{"role": "tool", "tool_call_id": "call_1", "content": tt.want}}
+			for _, req := range []model.D{d, model.MapToModelD(d)} {
+				got, err := prepareResponseRequest(req, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if diff := cmp.Diff(want, got["messages"]); diff != "" {
+					t.Errorf("input %T messages mismatch (-want +got):\n%s", req["input"], diff)
+				}
+			}
+		})
+	}
+}
+
+func TestResponseToolOutputRepresentations(t *testing.T) {
+	text := model.D{"type": "input_text", "text": "sunny"}
+	image := map[string]any{"type": "input_image", "image_url": "data:image/jpeg;base64,aW1hZ2U="}
+	want := []model.D{{"role": "tool", "tool_call_id": "call_1", "content": []model.D{
+		{"type": "text", "text": "sunny"},
+		{"type": "image_url", "image_url": model.D{"url": image["image_url"]}},
+	}}}
+
+	for _, tt := range []struct {
+		name   string
+		output any
+	}{
+		{"documents", []model.D{text, image}},
+		{"maps", []map[string]any{text, image}},
+		{"mixed", []any{text, image}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := model.D{"input": []model.D{{"type": "function_call_output", "call_id": "call_1", "output": tt.output}}}
 			got, err := convertInputToMessages(d)
 			if err != nil {
-				t.Fatalf("convertInputToMessages: %v", err)
+				t.Fatal(err)
 			}
-
-			want := []model.D{{"role": "tool", "tool_call_id": "call_1", "content": tt.want}}
 			if diff := cmp.Diff(want, got["messages"]); diff != "" {
 				t.Errorf("messages mismatch (-want +got):\n%s", diff)
 			}
