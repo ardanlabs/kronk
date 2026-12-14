@@ -157,12 +157,8 @@ type ResponseStreamEvent struct {
 // instances in a pool for concurrent request handling.
 func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, error) {
 	request := d.ShallowClone()
-	d, err := convertInputToMessages(d.ShallowClone())
+	d, err := prepareResponseRequest(d, false)
 	if err != nil {
-		return ResponseResponse{}, fmt.Errorf("response: %w", err)
-	}
-
-	if err := model.ValidateChatRequest(d); err != nil {
 		return ResponseResponse{}, fmt.Errorf("response: %w", err)
 	}
 
@@ -184,18 +180,10 @@ func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, er
 // instances in a pool for concurrent request handling.
 func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (<-chan ResponseStreamEvent, error) {
 	request := d.ShallowClone()
-	d, err := convertInputToMessages(d.ShallowClone())
+	d, err := prepareResponseRequest(d, true)
 	if err != nil {
 		return nil, fmt.Errorf("responses-streaming: %w", err)
 	}
-
-	if err := model.ValidateChatRequest(d); err != nil {
-		return nil, fmt.Errorf("responses-streaming: %w", err)
-	}
-
-	// The Responses API always reports usage in response.completed, but the
-	// model only emits it for a stream when asked to.
-	d["stream_options"] = model.D{"include_usage": true}
 
 	f := func(m *model.Model) (<-chan model.ChatResponse, error) {
 		return m.ChatStreaming(ctx, d)
@@ -1080,6 +1068,25 @@ func extractTools(d model.D) []any {
 	return result
 }
 
+func prepareResponseRequest(d model.D, stream bool) (model.D, error) {
+	d, err := convertInputToMessages(d.ShallowClone())
+	if err != nil {
+		return nil, err
+	}
+
+	if err := model.ValidateChatRequest(d); err != nil {
+		return nil, err
+	}
+
+	// Responses always reports usage, but the model only emits a usage
+	// chunk for streams that request it.
+	if stream {
+		d["stream_options"] = model.D{"include_usage": true}
+	}
+
+	return d, nil
+}
+
 func convertInputToMessages(d model.D) (model.D, error) {
 	if containsUnsupportedFileInput(d["input"]) || containsUnsupportedFileInput(d["messages"]) {
 		return nil, fmt.Errorf("convert-input-to-messages: %w", model.ErrFileInputsUnsupported)
@@ -1107,7 +1114,9 @@ func convertInputToMessages(d model.D) (model.D, error) {
 		delete(d, "input")
 	}
 
-	normalizeResponsesItems(d)
+	if err := normalizeResponsesItems(d); err != nil {
+		return nil, fmt.Errorf("convert-input-to-messages: %w", err)
+	}
 	normalizeResponsesContent(d)
 	normalizeTools(d)
 	if err := normalizeResponsesToolChoice(d); err != nil {
@@ -1230,10 +1239,10 @@ func containsUnsupportedFileInput(v any) bool {
 // function_call_output) in the messages array to Chat Completions messages.
 // Consecutive function_call items are grouped into a single assistant message
 // with multiple tool_calls.
-func normalizeResponsesItems(d model.D) {
+func normalizeResponsesItems(d model.D) error {
 	messages, ok := d["messages"].([]model.D)
 	if !ok {
-		return
+		return nil
 	}
 
 	var result []model.D
@@ -1287,14 +1296,9 @@ func normalizeResponsesItems(d model.D) {
 			modified = true
 
 			callID, _ := msg["call_id"].(string)
-			// The output is either a string or a list of content parts.
-			// Parts are converted later by normalizeResponsesContent.
-			var output any
-			switch v := msg["output"].(type) {
-			case []model.D:
-				output = v
-			default:
-				output, _ = v.(string)
+			output, err := functionCallOutput(msg["output"])
+			if err != nil {
+				return fmt.Errorf("function_call_output[%d]: %w", i, err)
 			}
 
 			result = append(result, model.D{
@@ -1310,6 +1314,35 @@ func normalizeResponsesItems(d model.D) {
 
 	if modified {
 		d["messages"] = result
+	}
+
+	return nil
+}
+
+// functionCallOutput puts native Go content lists in the same form as
+// decoded JSON before normalizeResponsesContent converts the parts.
+func functionCallOutput(output any) (any, error) {
+	switch v := output.(type) {
+	case string, []model.D:
+		return v, nil
+	case []map[string]any:
+		parts := make([]model.D, len(v))
+		for i, part := range v {
+			parts[i] = part
+		}
+		return parts, nil
+	case []any:
+		parts := make([]model.D, len(v))
+		for i, part := range v {
+			obj, ok := responseObject(part)
+			if !ok {
+				return nil, fmt.Errorf("%w: output[%d] must be an object", model.ErrInvalidRequest, i)
+			}
+			parts[i] = obj
+		}
+		return parts, nil
+	default:
+		return nil, fmt.Errorf("%w: output must be a string or a list of content parts", model.ErrInvalidRequest)
 	}
 }
 

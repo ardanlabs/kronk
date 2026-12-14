@@ -6,90 +6,209 @@
 - [11.2 Supported Inputs](#112-supported-inputs)
 - [11.3 Sending an Image](#113-sending-an-image)
 - [11.4 Sending Audio](#114-sending-audio)
-- [11.5 Go SDK Helpers](#115-go-sdk-helpers)
+- [11.5 Multiple Media and Conversation History](#115-multiple-media-and-conversation-history)
 - [11.6 Configuration and Resources](#116-configuration-and-resources)
 - [11.7 Message Caching](#117-message-caching)
-- [11.8 Limitations](#118-limitations)
-- [11.9 Text-to-Speech SDK](#119-text-to-speech-sdk)
+- [11.8 Limitations and Troubleshooting](#118-limitations-and-troubleshooting)
+- [11.9 Text-to-Speech](#119-text-to-speech)
 
 ---
 
-Multimodal models combine a language model with a media projector that turns
-images or audio into input the language model can process. They use the Chat
-Completions endpoint described in [Chapter 9](https://www.kronkai.com/manual#chapter-9-api-endpoints).
-Text-to-speech is a separate SDK operation described in [§11.9](#119-text-to-speech-sdk);
-it also has a buffered `/v1/audio/speech` endpoint. Neither uses Chat
-Completions or Bucky's transcription API.
+Multimodal chat lets you ask questions about images and recordings and get
+a text answer. Choose the operation based on the result you need:
 
-## 11.1 Models and Projectors
+| Task                                              | Operation                                                                                      |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Describe a photograph or compare several images   | [Vision-capable chat](#113-sending-an-image)                                                   |
+| Summarize a recording or ask what a speaker meant | [Audio-capable chat](#114-sending-audio)                                                       |
+| Transcribe speech or translate it into English    | [Bucky transcription or translation](https://www.kronkai.com/manual#1861-request-and-response) |
+| Read text aloud                                   | [Text-to-speech](#119-text-to-speech)                                                          |
+| Generate or edit an image                         | [Malina](https://www.kronkai.com/manual#chapter-19-malina-image-generation)                    |
+| Choose an option or score a question about media  | [Decisions](https://www.kronkai.com/manual#98-decisions) with a compatible model               |
 
-Use the catalog to find models with image or audio capabilities:
+### 11.1 Models and Projectors
+
+A language model needs a matching projector to interpret images or audio.
+The projector determines which kinds of media the model can use.
+
+```diagram
+Text-only chat
+    Text ───────────────────────▶ Language model ──▶ Answer
+
+Multimodal chat
+    Image or audio ──▶ Projector ──┐
+                                   ├──▶ Language model ──▶ Answer
+    Text ──────────────────────────┘
+```
+
+With the server running, list the catalog and inspect a model before
+downloading it:
 
 ```shell
 kronk catalog list
+kronk catalog show ggml-org/Qwen2.5-VL-3B-Instruct-Q8_0
 ```
 
-The `MTMD` column identifies entries with a multimodal projector. The BUI
-catalog also provides image, audio, and video capability filters. The live
-catalog is the source of truth; examples in the seed catalog include:
+The `MTMD` column marks entries with a companion file. It does not tell you
+whether the model accepts images, audio, or both. Speech models can use a
+similarly named file as an audio decoder. Check the catalog capabilities
+or use the **Images**, **Audio**, and **Video** filters in the browser UI.
 
-- `ggml-org/Qwen2.5-VL-3B-Instruct-Q8_0` for images;
-- `ggml-org/Qwen2.5-Omni-3B-Q8_0` for images and audio; and
-- `ggml-org/Qwen3-Omni-30B-A3B-Instruct-Q8_0` for image, audio, and
-  video-capable model metadata.
+| Example catalog ID                          | Suitable input for chat                                                         |
+| ------------------------------------------- | ------------------------------------------------------------------------------- |
+| `ggml-org/Qwen2.5-VL-3B-Instruct-Q8_0`      | Images                                                                          |
+| `ggml-org/Qwen2.5-Omni-3B-Q8_0`             | Images and audio                                                                |
+| `ggml-org/Qwen3-Omni-30B-A3B-Instruct-Q8_0` | Images and audio. The catalog's video capability does not enable video uploads. |
 
-Pulling a catalog model also pulls its companion projector when one is
-available:
+Pulling a catalog entry downloads its declared projector with the model.
+For the image examples below, run:
 
 ```shell
 kronk model pull ggml-org/Qwen2.5-VL-3B-Instruct-Q8_0
 ```
 
-The model and projector capabilities must match the submitted media. A model
-without a projector rejects media, as does a projector without support for the
-detected image or audio type.
+**A successful answer does not prove the model saw the image or heard the
+recording.** Without a projector, a model can answer just the text in a mixed
+request. A loaded projector can also reject a media type it does not support.
+Use the exact model ID from `kronk model list` and check the answer against
+a detail present only in the media.
 
-## 11.2 Supported Inputs
+### 11.2 Supported Inputs
 
-Kronk recognizes media from its decoded file signature rather than trusting a
-declared MIME type or extension:
+Kronk recognizes the following containers from the file contents. A filename,
+MIME type, or `format` value cannot convert a file. Even a recognized container
+can fail to decode if it is incomplete or uses an unsupported encoding.
 
-| Media | Recognized containers |
-| ----- | --------------------- |
-| Images | JPEG, PNG, GIF, WebP |
-| Audio | WAV, MP3, Ogg, FLAC |
+| Media  | Recognized containers |
+| ------ | --------------------- |
+| Images | JPEG, PNG, GIF, WebP  |
+| Audio  | WAV, MP3, Ogg, FLAC   |
 
-For REST requests, prefer an ordered content array containing text and one or
-more media parts. Media values can be base64 data URLs or raw base64. Despite
-the `image_url` and `video_url` field names, Kronk does not fetch `http://` or
-`https://` URLs.
+Use the request format for your endpoint. The examples below use Chat
+Completions. Other APIs use different fields for the same image.
 
-Kronk also recognizes a plain base64 string used as the entire message
-`content`. That legacy form is less useful because it cannot place text and
-media together in one ordered content array.
+| Endpoint                                                             | How to supply media                                                                                                                                                           |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /v1/chat/completions`                                          | In `messages[].content`, use `image_url` with `image_url.url`, or `input_audio` with `input_audio.data`. Both accept raw base64 or a base64 data URL.                         |
+| [Responses](https://www.kronkai.com/manual#94-responses-api)         | In an input message, use an `input_image` part with the data URL directly in `image_url`, alongside `input_text` parts.                                                       |
+| [Messages](https://www.kronkai.com/manual#95-anthropic-messages-api) | Use an `image` block in a user message. Set `source.type` to `base64`, `source.media_type` to the image MIME type, and `source.data` to raw base64 without a data URL prefix. |
+| [Decisions](https://www.kronkai.com/manual#98-decisions)             | Supply `images` or `files` separately from `state` according to the decision protocol. Only LFM3 d1 Omni supports spoken question instructions.                               |
 
-Actual video containers such as MP4 and WebM are not decoded by the current
-media path. For video analysis, extract frames and send them as supported
-images in the intended order.
+Kronk does not fetch remote media URLs for inference. Download the file on
+the client and embed its contents. Chat Completions and Responses reject
+`file` and `input_file` parts. For Chat Completions, prefer an ordered array
+over a single base64 string as the whole message. The older single-string
+form can be treated as ordinary text if Kronk does not recognize the media.
 
-## 11.3 Sending an Image
+Kronk does not decode MP4 or WebM video containers, even with a `video_url`
+part or a video-capable catalog entry. Extract frames and send them as
+ordered images. Include timestamps in the text if timing matters.
 
-Place media before the question unless the selected model documents another
-order. Several multimodal templates were trained with the media token first,
-and Kronk preserves the order of all content parts.
+### 11.3 Sending an Image
 
-> **Note:** Despite the `image_url` field name, Kronk does not download images
-> from `http://` or `https://` URLs. The client must download the image and send
-> it as a base64 data URL or raw base64 value.
+Save a JPEG as `photo.jpg` in the current directory. The following shell
+examples use the default local server in open mode. For protected inference,
+add `-H "Authorization: Bearer $KRONK_TOKEN"` to each curl command. See
+[Chapter 9 §9.2](https://www.kronkai.com/manual#92-endpoint-overview) for the
+required grants.
 
-This shell example expands the base64 value before sending the request:
+Put the image before the question unless the model recommends another order.
+Kronk preserves content order, so you can also interleave text and media.
 
 ```shell
 IMAGE_B64=$(base64 < photo.jpg | tr -d '\n')
 
-curl http://localhost:11435/v1/chat/completions \
-  -H "Content-Type: application/json" \
+curl --fail-with-body http://localhost:11435/v1/chat/completions \
+  -H 'Content-Type: application/json' \
   --data-binary @- <<EOF
+{
+  "model": "ggml-org/Qwen2.5-VL-3B-Instruct-Q8_0",
+  "messages": [{
+    "role": "user",
+    "content": [
+      {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,${IMAGE_B64}"}},
+      {"type": "text", "text": "What is on this shelf?"}
+    ]
+  }],
+  "max_completion_tokens": 1024
+}
+EOF
+```
+
+Read the answer from `choices[0].message.content`. Keep the original message
+and the assistant's reply if you plan to ask a follow-up question.
+
+### 11.4 Sending Audio
+
+Install an audio-capable model and save a recording as `meeting.wav`. The
+`input_audio` part carries the recording. The `format` field describes it
+for compatible clients; Kronk identifies the format from the decoded bytes.
+
+```shell
+kronk model pull ggml-org/Qwen2.5-Omni-3B-Q8_0
+AUDIO_B64=$(base64 < meeting.wav | tr -d '\n')
+
+curl --fail-with-body http://localhost:11435/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  --data-binary @- <<EOF
+{
+  "model": "ggml-org/Qwen2.5-Omni-3B-Q8_0",
+  "messages": [{
+    "role": "user",
+    "content": [
+      {"type": "input_audio", "input_audio": {"data": "data:audio/wav;base64,${AUDIO_B64}", "format": "wav"}},
+      {"type": "text", "text": "What did the speakers agree to do next?"}
+    ]
+  }],
+  "max_completion_tokens": 512
+}
+EOF
+```
+
+The answer is text in `choices[0].message.content`. For a transcript rather
+than an answer about the recording, use `POST /v1/audio/transcriptions`.
+For an English translation, use `POST /v1/audio/translations`. Both accept
+multipart file uploads. See [Chapter 18](https://www.kronkai.com/manual#chapter-18-bucky-audio-transcription).
+
+### 11.5 Multiple Media and Conversation History
+
+To compare two photographs, send both in one user message. Refer to them
+in the order they appear. This example uses `before.jpg` and `after.jpg`:
+
+```shell
+BEFORE=$(base64 < before.jpg | tr -d '\n')
+AFTER=$(base64 < after.jpg | tr -d '\n')
+
+curl --fail-with-body http://localhost:11435/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  --data-binary @- <<EOF
+{
+  "model": "ggml-org/Qwen2.5-VL-3B-Instruct-Q8_0",
+  "messages": [{
+    "role": "user",
+    "content": [
+      {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,${BEFORE}"}},
+      {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,${AFTER}"}},
+      {"type": "text", "text": "Which items appear in the second photo but not the first?"}
+    ]
+  }]
+}
+EOF
+```
+
+For mixed image and audio requests, use a model that supports both. Keep each
+media part next to the text that identifies it. The number of items that fit
+depends on their size, the model, and the remaining context.
+
+#### Ask a follow-up question
+
+Send the complete conversation each time, even with message caching enabled.
+For example, suppose the answer in [§11.3](#113-sending-an-image) was
+“Two glass jars and a wooden box.” Send the following body to the same endpoint,
+replacing the placeholder with the original base64 data and using the actual
+assistant reply:
+
+```json
 {
   "model": "ggml-org/Qwen2.5-VL-3B-Instruct-Q8_0",
   "messages": [
@@ -98,142 +217,130 @@ curl http://localhost:11435/v1/chat/completions \
       "content": [
         {
           "type": "image_url",
-          "image_url": {"url": "data:image/jpeg;base64,${IMAGE_B64}"}
+          "image_url": { "url": "data:image/jpeg;base64,ORIGINAL_IMAGE_BASE64" }
         },
-        {"type": "text", "text": "Describe this image."}
+        { "type": "text", "text": "What is on this shelf?" }
       ]
-    }
-  ],
-  "max_tokens": 1024
-}
-EOF
-```
-
-An ordered content array can contain multiple images and text parts. Whether a
-particular number or resolution of images works well depends on the selected
-model and projector.
-
-## 11.4 Sending Audio
-
-Audio uses an `input_audio` content part in the same ordered array:
-
-```json
-{
-  "type": "input_audio",
-  "input_audio": {
-    "data": "data:audio/wav;base64,UklGRi...",
-    "format": "wav"
-  }
+    },
+    { "role": "assistant", "content": "Two glass jars and a wooden box." },
+    { "role": "user", "content": "Which jar is closer to the box?" }
+  ]
 }
 ```
 
-Put this part before the text question. The `format` field is accepted for
-client compatibility, but Kronk currently determines the actual format from
-the decoded bytes rather than this value.
+To compare a new image with the original, append it to the new user turn.
+Replacing the earlier image changes what the previous question referred to.
 
-Use a multimodal chat model when you need conversational questions, summaries,
-or reasoning about audio. For a dedicated speech-to-text API, use Bucky's
-`POST /v1/audio/transcriptions` endpoint described in
-[Chapter 18](https://www.kronkai.com/manual#1861-request-and-response).
+### 11.6 Configuration and Resources
 
-## 11.5 Go SDK Helpers
+**Image detail and processing capacity are separate settings.** If the model
+misses small print, a larger image-token budget may help. If a complete image
+chunk does not fit, increase capacity to at least the size reported in the
+error. Increasing capacity alone does not restore detail.
 
-Go applications can read media into a byte slice and use:
+| Model setting                | What it controls                                                                                                                    |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `context-window`             | Space for the conversation, media, and generated answer.                                                                            |
+| `image-token-budget`         | Image detail on supported projectors. A positive budget also requests at least that much batch capacity, subject to context limits. |
+| `image-batch-token-capacity` | Minimum batch capacity for image processing, independent of normal text prefill size.                                               |
+| `prefill-batch-size`         | Normal prompt processing capacity. A smaller text batch does not bound the latency of an entire media operation.                    |
+| `physical-batch-size`        | Physical batch size. Some media chunks must fit in a single physical batch. Image capacity settings can raise the effective size.   |
+| `proj-on-cpu`                | Set to `true` to reduce dedicated VRAM use at a possible speed cost. The projector still consumes memory on unified-memory systems. |
+| `nseq-max`                   | Concurrent request capacity. More concurrent requests can require more memory.                                                      |
 
-- `model.ImageMessage(question, image, format)`; or
-- `model.AudioMessage(question, audio, format)`.
+When `image-token-budget` is omitted, common dynamic-resolution projectors
+use these defaults:
 
-These helpers create one user turn with media before text. `model.VideoMessage`
-constructs a `video_url` part, but it does not add video-container decoding;
-send extracted frames with `ImageMessage` for the current media path.
+| Projector family               | Default maximum image tokens        |
+| ------------------------------ | ----------------------------------- |
+| Gemma 4                        | 280                                 |
+| Qwen2-VL, Qwen2.5-VL, Qwen3-VL | 2116 or the projector's lower limit |
 
-## 11.6 Configuration and Resources
+For example, to request more detail on a compatible Qwen2.5-VL projector,
+merge this entry into `models` in `~/.kronk/models/model_config.yaml` and
+restart the server:
 
-Multimodal requests use the same batch engine and concurrency controls as text
-requests. The projector adds weights and runtime buffers, while image
-resolution, audio duration, context length, and `nseq-max` affect resource use.
-Use the BUI VRAM Calculator rather than adding model, projector, and KV file
-sizes as a complete memory estimate. See
-[Chapter 3 §3.6](https://www.kronkai.com/manual#36-memory-planning-and-quantization)
-for memory planning and [Chapter 4](https://www.kronkai.com/manual#chapter-4-batch-processing) for
-concurrency.
+```yaml
+version: 2
+models:
+  ggml-org/Qwen2.5-VL-3B-Instruct-Q8_0:
+    context-window: 8192
+    prefill-batch-size: 512
+    image-token-budget: 4096
+```
 
-Most deployments should leave `prefill-batch-size` at its 2048-token default.
-A multimodal encoder may require an entire media-token chunk to fit in one
-batch, so lowering
-`prefill-batch-size` below that capacity can break media input.
-`proj-on-cpu: true` can keep the projector on the CPU when accelerator memory
-is constrained, at a performance cost. This relieves discrete VRAM but does not
-remove the projector's memory cost on unified-memory systems.
+This leaves normal text prefill at 512. If you only need room for a larger
+image chunk, replace `image-token-budget` with `image-batch-token-capacity`
+and use the required token count. Fixed-resolution projectors such as Gemma 3
+do not support adjusting the detail budget.
 
-Image preprocessing has its own budget, separate from batch capacity. With
-llama.cpp b13098, native defaults cap Gemma 4 at 280 image tokens and the
-Qwen-VL families listed in Chapter 3 at no more than 2116; these lower defaults
-can reduce detail compared with earlier builds. Set `image-token-budget`
-explicitly and reload to request a larger
-supported budget. Increasing only batch capacity does not restore detail.
-See [Chapter 3's image preprocessing guidance](https://www.kronkai.com/manual#image-preprocessing-with-llamacpp-b13098)
-for the affected Qwen-VL families, configuration examples and memory tradeoffs.
+Larger images, longer recordings, and more concurrent requests can increase
+memory use and delay other answers. Use the BUI VRAM Calculator and leave
+space for the projector and media. See [Chapter 3](https://www.kronkai.com/manual#image-preprocessing-and-token-budgets)
+for sizing and [Chapter 4](https://www.kronkai.com/manual#chapter-4-batch-processing)
+for concurrency. Classic, DSpark, and DFlash2 use the target model alone on
+media requests. See [Chapter 6 §6.6](https://www.kronkai.com/manual#66-sampling-media-and-message-caching).
 
-Media preparation is scheduled alongside other requests, but an individual
-image or audio chunk can still monopolize computation while it is encoded or
-decoded. Do not assume that a text-prefill chunk limit bounds every media
-operation's latency.
+### 11.7 Message Caching
 
-## 11.7 Message Caching
+Incremental Message Caching (IMC) can avoid repeating work on unchanged
+images and audio. It does not eliminate the time needed to send and prepare
+the media. Kronk cannot reconstruct omitted inputs from the cache.
 
-Incremental Message Caching can reuse unchanged media state for text-only
-follow-up turns without repeating model media encoding/prefill for the cached
-portion. Continue sending the complete conversation, including original media;
-IMC does not reconstruct omitted inputs. Appending media can also reuse a
-compatible prefix when native-stream and attention-mode checks permit.
-Changing, reordering, or removing cached inputs requires another compatible
-session or rebuilding the prefix. See
-[Chapter 5 §5.4](https://www.kronkai.com/manual#54-media-requests) for the cache
-behavior and limitations.
+| Follow-up request                                         | Expected behavior with IMC enabled                                                                                         |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Keep the original conversation and append a text question | Kronk can reuse previous media processing.                                                                                 |
+| Append another image                                      | Kronk can reuse the earlier conversation when the model supports extending it with media and the prefix still matches.     |
+| Replace, move, or remove earlier media                    | The original media prefix no longer matches. Kronk needs another compatible entry or must process the changed input again. |
+| Set `imc_ignore: true`                                    | Bypass cache reads and writes.                                                                                             |
+| Set `imc_readonly: true` on a request containing media    | Bypass media cache reuse and leave the conversation cache unchanged.                                                       |
 
-## 11.8 Limitations
+A text question sent with an earlier photograph in the history still counts
+as a media request. See [Chapter 5 §5.4](https://www.kronkai.com/manual#54-media-requests)
+for reuse conditions and [§5.5](https://www.kronkai.com/manual#55-request-level-cache-controls)
+for request controls.
 
-- Media must be embedded as base64; Kronk does not fetch remote URLs.
-- The current path accepts image and audio containers, not video containers.
-- The selected model and projector must support the detected modality.
-- Image resolution, media count, and audio duration affect latency and memory.
-- Model quality and practical media limits vary by model and projector.
-- Kronk does not impose fixed media payload, image-dimension, or media-count
-  limits. Image decoding allocates memory in proportion to decoded dimensions,
-  and a request can retain multiple decoded media items at once. Applications
-  that accept media from untrusted sources must validate those resources before
-  passing them to Kronk.
+### 11.8 Limitations and Troubleshooting
 
-## 11.9 Text-to-Speech SDK
+**Limit untrusted media before sending it to chat.** Multimodal chat has no
+fixed per-image dimension, media-count, or media-payload limit. A small
+compressed file can expand into a large image. Check the encoded size,
+decoded dimensions, audio duration, and total number of items together.
+The upload and pixel limits for [Malina image edits](https://www.kronkai.com/manual#910-models-image-generation-and-audio-transcription)
+do not apply to chat.
 
-`krn.Speech(ctx, model.SpeechRequest{Input: text})` generates a complete PCM16
-little-endian mono WAV. Speech models are detected automatically; `WithSpeech`
-is optional configuration, not a switch required to enable speech. The server
-also exposes buffered WAV/PCM and optional ffmpeg-encoded output at
-`POST /v1/audio/speech`; its required
-fields, formats, errors, and compatibility limits are documented in
-[§9.15](https://www.kronkai.com/manual#915-text-to-speech). SDK language and
-reference-audio controls are not exposed by that endpoint. There is no BUI
-speech playground; the token form can grant speech access.
+| Symptom                                   | What to check                                                                                                      |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| The answer ignores the image or recording | Check the installed model, its companion, and the endpoint's content format. Try one known image or short clip.    |
+| Media decoding fails                      | Verify that the original file opens, the base64 is complete, and the container and encoding are supported.         |
+| An image chunk exceeds batch capacity     | Set `image-batch-token-capacity` to at least the reported requirement and verify that the context is large enough. |
+| The model misses small print              | Check the source resolution. Increase `image-token-budget` if the projector supports it.                           |
+| A long recording or conversation fails    | Try a shorter clip, fewer media items, or a larger supported context. Leave room for the answer.                   |
+| Follow-ups remain slow                    | Check the model ID, original media, placement, conversation history, and cache controls.                           |
+| Concurrent requests exhaust memory        | Reduce `nseq-max` or the media workload. Consider `proj-on-cpu` if dedicated VRAM is scarce.                       |
 
-### 11.9.1 Models and Installation
+### 11.9 Text-to-Speech
 
-The verified bundles are:
+Text-to-speech reads text aloud. It uses a speech model and matching audio
+decoder, independently of chat and Bucky transcription. Both the HTTP API and
+SDK return complete audio after synthesis finishes. Neither streams partial
+audio or returns a playable fragment when synthesis fails.
 
-| Model source | Matching companion | Verified output and voice selection |
-| --- | --- | --- |
-| `ggml-org/chatterbox-turbo-Q8_0` | F16 audio decoder | English, 24 kHz WAV; empty voice uses the bundled `default` voice |
-| `ggml-org/Qwen3-TTS-12Hz-1.7B-Base-Q8_0` | Matching Q8_0 audio decoder | 24 kHz WAV; use an empty voice, including when the bundle has no named presets |
-| `ggml-org/Kokoro-82M-F32` | Matching F32 audio decoder | English, 24 kHz WAV; default conditioning or supported US/GB English presets such as `bf_emma` |
-| `ggml-org/tiny-voca-F32` | Matching F32 audio decoder | English, 24 kHz WAV; default `M2` or preset `F2`; no voice cloning |
+#### 11.9.1 Supported Models and Installation
 
-These voice defaults describe the SDK. The HTTP endpoint requires an explicit
-`voice`: use `"default"` for default conditioning on any of these bundles.
+Choose a bundle based on its language and voice support. All four produce
+24 kHz mono audio before any optional format conversion.
 
-Install with the regular Hugging Face/catalog downloader. It discovers and
-downloads the matching decoder; you do not need to supply a separate projector
-URL:
+| Model ID                                 | Decoder       | Language and voice support                                                                                   |
+| ---------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------ |
+| `ggml-org/chatterbox-turbo-Q8_0`         | F16           | English. Default voice or SDK reference recording.                                                           |
+| `ggml-org/Qwen3-TTS-12Hz-1.7B-Base-Q8_0` | Matching Q8_0 | Ten languages. Default voice or SDK reference recording, with an optional transcript on compatible decoders. |
+| `ggml-org/Kokoro-82M-F32`                | Matching F32  | US and British English. Default voice or supported presets such as `bf_emma`.                                |
+| `ggml-org/tiny-voca-F32`                 | Matching F32  | English. `M2` by default or `F2`.                                                                            |
+
+Run the command for the bundle you want. These examples use `--local` on
+the server machine with the same data root and account as the server. Omit
+`--local` to install through a running server instead.
 
 ```shell
 kronk model pull --local ggml-org/chatterbox-turbo-Q8_0
@@ -242,249 +349,132 @@ kronk model pull --local ggml-org/Kokoro-82M-F32
 kronk model pull --local ggml-org/tiny-voca-F32
 ```
 
-From a source checkout, `make install-speak-models` installs the speech bundles.
-Files remain in the normal model store under `~/.kronk/models/` unless you
-configure a different data root. The companion is named `mmproj-*.gguf`, but
-it is an audio decoder, not an image projector. Use the matching companion,
-not an arbitrary GGUF with the same model family name.
+Kronk downloads the matching decoder automatically. Although the companion
+filename begins with `mmproj-`, it decodes speech. Do not substitute a vision
+projector or a decoder from another variant. The default store is
+`~/.kronk/models/`. Use [Chapter 2 §2.4](https://www.kronkai.com/manual#24-libraries)
+to install compatible libraries. Other sizes and variants in the same family
+are not necessarily supported.
 
-Run the complete SDK example from the repository root:
+#### 11.9.2 Generating Speech
+
+With Kokoro installed and the server running, request the British English
+voice `bf_emma`. This example saves a WAV only if the HTTP request succeeds:
 
 ```shell
-make example-speech
-afplay examples/speech.wav # macOS playback; use a WAV player on other systems.
+curl --fail http://localhost:11435/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "ggml-org/Kokoro-82M-F32",
+    "input": "Your turn!",
+    "voice": "bf_emma"
+  }' --output speech.wav && afplay speech.wav
 ```
 
-The example installs compatible native libraries and the selected model on
-first use, writes `examples/speech.wav` only after successful synthesis, and
-prints its sample rate, sample count, duration, and byte count. Its
-`modelSource` constant selects Qwen by default; the commented Chatterbox
-source can be substituted without specifying a decoder URL. A failed run
-does not replace a WAV left by an earlier successful run.
+`afplay` is the macOS WAV player. On other systems omit `&& afplay speech.wav`
+and open the saved file with a WAV player. For protected access, include
+the bearer header described in [§11.3](#113-sending-an-image). In
+`full-protected` mode, a nonadmin token needs the `speech` grant.
 
-Use Kronk's library manager to install the compatible native bundle before
-calling `kronk.Init`. Older or incompatible libraries without native audio
-generation return `model.ErrSpeechUnsupported`. Soprano, Pocket TTS, other
-Qwen sizes/variants, and Chatterbox Multilingual are not qualified by these
-working bundles; upstream native support alone is not Kronk support.
+The WAV contains signed 16-bit little-endian mono samples. The HTTP response
+is binary, not JSON or base64. See [Chapter 9 §9.15](https://www.kronkai.com/manual#915-text-to-speech)
+for format names, headers, and HTTP errors.
 
-#### Kokoro
+| Capability                    | HTTP API                                      | SDK                            |
+| ----------------------------- | --------------------------------------------- | ------------------------------ |
+| Complete WAV                  | Default                                       | Yes                            |
+| Headerless PCM                | Yes                                           | WAV only                       |
+| MP3, Opus, AAC, FLAC          | Requires ffmpeg and the encoder on the server | WAV only                       |
+| Default voice                 | Required `voice` field, set to `"default"`    | Empty voice or `"default"`     |
+| Named presets                 | Model-dependent                               | Model-dependent                |
+| Reference recording           | No                                            | Qwen and Chatterbox            |
+| Reference transcript          | No                                            | Qwen with a compatible decoder |
+| Language selection            | No                                            | Model-dependent                |
+| Custom generation-frame limit | No                                            | Qwen and Chatterbox            |
+| Incremental audio streaming   | No                                            | No                             |
 
-Kokoro accepts English text and supported English presets in its decoder
-bundle. Voices beginning with `a` use US English pronunciation; voices beginning
-with `b` use British English pronunciation. For example, `bf_emma` selects a
-British preset. Other language families are not supported. Unknown voices
-return an error listing the supported presets and the `default` alias.
+Chat sampling settings and `max_tokens` do not control speech. The HTTP API
+accepts but ignores `speed` and `instructions`. There is no speech synthesis
+playground in the BUI.
 
-Each request must normalize to **1–510 mapped phoneme tokens** in one segment.
-This limit is not an English character count; split longer passages into
-separate requests. Kokoro is non-autoregressive, does not accept reference
-audio, and uses fixed speed **1.0**. Leave `SpeechConfig.MaxFrames` unset or
-at **512**; nondefault values are rejected, not applied as output caps.
+#### 11.9.3 Voices, Languages, and Reference Audio
 
-#### Tiny-Voca
+Use `"default"` when unsure which voice names a bundle supports. Preset names
+are case-sensitive. An unknown voice error lists the available choices.
+Names such as `alloy` are not universal presets.
 
-Tiny-Voca accepts English text and normalizes numbers, times, abbreviations and
-pronunciations using its bundled dictionaries and pronunciation model. Use the
-regular `Speech` method with `Voice: "M2"` (the default) or `Voice: "F2"`.
-`Language` may be empty, `en`, `en-us`, or `english`, case-insensitively; it
-does not translate text. Recordings and reference transcripts are rejected.
+- Kokoro presets beginning with `a` use US English and those beginning with
+  `b` use British English. The SDK accepts `en`, `en-us`, `en-gb`, or `english`.
+- Tiny-Voca supports `M2` and `F2`. The SDK accepts `en`, `en-us`, or `english`.
+- Chatterbox Turbo does not support explicit language selection or reference
+  transcripts.
+- Qwen defaults to English. The SDK accepts English (`en`), Chinese (`zh`),
+  German (`de`), Italian (`it`), Portuguese (`pt`), Spanish (`es`), Japanese
+  (`ja`), Korean (`ko`), French (`fr`), and Russian (`ru`). The installed
+  model must support the selected language.
 
-A request may contain multiple sentences, but must normalize to at most **509
-phoneme symbols in total**, including word breaks and punctuation, excluding
-sentence padding. Unknown words passed to the pronunciation model must be at
-most **512 bytes** each. These are post-normalization limits, not English
-character limits. Split longer passages into separate requests.
+Language names and codes are case-insensitive. Language selection affects
+pronunciation and does not translate text. Supply the words in the language
+you want to hear.
 
-Tiny-Voca is non-autoregressive and has no persistent KV cache. Speaking speed
-is fixed at **1.0**. Leave `SpeechConfig.MaxFrames` unset or at its default
-**512**; nondefault limits are rejected rather than used as output caps. The
-native synthesizer rejects individual utterances exceeding **3,000 duration
-frames**. Memory estimates are provisional source-derived allowances, not
-measured peaks; they reserve for the admitted text and configured slot count.
+For Qwen or Chatterbox, an SDK reference recording replaces the default
+voice. Use only a recording you own or have permission to use. Leave the
+voice empty or select `"default"`; a named preset cannot be combined with a
+recording. Voice similarity varies with the model and recording.
 
-On a Mac with the speech fixtures installed, `make test-speech` includes a
-Tiny-Voca smoke test for both voices, complete non-silent WAV output, rejected
-inputs, cancellation, and subsequent reuse. This model-specific test uses the
-`speech_integration` build tag and is excluded from ordinary test runs.
+| Reference requirement    | Accepted input                                                                                                                                |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Recording                | WAV file contents, PCM16 little-endian mono, 8–48 kHz. Filenames, base64 text, stereo, and compressed audio are unsupported.                  |
+| Duration and size        | One sample through 30 seconds, at most 8 MiB including metadata. A clip can meet these limits and still be too short to identify the speaker. |
+| Optional Qwen transcript | The words in the recording, separate from the new text. Requires a recording. Nonblank UTF-8 without NUL bytes, at most 64 KiB.               |
 
-### 11.9.2 Go SDK Usage
+Older Qwen decoders can warn and use only the recording, ignoring the
+transcript. Kokoro and Tiny-Voca reject reference audio and transcripts.
 
-`models.Download` returns both `ModelFiles` and the automatically discovered
-`ProjFile`. After native initialization, a buffered speech operation can use
-that returned `models.Path` directly:
+#### 11.9.4 Input Limits and Resource Planning
 
-```go
-func speak(ctx context.Context, mp models.Path) (err error) {
-    krn, err := kronk.New(
-        model.WithModelFiles(mp.ModelFiles),
-        model.WithProjFile(mp.ProjFile),
-    )
-    if err != nil {
-        return err
-    }
-    defer func() {
-        err = errors.Join(err, krn.Unload(context.Background()))
-    }()
+Supply nonblank UTF-8 text without NUL bytes, at most 64 KiB. This is a byte
+limit, not a guarantee that the entire passage fits. Split long passages at
+sentence boundaries and request each part separately.
 
-    response, err := krn.Speech(ctx, model.SpeechRequest{
-        Input: "I played column four. Your turn!",
-    })
-    if err != nil {
-        return err
-    }
-    return os.WriteFile("speech.wav", response.Audio, 0644)
-}
-```
+| Model               | Additional limits                                                                                                                                                                                                 |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Qwen and Chatterbox | The text, voice information, any supported transcript, and generation budget must fit 2048 context tokens per slot. The default generation ceiling is 512 frames.                                                 |
+| Kokoro              | One segment of 1–510 mapped phoneme tokens after normalization. Speed is fixed at `1.0`.                                                                                                                          |
+| Tiny-Voca           | 1–509 normalized phoneme symbols across all sentences, including word breaks and punctuation. Unknown words are limited to 512 bytes each. Each utterance must fit 3000 duration frames. Speed is fixed at `1.0`. |
 
-This uses the standard `context`, `errors`, and `os` packages plus
-`github.com/ardanlabs/kronk/sdk/kronk`, `sdk/kronk/model`, and
-`sdk/tools/models`. See `examples/speech/main.go` for complete installation,
-initialization, and error handling.
+Phoneme counts measure pronunciation rather than written characters. For
+example, a short number can expand into several spoken words. Frames are
+model-specific units, not seconds or audio samples. For Qwen and Chatterbox,
+the SDK can lower the ceiling to 1–512 frames. Zero or omission selects 512.
+Reaching the ceiling before speech finishes fails the request without audio.
+Kokoro and Tiny-Voca reject nondefault frame limits. There is no `max-frames`
+setting in `model_config.yaml`.
 
-`SpeechResponse.Audio` contains the WAV header and audio data, not base64 or
-raw PCM. `SampleRate` and `Samples` are `int` values: samples per second per
-channel and sample count per channel, excluding the header. `Stereo` is a
-`bool`: false means mono and true means stereo. The currently supported
-speech models return mono (`Stereo: false`). Duration is
-`float64(Samples) / float64(SampleRate)` seconds. The caller owns
-the bytes, which remain valid after another request or model unload. No
-partial audio is returned on failure. Speech calls do not require a chat
-template and must not be sent through chat, embedding, or reranking methods.
+Speech uses fixed context, batch, and cache settings instead of chat tuning.
+Qwen and Chatterbox use 512-token prefill and physical batches and partitioned
+F16 caches. Kokoro and Tiny-Voca have their own normalized input limits.
+Incompatible overrides, IMC, speculative decoding, and adapters are rejected.
 
-### 11.9.3 Inputs, Voices, and Configuration
+`nseq-max` defaults to one speech slot. More slots allow requests to overlap
+and require more memory, but synthesis runs serially and throughput may not
+increase. Admission and queue limits still apply. Cancellation can take time
+to finish. An active request protects its model from eviction.
 
-- `Input` must be nonblank valid UTF-8 without NUL bytes, at most 64 KiB. That
-  byte limit is not a promise that the text fits: text, model/voice
-  conditioning, and the entire generation-frame budget must fit the context.
-- Empty `Voice`, or the compatibility alias `"default"`, uses the model's
-  default conditioning. Other voice names must be presets in that exact
-  decoder bundle. OpenAI voice names such as `alloy` are not a supported
-  universal voice list. Qwen Base does not need a preset named `default`.
-- `Reference` is an optional value of type `model.SpeechReference`. Its zero
-  value preserves existing default/preset behavior. Set `Reference.Audio` to
-  the bytes of a **PCM16 little-endian mono WAV**, at **8–48 kHz**, with
-  **1 sample through 30 seconds** of audio and at most **8 MiB** including
-  metadata. Filenames, base64 strings, stereo, compressed audio and other WAV
-  encodings are not accepted. Use a recording you own or have permission to
-  use. Keep its bytes unchanged until `Speech` returns. These are container
-  limits, not a guarantee that every recording supplies usable speaker
-  features: encoder rejection, including clips that are too short, returns
-  `model.ErrInvalidRequest` without disabling subsequent requests.
-- Reference audio replaces default conditioning for both Qwen3-TTS Base and
-  Chatterbox Turbo. Combining it with a named preset `Voice` is rejected;
-  empty `Voice` and `"default"` are allowed. Voice similarity depends on the
-  model and recording; matching the input speaker is not guaranteed.
-- `Reference.Text` is an optional transcript of the **reference recording**,
-  not the new utterance. It requires `Reference.Audio` and must be nonblank
-  UTF-8 without NUL bytes, at most 64 KiB. Only Qwen3-TTS supports it. A
-  matching decoder with the newer reference codec encoder uses the transcript
-  for in-context conditioning. Older decoders log a warning and use only
-  speaker-embedding conditioning; supplying a transcript does not add the
-  missing encoder. The previously qualified Qwen decoder has this fallback
-  behavior. Transcript tokens and encoded audio conditioning must fit the
-  context along with the new text and generation budget.
-- For Qwen, `Language` is optional. Empty uses English. Accepted names and
-  codes are English (`en`), Chinese (`zh`), German (`de`), Italian (`it`),
-  Portuguese (`pt`), Spanish (`es`), Japanese (`ja`), Korean (`ko`), French
-  (`fr`), and Russian (`ru`); names/codes are case-insensitive. The loaded
-  backbone must contain the corresponding language token. This selects
-  conditioning, not translation: provide the text in the desired language.
-  Chatterbox Turbo rejects language selection and reference transcripts.
-- Speed and speech-sampling controls are not exposed. Chat sampling settings
-  and `max_tokens` do not configure speech.
-- `model.WithSpeech(&model.SpeechConfig{MaxFrames: 256})` can lower the
-  autoregressive generation ceiling. Nil configuration or `MaxFrames: 0` uses **512**;
-  accepted explicit limits are **1–512**. Frames are model-specific units,
-  not characters, PCM samples, or a common duration across models. Reaching
-  the ceiling without end-of-speech returns `model.ErrSpeechLimit`, not
-  successful truncated audio.
-- Chatterbox and Qwen runtime settings are **2,048 context tokens per slot**,
-  **512-token prefill and physical batches**, and **partitioned F16 K/V caches**.
-  Kokoro and Tiny-Voca instead use **512-position noncausal encoders** without
-  persistent KV caches, subject to their normalized-input limits above.
-  Incompatible explicit overrides, IMC, speculative decoding, and adapters
-  are rejected. Speech resolves these fixed limits instead of applying chat
-  AutoTune recommendations.
-- `model.WithNSeqMax(n)` sets the number of concurrent speech slots; the
-  default is **1**. Requests can overlap, but native inference is serialized;
-  more slots do not promise a throughput speedup. Memory requirements grow
-  with slot count even though the loaded model weights are shared.
+Allow memory for both the model and decoder, plus working space for each
+slot. Unified-memory systems charge shared memory once. Placing the decoder
+on the CPU shifts its cost to RAM. Qwen and Chatterbox estimates allow for a
+30-second reference even when none is supplied. Lowering the frame limit
+does not remove that cost. Estimates are not peak guarantees, especially for
+reference recordings and non-Metal backends. Leave spare RAM and VRAM.
 
-For example, read a permitted recording from disk with `os.ReadFile` and pass
-its bytes to the already-loaded handle:
-
-```go
-recording, err := os.ReadFile("reference.wav")
-if err != nil {
-    return err
-}
-response, err := krn.Speech(ctx, model.SpeechRequest{
-    Input: "This is a new sentence in the reference voice.",
-    Reference: model.SpeechReference{
-        Audio: recording,
-        // Text: "The words spoken in reference.wav.", // Optional, Qwen-only.
-    },
-    // Language: "en", // Optional, Qwen-only.
-})
-if err != nil {
-    return err
-}
-return os.WriteFile("conditioned.wav", response.Audio, 0644)
-```
-
-Use a context deadline for processing. Cancellation is checked between native
-steps and around final audio generation; it may wait for an in-flight native
-call. A canceled call returns only after its sequence cleanup, so its slot
-can be reused without discarding a neighboring request. The handle's normal
-admission timeout and queue controls also apply.
-
-Match errors with `errors.Is`:
-
-| Error | Meaning |
-| --- | --- |
-| `model.ErrInvalidRequest` | Invalid input, unknown named voice, or insufficient context for the request |
-| `model.ErrSpeechUnsupported` | Non-speech model, missing/incompatible decoder, or unavailable native speech capability |
-| `model.ErrSpeechLimit` | No end-of-speech within `MaxFrames`; no audio is returned |
-| `context.Canceled`, `context.DeadlineExceeded` | Caller cancellation or deadline |
-| `kronk.ErrAdmissionTimeout` | Could not obtain a request permit within the configured admission timeout |
-
-### 11.9.4 Memory Planning and Typed Pools
-
-The `sdk/kronk/pool` package acquires speech models through the normal
-`AquireModel` operation. The returned handle supports the same `Speech`
-method. Decoder discovery, fixed runtime defaults, and speech-aware memory
-reservations are automatic. `WithSpeech` is a Go SDK option; there is no
-`speech`/`max-frames` entry in `model_config.yaml` at present. Custom pooled
-configurations can carry `model.Config.PtrSpeech` through `AquireCustom`.
-
-Memory planning includes the backbone, decoder, applicable KV caches, slot-dependent
-host memory, and retained working buffers. On unified-memory systems these
-are charged once to RAM, not again to a separate VRAM budget. An active
-speech request protects its model from eviction. Failed loads release their
-reservations; idle eviction or pool shutdown unloads the model and releases
-its reservation. A bundle that cannot fit returns `pool.ErrNoCapacity`;
-temporary pressure with no idle eviction candidate returns `pool.ErrServerBusy`.
-
-Autoregressive speech memory planning supports up to 512 frames, without
-restricting the selected native backend. CPU decoder placement charges weights
-and working memory to RAM rather than VRAM. Kokoro and Tiny-Voca reserve for
-their admitted normalized inputs and configured slot counts rather than an
-autoregressive frame budget. For Qwen and Chatterbox, reservations include the
-accepted 30-second reference workload even when a request omits `Reference`.
-Reference-encoding workspace estimates are provisional on every backend;
-Qwen decoders with the optional transcript-conditioning encoder require
-additional capacity. Non-Metal generation estimates are also provisional.
-Leave spare RAM and VRAM when choosing pool budgets. Estimates are not
-peak-memory guarantees, and execution requires a compatible native library
-bundle. Unsupported decoder layouts fail planning explicitly. Lower frame
-limits can reduce output allowances without reducing reference-encoding or
-all other working memory.
-
-The SDK returns WAV; the HTTP endpoint separately offers buffered WAV and PCM,
-plus MP3, Opus, AAC, and FLAC when ffmpeg is available on the server, as
-described in [§9.15](https://www.kronkai.com/manual#915-text-to-speech).
-Incremental/streaming audio and a BUI synthesis playground are not provided.
+| Problem                                    | Action                                                                                                                                                                                                 |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Speech unavailable or decoder incompatible | Verify the exact bundle and matching decoder, then check the installed libraries.                                                                                                                      |
+| Unknown voice                              | Use `"default"` or a preset listed in the error.                                                                                                                                                       |
+| Input, context, or frame limit exceeded    | Shorten the passage or reference material. Retrying the same passage may fail again.                                                                                                                   |
+| WAV works but compressed output fails      | Check ffmpeg and the requested encoder on the server.                                                                                                                                                  |
+| Model cannot fit in memory                 | Reduce concurrency or choose a smaller bundle. If capacity is temporarily busy, wait or unload an idle model. See [Chapter 8 §8.4](https://www.kronkai.com/manual#84-model-pool-and-resource-budgets). |
 
 ---
 

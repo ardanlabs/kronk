@@ -5,7 +5,7 @@
 - [1.1 What Is Kronk?](#11-what-is-kronk)
 - [1.2 SDK or Model Server?](#12-sdk-or-model-server)
 - [1.3 Capabilities](#13-capabilities)
-- [1.4 Architecture](#14-architecture)
+- [1.4 How Kronk Operates](#14-how-kronk-operates)
 - [1.5 Where to Go Next](#15-where-to-go-next)
 
 ---
@@ -13,26 +13,18 @@
 ### 1.1 What Is Kronk
 
 Kronk is a Go SDK and model server for running open-source models on your own
-hardware. It uses three C++ inference engines:
+hardware. You can generate text and speech, ask questions about images,
+create embeddings, rerank search results, and evaluate structured decisions.
+**Bucky** transcribes speech and translates spoken audio into English.
+**Malina** offers experimental image generation and editing.
 
-- [llama.cpp](https://github.com/ggml-org/llama.cpp) runs GGUF text, vision,
-  embedding, reranking, and text-to-speech models.
-- [whisper.cpp](https://github.com/ggml-org/whisper.cpp) runs speech-to-text
-  models through Kronk's **Bucky** subsystem.
-- [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) runs
-  image-generation models through Kronk's experimental **Malina** subsystem.
-
-Kronk provides hardware-accelerated text generation, image understanding,
-audio transcription, speech generation, image generation, embeddings, and reranking from Go
-without requiring Python or a CGO build toolchain. Runtime inference still
-requires compatible native libraries, which Kronk's library managers can
-download for supported platforms.
+You can run models without Python or a CGO build toolchain. Kronk can download
+the native libraries required for inference on supported platforms.
 
 ### 1.2 SDK or Model Server
 
-The model server's inference functionality is built on the same public SDK
-that is available to Go applications. You can either embed inference directly
-in an application or run the server for network access.
+You can run models directly in a Go application or share them with clients
+over HTTP. Some SDK operations are unavailable over HTTP.
 
 | Use the SDK when you need...                   | Use the Model Server when you need...                           |
 | ---------------------------------------------- | --------------------------------------------------------------- |
@@ -51,15 +43,17 @@ Standalone SDK examples are available in the
 - **Text generation** — chat completions and responses, including streaming,
   reasoning, and tool calls.
 - **Vision** — image understanding with compatible multimodal models.
-- **Audio transcription** — speech-to-text through Bucky and whisper.cpp. See
+- **Audio transcription** — convert speech to text with Bucky. See
   [Chapter 18: Bucky](https://www.kronkai.com/manual#chapter-18-bucky-audio-transcription).
-- **Speech generation** — buffered text-to-speech through the Go SDK, returning
-  a complete WAV. Supports Chatterbox Turbo and Qwen3-TTS 1.7B Base, with
-  memory planning and typed pools across native backends. Non-Metal memory
-  estimates are provisional. HTTP/BUI synthesis is not provided yet. See
-  [Chapter 11 §11.9](https://www.kronkai.com/manual#119-text-to-speech-sdk).
-- **Image generation and editing** — text-to-image and image-to-image through
-  experimental Malina and stable-diffusion.cpp. See
+- **Speech generation** — convert text to speech with Chatterbox Turbo,
+  Qwen3-TTS 1.7B Base, Kokoro, or TinyVoca. The Go SDK returns a complete WAV.
+  `POST /v1/audio/speech` defaults to WAV and also supports PCM. MP3, Opus,
+  AAC, and FLAC require FFmpeg on the server. Both interfaces return the
+  complete audio after synthesis finishes. See
+  [Chapter 11 §11.9](https://www.kronkai.com/manual#119-text-to-speech)
+  for models and voice options.
+- **Image generation and editing** — generate images from text or edit an
+  existing image with Malina. See
   [Chapter 19: Malina](https://www.kronkai.com/manual#chapter-19-malina-image-generation)
   for server capabilities and additional SDK-only operations.
 - **Embeddings and reranking** — vector generation and document relevance
@@ -107,19 +101,31 @@ projections all affect RAM and VRAM use. See
 [Chapter 3: Model Configuration](https://www.kronkai.com/manual#chapter-3-model-configuration) before
 selecting a large model or context window.
 
-### 1.4 Architecture
+### 1.4 How Kronk Operates
 
-Kronk is layered so applications and the model server use the same inference
-SDKs. The three engine paths provide different model capabilities and may have
-different platform support.
+Models run on the machine hosting your Go application or the model server.
+The model you choose determines which operations you can perform.
 
-![Kronk architecture: application access, SDKs, bindings, native engines, and models](https://raw.githubusercontent.com/ardanlabs/kronk/main/.manual/images/talk/02-kronk-architecture.svg)
+```text
+     Go application             HTTP clients and BUI
+            │                            │
+            ▼                            ▼
+      Embedded SDK                  Model server
+            │                            │
+            └─────────────┬──────────────┘
+                          ▼
+                   Local inference
+             Text, vision, and decisions
+              Embeddings and reranking
+         Transcription and speech generation
+             Image generation and editing
+```
 
-Embedded applications control model loading and inference directly. The
-model server provides network access to those capabilities and manages model
-retention, memory admission, concurrent requests, and waiting requests. It also
-provides the BUI, security, and operational services. Supported operations
-differ by model and backend; some SDK operations are not exposed over HTTP.
+With the SDK, your application decides when to load and unload models. With
+the server, clients request a model by name. The server checks available
+memory before loading a model and can keep it loaded for later requests.
+When a model reaches its concurrency limit, additional requests can wait
+for capacity.
 
 For conversational generation, Incremental Message Caching (IMC) can avoid
 reprocessing a compatible prompt prefix from an earlier request.

@@ -83,7 +83,7 @@
   </g>
   <text class="eyebrow" x="350" y="449" text-anchor="middle" fill="#0f766e">PUBLIC GO API</text>
   <text class="heading" x="350" y="482" text-anchor="middle">KRONK SDK</text>
-  <text class="small" x="350" y="510" text-anchor="middle">Text · vision · embeddings · reranking</text>
+  <text class="small" x="350" y="510" text-anchor="middle">Text · vision · embeddings · reranking · text-to-speech</text>
   <text class="eyebrow" x="960" y="449" text-anchor="middle" fill="#1d4ed8">PUBLIC GO API</text>
   <text class="heading" x="960" y="482" text-anchor="middle">BUCKY SDK</text>
   <text class="small" x="960" y="510" text-anchor="middle">Speech-to-text · streaming transcription</text>
