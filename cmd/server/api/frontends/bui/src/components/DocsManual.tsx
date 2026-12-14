@@ -125,7 +125,7 @@ export default function DocsManual() {
             <li><strong>Observability</strong> — collect traces and Prometheus metrics for external observability systems.</li>
           </ul>
           <p>Kronk stores its managed files under <code>~/.kronk/</code> by default. The location is configurable; the official containers use <code>/kronk</code> so the directory can be mounted as persistent storage.</p>
-          <p>Hardware support differs by operating system, architecture, inference engine, and release artifact. Kronk can use CPU inference and GPU backends such as Metal, CUDA, Vulkan, and ROCm where a compatible library bundle is available. See <a href="https://www.kronkai.com/manual#chapter-2-installation-quick-start">Chapter 2: Installation & Quick Start</a> for the currently distributed native and container options.</p>
+          <p>Hardware support differs by operating system, architecture, inference engine, and release artifact. Kronk can use CPU inference and GPU backends such as Metal, CUDA, Vulkan, and ROCm where a compatible library bundle is available. See <a href="https://www.kronkai.com/manual#chapter-2-installation-quick-start">Chapter 2: Installation &amp; Quick Start</a> for the currently distributed native and container options.</p>
           <p>Memory requirements depend on more than model parameter count. Quantization, context size, KV cache type, batch size, concurrency, and multimodal projections all affect RAM and VRAM use. See <a href="https://www.kronkai.com/manual#chapter-3-model-configuration">Chapter 3: Model Configuration</a> before selecting a large model or context window.</p>
           <h3 id="14-how-kronk-operates">1.4 How Kronk Operates</h3>
           <p>Models run on the machine hosting your Go application or the model server. The model you choose determines which operations you can perform.</p>
@@ -145,7 +145,7 @@ export default function DocsManual() {
           <p>For conversational generation, Incremental Message Caching (IMC) can avoid reprocessing a compatible prompt prefix from an earlier request. Chat-completion clients still send the complete conversation; caching does not replace conversation history management. An inactive conversation does not hold an execution slot, but its cached state still consumes storage. Changes to messages, tools, templates, or media can reduce or prevent reuse. See <a href="https://www.kronkai.com/manual#chapter-4-batch-processing">Chapter 4</a> for concurrency and request handling, and <a href="https://www.kronkai.com/manual#chapter-5-message-caching">Chapter 5</a> for cache behavior and limitations.</p>
           <h3 id="15-where-to-go-next">1.5 Where to Go Next</h3>
           <ul>
-            <li><strong>Install Kronk and run your first model:</strong> <a href="https://www.kronkai.com/manual#chapter-2-installation-quick-start">Chapter 2: Installation & Quick Start</a></li>
+            <li><strong>Install Kronk and run your first model:</strong> <a href="https://www.kronkai.com/manual#chapter-2-installation-quick-start">Chapter 2: Installation &amp; Quick Start</a></li>
             <li><strong>Choose memory, context, and GPU settings:</strong> <a href="https://www.kronkai.com/manual#chapter-3-model-configuration">Chapter 3: Model Configuration</a></li>
             <li><strong>Connect an editor, agent, or other client:</strong> <a href="https://www.kronkai.com/manual#chapter-14-client-integration">Chapter 14: Client Integration</a></li>
             <li><strong>Run speech-to-text models:</strong> <a href="https://www.kronkai.com/manual#chapter-18-bucky-audio-transcription">Chapter 18: Bucky</a></li>
@@ -529,12 +529,12 @@ kronk libs --local --list-installs`}</code></pre>
   }'`}</code></pre>
           <p>A successful response contains a <code>choices</code> array with an assistant message. This confirms that the server can load the selected model and generate a response. The wording varies by model and sampling settings.</p>
           <h3 id="28-security-and-next-steps">2.8 Security and Next Steps</h3>
-          <p>The native server defaults to open API access. Do not publish port <code>11435</code> to an untrusted network until authentication and TLS termination are configured. The BUI, management endpoints, and inference endpoints have separate security controls; see <a href="https://www.kronkai.com/manual#chapter-12-security-and-authentication">Chapter 12: Security & Authentication</a> before operating a shared or internet-reachable server.</p>
+          <p>The native server defaults to open API access. Do not publish port <code>11435</code> to an untrusted network until authentication and TLS termination are configured. The BUI, management endpoints, and inference endpoints have separate security controls; see <a href="https://www.kronkai.com/manual#chapter-12-security-and-authentication">Chapter 12: Security &amp; Authentication</a> before operating a shared or internet-reachable server.</p>
           <p>Continue with:</p>
           <ul>
             <li><a href="https://www.kronkai.com/manual#chapter-3-model-configuration">Chapter 3: Model Configuration</a> for memory, context, GPU, cache, and sampling settings.</li>
             <li><a href="https://www.kronkai.com/manual#chapter-8-model-server">Chapter 8: Model Server</a> for server operation and deployment.</li>
-            <li><a href="https://www.kronkai.com/manual#chapter-12-security-and-authentication">Chapter 12: Security & Authentication</a> before exposing the service.</li>
+            <li><a href="https://www.kronkai.com/manual#chapter-12-security-and-authentication">Chapter 12: Security &amp; Authentication</a> before exposing the service.</li>
             <li><a href="https://www.kronkai.com/manual#chapter-14-client-integration">Chapter 14: Client Integration</a> to connect an editor or coding agent.</li>
             <li><a href="https://www.kronkai.com/manual#chapter-18-bucky-audio-transcription">Chapter 18: Bucky</a> for speech-to-text.</li>
             <li><a href="https://www.kronkai.com/manual#chapter-19-malina-image-generation">Chapter 19: Malina</a> for image generation.</li>
@@ -1416,7 +1416,7 @@ models:
               </tr>
             </tbody>
           </table>
-          <p>Cache aliases: <code>fp32</code> selects <code>f32</code>, <code>fp16</code> selects <code>f16</code>, <code>bfloat16</code> selects <code>bf16</code>, and <code>fp8</code> selects <code>f8_e4m3</code>. The names <code>q4</code>, <code>q5</code>, and <code>q8</code> select <code>q4_0</code>, <code>q5_0</code>, and <code>q8_0</code> respectively. <strong>&lt;code&gt;f8&lt;/code&gt; also selects &lt;code&gt;q8_0&lt;/code&gt;.</strong></p>
+          <p>Cache aliases: <code>fp32</code> selects <code>f32</code>, <code>fp16</code> selects <code>f16</code>, <code>bfloat16</code> selects <code>bf16</code>, and <code>fp8</code> selects <code>f8_e4m3</code>. The names <code>q4</code>, <code>q5</code>, and <code>q8</code> select <code>q4_0</code>, <code>q5_0</code>, and <code>q8_0</code> respectively. <strong><code>f8</code> also selects <code>q8_0</code>.</strong></p>
           <p>Prefer the automatic values until a measured workload gives you a reason to override them. Change one setting at a time so memory, quality, and throughput effects remain attributable.</p>
           <hr />
           <h2 id="chapter-4-batch-processing">Chapter 4: Batch Processing</h2>
@@ -2127,7 +2127,7 @@ models:
               </tr>
             </tbody>
           </table>
-          <p><strong>Use &lt;code&gt;speculation: disabled&lt;/code&gt; to turn drafting off.</strong> A zero count selects the default. DSpark and DFlash2 also cap the count at the companion's trained limit. For example, requesting ten proposals from a companion trained for seven still allows at most seven. Remaining context, output limits, and batch capacity can reduce the actual count further.</p>
+          <p><strong>Use <code>speculation: disabled</code> to turn drafting off.</strong> A zero count selects the default. DSpark and DFlash2 also cap the count at the companion's trained limit. For example, requesting ten proposals from a companion trained for seven still allows at most seven. Remaining context, output limits, and batch capacity can reduce the actual count further.</p>
           <p>Classic drafting adapts within a request. When acceptance drops, Kronk can reduce the count or temporarily stop drafting. It periodically tries again and starts each new request with independent acceptance history. MTP, DSpark, and DFlash2 do not automatically tune the ceiling based on acceptance.</p>
           <p>Try different values on representative tasks. A count that works well for source code may perform poorly for prose or structured output. Keep the change only if the workload gets faster within your memory budget.</p>
           <h3 id="66-sampling-media-and-message-caching">6.6 Sampling, Media, and Message Caching</h3>
@@ -2290,7 +2290,7 @@ models:
               </tr>
             </tbody>
           </table>
-          <p>Models that use Rotary Position Embeddings (RoPE) rely on position information to interpret a sequence. YaRN is a RoPE scaling method that helps supported models interpret positions beyond their native context. <strong>YaRN does not increase &lt;code&gt;context-window&lt;/code&gt;, and increasing &lt;code&gt;context-window&lt;/code&gt; does not enable YaRN.</strong> Choose the capacity and scaling method together.</p>
+          <p>Models that use Rotary Position Embeddings (RoPE) rely on position information to interpret a sequence. YaRN is a RoPE scaling method that helps supported models interpret positions beyond their native context. <strong>YaRN does not increase <code>context-window</code>, and increasing <code>context-window</code> does not enable YaRN.</strong> Choose the capacity and scaling method together.</p>
           <h3 id="72-when-to-use-yarn">7.2 When to Use YaRN</h3>
           <p>Count the formatted prompt and the output you need. If they fit within the native context, start with the model's defaults. If they exceed it, check the documentation for the exact model and downloaded GGUF before choosing a larger window.</p>
           <ul>
@@ -2379,7 +2379,7 @@ models:
               </tr>
             </tbody>
           </table>
-          <p><strong>&lt;code&gt;none&lt;/code&gt; does not force scaling off.</strong> It preserves the method specified by the GGUF and does not cancel separate numeric overrides. To return to the model's defaults, remove <code>rope-scaling-type</code> and all explicit <code>rope-freq-<em>&lt;/code&gt; and &lt;code&gt;yarn-</em></code> settings. Restore the desired <code>context-window</code> separately.</p>
+          <p><strong><code>none</code> does not force scaling off.</strong> It preserves the method specified by the GGUF and does not cancel separate numeric overrides. To return to the model's defaults, remove <code>rope-scaling-type</code> and all explicit <code>rope-freq-*</code> and <code>yarn-*</code> settings. Restore the desired <code>context-window</code> separately.</p>
           <p>Omitting a numeric override or setting it to YAML <code>null</code> leaves the model or runtime default in place. An explicit number, including zero, supplies an override. Use the advanced settings only when the provider specifies them.</p>
           <table className="flags-table">
             <thead>
@@ -2981,7 +2981,7 @@ curl -sS http://localhost:11435/v1/pool/budget`}</code></pre>
           <p>When a model can fit the budget but needs room, Kronk can evict idle models from the requesting pool. Active models stay loaded. An idle Bucky model can occupy memory needed by a language model without being evicted for it. Unload the idle model or wait for its TTL if one is configured.</p>
           <p>If no idle entries can free enough capacity, the server can report that it is busy. A model that exceeds its entire budget is rejected without evicting other models. Retrying that configuration unchanged will not make it fit.</p>
           <h4 id="memory-budgets">Memory budgets</h4>
-          <p><code>budget-percent</code> controls how much memory Kronk can reserve for loaded models. It is not a hard limit on process memory. <strong>Explicitly setting &lt;code&gt;100&lt;/code&gt; differs from leaving the setting at its default.</strong></p>
+          <p><code>budget-percent</code> controls how much memory Kronk can reserve for loaded models. It is not a hard limit on process memory. <strong>Explicitly setting <code>100</code> differs from leaving the setting at its default.</strong></p>
           <table className="flags-table">
             <thead>
               <tr>
@@ -5797,7 +5797,7 @@ kronk model pull --local ggml-org/tiny-voca-F32`}</code></pre>
     "input": "Your turn!",
     "voice": "bf_emma"
   }' --output speech.wav && afplay speech.wav`}</code></pre>
-          <p><code>afplay</code> is the macOS WAV player. On other systems omit <code>&& afplay speech.wav</code> and open the saved file with a WAV player. For protected access, include the bearer header described in <a href="#113-sending-an-image">§11.3</a>. In <code>full-protected</code> mode, a nonadmin token needs the <code>speech</code> grant.</p>
+          <p><code>afplay</code> is the macOS WAV player. On other systems omit <code>&amp;&amp; afplay speech.wav</code> and open the saved file with a WAV player. For protected access, include the bearer header described in <a href="#113-sending-an-image">§11.3</a>. In <code>full-protected</code> mode, a nonadmin token needs the <code>speech</code> grant.</p>
           <p>The WAV contains signed 16-bit little-endian mono samples. The HTTP response is binary, not JSON or base64. See <a href="https://www.kronkai.com/manual#915-text-to-speech">Chapter 9 §9.15</a> for format names, headers, and HTTP errors.</p>
           <table className="flags-table">
             <thead>
@@ -5953,7 +5953,7 @@ kronk model pull --local ggml-org/tiny-voca-F32`}</code></pre>
             </tbody>
           </table>
           <hr />
-          <p><em>Next: &lt;a href="https://www.kronkai.com/manual#chapter-12-security-and-authentication"&gt;Chapter 12: Security & Authentication&lt;/a&gt;</em></p>
+          <p><em>Next: <a href="https://www.kronkai.com/manual#chapter-12-security-and-authentication">Chapter 12: Security &amp; Authentication</a></em></p>
           <h2 id="chapter-12-security-and-authentication">Chapter 12: Security and Authentication</h2>
           <p>Kronk defaults to <code>open</code>. Anyone who can reach the API can run inference and manage the server. Choose <code>full-protected</code> to restrict applications to specific inference endpoints and request quotas.</p>
           <p>Three rules determine whether a protected request can proceed:</p>
@@ -6309,7 +6309,7 @@ Key B (current)
               </tr>
             </tbody>
           </table>
-          <p><strong>With an external provider and any mode other than &lt;code&gt;open&lt;/code&gt;, set &lt;code&gt;KRONK_WEB_ADMIN_ENABLED=false&lt;/code&gt;.</strong> Otherwise Kronk refuses to start because browser password login requires the embedded provider.</p>
+          <p><strong>With an external provider and any mode other than <code>open</code>, set <code>KRONK_WEB_ADMIN_ENABLED=false</code>.</strong> Otherwise Kronk refuses to start because browser password login requires the embedded provider.</p>
           <p>Configure the model server with these settings:</p>
           <table className="flags-table">
             <thead>
@@ -6460,7 +6460,7 @@ fi`}</code></pre>
             </tbody>
           </table>
           <hr />
-          <p><em>Next: &lt;a href="https://www.kronkai.com/manual#chapter-13-browser-ui-bui"&gt;Chapter 13: Browser UI (BUI)&lt;/a&gt;</em></p>
+          <p><em>Next: <a href="https://www.kronkai.com/manual#chapter-13-browser-ui-bui">Chapter 13: Browser UI (BUI)</a></em></p>
           <h2 id="chapter-13-browser-ui-bui">Chapter 13: Browser UI (BUI)</h2>
           <p>Use the Browser UI (BUI) to install models, try them interactively, and monitor the server. Kronk includes the BUI. You don't need a separate installation.</p>
           <p>For a first chat, open <strong>Kronk → Catalog → List</strong>, select a chat model, and choose <strong>Pull → Pull Model</strong>. Once the download finishes, select the model in <strong>Apps → Chat</strong> and send a message. Open <strong>System → Running</strong> to see how much of the server's resource budget the model uses.</p>
@@ -7586,7 +7586,7 @@ curl -sS http://127.0.0.1:11435/v1/pool/budget`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>The endpoint also exposes <code>go_<em>&lt;/code&gt; runtime and &lt;code&gt;process_</em></code> process metrics. Most Kronk model metrics use <code>model_id</code>. For <code>gen_ai_*</code>, use <code>gen_ai_request_model</code>, <code>gen_ai_provider_name="kronk"</code> and <code>gen_ai_operation_name</code> (<code>chat</code>, <code>embeddings</code> or <code>rerank</code>).</p>
+          <p>The endpoint also exposes <code>go_*</code> runtime and <code>process_*</code> process metrics. Most Kronk model metrics use <code>model_id</code>. For <code>gen_ai_*</code>, use <code>gen_ai_request_model</code>, <code>gen_ai_provider_name="kronk"</code> and <code>gen_ai_operation_name</code> (<code>chat</code>, <code>embeddings</code> or <code>rerank</code>).</p>
           <h4 id="1522-requests-errors-and-cancellations">15.2.2 Requests, Errors, and Cancellations</h4>
           <p>HTTP measurements (<code>requests</code>, <code>errors</code>, <code>panics</code>) cover API activity. <code>goroutines</code> measures concurrency in the Go runtime. Use <code>chat_requests_total</code> and <code>chat_errors_total</code> for chat activity and break errors down by <code>class</code>. An HTTP request can fail before inference starts, so the totals can differ.</p>
           <p>The <code>gen_ai_server_request_duration_seconds</code> histogram includes successful, failed and cancelled operations. Its <code>error_type</code> is empty on success. Separate cancellations such as <code>context-cancelled</code> or <code>cancel</code> from other failures before attributing a rise in errors to the model. The <code>runtime</code> label is <code>batch</code> for chat and <code>batchseq</code> or <code>context_pool</code> for embedding and reranking.</p>

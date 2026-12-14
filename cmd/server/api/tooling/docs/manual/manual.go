@@ -222,13 +222,13 @@ func parseChapters(markdown string) []chapter {
 			if currentChapter != nil {
 				chapters = append(chapters, *currentChapter)
 			}
-			title := reH2.FindStringSubmatch(line)[1]
+			title := renderInline(reH2.FindStringSubmatch(line)[1], true)
 			currentChapter = &chapter{
 				id:    toAnchor(title),
 				title: title,
 			}
 		case reH3.MatchString(line) && currentChapter != nil:
-			title := reH3.FindStringSubmatch(line)[1]
+			title := renderInline(reH3.FindStringSubmatch(line)[1], true)
 			currentChapter.sections = append(currentChapter.sections, section{
 				id:    toAnchor(title),
 				title: title,
@@ -245,6 +245,7 @@ func parseChapters(markdown string) []chapter {
 }
 
 var reOrderedList = regexp.MustCompile(`^\d+\. (.+)`)
+var reHeading = regexp.MustCompile(`^(#{1,5}) (.*)$`)
 
 func markdownToJSX(markdown string) string {
 	lines := strings.Split(markdown, "\n")
@@ -264,7 +265,7 @@ func markdownToJSX(markdown string) string {
 	flushParagraph := func() {
 		if len(paraLines) > 0 {
 			merged := strings.Join(paraLines, " ")
-			result = append(result, fmt.Sprintf("          <p>%s</p>", htmlToJSX(convertInlineMarkdown(merged))))
+			result = append(result, fmt.Sprintf("          <p>%s</p>", convertInlineMarkdown(merged)))
 			paraLines = nil
 		}
 	}
@@ -432,27 +433,15 @@ func markdownToJSX(markdown string) string {
 			}
 		}
 
-		switch {
-		case strings.HasPrefix(line, "# "):
+		switch heading := reHeading.FindStringSubmatch(line); {
+		case heading != nil:
 			flushParagraph()
-			title := strings.TrimPrefix(line, "# ")
-			result = append(result, fmt.Sprintf("          <h1 id=\"%s\">%s</h1>", toAnchor(title), escapeJSX(title)))
-		case strings.HasPrefix(line, "## "):
-			flushParagraph()
-			title := strings.TrimPrefix(line, "## ")
-			result = append(result, fmt.Sprintf("          <h2 id=\"%s\">%s</h2>", toAnchor(title), escapeJSX(title)))
-		case strings.HasPrefix(line, "### "):
-			flushParagraph()
-			title := strings.TrimPrefix(line, "### ")
-			result = append(result, fmt.Sprintf("          <h3 id=\"%s\">%s</h3>", toAnchor(title), escapeJSX(title)))
-		case strings.HasPrefix(line, "#### "):
-			flushParagraph()
-			title := strings.TrimPrefix(line, "#### ")
-			result = append(result, fmt.Sprintf("          <h4 id=\"%s\">%s</h4>", toAnchor(title), escapeJSX(title)))
-		case strings.HasPrefix(line, "##### "):
-			flushParagraph()
-			title := strings.TrimPrefix(line, "##### ")
-			result = append(result, fmt.Sprintf("          <h5>%s</h5>", escapeJSX(title)))
+			level, title := len(heading[1]), heading[2]
+			id := ""
+			if level <= 4 {
+				id = fmt.Sprintf(` id="%s"`, toAnchor(renderInline(title, true)))
+			}
+			result = append(result, fmt.Sprintf("          <h%d%s>%s</h%d>", level, id, convertInlineMarkdown(title), level))
 		case strings.HasPrefix(line, "> "):
 			flushParagraph()
 			quote := strings.TrimPrefix(line, "> ")
@@ -518,130 +507,79 @@ func parseTableRow(line string) []string {
 	return cells
 }
 
+// Treat code and links as units when looking for the end of emphasis.
+const inlineCode = "`[^`]+`"
+const inlineLink = `!?\[[^\]]*\]\([^)]+\)`
+const inlineAtom = inlineCode + `|` + inlineLink
+
+var reInline = regexp.MustCompile(inlineAtom +
+	`|</?picture>|<(?:source|img|br|hr|input|meta|link)(?:\s+[^<>{}]*)?/?>` +
+	`|\*\*(?:` + inlineAtom + `|.)+?\*\*` +
+	`|\*(?:` + inlineAtom + `|[^*])+\*` +
+	`|\b_(?:` + inlineAtom + `|.)+?_\b`)
+
 func convertInlineMarkdown(text string) string {
-	reImage := regexp.MustCompile(`!\[([^\]]*)\]\(([^)]+)\)`)
-	text = reImage.ReplaceAllStringFunc(text, func(match string) string {
-		parts := reImage.FindStringSubmatch(match)
-		if len(parts) == 3 {
-			alt := escapeJSXContent(parts[1])
-			return fmt.Sprintf(`<img src="%s" alt="%s" />`, parts[2], alt)
-		}
-		return match
-	})
-
-	reLink := regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
-	text = reLink.ReplaceAllStringFunc(text, func(match string) string {
-		parts := reLink.FindStringSubmatch(match)
-		if len(parts) == 3 {
-			linkText := escapeJSXContent(parts[1])
-			return fmt.Sprintf(`<a href="%s">%s</a>`, parts[2], linkText)
-		}
-		return match
-	})
-
-	reCode := regexp.MustCompile("`([^`]+)`")
-	text = reCode.ReplaceAllStringFunc(text, func(match string) string {
-		parts := reCode.FindStringSubmatch(match)
-		if len(parts) == 2 {
-			codeText := escapeJSXContent(parts[1])
-			return fmt.Sprintf(`<code>%s</code>`, codeText)
-		}
-		return match
-	})
-
-	reBold := regexp.MustCompile(`\*\*([^*]+)\*\*`)
-	text = reBold.ReplaceAllStringFunc(text, func(match string) string {
-		parts := reBold.FindStringSubmatch(match)
-		if len(parts) == 2 {
-			return fmt.Sprintf(`<strong>%s</strong>`, escapeJSXContent(parts[1]))
-		}
-		return match
-	})
-
-	reItalic := regexp.MustCompile(`(?:^|[^*])\*([^*]+)\*(?:[^*]|$)`)
-	text = reItalic.ReplaceAllStringFunc(text, func(match string) string {
-		parts := reItalic.FindStringSubmatch(match)
-		if len(parts) == 2 {
-			prefix := ""
-			suffix := ""
-			if len(match) > 0 && match[0] != '*' {
-				prefix = string(match[0])
-			}
-			if len(match) > 0 && match[len(match)-1] != '*' {
-				suffix = string(match[len(match)-1])
-			}
-			return fmt.Sprintf(`%s<em>%s</em>%s`, prefix, escapeJSXContent(parts[1]), suffix)
-		}
-		return match
-	})
-
-	reUnderscoreItalic := regexp.MustCompile(`(?:^|[^_\w])_([^_]+)_(?:[^_\w]|$)`)
-	text = reUnderscoreItalic.ReplaceAllStringFunc(text, func(match string) string {
-		parts := reUnderscoreItalic.FindStringSubmatch(match)
-		if len(parts) == 2 {
-			prefix := ""
-			suffix := ""
-			if len(match) > 0 && match[0] != '_' {
-				prefix = string(match[0])
-			}
-			if len(match) > 0 && match[len(match)-1] != '_' {
-				suffix = string(match[len(match)-1])
-			}
-			return fmt.Sprintf(`%s<em>%s</em>%s`, prefix, escapeJSXContent(parts[1]), suffix)
-		}
-		return match
-	})
-
-	remaining := regexp.MustCompile(`([^<>&{}]+)`)
-	text = remaining.ReplaceAllStringFunc(text, func(match string) string {
-		if strings.Contains(match, "<") || strings.Contains(match, ">") ||
-			strings.Contains(match, "{") || strings.Contains(match, "}") {
-			return escapeJSXContent(match)
-		}
-		return match
-	})
-
-	text = escapeRemainingJSX(text)
-
-	return text
+	return renderInline(text, false)
 }
 
-func escapeJSXContent(s string) string {
-	s = strings.ReplaceAll(s, "{", "&#123;")
-	s = strings.ReplaceAll(s, "}", "&#125;")
-	s = strings.ReplaceAll(s, "<", "&lt;")
-	s = strings.ReplaceAll(s, ">", "&gt;")
-	return s
-}
-
-func escapeRemainingJSX(text string) string {
-	var result strings.Builder
-	inTag := false
-
-	for i := 0; i < len(text); i++ {
-		c := text[i]
-
-		switch {
-		case c == '<' && i+1 < len(text) && (text[i+1] == '/' || (text[i+1] >= 'a' && text[i+1] <= 'z') || (text[i+1] >= 'A' && text[i+1] <= 'Z')):
-			inTag = true
-			result.WriteByte(c)
-		case c == '<':
-			result.WriteString("&lt;")
-		case c == '>' && inTag:
-			inTag = false
-			result.WriteByte(c)
-		case c == '>':
-			result.WriteString("&gt;")
-		case c == '{' && !inTag:
-			result.WriteString("&#123;")
-		case c == '}' && !inTag:
-			result.WriteString("&#125;")
-		default:
-			result.WriteByte(c)
-		}
+// renderInline parses only source Markdown, never the JSX it emits. Plain
+// mode gives headings and sidebar links the same visible text without markup.
+func renderInline(text string, plain bool) string {
+	literal := escapeJSX
+	if plain {
+		literal = func(s string) string { return s }
 	}
 
-	return result.String()
+	var b strings.Builder
+	start := 0
+	for _, match := range reInline.FindAllStringIndex(text, -1) {
+		b.WriteString(literal(text[start:match[0]]))
+		token := text[match[0]:match[1]]
+		start = match[1]
+
+		switch token[0] {
+		case '<':
+			if !plain {
+				b.WriteString(htmlToJSX(token))
+			}
+
+		case '`':
+			code := literal(token[1 : len(token)-1])
+			if !plain {
+				code = "<code>" + code + "</code>"
+			}
+			b.WriteString(code)
+
+		case '!', '[':
+			link, image := strings.CutPrefix(token, "!")
+			label, url, _ := strings.Cut(link[1:len(link)-1], "](")
+			switch {
+			case plain:
+				b.WriteString(renderInline(label, true))
+			case image:
+				fmt.Fprintf(&b, `<img src="%s" alt="%s" />`, escapeAttribute(url), escapeAttribute(label))
+			default:
+				fmt.Fprintf(&b, `<a href="%s">%s</a>`, escapeAttribute(url), convertInlineMarkdown(label))
+			}
+
+		case '*', '_':
+			tag, width := "em", 1
+			if strings.HasPrefix(token, "**") {
+				tag, width = "strong", 2
+			}
+			body := renderInline(token[width:len(token)-width], plain)
+			if !plain {
+				body = fmt.Sprintf("<%s>%s</%s>", tag, body, tag)
+			}
+			b.WriteString(body)
+		}
+	}
+	b.WriteString(literal(text[start:]))
+	return b.String()
+}
+
+func escapeAttribute(s string) string {
+	return strings.ReplaceAll(escapeJSX(s), `"`, "&quot;")
 }
 
 func escapeJSX(s string) string {
@@ -679,18 +617,12 @@ func htmlToJSX(s string) string {
 	return s
 }
 
+var reAnchorPunctuation = regexp.MustCompile("[.,'\"()&/:<>{}`*]")
+
 func toAnchor(s string) string {
 	s = strings.ToLower(s)
 	s = strings.ReplaceAll(s, " ", "-")
-	s = strings.ReplaceAll(s, ".", "")
-	s = strings.ReplaceAll(s, ",", "")
-	s = strings.ReplaceAll(s, "'", "")
-	s = strings.ReplaceAll(s, "\"", "")
-	s = strings.ReplaceAll(s, "(", "")
-	s = strings.ReplaceAll(s, ")", "")
-	s = strings.ReplaceAll(s, "&", "")
-	s = strings.ReplaceAll(s, "/", "")
-	s = strings.ReplaceAll(s, ":", "")
+	s = reAnchorPunctuation.ReplaceAllString(s, "")
 	re := regexp.MustCompile(`-+`)
 	s = re.ReplaceAllString(s, "-")
 	s = strings.Trim(s, "-")
