@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.5](#v1335)
+  - [MCP File Editing Removed](#v1335-mcp-file-editing-removed)
   - [Detached Server Identity](#v1335-detached-server-identity)
   - [DeepSeek V4.1 Prefill Numerics](#v1335-deepseek-v41-prefill-numerics)
   - [OpenVINO Defaults and Compiled Cache](#v1335-openvino-defaults-and-compiled-cache)
@@ -79,6 +80,12 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.5
+
+### v1.33.5: MCP File Editing Removed
+
+The embedded and standalone MCP services no longer provide `fuzzy_edit`.
+Remove it from client tool lists and use your editor's native file tools.
+Reconnect to refresh discovery. `web_search` is unchanged.
 
 ### v1.33.5: Detached Server Identity
 

@@ -7272,7 +7272,7 @@ models:
               </tr>
             </tbody>
           </table>
-          <p>Changing <code>providers.kronk.settings.baseURL</code> does not change the MCP address. Configure MCP separately under <code>mcp.servers</code> in the persistent bundle. An inference grant does not authorize protected MCP calls. If you do not want to give the client admin access, leave protected Kronk MCP disconnected. The <code>web_search</code> tool also needs a Brave Search API key on the MCP server; <code>fuzzy_edit</code> does not. See <a href="https://www.kronkai.com/manual#chapter-16-mcp-service">Chapter 16</a>.</p>
+          <p>Changing <code>providers.kronk.settings.baseURL</code> does not change the MCP address. Configure MCP separately under <code>mcp.servers</code> in the persistent bundle. An inference grant does not authorize protected MCP calls. If you do not want to give the client admin access, leave protected Kronk MCP disconnected. The <code>web_search</code> tool also needs a Brave Search API key on the MCP server. See <a href="https://www.kronkai.com/manual#chapter-16-mcp-service">Chapter 16</a>.</p>
           <h3 id="143-open-webui">14.3 Open WebUI</h3>
           <p>Open WebUI manages its own users, settings, and conversations. Kronk handles model discovery and inference. Open WebUI history is independent of Kronk's browser history and server-side message caching.</p>
           <h4 id="1431-connecting-to-a-native-server">14.3.1 Connecting to a Native Server</h4>
@@ -7967,63 +7967,22 @@ go tool trace kronk.trace`}</code></pre>
           <hr />
           <p>Next: <a href="https://www.kronkai.com/manual#chapter-16-mcp-service">Chapter 16: MCP Service</a></p>
           <h2 id="chapter-16-mcp-service">Chapter 16: MCP Service</h2>
-          <p>Kronk includes a <a href="https://modelcontextprotocol.io/">Model Context Protocol (MCP)</a> service with two tools:</p>
-          <ul>
-            <li><code>web_search</code> searches the web through the <a href="https://brave.com/search/api/">Brave Search API</a>.</li>
-            <li><code>fuzzy_edit</code> replaces a uniquely matching block of text in a file on the MCP server.</li>
-          </ul>
-          <p>MCP clients discover and invoke these tools through Streamable HTTP. The repository includes a ready-to-use OpenCode configuration, described in Chapter 14.</p>
+          <p>Kronk includes a <a href="https://modelcontextprotocol.io/">Model Context Protocol (MCP)</a> service that provides <code>web_search</code> through the <a href="https://brave.com/search/api/">Brave Search API</a>.</p>
+          <p>MCP clients discover and invoke the tool through Streamable HTTP. The repository includes a ready-to-use OpenCode configuration, described in Chapter 14.</p>
           <h3 id="161-service-modes-and-security">16.1 Service Modes and Security</h3>
-          <p>MCP works independently of inference. Neither tool requires a loaded model.</p>
+          <p>MCP works independently of inference. Web search requires no loaded model.</p>
           <pre className="code-block"><code className="language-text">{`MCP client ── Streamable HTTP ──▶ /mcp (embedded or standalone)
-                                  ├── web_search ──▶ Brave Search
-                                  └── fuzzy_edit ──▶ Server filesystem`}</code></pre>
+                                  └── web_search ──▶ Brave Search`}</code></pre>
           <p>The service can run in either of these modes:</p>
           <ul>
             <li><strong>Embedded (default):</strong> <code>kronk server start</code> listens on <code>localhost:9000</code> when <code>KRONK_MCP_ENABLED</code> is true and <code>KRONK_MCP_HOST</code> is empty.</li>
             <li><strong>Standalone:</strong> <code>make mcp-server</code> runs the MCP service without the model server. It listens on <code>localhost:9000</code> and starts a debug server on <code>localhost:9010</code> by default.</li>
           </ul>
           <p>The embedded address is fixed. If another service already occupies that address, the model server can fail to start. Disable embedded MCP before starting both services on the same host, or choose a different standalone address.</p>
-          <p><strong>Anyone with MCP access can request file edits.</strong> Kronk does not restrict edits to a project directory. Run the service with only the permissions it needs. In a container, paths must exist inside that container, including any mounted directories. Keep MCP and debug endpoints bound to loopback by default. MCP bearer authentication can be enabled as described below, but it does not provide TLS or protect the separate debug endpoint. If remote access is required, also use TLS, firewall the listeners, and keep debug endpoints private.</p>
+          <p>Keep MCP and debug endpoints bound to loopback by default. MCP bearer authentication can be enabled as described below, but it does not provide TLS or protect the separate debug endpoint. If remote access is required, also use TLS, firewall the listeners, and keep debug endpoints private.</p>
           <p>A restart invalidates existing sessions. If a request with an old session ID returns HTTP 404, initialize again without that ID. Reconnect manually if your client does not do this automatically.</p>
           <h3 id="162-prerequisites">16.2 Prerequisites</h3>
-          <table className="flags-table">
-            <thead>
-              <tr>
-                <th>Requirement</th>
-                <th><code>web_search</code></th>
-                <th><code>fuzzy_edit</code></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Running MCP service</td>
-                <td>Yes</td>
-                <td>Yes</td>
-              </tr>
-              <tr>
-                <td>Loaded model</td>
-                <td>No</td>
-                <td>No</td>
-              </tr>
-              <tr>
-                <td>Internet access and a <a href="https://brave.com/search/api/">Brave Search API key</a> on the server</td>
-                <td>Yes</td>
-                <td>No</td>
-              </tr>
-              <tr>
-                <td>Access to the target file</td>
-                <td>None</td>
-                <td>Read and write</td>
-              </tr>
-              <tr>
-                <td>Admin bearer token</td>
-                <td>If MCP authentication is enabled</td>
-                <td>If MCP authentication is enabled</td>
-              </tr>
-            </tbody>
-          </table>
-          <p>Discovery lists both tools even without a Brave key. A successful listing confirms connectivity, not that a search or an edit will succeed. Kronk logs search queries and file paths. Brave receives the query and search filters. Keep sensitive information out of queries and restrict access to logs.</p>
+          <p>The MCP server needs internet access and a <a href="https://brave.com/search/api/">Brave Search API key</a>. If MCP authentication is enabled, the client needs an admin bearer token. Discovery lists <code>web_search</code> even without a Brave key. Kronk logs search queries. Brave receives the query and search filters. Keep sensitive information out of queries and restrict access to logs.</p>
           <h3 id="163-configuration">16.3 Configuration</h3>
           <h4 id="1631-embedded-mcp">16.3.1 Embedded MCP</h4>
           <p>Use <code>kronk server start</code> flags, environment variables or the corresponding keys under <code>kms.mcp</code> in the server configuration.</p>
@@ -8188,84 +8147,6 @@ Title: Model Context Protocol
 URL: https://modelcontextprotocol.io/
 Description: Documentation for the Model Context Protocol.`}</code></pre>
           <p><code>No results found.</code> is a successful response. An empty query, a rejected search or a timeout produces a tool error. The outbound search times out after 30 seconds.</p>
-          <h4 id="1642-fuzzy-edit">16.4.2 Fuzzy Edit</h4>
-          <p><code>fuzzy_edit</code> replaces one occurrence of <code>old_string</code> with <code>new_string</code> in an existing file. Use it as a fallback when the client's normal exact-match edit fails because of whitespace or line-ending differences.</p>
-          <p>The first comparison that identifies exactly one match wins:</p>
-          <ol>
-            <li>Exact text.</li>
-            <li>Text after normalizing CRLF and LF line endings.</li>
-            <li>Consecutive whole lines compared without leading and trailing whitespace. Spaces inside each line still matter.</li>
-          </ol>
-          <p>An ambiguous substring can still identify a unique whole line. If no comparison finds one match, the file stays unchanged. If any comparison found multiple matches, including overlapping ones, the tool reports <code>old_string is ambiguous</code>. Include more surrounding text and retry. If none found a match, the tool reports <code>old_string not found in file</code>.</p>
-          <table className="flags-table">
-            <thead>
-              <tr>
-                <th>Parameter</th>
-                <th>Type</th>
-                <th>Required</th>
-                <th>Description</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><code>file_path</code></td>
-                <td>string</td>
-                <td>Yes</td>
-                <td>Use an absolute path on the server. Relative paths depend on the service's working directory.</td>
-              </tr>
-              <tr>
-                <td><code>old_string</code></td>
-                <td>string</td>
-                <td>Yes</td>
-                <td>Nonempty text to replace</td>
-              </tr>
-              <tr>
-                <td><code>new_string</code></td>
-                <td>string</td>
-                <td>Yes</td>
-                <td>Replacement including desired indentation. An empty string is allowed.</td>
-              </tr>
-            </tbody>
-          </table>
-          <p>Examples below use JSON strings so spaces and newlines are visible.</p>
-          <table className="flags-table">
-            <thead>
-              <tr>
-                <th>File before</th>
-                <th><code>old_string</code></th>
-                <th><code>new_string</code></th>
-                <th>Result</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><code>"color: red"</code></td>
-                <td><code>"red"</code></td>
-                <td><code>"blue"</code></td>
-                <td><code>"color: blue"</code></td>
-              </tr>
-              <tr>
-                <td><code>"  color: red\n"</code></td>
-                <td><code>"    color: red"</code></td>
-                <td><code>"  color: blue"</code></td>
-                <td><code>"  color: blue\n"</code></td>
-              </tr>
-              <tr>
-                <td><code>"redder\nred\r\n"</code></td>
-                <td><code>"red"</code></td>
-                <td><code>"blue"</code></td>
-                <td><code>"redder\nblue\r\n"</code></td>
-              </tr>
-              <tr>
-                <td><code>"red\nred\n"</code></td>
-                <td><code>"red"</code></td>
-                <td><code>"blue"</code></td>
-                <td>No edit. Include enough neighboring text to distinguish the intended occurrence.</td>
-              </tr>
-            </tbody>
-          </table>
-          <p>Bytes outside the matched block stay unchanged, even in files that mix LF and CRLF. If the second comparison wins and the matched block contains CRLF, the tool converts LF in <code>new_string</code> to CRLF unless it already contains CRLF. Whole-line replacement keeps the last matched line's ending unless <code>new_string</code> supplies its own. An empty replacement can therefore leave a blank line.</p>
-          <p>Success returns <code>Successfully edited</code> followed by the path. Avoid simultaneous edits and reread the file to verify the result.</p>
           <h3 id="165-client-configuration">16.5 Client Configuration</h3>
           <p>Configure an MCP-compatible client to use the Streamable HTTP endpoint:</p>
           <pre className="code-block"><code className="language-text">{`http://localhost:9000/mcp`}</code></pre>
@@ -8282,7 +8163,7 @@ Description: Documentation for the Model Context Protocol.`}</code></pre>
     }
   }
 }`}</code></pre>
-          <p>With the shipped <code>kronk</code> server key, OpenCode exposes the tools as <code>kronk_web_search</code> and <code>kronk_fuzzy_edit</code>. Direct MCP calls use <code>web_search</code> and <code>fuzzy_edit</code>. The example has no credentials. Leave the connection disabled if the service requires authentication and you cannot grant the client admin access.</p>
+          <p>With the shipped <code>kronk</code> server key, OpenCode exposes <code>kronk_web_search</code>. Direct MCP calls use <code>web_search</code>. The example has no credentials. Leave the connection disabled if the service requires authentication and you cannot grant the client admin access.</p>
           <h3 id="166-testing-with-curl">16.6 Testing with curl</h3>
           <p>Run the following steps in the same terminal. These examples assume MCP authentication is enabled and <code>KRONK_TOKEN</code> contains an admin token. For an unprotected local listener, omit the Authorization header from every command.</p>
           <h4 id="1661-initialize-a-session">16.6.1 Initialize a Session</h4>
@@ -8320,7 +8201,7 @@ curl -i http://localhost:9000/mcp \\
   -H "Authorization: Bearer $KRONK_TOKEN" \\
   -H "Mcp-Session-Id: $SESSIONID" \\
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'`}</code></pre>
-          <p>Expect <code>200 OK</code> and entries for both tools under <code>result.tools</code>, including their input schemas. You can stop here and close the session to check connectivity without sending anything to Brave or modifying a file.</p>
+          <p>Expect <code>200 OK</code> and <code>web_search</code> under <code>result.tools</code>, including its input schema. You can stop here and close the session to check connectivity without sending anything to Brave.</p>
           <h4 id="1664-call-a-tool">16.6.4 Call a Tool</h4>
           <p>This example sends a search to Brave using the server's subscription:</p>
           <pre className="code-block"><code className="language-shell">{`curl -i http://localhost:9000/mcp \\
@@ -8381,14 +8262,6 @@ curl -i http://localhost:9000/mcp \\
               <tr>
                 <td>Discovery works but search fails</td>
                 <td>Check the key for the active service mode, outbound connectivity and the provider error.</td>
-              </tr>
-              <tr>
-                <td>File exists on the client but editing fails</td>
-                <td>Check the server's path, mounts and permissions.</td>
-              </tr>
-              <tr>
-                <td>Replacement cannot find the text</td>
-                <td>Reread the file and include unique surrounding lines. Check whitespace within lines.</td>
               </tr>
               <tr>
                 <td>OpenCode shows no Kronk tools</td>
@@ -8538,10 +8411,10 @@ data: [DONE]`}</code></pre>
           <p>If inference works but MCP does not, check the client's Streamable HTTP URL: <code>http://localhost:9000/mcp</code> without a trailing slash. The API health checks do not test MCP.</p>
           <ul>
             <li><strong>Connection refused:</strong> check port <code>9000</code> and the startup logs. <code>KRONK_MCP_ENABLED=false</code> or a nonempty <code>KRONK_MCP_HOST</code> disables embedded MCP. The host setting does not proxy requests to another server.</li>
-            <li><strong>Unknown tool:</strong> list tools in a fresh session and check how the client prefixes their names. The server names are <code>fuzzy_edit</code> and <code>web_search</code>.</li>
+            <li><strong>Unknown tool:</strong> list tools in a fresh session and check how the client prefixes the server's <code>web_search</code> tool.</li>
             <li><strong>Brave authentication failure:</strong> set <code>KRONK_MCP_BRAVE_API_KEY</code> for embedded mode or <code>MCP_MCP_BRAVE_API_KEY</code> for standalone mode before startup.</li>
           </ul>
-          <p>Keep MCP on loopback. For <code>401</code>, stale sessions after restart, file errors and a complete connection check, follow <a href="https://www.kronkai.com/manual#chapter-16-mcp-service">Chapter 16</a>.</p>
+          <p>Keep MCP on loopback. For <code>401</code>, stale sessions after restart and a complete connection check, follow <a href="https://www.kronkai.com/manual#chapter-16-mcp-service">Chapter 16</a>.</p>
           <h3 id="179-ports-processes-and-permissions">17.9 Ports, Processes, and Permissions</h3>
           <h4 id="address-already-in-use">Address already in use</h4>
           <p>Default listeners are <code>11435</code> for the API, <code>11445</code> for model-server debugging, and <code>9000</code> for embedded MCP. Standalone MCP also starts a debug listener on <code>9010</code>. Find a conflicting process before changing ports:</p>
@@ -9629,7 +9502,7 @@ jq -er '.data[0].b64_json' edit.json | base64 -d > watercolor.png`}</code></pre>
               <tr>
                 <td>MCP</td>
                 <td><code>mcpapp</code> and embedded or standalone service configuration</td>
-                <td>Check discovery and authentication through the service. Test matching with disposable files.</td>
+                <td>Check discovery and authentication through the service.</td>
               </tr>
               <tr>
                 <td>Language model API</td>

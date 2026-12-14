@@ -16,7 +16,7 @@ Start here; trace the in-scope code to these sinks.
 - **Model and library downloads** (`sdk/tools/downloader`, `sdk/tools/models`, `sdk/tools/libs`, `sdk/tools/github`, `sdk/kronk/hf`, `downapp` peer pulls): user-supplied URLs and repo IDs (SSRF, `go-getter` source forms), archive extraction (path traversal, symlinks), integrity verification against bundle manifests, and model IDs resolving to file paths outside the model store.
 - **Uploads and decode** (`audioapp`, `imageapp`): byte caps, decoded pixel/duration limits, ffmpeg arguments in `sdk/bucky/ffmpeg`.
 - **Resource exhaustion**: request knobs that size work (`n`, `steps`, `max_tokens`, context, image size) without bounds; admission timeouts removed.
-- **MCP service** (`mcpapp`): `fuzzy_edit` writes files by path; web search uses the Brave key.
+- **MCP service** (`mcpapp`): web search uses the Brave key.
 - **Secrets**: HF token, Brave API key, JWT keys, admin password hash are `conf:"mask"`; they never reach logs, errors, responses, or the BUI. Prompts and media reach logs only with `insecure-logging`.
 - **Supply chain**: `go.mod` changes, native library pins, pinned action SHAs in `.github/workflows`, base images in `zarf/docker`.
 

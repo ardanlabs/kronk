@@ -327,8 +327,8 @@ Changing `providers.kronk.settings.baseURL` does not change the MCP address.
 Configure MCP separately under `mcp.servers` in the persistent bundle. An
 inference grant does not authorize protected MCP calls. If you do not want
 to give the client admin access, leave protected Kronk MCP disconnected.
-The `web_search` tool also needs a Brave Search API key on the MCP server;
-`fuzzy_edit` does not. See [Chapter 16](https://www.kronkai.com/manual#chapter-16-mcp-service).
+The `web_search` tool also needs a Brave Search API key on the MCP server.
+See [Chapter 16](https://www.kronkai.com/manual#chapter-16-mcp-service).
 
 ### 14.3 Open WebUI
 

@@ -442,11 +442,11 @@ do not test MCP.
   `KRONK_MCP_ENABLED=false` or a nonempty `KRONK_MCP_HOST` disables embedded
   MCP. The host setting does not proxy requests to another server.
 - **Unknown tool:** list tools in a fresh session and check how the client
-  prefixes their names. The server names are `fuzzy_edit` and `web_search`.
+  prefixes the server's `web_search` tool.
 - **Brave authentication failure:** set `KRONK_MCP_BRAVE_API_KEY` for embedded
   mode or `MCP_MCP_BRAVE_API_KEY` for standalone mode before startup.
 
-Keep MCP on loopback. For `401`, stale sessions after restart, file errors
+Keep MCP on loopback. For `401`, stale sessions after restart
 and a complete connection check, follow
 [Chapter 16](https://www.kronkai.com/manual#chapter-16-mcp-service).
 
