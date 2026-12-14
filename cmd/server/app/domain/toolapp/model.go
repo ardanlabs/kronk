@@ -25,6 +25,15 @@ import (
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
 
+// IndexResponse reports the file checks from an index rebuild.
+type IndexResponse models.IndexSummary
+
+// Encode implements the encoder interface.
+func (app IndexResponse) Encode() ([]byte, string, error) {
+	data, err := json.Marshal(app)
+	return data, "application/json", err
+}
+
 // VersionResponse returns information about the installed libraries.
 type VersionResponse struct {
 	Status       string `json:"status"`

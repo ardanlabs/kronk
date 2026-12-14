@@ -228,9 +228,10 @@ many gigabytes. The CLI waits one minute by default. For large collections,
 use `kronk model index --timeout 30m`. A timeout or Ctrl+C stops the wait;
 the server may still be working. Check the server logs before retrying.
 For a stopped server use `kronk model index --local` without `--timeout`.
-Look for individual check errors in the server logs or local output even
-if the command prints `Index rebuilt successfully`. A successful rebuild
-does not establish the integrity of a GGUF with no published checksum.
+Both modes report how many files passed, failed or lacked checksum metadata.
+Failed checks cause a nonzero exit even when the index was rebuilt. Check
+the server logs or local output for the affected files. Files without a
+checksum remain unverified and do not cause a failure.
 
 Only for confirmed damage, verify that you can download the exact files
 again, back up any irreplaceable files and unload the idle model. Then use

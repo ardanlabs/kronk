@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.5](#v1335)
+  - [Model Index Results](#v1335-model-index-results)
   - [MCP File Editing Removed](#v1335-mcp-file-editing-removed)
   - [Detached Server Identity](#v1335-detached-server-identity)
   - [DeepSeek V4.1 Prefill Numerics](#v1335-deepseek-v41-prefill-numerics)
@@ -80,6 +81,13 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.5
+
+### v1.33.5: Model Index Results
+
+`POST /v1/kronk/models/index` now returns HTTP 200 with `verified`, `failed`
+and `unverified` file counts instead of HTTP 204. Update clients to accept
+200 and check `failed`. Scripts using `kronk model index` must handle a
+nonzero exit when a rebuild completes with failed checks.
 
 ### v1.33.5: MCP File Editing Removed
 

@@ -30,30 +30,35 @@ func runWeb(ctx context.Context, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	if err := cln.Do(ctx, http.MethodPost, url, nil, nil); err != nil {
+	var summary *models.IndexSummary
+	if err := cln.Do(ctx, http.MethodPost, url, nil, &summary); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return fmt.Errorf("build-index: timed out waiting for the server (use --timeout to wait longer): %w", err)
 		}
 		return fmt.Errorf("build-index: %w", err)
 	}
 
-	fmt.Println("Index rebuilt successfully")
-
-	return nil
+	if summary == nil {
+		fmt.Println("Index rebuilt; server did not report checksum results")
+		return nil
+	}
+	return report(*summary)
 }
 
-func runLocal(models *models.Models) error {
-	fmt.Println("Model Path:", models.Path())
+func runLocal(ctx context.Context, mdls *models.Models) error {
+	fmt.Println("Model Path:", mdls.Path())
 
-	if err := models.BuildIndex(kronk.FmtLogger, true); err != nil {
-		return fmt.Errorf("build-index: %w", err)
+	summary, err := mdls.RebuildIndex(ctx, kronk.FmtLogger)
+	if err != nil {
+		return err
 	}
+	return report(summary)
+}
 
-	if err := models.ReconcileCatalog(context.Background(), kronk.FmtLogger); err != nil {
-		return fmt.Errorf("reconcile-catalog: %w", err)
+func report(summary models.IndexSummary) error {
+	fmt.Printf("Index rebuilt: %d verified, %d failed, %d without checksum metadata\n", summary.Verified, summary.Failed, summary.Unverified)
+	if summary.Failed > 0 {
+		return errors.New("model integrity checks failed")
 	}
-
-	fmt.Println("Index rebuilt successfully")
-
 	return nil
 }

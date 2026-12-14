@@ -51,5 +51,5 @@ func run(cmd *cobra.Command) error {
 		return fmt.Errorf("unable to create models system: %w", err)
 	}
 
-	return runLocal(mdls)
+	return runLocal(cmd.Context(), mdls)
 }

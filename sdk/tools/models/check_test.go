@@ -32,6 +32,45 @@ func writeManagedArtifact(t *testing.T, payload []byte) string {
 	return modelPath
 }
 
+func TestRebuildIndex(t *testing.T) {
+	m, err := NewWithPaths(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(m.Path(), "org", "family")
+	if err := os.MkdirAll(filepath.Join(dir, "sha"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"good.gguf", "mmproj-good.gguf", "bad.gguf", "local.gguf"} {
+		file := filepath.Join(dir, name)
+		if err := os.WriteFile(file, []byte("abc"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if name == "local.gguf" {
+			continue
+		}
+		body := "abc"
+		if name == "bad.gguf" {
+			body = "xyz"
+		}
+		if err := os.WriteFile(artifactDigestPath(file), makeShaPointer([]byte(body)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The second rebuild uses cached verification records.
+	for range 2 {
+		got, err := m.RebuildIndex(t.Context(), testLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := IndexSummary{Verified: 2, Failed: 1, Unverified: 1}
+		if got != want {
+			t.Errorf("got %+v, want %+v", got, want)
+		}
+	}
+}
+
 func TestCheckModelWritesAndUsesVerification(t *testing.T) {
 	modelPath := writeManagedArtifact(t, []byte("hello kronk"))
 
