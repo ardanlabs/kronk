@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"uuid"
 
 	"github.com/spf13/cobra"
 )
@@ -71,6 +73,13 @@ func TestReservePIDFile(t *testing.T) {
 
 	if _, _, err := reservePIDFile(context.Background(), basePath, server.URL); err == nil || !strings.Contains(err.Error(), "already in progress") {
 		t.Fatalf("second reservePIDFile: got %v, want active-start error", err)
+	}
+
+	if _, err := file.WriteString(strconv.Itoa(os.Getpid()) + " " + uuid.NewV4().String()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := reservePIDFile(t.Context(), basePath, server.URL); err == nil || !strings.Contains(err.Error(), "already running or starting") {
+		t.Fatalf("reservePIDFile: got %v, want live process error", err)
 	}
 }
 

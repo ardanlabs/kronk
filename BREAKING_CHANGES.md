@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.5](#v1335)
+  - [Detached Server Identity](#v1335-detached-server-identity)
   - [DeepSeek V4.1 Prefill Numerics](#v1335-deepseek-v41-prefill-numerics)
   - [OpenVINO Defaults and Compiled Cache](#v1335-openvino-defaults-and-compiled-cache)
 - [v1.33.4](#v1334)
@@ -78,6 +79,16 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.5
+
+### v1.33.5: Detached Server Identity
+
+`kronk server stop` refuses legacy PID-only files because the PID may have
+been reused. Before upgrading, verify that the recorded PID still belongs
+to your detached Kronk server and stop it with the previous CLI. After
+upgrading, run `kronk server start --detach` with the same data root.
+Scripts that inspect `kronk.pid` must read the PID from the first field;
+the second field is a unique launch ID. Use `kronk server stop` rather
+than signaling the PID directly.
 
 ### v1.33.5: DeepSeek V4.1 Prefill Numerics
 

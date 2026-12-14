@@ -2596,8 +2596,9 @@ models:
           <pre className="code-block"><code className="language-shell">{`kronk server start --detach`}</code></pre>
           <p>The command can return while startup is still in progress. The default process ID file is <code>~/.kronk/kronk.pid</code> and the log is <code>~/.kronk/kronk.log</code>. Use the same <code>--base-path</code> or <code>KRONK_BASE_PATH</code> for starting, following logs, and stopping. Changing the root does not move existing files.</p>
           <pre className="code-block"><code className="language-shell">{`kronk server logs`}</code></pre>
-          <p>Press Ctrl+C to stop following the log. To signal the detached process:</p>
+          <p>Press Ctrl+C to stop following the log. To request shutdown of the detached server:</p>
           <pre className="code-block"><code className="language-shell">{`kronk server stop`}</code></pre>
+          <p>Kronk records the PID and a unique launch ID in <code>kronk.pid</code>. The stop command waits up to three seconds for that instance to acknowledge shutdown. Success means shutdown has started, not that the server has finished unloading models. The command never signals a process by PID. If the file contains only a PID, the identity is invalid, or the instance does not respond, the command reports an error and leaves the file in place. Keep the data root private and writable by the account running both commands.</p>
           <p>For a foreground server, use Ctrl+C. For a managed service, use its service manager. Kronk handles <code>SIGINT</code> and <code>SIGTERM</code> and allows time for in-flight requests and model unloading. Stopping the server clears loaded models and in-memory conversation caches but preserves downloads, configuration, and keys.</p>
           <h4 id="verify-the-server">Verify the server</h4>
           <p>Run these checks from another terminal. For protected management commands, set <code>KRONK_TOKEN</code> to an admin token as described in <a href="https://www.kronkai.com/manual#122-initial-credentials">Chapter 12 §12.2</a>.</p>
@@ -8549,9 +8550,9 @@ lsof -nP -iTCP:11445 -sTCP:LISTEN
 lsof -nP -iTCP:9000 -sTCP:LISTEN`}</code></pre>
           <p>Check the command and PID before stopping anything. If another service needs the port, move Kronk to a free loopback address with <code>--api-host</code> or <code>--debug-host</code> and update clients or monitoring accordingly. Standalone MCP uses <code>MCP_MCP_HOST</code> and <code>MCP_WEB_DEBUG_HOST</code>.</p>
           <h4 id="stale-pid-or-database-lock">Stale PID or database lock</h4>
-          <p>Detached mode stores <code>kronk.pid</code> and <code>kronk.log</code> under the data root. On macOS or Linux, check the recorded PID before using <code>kronk server stop</code>:</p>
-          <pre className="code-block"><code className="language-shell">{`ps -p "$(cat "\${KRONK_BASE_PATH:-$HOME/.kronk}/kronk.pid")" -o pid,user,comm`}</code></pre>
-          <p>If the PID now belongs to another program, <strong>do not run the stop command</strong>. Verify that no Kronk process is starting, running or shutting down with that data root before removing only the stale PID file.</p>
+          <p>Detached mode stores <code>kronk.pid</code> and <code>kronk.log</code> under the data root. If <code>kronk server stop</code> reports an identity mismatch or no response, check that you used the same data root as <code>server start --detach</code>. On macOS or Linux, inspect the recorded PID and compare the start time with the server log:</p>
+          <pre className="code-block"><code className="language-shell">{`ps -p "$(cut -d ' ' -f1 "\${KRONK_BASE_PATH:-$HOME/.kronk}/kronk.pid")" -o pid,user,lstart,comm`}</code></pre>
+          <p>On Windows, check the PID and image in Task Manager's Details tab. Never terminate a process based on a PID alone. Older PID-only files cannot identify a launch, so the new CLI refuses to stop those servers. Verify that no Kronk process is starting, running or shutting down with that data root before removing only the stale PID file.</p>
           <p>Only one process can use the rate-limit database at <code>&lt;base&gt;/badger</code> at a time. On a lock error, check for an existing service or a server still shutting down. Wait for shutdown or use separate data roots. Do not delete the database lock file.</p>
           <h4 id="permission-denied-or-service-fails-to-start">Permission denied or service fails to start</h4>
           <p>For permission errors, make the selected base path writable by the service user. On Unix, use mode <code>0700</code> on <code>&lt;base&gt;/keys</code> and <code>0600</code> on private key files. Avoid recursively making credentials readable by other users.</p>

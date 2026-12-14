@@ -471,14 +471,18 @@ MCP uses `MCP_MCP_HOST` and `MCP_WEB_DEBUG_HOST`.
 
 #### Stale PID or database lock
 
-Detached mode stores `kronk.pid` and `kronk.log` under the data root. On
-macOS or Linux, check the recorded PID before using `kronk server stop`:
+Detached mode stores `kronk.pid` and `kronk.log` under the data root. If
+`kronk server stop` reports an identity mismatch or no response, check that
+you used the same data root as `server start --detach`. On macOS or Linux,
+inspect the recorded PID and compare the start time with the server log:
 
 ```shell
-ps -p "$(cat "${KRONK_BASE_PATH:-$HOME/.kronk}/kronk.pid")" -o pid,user,comm
+ps -p "$(cut -d ' ' -f1 "${KRONK_BASE_PATH:-$HOME/.kronk}/kronk.pid")" -o pid,user,lstart,comm
 ```
 
-If the PID now belongs to another program, **do not run the stop command**.
+On Windows, check the PID and image in Task Manager's Details tab.
+Never terminate a process based on a PID alone. Older PID-only files cannot
+identify a launch, so the new CLI refuses to stop those servers.
 Verify that no Kronk process is starting, running or shutting down with that
 data root before removing only the stale PID file.
 

@@ -2414,7 +2414,7 @@
     "path": "kronk server stop",
     "usage": "kronk server stop [flags]",
     "short": "Stop the Kronk model server",
-    "description": "Stop a server started with --detach by sending SIGTERM. For an OS-managed service, use \"kronk systemd stop\" on Linux, \"kronk launchd stop\" on macOS, or \"kronk service stop\" on Windows.",
+    "description": "Request shutdown from the specific server started with --detach. For an OS-managed service, use \"kronk systemd stop\" on Linux, \"kronk launchd stop\" on macOS, or \"kronk service stop\" on Windows.",
     "example": "",
     "flags": [
       {
