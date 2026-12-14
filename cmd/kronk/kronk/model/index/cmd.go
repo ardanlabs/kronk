@@ -1,7 +1,9 @@
 package index
 
 import (
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/ardanlabs/kronk/cmd/kronk/client"
 	"github.com/ardanlabs/kronk/sdk/tools/models"
@@ -26,6 +28,8 @@ Environment Variables (--local mode):
 
 func init() {
 	Cmd.Flags().Bool("local", false, "Run without the model server")
+	Cmd.Flags().Duration("timeout", time.Minute, "Maximum wait for a server rebuild (e.g. 30m)")
+	Cmd.MarkFlagsMutuallyExclusive("local", "timeout")
 }
 
 func main(cmd *cobra.Command, args []string) error {
@@ -35,7 +39,11 @@ func main(cmd *cobra.Command, args []string) error {
 func run(cmd *cobra.Command) error {
 	local, _ := cmd.Flags().GetBool("local")
 	if !local {
-		return runWeb()
+		timeout, _ := cmd.Flags().GetDuration("timeout")
+		if timeout <= 0 {
+			return errors.New("--timeout must be positive")
+		}
+		return runWeb(cmd.Context(), timeout)
 	}
 
 	mdls, err := models.NewWithPaths(client.GetBasePath(cmd))

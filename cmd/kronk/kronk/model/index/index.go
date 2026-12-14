@@ -3,6 +3,7 @@ package index
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -13,7 +14,7 @@ import (
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
 
-func runWeb() error {
+func runWeb(ctx context.Context, timeout time.Duration) error {
 	url, err := client.DefaultURL("/v1/kronk/models/index")
 	if err != nil {
 		return fmt.Errorf("default-url: %w", err)
@@ -26,10 +27,13 @@ func runWeb() error {
 		client.WithBearer(os.Getenv("KRONK_TOKEN")),
 	)
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	if err := cln.Do(ctx, http.MethodPost, url, nil, nil); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("build-index: timed out waiting for the server (use --timeout to wait longer): %w", err)
+		}
 		return fmt.Errorf("build-index: %w", err)
 	}
 

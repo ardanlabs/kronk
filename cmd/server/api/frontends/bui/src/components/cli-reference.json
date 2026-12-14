@@ -1470,6 +1470,14 @@
         "inherited": false
       },
       {
+        "name": "timeout",
+        "shorthand": "",
+        "type": "duration",
+        "default": "1m0s",
+        "usage": "Maximum wait for a server rebuild (e.g. 30m)",
+        "inherited": false
+      },
+      {
         "name": "base-path",
         "shorthand": "",
         "type": "string",

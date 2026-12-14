@@ -224,7 +224,10 @@ An ordinary pull reuses complete files. `--update` checks for upstream
 changes; it is not a forced reinstall. If files exist but the index looks
 wrong, run `kronk model index` during a quiet period. This rebuilds the
 index and checks files against available checksum metadata. It can read
-many gigabytes. For a stopped server use `kronk model index --local`.
+many gigabytes. The CLI waits one minute by default. For large collections,
+use `kronk model index --timeout 30m`. A timeout or Ctrl+C stops the wait;
+the server may still be working. Check the server logs before retrying.
+For a stopped server use `kronk model index --local` without `--timeout`.
 Look for individual check errors in the server logs or local output even
 if the command prints `Index rebuilt successfully`. A successful rebuild
 does not establish the integrity of a GGUF with no published checksum.
