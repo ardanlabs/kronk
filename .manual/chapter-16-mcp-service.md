@@ -224,8 +224,10 @@ The first comparison that identifies exactly one match wins:
    Spaces inside each line still matter.
 
 An ambiguous substring can still identify a unique whole line. If no comparison
-finds one match, the file stays unchanged. Missing and ambiguous text can
-produce the same error.
+finds one match, the file stays unchanged. If any comparison found multiple
+matches, including overlapping ones, the tool reports `old_string is ambiguous`.
+Include more surrounding text and retry. If none found a match, the tool
+reports `old_string not found in file`.
 
 | Parameter | Type | Required | Description |
 | --------- | ---- | -------- | ----------- |
@@ -239,12 +241,17 @@ Examples below use JSON strings so spaces and newlines are visible.
 | ----------- | ------------ | ------------ | ------ |
 | `"color: red"` | `"red"` | `"blue"` | `"color: blue"` |
 | `"  color: red\n"` | `"    color: red"` | `"  color: blue"` | `"  color: blue\n"` |
+| `"redder\nred\r\n"` | `"red"` | `"blue"` | `"redder\nblue\r\n"` |
 | `"red\nred\n"` | `"red"` | `"blue"` | No edit. Include enough neighboring text to distinguish the intended occurrence. |
 
-Line-ending normalization can change other lines in a mixed-ending file.
-Whole-line replacement can add a trailing newline, so an empty replacement
-can leave a blank line. Success returns `Successfully edited` followed by the
-path. Avoid simultaneous edits and reread the file to verify the result.
+Bytes outside the matched block stay unchanged, even in files that mix LF and
+CRLF. If the second comparison wins and the matched block contains CRLF, the
+tool converts LF in `new_string` to CRLF unless it already contains CRLF.
+Whole-line replacement keeps the last matched line's ending unless `new_string`
+supplies its own. An empty replacement can therefore leave a blank line.
+
+Success returns `Successfully edited` followed by the path. Avoid simultaneous
+edits and reread the file to verify the result.
 
 ### 16.5 Client Configuration
 

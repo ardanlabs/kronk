@@ -2,8 +2,10 @@ package mcpapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -33,12 +35,10 @@ func (a *App) fuzzyEdit(ctx context.Context, req *mcp.CallToolRequest, input Fuz
 		return errorResult(fmt.Sprintf("failed to read file: %v", err)), nil, nil
 	}
 
-	fileStr := string(content)
-
-	replaced, ok := tieredReplace(fileStr, input.OldString, input.NewString)
-	if !ok {
-		a.log.Info(ctx, "fuzzy_edit", "status", "no match", "file", input.FilePath)
-		return errorResult("old_string not found in file (even with fuzzy matching)"), nil, nil
+	replaced, err := tieredReplace(string(content), input.OldString, input.NewString)
+	if err != nil {
+		a.log.Info(ctx, "fuzzy_edit", "status", err.Error(), "file", input.FilePath)
+		return errorResult(err.Error()), nil, nil
 	}
 
 	if err := os.WriteFile(input.FilePath, []byte(replaced), 0644); err != nil {
@@ -59,70 +59,55 @@ func (a *App) fuzzyEdit(ctx context.Context, req *mcp.CallToolRequest, input Fuz
 // Tiered Replace
 // =============================================================================
 
-// tieredReplace attempts to replace oldStr in content using progressively
-// fuzzier matching strategies. It returns the modified content and true if
-// exactly one match was found and replaced.
-func tieredReplace(content, oldStr, newStr string) (string, bool) {
+var (
+	errAmbiguous = errors.New("old_string is ambiguous; include more surrounding text")
+	errNotFound  = errors.New("old_string not found in file (even with fuzzy matching)")
+)
 
-	// Tier 1: Exact byte match.
-	if result, ok := exactReplace(content, oldStr, newStr); ok {
-		return result, true
+// tieredReplace uses the first unique match. Comparing first and last
+// positions also catches overlapping occurrences.
+func tieredReplace(content, oldStr, newStr string) (string, error) {
+	exact := strings.Index(content, oldStr)
+	if exact >= 0 && exact == strings.LastIndex(content, oldStr) {
+		return content[:exact] + newStr + content[exact+len(oldStr):], nil
 	}
 
-	// Tier 2: Normalize line endings then exact match.
-	if result, ok := lineEndingReplace(content, oldStr, newStr); ok {
-		return result, true
-	}
-
-	// Tier 3: Indentation-insensitive (ignore leading whitespace per line).
-	if result, ok := indentInsensitiveReplace(content, oldStr, newStr); ok {
-		return result, true
-	}
-
-	return "", false
-}
-
-// exactReplace performs a standard strings.Replace, succeeding only when
-// there is exactly one occurrence.
-func exactReplace(content, oldStr, newStr string) (string, bool) {
-	count := strings.Count(content, oldStr)
-	if count != 1 {
-		return "", false
-	}
-
-	return strings.Replace(content, oldStr, newStr, 1), true
-}
-
-// lineEndingReplace normalizes \r\n → \n in both content and oldStr, then
-// attempts an exact match. If successful, it applies the replacement to the
-// original content preserving its original line endings.
-func lineEndingReplace(content, oldStr, newStr string) (string, bool) {
 	normContent := strings.ReplaceAll(content, "\r\n", "\n")
 	normOld := strings.ReplaceAll(oldStr, "\r\n", "\n")
-
-	count := strings.Count(normContent, normOld)
-	if count != 1 {
-		return "", false
+	norm := strings.Index(normContent, normOld)
+	if norm >= 0 && norm == strings.LastIndex(normContent, normOld) {
+		start := originalOffset(content, norm)
+		end := start + originalOffset(content[start:], len(normOld))
+		if strings.Contains(content[start:end], "\r\n") && !strings.Contains(newStr, "\r\n") {
+			newStr = strings.ReplaceAll(newStr, "\n", "\r\n")
+		}
+		return content[:start] + newStr + content[end:], nil
 	}
 
-	// Find where the match starts in normalized content, then map back to
-	// the original content by replacing in the normalized version and
-	// restoring original line endings if the file used \r\n.
-	result := strings.Replace(normContent, normOld, newStr, 1)
-
-	// If the original had \r\n, the caller's file was CRLF. Preserve that.
-	if strings.Contains(content, "\r\n") && !strings.Contains(newStr, "\r\n") {
-		result = strings.ReplaceAll(result, "\n", "\r\n")
+	// An ambiguous substring can still identify a unique whole line.
+	result, err := indentInsensitiveReplace(content, oldStr, newStr)
+	if err != nil && (exact >= 0 || norm >= 0) {
+		return "", errAmbiguous
 	}
 
-	return result, true
+	return result, err
 }
 
-// indentInsensitiveReplace strips leading whitespace from each line when
-// comparing, but preserves the file's original indentation in non-matched
-// regions. When a match is found, the replacement text is inserted as-is.
-func indentInsensitiveReplace(content, oldStr, newStr string) (string, bool) {
-	contentLines := strings.Split(content, "\n")
+// originalOffset counts each CRLF as one byte, just as normalization does.
+func originalOffset(content string, normalized int) int {
+	var offset int
+	for range normalized {
+		if strings.HasPrefix(content[offset:], "\r\n") {
+			offset++
+		}
+		offset++
+	}
+	return offset
+}
+
+// indentInsensitiveReplace compares whole lines without surrounding whitespace.
+func indentInsensitiveReplace(content, oldStr, newStr string) (string, error) {
+	contentLines := slices.Collect(strings.Lines(content))
 	oldLines := strings.Split(oldStr, "\n")
 
 	// Remove trailing empty line from oldLines if it exists (artifact of
@@ -132,7 +117,7 @@ func indentInsensitiveReplace(content, oldStr, newStr string) (string, bool) {
 	}
 
 	if len(oldLines) == 0 {
-		return "", false
+		return "", errNotFound
 	}
 
 	// Build trimmed versions of old lines for comparison.
@@ -142,44 +127,40 @@ func indentInsensitiveReplace(content, oldStr, newStr string) (string, bool) {
 	}
 
 	// Slide over content lines looking for a match.
-	var matchIndices []int
-	for i := 0; i <= len(contentLines)-len(oldLines); i++ {
-		if matchesAt(contentLines, i, trimmedOld) {
-			matchIndices = append(matchIndices, i)
+	idx := -1
+	for i := range len(contentLines) - len(oldLines) + 1 {
+		if !matchesAt(contentLines, i, trimmedOld) {
+			continue
 		}
+		if idx >= 0 {
+			return "", errAmbiguous
+		}
+		idx = i
+	}
+	if idx < 0 {
+		return "", errNotFound
 	}
 
-	// Require exactly one match.
-	if len(matchIndices) != 1 {
-		return "", false
-	}
-
-	idx := matchIndices[0]
-
-	// Build the result: lines before match + newStr + lines after match.
-	var b strings.Builder
-
+	var start int
 	for _, line := range contentLines[:idx] {
-		b.WriteString(line)
-		b.WriteByte('\n')
+		start += len(line)
+	}
+	end := start
+	for _, line := range contentLines[idx : idx+len(oldLines)] {
+		end += len(line)
 	}
 
-	b.WriteString(newStr)
-
-	// Ensure newStr ends with a newline before appending remaining lines.
+	// Retain the original terminator unless the replacement supplies one.
 	if !strings.HasSuffix(newStr, "\n") {
-		b.WriteByte('\n')
-	}
-
-	remaining := contentLines[idx+len(oldLines):]
-	for i, line := range remaining {
-		b.WriteString(line)
-		if i < len(remaining)-1 {
-			b.WriteByte('\n')
+		switch {
+		case strings.HasSuffix(content[:end], "\r\n"):
+			end -= 2
+		case strings.HasSuffix(content[:end], "\n"):
+			end--
 		}
 	}
 
-	return b.String(), true
+	return content[:start] + newStr + content[end:], nil
 }
 
 // matchesAt reports whether trimmedOld matches contentLines starting at

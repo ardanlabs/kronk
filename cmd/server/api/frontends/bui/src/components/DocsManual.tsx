@@ -8195,7 +8195,7 @@ Description: Documentation for the Model Context Protocol.`}</code></pre>
             <li>Text after normalizing CRLF and LF line endings.</li>
             <li>Consecutive whole lines compared without leading and trailing whitespace. Spaces inside each line still matter.</li>
           </ol>
-          <p>An ambiguous substring can still identify a unique whole line. If no comparison finds one match, the file stays unchanged. Missing and ambiguous text can produce the same error.</p>
+          <p>An ambiguous substring can still identify a unique whole line. If no comparison finds one match, the file stays unchanged. If any comparison found multiple matches, including overlapping ones, the tool reports <code>old_string is ambiguous</code>. Include more surrounding text and retry. If none found a match, the tool reports <code>old_string not found in file</code>.</p>
           <table className="flags-table">
             <thead>
               <tr>
@@ -8250,6 +8250,12 @@ Description: Documentation for the Model Context Protocol.`}</code></pre>
                 <td><code>"  color: blue\n"</code></td>
               </tr>
               <tr>
+                <td><code>"redder\nred\r\n"</code></td>
+                <td><code>"red"</code></td>
+                <td><code>"blue"</code></td>
+                <td><code>"redder\nblue\r\n"</code></td>
+              </tr>
+              <tr>
                 <td><code>"red\nred\n"</code></td>
                 <td><code>"red"</code></td>
                 <td><code>"blue"</code></td>
@@ -8257,7 +8263,8 @@ Description: Documentation for the Model Context Protocol.`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>Line-ending normalization can change other lines in a mixed-ending file. Whole-line replacement can add a trailing newline, so an empty replacement can leave a blank line. Success returns <code>Successfully edited</code> followed by the path. Avoid simultaneous edits and reread the file to verify the result.</p>
+          <p>Bytes outside the matched block stay unchanged, even in files that mix LF and CRLF. If the second comparison wins and the matched block contains CRLF, the tool converts LF in <code>new_string</code> to CRLF unless it already contains CRLF. Whole-line replacement keeps the last matched line's ending unless <code>new_string</code> supplies its own. An empty replacement can therefore leave a blank line.</p>
+          <p>Success returns <code>Successfully edited</code> followed by the path. Avoid simultaneous edits and reread the file to verify the result.</p>
           <h3 id="165-client-configuration">16.5 Client Configuration</h3>
           <p>Configure an MCP-compatible client to use the Streamable HTTP endpoint:</p>
           <pre className="code-block"><code className="language-text">{`http://localhost:9000/mcp`}</code></pre>
