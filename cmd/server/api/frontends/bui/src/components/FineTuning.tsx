@@ -102,7 +102,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
     return [errors.start && { message: `${item.file.name}: ${errors.start}`, field: `fine-page-start-${index}` }, errors.end && { message: `${item.file.name}: ${errors.end}`, field: `fine-page-end-${index}` }].filter((issue) => !!issue);
   });
   const settingsValid = !capError && !pageIssues.length && !instructionsTooLong;
-  const ready = uploaded.length > 0 && !documentsUploading && !uploadFailed.length && !duplicates.size && settingsValid && !catalogLoading && !catalogError && preparationModelInstalled && !datasetLoading && !datasetError && !datasetChanged && !creationUncertain && !instructionsLoading && originalInstructions !== null && instructionsDatasetID === datasetID && (datasetID ? selectedDataset?.id === datasetID : !!datasetName.trim());
+  const ready = uploaded.length > 0 && !documentsUploading && !uploadFailed.length && !duplicates.size && settingsValid && !catalogLoading && !catalogError && preparationModelInstalled && !datasetLoading && (!datasetID || !datasetError) && !datasetChanged && !creationUncertain && !instructionsLoading && originalInstructions !== null && instructionsDatasetID === datasetID && (datasetID ? selectedDataset?.id === datasetID : !!datasetName.trim());
 
   const uploadIDs = uploaded.map((item) => item.upload!.id).join();
   useEffect(() => {
@@ -118,10 +118,11 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   useEffect(() => {
     setSelectedDataset(null);
     setDatasetChanged(false);
+    setDatasetError('');
+    setDatasetLoading(false);
     if (!visible || !datasetID) return;
     const controller = new AbortController();
     setDatasetLoading(true);
-    setDatasetError('');
     api.preparationDataset(datasetID, controller.signal).then((result) => { if (!controller.signal.aborted) setSelectedDataset(result); })
       .catch((err) => { if (!controller.signal.aborted) setDatasetError(requestMessage(err, 'Could not load this dataset.')); })
       .finally(() => { if (!controller.signal.aborted) setDatasetLoading(false); });
@@ -197,6 +198,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
     if (!ready || datasetPending.current) return;
     datasetPending.current = true;
     setDatasetBusy(true);
+    setDatasetError('');
     setInstructionsError('');
     try {
       const requestedInstructions = preparation.instructions;

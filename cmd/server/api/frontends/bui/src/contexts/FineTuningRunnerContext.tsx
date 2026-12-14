@@ -40,7 +40,8 @@ export const sentence = (text: string) => text ? `${text[0].toUpperCase()}${text
 
 // requestMessage describes a failed request. Fetch failures (TypeError) and empty or
 // cut-off responses (SyntaxError) mean the server gave no usable answer.
-export const requestMessage = (err: unknown, fallback: string) => err instanceof TypeError || err instanceof SyntaxError ? 'The server could not be reached. Check that it is running.'
+export const requestMessage = (err: unknown, fallback: string) => err instanceof SyntaxError ? 'The server returned an incomplete or invalid response. The request outcome could not be confirmed.'
+  : err instanceof TypeError ? 'The server could not be reached. Check that it is running.'
   : err instanceof Error && err.message ? sentence(err.message) : fallback;
 
 export interface FineTuningActivity {
