@@ -161,7 +161,7 @@ export function RunActivity({ run, now }: { run: TrainingRun; now: number }) {
   const age = (value: string) => timeLeft(Math.max(0, now - Date.parse(value)));
   return <section className="fine-panel run-activity" aria-label="Run activity">
     <h3>Activity</h3>
-    <p className="prep-copy">{active(run) ? 'Status checks appear every 5 seconds while this run is open, even when the count is unchanged.' : 'This run has ended.'} Recent updates observed on this screen; not a complete log.</p>
+    <p className="prep-copy">{active(run) ? 'Successful status checks appear here, even when the count is unchanged.' : 'This run has ended.'} Recent updates observed on this screen; not a complete log.</p>
     {active(run) && <p className="run-activity-health">{heartbeat ? `Worker heartbeat ${age(heartbeat)} ago.` : 'No worker heartbeat reported yet.'} {progress?.updated_at ? `Last work update ${age(progress.updated_at)} ago.` : 'No work-update timestamp available.'} A heartbeat reports worker liveness, not completed work.</p>}
     <ol className="run-activity-list" role="log" aria-label="Observed run activity" aria-live="polite" aria-relevant="additions">
       {entries.map((entry) => <li key={entry.id}><time dateTime={entry.time} title={entry.time}>{new Date(entry.time).toLocaleTimeString()}</time><span>{entry.text}</span></li>)}
@@ -254,6 +254,7 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
   }, [run.status]);
   const [dataset, setDataset] = useState<PreparationDataset | null>(null);
   const [datasetError, setDatasetError] = useState('');
+  const [datasetAttempt, setDatasetAttempt] = useState(0);
   const [latestDataset, setLatestDataset] = useState<PreparationDataset | null>(null);
   const [showLatestContents, setShowLatestContents] = useState(false);
   const [documentError, setDocumentError] = useState('');
@@ -287,7 +288,7 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
       if (!controller.signal.aborted) setDatasetError(message(err, 'Could not load this dataset.'));
     });
     return () => controller.abort();
-  }, [visible, datasetID, run.status, datasetVersion]);
+  }, [visible, datasetID, run.status, datasetVersion, datasetAttempt]);
 
   useEffect(() => {
     setLatestDataset(null);
@@ -536,7 +537,7 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
       <RunActivity key={runKey(run)} run={run} now={now} />
       <DetailTabs tabs={tabs} shown={shownTab} onSelect={setDetailTab}>
           {shownTab === 'issues' && <RunIssues key={runKey(run)} run={run} issues={issues} />}
-          {shownTab === 'dataset' && (!datasetID ? <p className="prep-copy">This run has no dataset.</p> : datasetError && !dataset ? <p className="prep-warning" role="alert">Could not load the dataset: {datasetError}</p> : !dataset ? <p className="prep-copy" role="status">Loading the dataset…</p> : <>
+          {shownTab === 'dataset' && (!datasetID ? <p className="prep-copy">This run has no dataset.</p> : datasetError && !dataset ? <p className="prep-warning" role="alert">Could not load the dataset: {datasetError} <button className="prep-inline-link" type="button" onClick={() => setDatasetAttempt((value) => value + 1)}>Try again</button></p> : !dataset ? <p className="prep-copy" role="status">Loading the dataset…</p> : <>
             <div className="ds-documents-heading">
               <h4>Dataset contents{showLatestContents && <span className="prep-sub">· version {contents?.version}</span>}</h4>
               <Link className="btn btn-primary" to={`/fine-tuning?${new URLSearchParams({ view: 'prepare', dataset: datasetID })}`}>Add documents</Link>
