@@ -74,7 +74,7 @@ function RunList({ visible }: { visible: boolean }) {
   const [tokens, setTokens] = useState(['']);
   const [page, setPage] = useState(0);
   const [list, setList] = useState<{ runs: TrainingRun[]; next: string } | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<{ message: string; details?: string } | null>(null);
   const [notice, setNotice] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -87,17 +87,27 @@ function RunList({ visible }: { visible: boolean }) {
     if (!visible) return;
     const controller = new AbortController();
     void (async () => {
-      setError('');
+      setError(null);
       setLoading(true);
       try {
         const result = await api.trainingRuns(tokens[page], controller.signal, '', { mode: 'preparation', pageSize: PAGE_SIZE, order });
         if (controller.signal.aborted) return;
-        setList({ runs: result.runs ?? [], next: result.next_page_token ?? '' });
+        const runs = result?.runs;
+        if (!Array.isArray(runs) || runs.some((run) => !run || typeof run.workflow_id !== 'string' || typeof run.run_id !== 'string' || typeof run.status !== 'string')) {
+          setError({
+            message: 'The server returned an unexpected response. Please try again.',
+            details: Array.isArray(runs)
+              ? 'A run is missing a valid workflow ID, run ID or status.'
+              : `Expected a list of runs. Received ${runs === null ? 'null' : runs === undefined ? 'no runs field' : `a value of type ${typeof runs}`}.`,
+          });
+          return;
+        }
+        setList({ runs, next: result.next_page_token ?? '' });
       } catch (err) {
         if (controller.signal.aborted) return;
         // A page token from before the list changed is rejected; start over from page 1.
         if (err instanceof ApiError && err.status === 400 && page > 0) { restart(); return; }
-        setError(requestMessage(err, 'Could not load preparation runs.'));
+        setError({ message: requestMessage(err, 'Could not load preparation runs.') });
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -119,10 +129,15 @@ function RunList({ visible }: { visible: boolean }) {
   return <>
     <div className="page-header-with-action prep-heading">
       <div><h2 ref={heading} tabIndex={-1}>Dashboard</h2><p className="page-description">Each row is one run that turns documents into verified records for a dataset. Open a run to follow it or see its result.</p></div>
-      <div className="prep-actions"><Link className="btn btn-primary" to="/fine-tuning?view=prepare">+ New dataset</Link></div>
+      <div className="prep-actions"><Link className="btn btn-primary" to="/fine-tuning?view=prepare" state={{ newDataset: true }}>+ New dataset</Link></div>
     </div>
     {notice && <p className="prep-copy" role="status">{notice}</p>}
-    {error && <div className="prep-load-error" role="alert"><span>Could not load preparation runs: {error}</span><button className="btn btn-secondary" type="button" disabled={loading} onClick={refresh}>Retry</button></div>}
+    {error && <div className="prep-load-error" role="alert">
+      <div>Could not load preparation runs: {error.message}
+        {error.details && <details><summary>Technical details</summary><code>GET /v1/training/runs</code> · {error.details}</details>}
+      </div>
+      <button className="btn btn-secondary" type="button" disabled={loading} onClick={refresh}>Retry</button>
+    </div>}
     {!list && !error && <p className="prep-copy" role="status">Loading preparation runs…</p>}
     {list && <div className="catalog-table-wrap prep-table-wrap"><table className="catalog-table prep-table dash-table">
       <caption className="prep-sr-only">Dataset preparation, page {page + 1}</caption>

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Link, Navigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigationType, useSearchParams } from 'react-router-dom';
 import { DEFAULT_TRAINING_OPTIONS, requestMessage, useFineTuningRunner } from '../contexts/FineTuningRunnerContext';
 import { api, ApiError } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
@@ -10,8 +10,6 @@ import DatasetDashboard from './DatasetDashboard';
 // Match the runner's upload lifetime, including navigation away from this page.
 // An uncertain create is never repeated; a confirmed destination is reused.
 const uploadDestinations = new Map<string, { id?: string; uncertain: boolean }>();
-// digits keeps only 0–9, so page fields never hold letters or signs, even when pasted.
-const digits = (value: string) => value.replace(/\D/g, '');
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
 export default function FineTuning() {
@@ -19,8 +17,21 @@ export default function FineTuning() {
   const [params] = useSearchParams();
   const view = params.get('view');
   const workspaceVisible = params.get('workspace') === 'live' || view === 'prepare';
-  const [workspaceVisited, setWorkspaceVisited] = useState(workspaceVisible);
-  useEffect(() => { if (workspaceVisible) setWorkspaceVisited(true); }, [workspaceVisible]);
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const { documents, removeDocument } = useFineTuningRunner();
+  const [draftKey, setDraftKey] = useState<string | null>(null);
+  // Only an explicit New dataset click discards the draft. History and the upload
+  // indicator return to the same workspace, even if the history entry has newDataset set.
+  useEffect(() => {
+    if (!workspaceVisible) return;
+    if (navigationType === 'PUSH' && location.state?.newDataset) {
+      for (const item of documents) removeDocument(item.key);
+      setDraftKey(location.key);
+    } else {
+      setDraftKey((current) => current ?? location.key);
+    }
+  }, [workspaceVisible, location, navigationType]);
   if (!moxieEnabled) return <Navigate replace to="/" />;
   // History is part of the dashboard now, and every run opens on the dashboard.
   if (view === 'history') return <Navigate replace to="/fine-tuning" />;
@@ -33,7 +44,7 @@ export default function FineTuning() {
   return <>
     <div hidden={workspaceVisible}><DatasetDashboard visible={!workspaceVisible} /></div>
     <div hidden={!workspaceVisible}>
-      {(workspaceVisible || workspaceVisited) && <FineTuningWorkspace visible={workspaceVisible} />}
+      {draftKey && <FineTuningWorkspace key={draftKey} visible={workspaceVisible} />}
     </div>
   </>;
 }
@@ -86,8 +97,9 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   const instructionsTooLong = Array.from(preparation.instructions.trim()).length > 2000;
   const positiveInteger = (value: string) => /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0;
   let capError = limitExamples && !positiveInteger(maxQuestions) ? 'Enter a positive whole number, or choose Unlimited.' : '';
-  if (limitExamples && !capError && (preparation.preview_records ?? 3) > Number(maxQuestions)) {
-    capError = `Preview examples count toward your total. Choose no more than ${Number(maxQuestions)} previews, or increase the total.`;
+  const previewCount = preparation.preview_records ?? 3;
+  if (limitExamples && !capError && previewCount > Number(maxQuestions)) {
+    capError = `You requested ${count(Number(maxQuestions), 'record')} but selected ${count(previewCount, 'preview example')}. Reduce the preview count or increase the requested record count.`;
   }
   const rangeErrors = (key: string) => {
     const range = ranges[key];
@@ -109,11 +121,6 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
     const destination = uploaded.map((item) => uploadDestinations.get(item.upload!.id)).find(Boolean);
     setCreationUncertain(destination?.uncertain ?? false);
   }, [uploadIDs]);
-
-  // The workspace stays mounted on the dashboard; each new dataset starts unnamed.
-  useEffect(() => {
-    if (visible && !datasetID) setDatasetName('');
-  }, [visible, datasetID]);
 
   useEffect(() => {
     setSelectedDataset(null);
@@ -141,7 +148,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   }, [catalogAttempt]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || instructionsDatasetID === datasetID) return;
     const controller = new AbortController();
     setInstructionsLoading(true);
     setInstructionsError('');
@@ -343,9 +350,9 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
                           <label><input type="radio" name={`fine-pages-${index}`} checked={range.use} disabled={busy} onChange={() => setRange({ use: true })} />Page range</label>
                         </div>
                         {range.use && <span className="fine-doc-range">
-                          <input id={`fine-page-start-${index}`} className="form-input" type="text" inputMode="numeric" pattern="[0-9]*" autoComplete="off" required placeholder="First" aria-label={`First page of ${item.file.name}`} value={range.start} disabled={busy} aria-invalid={!!errors.start} onChange={(event) => setRange({ start: digits(event.target.value) })} />
+                          <input id={`fine-page-start-${index}`} className="form-input" type="text" inputMode="numeric" pattern="[0-9]*" autoComplete="off" required placeholder="First" aria-label={`First page of ${item.file.name}`} value={range.start} disabled={busy} aria-invalid={!!errors.start} onChange={(event) => setRange({ start: event.target.value })} />
                           <span aria-hidden="true">to</span>
-                          <input id={`fine-page-end-${index}`} className="form-input" type="text" inputMode="numeric" pattern="[0-9]*" autoComplete="off" required placeholder="Last" aria-label={`Last page of ${item.file.name}, inclusive`} value={range.end} disabled={busy} aria-invalid={!!errors.end} onChange={(event) => setRange({ end: digits(event.target.value) })} />
+                          <input id={`fine-page-end-${index}`} className="form-input" type="text" inputMode="numeric" pattern="[0-9]*" autoComplete="off" required placeholder="Last" aria-label={`Last page of ${item.file.name}, inclusive`} value={range.end} disabled={busy} aria-invalid={!!errors.end} onChange={(event) => setRange({ end: event.target.value })} />
                         </span>}
                       </> : <span className="fine-doc-muted">Whole document · page ranges apply to PDFs</span>}
                     </div>}
