@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, Fragment } from 'react';
 import { api } from '../services/api';
+import { findInstalledModel } from '../services/buckyModels';
 import type {
   BuckyCatalogEntry,
   BuckyModelEntry,
@@ -66,12 +67,6 @@ export default function BuckyModels() {
       void loadInstalled();
     }
   }, [download?.origin, download?.status, loadInstalled]);
-
-  const installedMap = useMemo(() => {
-    const m = new Map<string, BuckyModelEntry>();
-    for (const e of installed) m.set(e.id, e);
-    return m;
-  }, [installed]);
 
   const sorted = useMemo(() => {
     const arr = [...catalog];
@@ -165,7 +160,7 @@ export default function BuckyModels() {
             </thead>
             <tbody>
               {sorted.map((entry) => {
-                const installedEntry = installedMap.get(entry.id);
+                const installedEntry = findInstalledModel(entry, installed);
                 const isInstalled = !!installedEntry;
                 const state = download?.origin === 'bucky' && download.modelUrl === entry.id ? download : null;
                 const inFlight = state?.status === 'downloading';
@@ -216,7 +211,7 @@ export default function BuckyModels() {
                         {inFlight ? (
                           <button className="btn btn-danger" onClick={cancelDownload}>Cancel</button>
                         ) : isInstalled ? (
-                          <button className="btn btn-danger" onClick={() => handleRemove(entry.id)}>Remove</button>
+                          <button className="btn btn-danger" onClick={() => handleRemove(installedEntry.id)}>Remove</button>
                         ) : (
                           <button className="btn btn-primary" onClick={() => handlePull(entry)} disabled={isDownloading}>Pull</button>
                         )}

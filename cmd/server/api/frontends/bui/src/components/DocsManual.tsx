@@ -8773,7 +8773,7 @@ kronk server start`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>The catalog also contains <code>silero-vad</code>, an optional voice-activity detector for <a href="#187-capability-boundaries-and-developer-resources">live audio</a>. It can appear in the installed list as <code>silero-v5.1.2</code>. Do not select it as a transcription model.</p>
+          <p>The catalog also contains <code>silero-vad</code>, an optional voice-activity detector for <a href="#187-capability-boundaries-and-developer-resources">live audio</a>. The installed list reports <code>silero-v5.1.2</code>. <strong>Bucky → Models → List</strong> marks <code>silero-vad</code> as installed and lets you remove it. <strong>Apps → Translator</strong> omits the detector. If it is the only model installed, download a Whisper model before transcribing audio.</p>
           <p>To install a model and confirm its ID on the running server:</p>
           <pre className="code-block"><code className="language-sh">{`kronk bucky model pull tiny
 kronk bucky model list`}</code></pre>
