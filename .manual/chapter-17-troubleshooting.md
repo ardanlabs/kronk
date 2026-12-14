@@ -224,10 +224,14 @@ An ordinary pull reuses complete files. `--update` checks for upstream
 changes; it is not a forced reinstall. If files exist but the index looks
 wrong, run `kronk model index` during a quiet period. This rebuilds the
 index and checks files against available checksum metadata. It can read
-many gigabytes. For a stopped server use `kronk model index --local`.
-Look for individual check errors in the server logs or local output even
-if the command prints `Index rebuilt successfully`. A successful rebuild
-does not establish the integrity of a GGUF with no published checksum.
+many gigabytes. The CLI waits one minute by default. For large collections,
+use `kronk model index --timeout 30m`. A timeout or Ctrl+C stops the wait;
+the server may still be working. Check the server logs before retrying.
+For a stopped server use `kronk model index --local` without `--timeout`.
+Both modes report how many files passed, failed or lacked checksum metadata.
+Failed checks cause a nonzero exit even when the index was rebuilt. Check
+the server logs or local output for the affected files. Files without a
+checksum remain unverified and do not cause a failure.
 
 Only for confirmed damage, verify that you can download the exact files
 again, back up any irreplaceable files and unload the idle model. Then use
@@ -439,11 +443,11 @@ do not test MCP.
   `KRONK_MCP_ENABLED=false` or a nonempty `KRONK_MCP_HOST` disables embedded
   MCP. The host setting does not proxy requests to another server.
 - **Unknown tool:** list tools in a fresh session and check how the client
-  prefixes their names. The server names are `fuzzy_edit` and `web_search`.
+  prefixes the server's `web_search` tool.
 - **Brave authentication failure:** set `KRONK_MCP_BRAVE_API_KEY` for embedded
   mode or `MCP_MCP_BRAVE_API_KEY` for standalone mode before startup.
 
-Keep MCP on loopback. For `401`, stale sessions after restart, file errors
+Keep MCP on loopback. For `401`, stale sessions after restart
 and a complete connection check, follow
 [Chapter 16](https://www.kronkai.com/manual#chapter-16-mcp-service).
 
@@ -468,14 +472,18 @@ MCP uses `MCP_MCP_HOST` and `MCP_WEB_DEBUG_HOST`.
 
 #### Stale PID or database lock
 
-Detached mode stores `kronk.pid` and `kronk.log` under the data root. On
-macOS or Linux, check the recorded PID before using `kronk server stop`:
+Detached mode stores `kronk.pid` and `kronk.log` under the data root. If
+`kronk server stop` reports an identity mismatch or no response, check that
+you used the same data root as `server start --detach`. On macOS or Linux,
+inspect the recorded PID and compare the start time with the server log:
 
 ```shell
-ps -p "$(cat "${KRONK_BASE_PATH:-$HOME/.kronk}/kronk.pid")" -o pid,user,comm
+ps -p "$(cut -d ' ' -f1 "${KRONK_BASE_PATH:-$HOME/.kronk}/kronk.pid")" -o pid,user,lstart,comm
 ```
 
-If the PID now belongs to another program, **do not run the stop command**.
+On Windows, check the PID and image in Task Manager's Details tab.
+Never terminate a process based on a PID alone. Older PID-only files cannot
+identify a launch, so the new CLI refuses to stop those servers.
 Verify that no Kronk process is starting, running or shutting down with that
 data root before removing only the stale PID file.
 

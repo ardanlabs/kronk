@@ -4,7 +4,7 @@
 # Agents — Default bundle
 #
 # Rote-free baseline. Host configs wire the Kronk MCP server directly
-# into each host so agents can call `web_search` and `fuzzy_edit` over
+# into each host so agents can call `web_search` over
 # raw MCP. Most contributors use this.
 #
 # Note on `rm -rf … skills`: keeps the copy idempotent and also prunes

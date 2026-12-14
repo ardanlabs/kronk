@@ -125,7 +125,7 @@ export default function DocsManual() {
             <li><strong>Observability</strong> — collect traces and Prometheus metrics for external observability systems.</li>
           </ul>
           <p>Kronk stores its managed files under <code>~/.kronk/</code> by default. The location is configurable; the official containers use <code>/kronk</code> so the directory can be mounted as persistent storage.</p>
-          <p>Hardware support differs by operating system, architecture, inference engine, and release artifact. Kronk can use CPU inference and GPU backends such as Metal, CUDA, Vulkan, and ROCm where a compatible library bundle is available. See <a href="https://www.kronkai.com/manual#chapter-2-installation-quick-start">Chapter 2: Installation & Quick Start</a> for the currently distributed native and container options.</p>
+          <p>Hardware support differs by operating system, architecture, inference engine, and release artifact. Kronk can use CPU inference and GPU backends such as Metal, CUDA, Vulkan, and ROCm where a compatible library bundle is available. See <a href="https://www.kronkai.com/manual#chapter-2-installation-quick-start">Chapter 2: Installation &amp; Quick Start</a> for the currently distributed native and container options.</p>
           <p>Memory requirements depend on more than model parameter count. Quantization, context size, KV cache type, batch size, concurrency, and multimodal projections all affect RAM and VRAM use. See <a href="https://www.kronkai.com/manual#chapter-3-model-configuration">Chapter 3: Model Configuration</a> before selecting a large model or context window.</p>
           <h3 id="14-how-kronk-operates">1.4 How Kronk Operates</h3>
           <p>Models run on the machine hosting your Go application or the model server. The model you choose determines which operations you can perform.</p>
@@ -145,7 +145,7 @@ export default function DocsManual() {
           <p>For conversational generation, Incremental Message Caching (IMC) can avoid reprocessing a compatible prompt prefix from an earlier request. Chat-completion clients still send the complete conversation; caching does not replace conversation history management. An inactive conversation does not hold an execution slot, but its cached state still consumes storage. Changes to messages, tools, templates, or media can reduce or prevent reuse. See <a href="https://www.kronkai.com/manual#chapter-4-batch-processing">Chapter 4</a> for concurrency and request handling, and <a href="https://www.kronkai.com/manual#chapter-5-message-caching">Chapter 5</a> for cache behavior and limitations.</p>
           <h3 id="15-where-to-go-next">1.5 Where to Go Next</h3>
           <ul>
-            <li><strong>Install Kronk and run your first model:</strong> <a href="https://www.kronkai.com/manual#chapter-2-installation-quick-start">Chapter 2: Installation & Quick Start</a></li>
+            <li><strong>Install Kronk and run your first model:</strong> <a href="https://www.kronkai.com/manual#chapter-2-installation-quick-start">Chapter 2: Installation &amp; Quick Start</a></li>
             <li><strong>Choose memory, context, and GPU settings:</strong> <a href="https://www.kronkai.com/manual#chapter-3-model-configuration">Chapter 3: Model Configuration</a></li>
             <li><strong>Connect an editor, agent, or other client:</strong> <a href="https://www.kronkai.com/manual#chapter-14-client-integration">Chapter 14: Client Integration</a></li>
             <li><strong>Run speech-to-text models:</strong> <a href="https://www.kronkai.com/manual#chapter-18-bucky-audio-transcription">Chapter 18: Bucky</a></li>
@@ -529,12 +529,12 @@ kronk libs --local --list-installs`}</code></pre>
   }'`}</code></pre>
           <p>A successful response contains a <code>choices</code> array with an assistant message. This confirms that the server can load the selected model and generate a response. The wording varies by model and sampling settings.</p>
           <h3 id="28-security-and-next-steps">2.8 Security and Next Steps</h3>
-          <p>The native server defaults to open API access. Do not publish port <code>11435</code> to an untrusted network until authentication and TLS termination are configured. The BUI, management endpoints, and inference endpoints have separate security controls; see <a href="https://www.kronkai.com/manual#chapter-12-security-and-authentication">Chapter 12: Security & Authentication</a> before operating a shared or internet-reachable server.</p>
+          <p>The native server defaults to open API access. Do not publish port <code>11435</code> to an untrusted network until authentication and TLS termination are configured. The BUI, management endpoints, and inference endpoints have separate security controls; see <a href="https://www.kronkai.com/manual#chapter-12-security-and-authentication">Chapter 12: Security &amp; Authentication</a> before operating a shared or internet-reachable server.</p>
           <p>Continue with:</p>
           <ul>
             <li><a href="https://www.kronkai.com/manual#chapter-3-model-configuration">Chapter 3: Model Configuration</a> for memory, context, GPU, cache, and sampling settings.</li>
             <li><a href="https://www.kronkai.com/manual#chapter-8-model-server">Chapter 8: Model Server</a> for server operation and deployment.</li>
-            <li><a href="https://www.kronkai.com/manual#chapter-12-security-and-authentication">Chapter 12: Security & Authentication</a> before exposing the service.</li>
+            <li><a href="https://www.kronkai.com/manual#chapter-12-security-and-authentication">Chapter 12: Security &amp; Authentication</a> before exposing the service.</li>
             <li><a href="https://www.kronkai.com/manual#chapter-14-client-integration">Chapter 14: Client Integration</a> to connect an editor or coding agent.</li>
             <li><a href="https://www.kronkai.com/manual#chapter-18-bucky-audio-transcription">Chapter 18: Bucky</a> for speech-to-text.</li>
             <li><a href="https://www.kronkai.com/manual#chapter-19-malina-image-generation">Chapter 19: Malina</a> for image generation.</li>
@@ -1416,7 +1416,7 @@ models:
               </tr>
             </tbody>
           </table>
-          <p>Cache aliases: <code>fp32</code> selects <code>f32</code>, <code>fp16</code> selects <code>f16</code>, <code>bfloat16</code> selects <code>bf16</code>, and <code>fp8</code> selects <code>f8_e4m3</code>. The names <code>q4</code>, <code>q5</code>, and <code>q8</code> select <code>q4_0</code>, <code>q5_0</code>, and <code>q8_0</code> respectively. <strong>&lt;code&gt;f8&lt;/code&gt; also selects &lt;code&gt;q8_0&lt;/code&gt;.</strong></p>
+          <p>Cache aliases: <code>fp32</code> selects <code>f32</code>, <code>fp16</code> selects <code>f16</code>, <code>bfloat16</code> selects <code>bf16</code>, and <code>fp8</code> selects <code>f8_e4m3</code>. The names <code>q4</code>, <code>q5</code>, and <code>q8</code> select <code>q4_0</code>, <code>q5_0</code>, and <code>q8_0</code> respectively. <strong><code>f8</code> also selects <code>q8_0</code>.</strong></p>
           <p>Prefer the automatic values until a measured workload gives you a reason to override them. Change one setting at a time so memory, quality, and throughput effects remain attributable.</p>
           <hr />
           <h2 id="chapter-4-batch-processing">Chapter 4: Batch Processing</h2>
@@ -2127,7 +2127,7 @@ models:
               </tr>
             </tbody>
           </table>
-          <p><strong>Use &lt;code&gt;speculation: disabled&lt;/code&gt; to turn drafting off.</strong> A zero count selects the default. DSpark and DFlash2 also cap the count at the companion's trained limit. For example, requesting ten proposals from a companion trained for seven still allows at most seven. Remaining context, output limits, and batch capacity can reduce the actual count further.</p>
+          <p><strong>Use <code>speculation: disabled</code> to turn drafting off.</strong> A zero count selects the default. DSpark and DFlash2 also cap the count at the companion's trained limit. For example, requesting ten proposals from a companion trained for seven still allows at most seven. Remaining context, output limits, and batch capacity can reduce the actual count further.</p>
           <p>Classic drafting adapts within a request. When acceptance drops, Kronk can reduce the count or temporarily stop drafting. It periodically tries again and starts each new request with independent acceptance history. MTP, DSpark, and DFlash2 do not automatically tune the ceiling based on acceptance.</p>
           <p>Try different values on representative tasks. A count that works well for source code may perform poorly for prose or structured output. Keep the change only if the workload gets faster within your memory budget.</p>
           <h3 id="66-sampling-media-and-message-caching">6.6 Sampling, Media, and Message Caching</h3>
@@ -2290,7 +2290,7 @@ models:
               </tr>
             </tbody>
           </table>
-          <p>Models that use Rotary Position Embeddings (RoPE) rely on position information to interpret a sequence. YaRN is a RoPE scaling method that helps supported models interpret positions beyond their native context. <strong>YaRN does not increase &lt;code&gt;context-window&lt;/code&gt;, and increasing &lt;code&gt;context-window&lt;/code&gt; does not enable YaRN.</strong> Choose the capacity and scaling method together.</p>
+          <p>Models that use Rotary Position Embeddings (RoPE) rely on position information to interpret a sequence. YaRN is a RoPE scaling method that helps supported models interpret positions beyond their native context. <strong>YaRN does not increase <code>context-window</code>, and increasing <code>context-window</code> does not enable YaRN.</strong> Choose the capacity and scaling method together.</p>
           <h3 id="72-when-to-use-yarn">7.2 When to Use YaRN</h3>
           <p>Count the formatted prompt and the output you need. If they fit within the native context, start with the model's defaults. If they exceed it, check the documentation for the exact model and downloaded GGUF before choosing a larger window.</p>
           <ul>
@@ -2379,7 +2379,7 @@ models:
               </tr>
             </tbody>
           </table>
-          <p><strong>&lt;code&gt;none&lt;/code&gt; does not force scaling off.</strong> It preserves the method specified by the GGUF and does not cancel separate numeric overrides. To return to the model's defaults, remove <code>rope-scaling-type</code> and all explicit <code>rope-freq-<em>&lt;/code&gt; and &lt;code&gt;yarn-</em></code> settings. Restore the desired <code>context-window</code> separately.</p>
+          <p><strong><code>none</code> does not force scaling off.</strong> It preserves the method specified by the GGUF and does not cancel separate numeric overrides. To return to the model's defaults, remove <code>rope-scaling-type</code> and all explicit <code>rope-freq-*</code> and <code>yarn-*</code> settings. Restore the desired <code>context-window</code> separately.</p>
           <p>Omitting a numeric override or setting it to YAML <code>null</code> leaves the model or runtime default in place. An explicit number, including zero, supplies an override. Use the advanced settings only when the provider specifies them.</p>
           <table className="flags-table">
             <thead>
@@ -2596,8 +2596,9 @@ models:
           <pre className="code-block"><code className="language-shell">{`kronk server start --detach`}</code></pre>
           <p>The command can return while startup is still in progress. The default process ID file is <code>~/.kronk/kronk.pid</code> and the log is <code>~/.kronk/kronk.log</code>. Use the same <code>--base-path</code> or <code>KRONK_BASE_PATH</code> for starting, following logs, and stopping. Changing the root does not move existing files.</p>
           <pre className="code-block"><code className="language-shell">{`kronk server logs`}</code></pre>
-          <p>Press Ctrl+C to stop following the log. To signal the detached process:</p>
+          <p>Press Ctrl+C to stop following the log. To request shutdown of the detached server:</p>
           <pre className="code-block"><code className="language-shell">{`kronk server stop`}</code></pre>
+          <p>Kronk records the PID and a unique launch ID in <code>kronk.pid</code>. The stop command waits up to three seconds for that instance to acknowledge shutdown. Success means shutdown has started, not that the server has finished unloading models. The command never signals a process by PID. If the file contains only a PID, the identity is invalid, or the instance does not respond, the command reports an error and leaves the file in place. Keep the data root private and writable by the account running both commands.</p>
           <p>For a foreground server, use Ctrl+C. For a managed service, use its service manager. Kronk handles <code>SIGINT</code> and <code>SIGTERM</code> and allows time for in-flight requests and model unloading. Stopping the server clears loaded models and in-memory conversation caches but preserves downloads, configuration, and keys.</p>
           <h4 id="verify-the-server">Verify the server</h4>
           <p>Run these checks from another terminal. For protected management commands, set <code>KRONK_TOKEN</code> to an admin token as described in <a href="https://www.kronkai.com/manual#122-initial-credentials">Chapter 12 §12.2</a>.</p>
@@ -2981,7 +2982,7 @@ curl -sS http://localhost:11435/v1/pool/budget`}</code></pre>
           <p>When a model can fit the budget but needs room, Kronk can evict idle models from the requesting pool. Active models stay loaded. An idle Bucky model can occupy memory needed by a language model without being evicted for it. Unload the idle model or wait for its TTL if one is configured.</p>
           <p>If no idle entries can free enough capacity, the server can report that it is busy. A model that exceeds its entire budget is rejected without evicting other models. Retrying that configuration unchanged will not make it fit.</p>
           <h4 id="memory-budgets">Memory budgets</h4>
-          <p><code>budget-percent</code> controls how much memory Kronk can reserve for loaded models. It is not a hard limit on process memory. <strong>Explicitly setting &lt;code&gt;100&lt;/code&gt; differs from leaving the setting at its default.</strong></p>
+          <p><code>budget-percent</code> controls how much memory Kronk can reserve for loaded models. It is not a hard limit on process memory. <strong>Explicitly setting <code>100</code> differs from leaving the setting at its default.</strong></p>
           <table className="flags-table">
             <thead>
               <tr>
@@ -4386,7 +4387,7 @@ data: {"type":"response.completed",...}`}</code></pre>
               </tr>
               <tr>
                 <td><code>POST /v1/kronk/models/index</code></td>
-                <td>Rebuild the local model index</td>
+                <td>Rebuild the index and return file counts: <code>verified</code>, <code>failed</code>, <code>unverified</code> (no checksum)</td>
               </tr>
               <tr>
                 <td><code>POST /v1/kronk/models/pull</code></td>
@@ -5797,7 +5798,7 @@ kronk model pull --local ggml-org/tiny-voca-F32`}</code></pre>
     "input": "Your turn!",
     "voice": "bf_emma"
   }' --output speech.wav && afplay speech.wav`}</code></pre>
-          <p><code>afplay</code> is the macOS WAV player. On other systems omit <code>&& afplay speech.wav</code> and open the saved file with a WAV player. For protected access, include the bearer header described in <a href="#113-sending-an-image">§11.3</a>. In <code>full-protected</code> mode, a nonadmin token needs the <code>speech</code> grant.</p>
+          <p><code>afplay</code> is the macOS WAV player. On other systems omit <code>&amp;&amp; afplay speech.wav</code> and open the saved file with a WAV player. For protected access, include the bearer header described in <a href="#113-sending-an-image">§11.3</a>. In <code>full-protected</code> mode, a nonadmin token needs the <code>speech</code> grant.</p>
           <p>The WAV contains signed 16-bit little-endian mono samples. The HTTP response is binary, not JSON or base64. See <a href="https://www.kronkai.com/manual#915-text-to-speech">Chapter 9 §9.15</a> for format names, headers, and HTTP errors.</p>
           <table className="flags-table">
             <thead>
@@ -5953,7 +5954,7 @@ kronk model pull --local ggml-org/tiny-voca-F32`}</code></pre>
             </tbody>
           </table>
           <hr />
-          <p><em>Next: &lt;a href="https://www.kronkai.com/manual#chapter-12-security-and-authentication"&gt;Chapter 12: Security & Authentication&lt;/a&gt;</em></p>
+          <p><em>Next: <a href="https://www.kronkai.com/manual#chapter-12-security-and-authentication">Chapter 12: Security &amp; Authentication</a></em></p>
           <h2 id="chapter-12-security-and-authentication">Chapter 12: Security and Authentication</h2>
           <p>Kronk defaults to <code>open</code>. Anyone who can reach the API can run inference and manage the server. Choose <code>full-protected</code> to restrict applications to specific inference endpoints and request quotas.</p>
           <p>Three rules determine whether a protected request can proceed:</p>
@@ -6309,7 +6310,7 @@ Key B (current)
               </tr>
             </tbody>
           </table>
-          <p><strong>With an external provider and any mode other than &lt;code&gt;open&lt;/code&gt;, set &lt;code&gt;KRONK_WEB_ADMIN_ENABLED=false&lt;/code&gt;.</strong> Otherwise Kronk refuses to start because browser password login requires the embedded provider.</p>
+          <p><strong>With an external provider and any mode other than <code>open</code>, set <code>KRONK_WEB_ADMIN_ENABLED=false</code>.</strong> Otherwise Kronk refuses to start because browser password login requires the embedded provider.</p>
           <p>Configure the model server with these settings:</p>
           <table className="flags-table">
             <thead>
@@ -6460,7 +6461,7 @@ fi`}</code></pre>
             </tbody>
           </table>
           <hr />
-          <p><em>Next: &lt;a href="https://www.kronkai.com/manual#chapter-13-browser-ui-bui"&gt;Chapter 13: Browser UI (BUI)&lt;/a&gt;</em></p>
+          <p><em>Next: <a href="https://www.kronkai.com/manual#chapter-13-browser-ui-bui">Chapter 13: Browser UI (BUI)</a></em></p>
           <h2 id="chapter-13-browser-ui-bui">Chapter 13: Browser UI (BUI)</h2>
           <p>Use the Browser UI (BUI) to install models, try them interactively, and monitor the server. Kronk includes the BUI. You don't need a separate installation.</p>
           <p>For a first chat, open <strong>Kronk → Catalog → List</strong>, select a chat model, and choose <strong>Pull → Pull Model</strong>. Once the download finishes, select the model in <strong>Apps → Chat</strong> and send a message. Open <strong>System → Running</strong> to see how much of the server's resource budget the model uses.</p>
@@ -7271,7 +7272,7 @@ models:
               </tr>
             </tbody>
           </table>
-          <p>Changing <code>providers.kronk.settings.baseURL</code> does not change the MCP address. Configure MCP separately under <code>mcp.servers</code> in the persistent bundle. An inference grant does not authorize protected MCP calls. If you do not want to give the client admin access, leave protected Kronk MCP disconnected. The <code>web_search</code> tool also needs a Brave Search API key on the MCP server; <code>fuzzy_edit</code> does not. See <a href="https://www.kronkai.com/manual#chapter-16-mcp-service">Chapter 16</a>.</p>
+          <p>Changing <code>providers.kronk.settings.baseURL</code> does not change the MCP address. Configure MCP separately under <code>mcp.servers</code> in the persistent bundle. An inference grant does not authorize protected MCP calls. If you do not want to give the client admin access, leave protected Kronk MCP disconnected. The <code>web_search</code> tool also needs a Brave Search API key on the MCP server. See <a href="https://www.kronkai.com/manual#chapter-16-mcp-service">Chapter 16</a>.</p>
           <h3 id="143-open-webui">14.3 Open WebUI</h3>
           <p>Open WebUI manages its own users, settings, and conversations. Kronk handles model discovery and inference. Open WebUI history is independent of Kronk's browser history and server-side message caching.</p>
           <h4 id="1431-connecting-to-a-native-server">14.3.1 Connecting to a Native Server</h4>
@@ -7586,7 +7587,7 @@ curl -sS http://127.0.0.1:11435/v1/pool/budget`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>The endpoint also exposes <code>go_<em>&lt;/code&gt; runtime and &lt;code&gt;process_</em></code> process metrics. Most Kronk model metrics use <code>model_id</code>. For <code>gen_ai_*</code>, use <code>gen_ai_request_model</code>, <code>gen_ai_provider_name="kronk"</code> and <code>gen_ai_operation_name</code> (<code>chat</code>, <code>embeddings</code> or <code>rerank</code>).</p>
+          <p>The endpoint also exposes <code>go_*</code> runtime and <code>process_*</code> process metrics. Most Kronk model metrics use <code>model_id</code>. For <code>gen_ai_*</code>, use <code>gen_ai_request_model</code>, <code>gen_ai_provider_name="kronk"</code> and <code>gen_ai_operation_name</code> (<code>chat</code>, <code>embeddings</code> or <code>rerank</code>).</p>
           <h4 id="1522-requests-errors-and-cancellations">15.2.2 Requests, Errors, and Cancellations</h4>
           <p>HTTP measurements (<code>requests</code>, <code>errors</code>, <code>panics</code>) cover API activity. <code>goroutines</code> measures concurrency in the Go runtime. Use <code>chat_requests_total</code> and <code>chat_errors_total</code> for chat activity and break errors down by <code>class</code>. An HTTP request can fail before inference starts, so the totals can differ.</p>
           <p>The <code>gen_ai_server_request_duration_seconds</code> histogram includes successful, failed and cancelled operations. Its <code>error_type</code> is empty on success. Separate cancellations such as <code>context-cancelled</code> or <code>cancel</code> from other failures before attributing a rise in errors to the model. The <code>runtime</code> label is <code>batch</code> for chat and <code>batchseq</code> or <code>context_pool</code> for embedding and reranking.</p>
@@ -7966,63 +7967,22 @@ go tool trace kronk.trace`}</code></pre>
           <hr />
           <p>Next: <a href="https://www.kronkai.com/manual#chapter-16-mcp-service">Chapter 16: MCP Service</a></p>
           <h2 id="chapter-16-mcp-service">Chapter 16: MCP Service</h2>
-          <p>Kronk includes a <a href="https://modelcontextprotocol.io/">Model Context Protocol (MCP)</a> service with two tools:</p>
-          <ul>
-            <li><code>web_search</code> searches the web through the <a href="https://brave.com/search/api/">Brave Search API</a>.</li>
-            <li><code>fuzzy_edit</code> replaces a uniquely matching block of text in a file on the MCP server.</li>
-          </ul>
-          <p>MCP clients discover and invoke these tools through Streamable HTTP. The repository includes a ready-to-use OpenCode configuration, described in Chapter 14.</p>
+          <p>Kronk includes a <a href="https://modelcontextprotocol.io/">Model Context Protocol (MCP)</a> service that provides <code>web_search</code> through the <a href="https://brave.com/search/api/">Brave Search API</a>.</p>
+          <p>MCP clients discover and invoke the tool through Streamable HTTP. The repository includes a ready-to-use OpenCode configuration, described in Chapter 14.</p>
           <h3 id="161-service-modes-and-security">16.1 Service Modes and Security</h3>
-          <p>MCP works independently of inference. Neither tool requires a loaded model.</p>
+          <p>MCP works independently of inference. Web search requires no loaded model.</p>
           <pre className="code-block"><code className="language-text">{`MCP client ── Streamable HTTP ──▶ /mcp (embedded or standalone)
-                                  ├── web_search ──▶ Brave Search
-                                  └── fuzzy_edit ──▶ Server filesystem`}</code></pre>
+                                  └── web_search ──▶ Brave Search`}</code></pre>
           <p>The service can run in either of these modes:</p>
           <ul>
             <li><strong>Embedded (default):</strong> <code>kronk server start</code> listens on <code>localhost:9000</code> when <code>KRONK_MCP_ENABLED</code> is true and <code>KRONK_MCP_HOST</code> is empty.</li>
             <li><strong>Standalone:</strong> <code>make mcp-server</code> runs the MCP service without the model server. It listens on <code>localhost:9000</code> and starts a debug server on <code>localhost:9010</code> by default.</li>
           </ul>
           <p>The embedded address is fixed. If another service already occupies that address, the model server can fail to start. Disable embedded MCP before starting both services on the same host, or choose a different standalone address.</p>
-          <p><strong>Anyone with MCP access can request file edits.</strong> Kronk does not restrict edits to a project directory. Run the service with only the permissions it needs. In a container, paths must exist inside that container, including any mounted directories. Keep MCP and debug endpoints bound to loopback by default. MCP bearer authentication can be enabled as described below, but it does not provide TLS or protect the separate debug endpoint. If remote access is required, also use TLS, firewall the listeners, and keep debug endpoints private.</p>
+          <p>Keep MCP and debug endpoints bound to loopback by default. MCP bearer authentication can be enabled as described below, but it does not provide TLS or protect the separate debug endpoint. If remote access is required, also use TLS, firewall the listeners, and keep debug endpoints private.</p>
           <p>A restart invalidates existing sessions. If a request with an old session ID returns HTTP 404, initialize again without that ID. Reconnect manually if your client does not do this automatically.</p>
           <h3 id="162-prerequisites">16.2 Prerequisites</h3>
-          <table className="flags-table">
-            <thead>
-              <tr>
-                <th>Requirement</th>
-                <th><code>web_search</code></th>
-                <th><code>fuzzy_edit</code></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Running MCP service</td>
-                <td>Yes</td>
-                <td>Yes</td>
-              </tr>
-              <tr>
-                <td>Loaded model</td>
-                <td>No</td>
-                <td>No</td>
-              </tr>
-              <tr>
-                <td>Internet access and a <a href="https://brave.com/search/api/">Brave Search API key</a> on the server</td>
-                <td>Yes</td>
-                <td>No</td>
-              </tr>
-              <tr>
-                <td>Access to the target file</td>
-                <td>None</td>
-                <td>Read and write</td>
-              </tr>
-              <tr>
-                <td>Admin bearer token</td>
-                <td>If MCP authentication is enabled</td>
-                <td>If MCP authentication is enabled</td>
-              </tr>
-            </tbody>
-          </table>
-          <p>Discovery lists both tools even without a Brave key. A successful listing confirms connectivity, not that a search or an edit will succeed. Kronk logs search queries and file paths. Brave receives the query and search filters. Keep sensitive information out of queries and restrict access to logs.</p>
+          <p>The MCP server needs internet access and a <a href="https://brave.com/search/api/">Brave Search API key</a>. If MCP authentication is enabled, the client needs an admin bearer token. Discovery lists <code>web_search</code> even without a Brave key. Kronk logs search queries. Brave receives the query and search filters. Keep sensitive information out of queries and restrict access to logs.</p>
           <h3 id="163-configuration">16.3 Configuration</h3>
           <h4 id="1631-embedded-mcp">16.3.1 Embedded MCP</h4>
           <p>Use <code>kronk server start</code> flags, environment variables or the corresponding keys under <code>kms.mcp</code> in the server configuration.</p>
@@ -8187,77 +8147,6 @@ Title: Model Context Protocol
 URL: https://modelcontextprotocol.io/
 Description: Documentation for the Model Context Protocol.`}</code></pre>
           <p><code>No results found.</code> is a successful response. An empty query, a rejected search or a timeout produces a tool error. The outbound search times out after 30 seconds.</p>
-          <h4 id="1642-fuzzy-edit">16.4.2 Fuzzy Edit</h4>
-          <p><code>fuzzy_edit</code> replaces one occurrence of <code>old_string</code> with <code>new_string</code> in an existing file. Use it as a fallback when the client's normal exact-match edit fails because of whitespace or line-ending differences.</p>
-          <p>The first comparison that identifies exactly one match wins:</p>
-          <ol>
-            <li>Exact text.</li>
-            <li>Text after normalizing CRLF and LF line endings.</li>
-            <li>Consecutive whole lines compared without leading and trailing whitespace. Spaces inside each line still matter.</li>
-          </ol>
-          <p>An ambiguous substring can still identify a unique whole line. If no comparison finds one match, the file stays unchanged. Missing and ambiguous text can produce the same error.</p>
-          <table className="flags-table">
-            <thead>
-              <tr>
-                <th>Parameter</th>
-                <th>Type</th>
-                <th>Required</th>
-                <th>Description</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><code>file_path</code></td>
-                <td>string</td>
-                <td>Yes</td>
-                <td>Use an absolute path on the server. Relative paths depend on the service's working directory.</td>
-              </tr>
-              <tr>
-                <td><code>old_string</code></td>
-                <td>string</td>
-                <td>Yes</td>
-                <td>Nonempty text to replace</td>
-              </tr>
-              <tr>
-                <td><code>new_string</code></td>
-                <td>string</td>
-                <td>Yes</td>
-                <td>Replacement including desired indentation. An empty string is allowed.</td>
-              </tr>
-            </tbody>
-          </table>
-          <p>Examples below use JSON strings so spaces and newlines are visible.</p>
-          <table className="flags-table">
-            <thead>
-              <tr>
-                <th>File before</th>
-                <th><code>old_string</code></th>
-                <th><code>new_string</code></th>
-                <th>Result</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><code>"color: red"</code></td>
-                <td><code>"red"</code></td>
-                <td><code>"blue"</code></td>
-                <td><code>"color: blue"</code></td>
-              </tr>
-              <tr>
-                <td><code>"  color: red\n"</code></td>
-                <td><code>"    color: red"</code></td>
-                <td><code>"  color: blue"</code></td>
-                <td><code>"  color: blue\n"</code></td>
-              </tr>
-              <tr>
-                <td><code>"red\nred\n"</code></td>
-                <td><code>"red"</code></td>
-                <td><code>"blue"</code></td>
-                <td>No edit. Include enough neighboring text to distinguish the intended occurrence.</td>
-              </tr>
-            </tbody>
-          </table>
-          <p>Line-ending normalization can change other lines in a mixed-ending file. Whole-line replacement can add a trailing newline, so an empty replacement can leave a blank line. Success returns <code>Successfully edited</code> followed by the path. Avoid simultaneous edits and reread the file to verify the result.</p>
           <h3 id="165-client-configuration">16.5 Client Configuration</h3>
           <p>Configure an MCP-compatible client to use the Streamable HTTP endpoint:</p>
           <pre className="code-block"><code className="language-text">{`http://localhost:9000/mcp`}</code></pre>
@@ -8274,7 +8163,7 @@ Description: Documentation for the Model Context Protocol.`}</code></pre>
     }
   }
 }`}</code></pre>
-          <p>With the shipped <code>kronk</code> server key, OpenCode exposes the tools as <code>kronk_web_search</code> and <code>kronk_fuzzy_edit</code>. Direct MCP calls use <code>web_search</code> and <code>fuzzy_edit</code>. The example has no credentials. Leave the connection disabled if the service requires authentication and you cannot grant the client admin access.</p>
+          <p>With the shipped <code>kronk</code> server key, OpenCode exposes <code>kronk_web_search</code>. Direct MCP calls use <code>web_search</code>. The example has no credentials. Leave the connection disabled if the service requires authentication and you cannot grant the client admin access.</p>
           <h3 id="166-testing-with-curl">16.6 Testing with curl</h3>
           <p>Run the following steps in the same terminal. These examples assume MCP authentication is enabled and <code>KRONK_TOKEN</code> contains an admin token. For an unprotected local listener, omit the Authorization header from every command.</p>
           <h4 id="1661-initialize-a-session">16.6.1 Initialize a Session</h4>
@@ -8312,7 +8201,7 @@ curl -i http://localhost:9000/mcp \\
   -H "Authorization: Bearer $KRONK_TOKEN" \\
   -H "Mcp-Session-Id: $SESSIONID" \\
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'`}</code></pre>
-          <p>Expect <code>200 OK</code> and entries for both tools under <code>result.tools</code>, including their input schemas. You can stop here and close the session to check connectivity without sending anything to Brave or modifying a file.</p>
+          <p>Expect <code>200 OK</code> and <code>web_search</code> under <code>result.tools</code>, including its input schema. You can stop here and close the session to check connectivity without sending anything to Brave.</p>
           <h4 id="1664-call-a-tool">16.6.4 Call a Tool</h4>
           <p>This example sends a search to Brave using the server's subscription:</p>
           <pre className="code-block"><code className="language-shell">{`curl -i http://localhost:9000/mcp \\
@@ -8373,14 +8262,6 @@ curl -i http://localhost:9000/mcp \\
               <tr>
                 <td>Discovery works but search fails</td>
                 <td>Check the key for the active service mode, outbound connectivity and the provider error.</td>
-              </tr>
-              <tr>
-                <td>File exists on the client but editing fails</td>
-                <td>Check the server's path, mounts and permissions.</td>
-              </tr>
-              <tr>
-                <td>Replacement cannot find the text</td>
-                <td>Reread the file and include unique surrounding lines. Check whitespace within lines.</td>
               </tr>
               <tr>
                 <td>OpenCode shows no Kronk tools</td>
@@ -8455,7 +8336,7 @@ kronk model ps`}</code></pre>
           <pre className="code-block"><code className="language-shell">{`kronk model pull unsloth/Qwen3-0.6B-Q8_0
 kronk model list`}</code></pre>
           <p>For a stopped installation, add <code>--local</code> to both commands under the server account. For a gated repository, confirm that the Hugging Face account has access. Supply its read token via <code>KRONK_HF_TOKEN</code> to the <strong>downloading process</strong> (the server for a remote pull, the CLI for <code>--local</code>). This is not the Kronk API token.</p>
-          <p>An ordinary pull reuses complete files. <code>--update</code> checks for upstream changes; it is not a forced reinstall. If files exist but the index looks wrong, run <code>kronk model index</code> during a quiet period. This rebuilds the index and checks files against available checksum metadata. It can read many gigabytes. For a stopped server use <code>kronk model index --local</code>. Look for individual check errors in the server logs or local output even if the command prints <code>Index rebuilt successfully</code>. A successful rebuild does not establish the integrity of a GGUF with no published checksum.</p>
+          <p>An ordinary pull reuses complete files. <code>--update</code> checks for upstream changes; it is not a forced reinstall. If files exist but the index looks wrong, run <code>kronk model index</code> during a quiet period. This rebuilds the index and checks files against available checksum metadata. It can read many gigabytes. The CLI waits one minute by default. For large collections, use <code>kronk model index --timeout 30m</code>. A timeout or Ctrl+C stops the wait; the server may still be working. Check the server logs before retrying. For a stopped server use <code>kronk model index --local</code> without <code>--timeout</code>. Both modes report how many files passed, failed or lacked checksum metadata. Failed checks cause a nonzero exit even when the index was rebuilt. Check the server logs or local output for the affected files. Files without a checksum remain unverified and do not cause a failure.</p>
           <p>Only for confirmed damage, verify that you can download the exact files again, back up any irreplaceable files and unload the idle model. Then use <code>kronk model remove &lt;id&gt;</code> to <strong>delete the installed files</strong> and repeat the original pull. Do not remove the catalog entry.</p>
           <h4 id="the-edited-catalogyaml-no-longer-parses">The edited catalog.yaml no longer parses</h4>
           <p>The default catalog is <code>&lt;base&gt;/catalog/catalog.yaml</code>. Restore valid YAML from a backup before running catalog commands; those commands must parse the file and cannot repair malformed YAML. Do not use <code>catalog remove</code> as a syntax-repair tool because it also removes the selected model's downloaded files.</p>
@@ -8530,10 +8411,10 @@ data: [DONE]`}</code></pre>
           <p>If inference works but MCP does not, check the client's Streamable HTTP URL: <code>http://localhost:9000/mcp</code> without a trailing slash. The API health checks do not test MCP.</p>
           <ul>
             <li><strong>Connection refused:</strong> check port <code>9000</code> and the startup logs. <code>KRONK_MCP_ENABLED=false</code> or a nonempty <code>KRONK_MCP_HOST</code> disables embedded MCP. The host setting does not proxy requests to another server.</li>
-            <li><strong>Unknown tool:</strong> list tools in a fresh session and check how the client prefixes their names. The server names are <code>fuzzy_edit</code> and <code>web_search</code>.</li>
+            <li><strong>Unknown tool:</strong> list tools in a fresh session and check how the client prefixes the server's <code>web_search</code> tool.</li>
             <li><strong>Brave authentication failure:</strong> set <code>KRONK_MCP_BRAVE_API_KEY</code> for embedded mode or <code>MCP_MCP_BRAVE_API_KEY</code> for standalone mode before startup.</li>
           </ul>
-          <p>Keep MCP on loopback. For <code>401</code>, stale sessions after restart, file errors and a complete connection check, follow <a href="https://www.kronkai.com/manual#chapter-16-mcp-service">Chapter 16</a>.</p>
+          <p>Keep MCP on loopback. For <code>401</code>, stale sessions after restart and a complete connection check, follow <a href="https://www.kronkai.com/manual#chapter-16-mcp-service">Chapter 16</a>.</p>
           <h3 id="179-ports-processes-and-permissions">17.9 Ports, Processes, and Permissions</h3>
           <h4 id="address-already-in-use">Address already in use</h4>
           <p>Default listeners are <code>11435</code> for the API, <code>11445</code> for model-server debugging, and <code>9000</code> for embedded MCP. Standalone MCP also starts a debug listener on <code>9010</code>. Find a conflicting process before changing ports:</p>
@@ -8542,9 +8423,9 @@ lsof -nP -iTCP:11445 -sTCP:LISTEN
 lsof -nP -iTCP:9000 -sTCP:LISTEN`}</code></pre>
           <p>Check the command and PID before stopping anything. If another service needs the port, move Kronk to a free loopback address with <code>--api-host</code> or <code>--debug-host</code> and update clients or monitoring accordingly. Standalone MCP uses <code>MCP_MCP_HOST</code> and <code>MCP_WEB_DEBUG_HOST</code>.</p>
           <h4 id="stale-pid-or-database-lock">Stale PID or database lock</h4>
-          <p>Detached mode stores <code>kronk.pid</code> and <code>kronk.log</code> under the data root. On macOS or Linux, check the recorded PID before using <code>kronk server stop</code>:</p>
-          <pre className="code-block"><code className="language-shell">{`ps -p "$(cat "\${KRONK_BASE_PATH:-$HOME/.kronk}/kronk.pid")" -o pid,user,comm`}</code></pre>
-          <p>If the PID now belongs to another program, <strong>do not run the stop command</strong>. Verify that no Kronk process is starting, running or shutting down with that data root before removing only the stale PID file.</p>
+          <p>Detached mode stores <code>kronk.pid</code> and <code>kronk.log</code> under the data root. If <code>kronk server stop</code> reports an identity mismatch or no response, check that you used the same data root as <code>server start --detach</code>. On macOS or Linux, inspect the recorded PID and compare the start time with the server log:</p>
+          <pre className="code-block"><code className="language-shell">{`ps -p "$(cut -d ' ' -f1 "\${KRONK_BASE_PATH:-$HOME/.kronk}/kronk.pid")" -o pid,user,lstart,comm`}</code></pre>
+          <p>On Windows, check the PID and image in Task Manager's Details tab. Never terminate a process based on a PID alone. Older PID-only files cannot identify a launch, so the new CLI refuses to stop those servers. Verify that no Kronk process is starting, running or shutting down with that data root before removing only the stale PID file.</p>
           <p>Only one process can use the rate-limit database at <code>&lt;base&gt;/badger</code> at a time. On a lock error, check for an existing service or a server still shutting down. Wait for shutdown or use separate data roots. Do not delete the database lock file.</p>
           <h4 id="permission-denied-or-service-fails-to-start">Permission denied or service fails to start</h4>
           <p>For permission errors, make the selected base path writable by the service user. On Unix, use mode <code>0700</code> on <code>&lt;base&gt;/keys</code> and <code>0600</code> on private key files. Avoid recursively making credentials readable by other users.</p>
@@ -8773,7 +8654,7 @@ kronk server start`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>The catalog also contains <code>silero-vad</code>, an optional voice-activity detector for <a href="#187-capability-boundaries-and-developer-resources">live audio</a>. It can appear in the installed list as <code>silero-v5.1.2</code>. Do not select it as a transcription model.</p>
+          <p>The catalog also contains <code>silero-vad</code>, an optional voice-activity detector for <a href="#187-capability-boundaries-and-developer-resources">live audio</a>. The installed list reports <code>silero-v5.1.2</code>. <strong>Bucky → Models → List</strong> marks <code>silero-vad</code> as installed and lets you remove it. <strong>Apps → Translator</strong> omits the detector. If it is the only model installed, download a Whisper model before transcribing audio.</p>
           <p>To install a model and confirm its ID on the running server:</p>
           <pre className="code-block"><code className="language-sh">{`kronk bucky model pull tiny
 kronk bucky model list`}</code></pre>
@@ -9621,7 +9502,7 @@ jq -er '.data[0].b64_json' edit.json | base64 -d > watercolor.png`}</code></pre>
               <tr>
                 <td>MCP</td>
                 <td><code>mcpapp</code> and embedded or standalone service configuration</td>
-                <td>Check discovery and authentication through the service. Test matching with disposable files.</td>
+                <td>Check discovery and authentication through the service.</td>
               </tr>
               <tr>
                 <td>Language model API</td>

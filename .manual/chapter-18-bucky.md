@@ -220,9 +220,11 @@ The transcription models currently included in that catalog are:
 | `large-v3-turbo` | 1.5 GB           | Multilingual; faster large-model variant |
 
 The catalog also contains `silero-vad`, an optional voice-activity detector
-for [live audio](#187-capability-boundaries-and-developer-resources). It can
-appear in the installed list as `silero-v5.1.2`. Do not select it as a
-transcription model.
+for [live audio](#187-capability-boundaries-and-developer-resources). The
+installed list reports `silero-v5.1.2`. **Bucky → Models → List** marks
+`silero-vad` as installed and lets you remove it. **Apps → Translator**
+omits the detector. If it is the only model installed, download a Whisper
+model before transcribing audio.
 
 To install a model and confirm its ID on the running server:
 

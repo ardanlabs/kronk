@@ -59,7 +59,7 @@ in [§20.9](#209-verification-for-llm-agents) to Go changes.
 | Route, grant or error | `cmd/server/app/domain`, `app/sdk/mid` and `app/sdk/errs` under `cmd/server` | Exercise the bound route with valid, invalid and unauthorized input. |
 | Response shape or streaming | Follow the response writer to the domain or public SDK | Compare status, headers, records and terminal behavior, including failure after the first write. |
 | Server startup | `cmd/server/api/services` | Check configuration and service composition, then build the affected service. |
-| MCP | `mcpapp` and embedded or standalone service configuration | Check discovery and authentication through the service. Test matching with disposable files. |
+| MCP | `mcpapp` and embedded or standalone service configuration | Check discovery and authentication through the service. |
 | Language model API | `sdk/kronk` | Test the public call and its streaming counterpart where available. |
 | Scheduling, caching or speculation | `sdk/kronk/model` | Exercise two distinct sequences, cancel one and reuse its slot. Check the survivor. |
 | Parser | Family under `sdk/kronk/model/internal/parsers` and model selection | Compare complete and fragmented input, including literal delimiter text. |

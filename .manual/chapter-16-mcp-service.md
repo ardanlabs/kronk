@@ -10,7 +10,6 @@
   - [16.3.3 Authentication and Transport Security](#1633-authentication-and-transport-security)
 - [16.4 Available Tools](#164-available-tools)
   - [16.4.1 Web Search](#1641-web-search)
-  - [16.4.2 Fuzzy Edit](#1642-fuzzy-edit)
 - [16.5 Client Configuration](#165-client-configuration)
   - [16.5.1 OpenCode](#1651-opencode)
 - [16.6 Testing with curl](#166-testing-with-curl)
@@ -24,24 +23,20 @@
 ---
 
 Kronk includes a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
-service with two tools:
+service that provides `web_search` through the
+[Brave Search API](https://brave.com/search/api/).
 
-- `web_search` searches the web through the
-  [Brave Search API](https://brave.com/search/api/).
-- `fuzzy_edit` replaces a uniquely matching block of text in a file on the MCP server.
-
-MCP clients discover and invoke these tools through Streamable HTTP. The
+MCP clients discover and invoke the tool through Streamable HTTP. The
 repository includes a ready-to-use OpenCode configuration, described in
 Chapter 14.
 
 ### 16.1 Service Modes and Security
 
-MCP works independently of inference. Neither tool requires a loaded model.
+MCP works independently of inference. Web search requires no loaded model.
 
 ```text
 MCP client ── Streamable HTTP ──▶ /mcp (embedded or standalone)
-                                  ├── web_search ──▶ Brave Search
-                                  └── fuzzy_edit ──▶ Server filesystem
+                                  └── web_search ──▶ Brave Search
 ```
 
 The service can run in either of these modes:
@@ -57,10 +52,7 @@ The embedded address is fixed. If another service already occupies that address,
 the model server can fail to start. Disable embedded MCP before starting both
 services on the same host, or choose a different standalone address.
 
-**Anyone with MCP access can request file edits.** Kronk does not restrict
-edits to a project directory. Run the service with only the permissions it
-needs. In a container, paths must exist inside that container, including any
-mounted directories. Keep MCP and debug endpoints bound to loopback by
+Keep MCP and debug endpoints bound to loopback by
 default. MCP bearer authentication can be enabled as described below, but it
 does not provide TLS or protect the separate debug endpoint. If remote access
 is required, also use TLS, firewall the listeners, and keep debug endpoints
@@ -72,17 +64,10 @@ your client does not do this automatically.
 
 ### 16.2 Prerequisites
 
-| Requirement | `web_search` | `fuzzy_edit` |
-| ----------- | ------------ | ------------ |
-| Running MCP service | Yes | Yes |
-| Loaded model | No | No |
-| Internet access and a [Brave Search API key](https://brave.com/search/api/) on the server | Yes | No |
-| Access to the target file | None | Read and write |
-| Admin bearer token | If MCP authentication is enabled | If MCP authentication is enabled |
-
-Discovery lists both tools even without a Brave key. A successful listing
-confirms connectivity, not that a search or an edit will succeed.
-Kronk logs search queries and file paths. Brave receives the query and search
+The MCP server needs internet access and a [Brave Search API key](https://brave.com/search/api/).
+If MCP authentication is enabled, the client needs an admin bearer token.
+Discovery lists `web_search` even without a Brave key.
+Kronk logs search queries. Brave receives the query and search
 filters. Keep sensitive information out of queries and restrict access to logs.
 
 ### 16.3 Configuration
@@ -210,42 +195,6 @@ Description: Documentation for the Model Context Protocol.
 search or a timeout produces a tool error. The outbound search times out
 after 30 seconds.
 
-#### 16.4.2 Fuzzy Edit
-
-`fuzzy_edit` replaces one occurrence of `old_string` with `new_string` in an existing file.
-Use it as a fallback when the client's normal exact-match edit fails because
-of whitespace or line-ending differences.
-
-The first comparison that identifies exactly one match wins:
-
-1. Exact text.
-2. Text after normalizing CRLF and LF line endings.
-3. Consecutive whole lines compared without leading and trailing whitespace.
-   Spaces inside each line still matter.
-
-An ambiguous substring can still identify a unique whole line. If no comparison
-finds one match, the file stays unchanged. Missing and ambiguous text can
-produce the same error.
-
-| Parameter | Type | Required | Description |
-| --------- | ---- | -------- | ----------- |
-| `file_path` | string | Yes | Use an absolute path on the server. Relative paths depend on the service's working directory. |
-| `old_string` | string | Yes | Nonempty text to replace |
-| `new_string` | string | Yes | Replacement including desired indentation. An empty string is allowed. |
-
-Examples below use JSON strings so spaces and newlines are visible.
-
-| File before | `old_string` | `new_string` | Result |
-| ----------- | ------------ | ------------ | ------ |
-| `"color: red"` | `"red"` | `"blue"` | `"color: blue"` |
-| `"  color: red\n"` | `"    color: red"` | `"  color: blue"` | `"  color: blue\n"` |
-| `"red\nred\n"` | `"red"` | `"blue"` | No edit. Include enough neighboring text to distinguish the intended occurrence. |
-
-Line-ending normalization can change other lines in a mixed-ending file.
-Whole-line replacement can add a trailing newline, so an empty replacement
-can leave a blank line. Success returns `Successfully edited` followed by the
-path. Avoid simultaneous edits and reread the file to verify the result.
-
 ### 16.5 Client Configuration
 
 Configure an MCP-compatible client to use the Streamable HTTP endpoint:
@@ -278,9 +227,8 @@ persistent bundle includes the following entry in `~/.config/opencode/opencode.j
 }
 ```
 
-With the shipped `kronk` server key, OpenCode exposes the tools as
-`kronk_web_search` and `kronk_fuzzy_edit`. Direct MCP calls use `web_search`
-and `fuzzy_edit`. The example has no credentials. Leave the connection disabled
+With the shipped `kronk` server key, OpenCode exposes `kronk_web_search`.
+Direct MCP calls use `web_search`. The example has no credentials. Leave the connection disabled
 if the service requires authentication and you cannot grant the client admin access.
 
 ### 16.6 Testing with curl
@@ -343,9 +291,9 @@ curl -i http://localhost:9000/mcp \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
 ```
 
-Expect `200 OK` and entries for both tools under `result.tools`, including
-their input schemas. You can stop here and close the session to check
-connectivity without sending anything to Brave or modifying a file.
+Expect `200 OK` and `web_search` under `result.tools`, including its input
+schema. You can stop here and close the session to check connectivity
+without sending anything to Brave.
 
 #### 16.6.4 Call a Tool
 
@@ -397,8 +345,6 @@ Expect `204 No Content`. Start a new session before making further calls.
 | HTTP 403 | Verify admin access with the configured authentication provider. |
 | HTTP 404 with a previously valid session | Initialize again without the old session ID. |
 | Discovery works but search fails | Check the key for the active service mode, outbound connectivity and the provider error. |
-| File exists on the client but editing fails | Check the server's path, mounts and permissions. |
-| Replacement cannot find the text | Reread the file and include unique surrounding lines. Check whitespace within lines. |
 | OpenCode shows no Kronk tools | Check the launch mode, `mcp.servers` configuration, URL and MCP credentials. |
 
 ---

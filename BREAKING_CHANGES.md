@@ -3,6 +3,9 @@
 ## Index
 
 - [v1.33.5](#v1335)
+  - [Model Index Results](#v1335-model-index-results)
+  - [MCP File Editing Removed](#v1335-mcp-file-editing-removed)
+  - [Detached Server Identity](#v1335-detached-server-identity)
   - [DeepSeek V4.1 Prefill Numerics](#v1335-deepseek-v41-prefill-numerics)
   - [OpenVINO Defaults and Compiled Cache](#v1335-openvino-defaults-and-compiled-cache)
 - [v1.33.4](#v1334)
@@ -78,6 +81,29 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.5
+
+### v1.33.5: Model Index Results
+
+`POST /v1/kronk/models/index` now returns HTTP 200 with `verified`, `failed`
+and `unverified` file counts instead of HTTP 204. Update clients to accept
+200 and check `failed`. Scripts using `kronk model index` must handle a
+nonzero exit when a rebuild completes with failed checks.
+
+### v1.33.5: MCP File Editing Removed
+
+The embedded and standalone MCP services no longer provide `fuzzy_edit`.
+Remove it from client tool lists and use your editor's native file tools.
+Reconnect to refresh discovery. `web_search` is unchanged.
+
+### v1.33.5: Detached Server Identity
+
+`kronk server stop` refuses legacy PID-only files because the PID may have
+been reused. Before upgrading, verify that the recorded PID still belongs
+to your detached Kronk server and stop it with the previous CLI. After
+upgrading, run `kronk server start --detach` with the same data root.
+Scripts that inspect `kronk.pid` must read the PID from the first field;
+the second field is a unique launch ID. Use `kronk server stop` rather
+than signaling the PID directly.
 
 ### v1.33.5: DeepSeek V4.1 Prefill Numerics
 

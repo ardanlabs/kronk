@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -63,10 +62,36 @@ func (m *Models) BasePath() string {
 	return m.basePath
 }
 
-// BuildIndex builds the model index for fast model access. When checkSHA is
-// true, all models are fully validated with SHA256 checks. When false,
-// previously validated models are trusted (used at KMS startup for speed).
+// IndexSummary counts distinct files checked during a rebuild.
+type IndexSummary struct {
+	Verified   int `json:"verified"`
+	Failed     int `json:"failed"`
+	Unverified int `json:"unverified"`
+}
+
+// RebuildIndex checks available checksums, rebuilds the index and reconciles
+// the catalog. Individual file failures are reported in the summary.
+func (m *Models) RebuildIndex(ctx context.Context, log applog.Logger) (IndexSummary, error) {
+	var summary IndexSummary
+	if err := m.buildIndex(ctx, log, &summary); err != nil {
+		return IndexSummary{}, fmt.Errorf("build-index: %w", err)
+	}
+	if err := m.ReconcileCatalog(ctx, log); err != nil {
+		return IndexSummary{}, fmt.Errorf("reconcile-catalog: %w", err)
+	}
+	return summary, nil
+}
+
+// BuildIndex builds the model index, optionally checking available SHA256 digests.
 func (m *Models) BuildIndex(log applog.Logger, checkSHA bool) error {
+	var summary *IndexSummary
+	if checkSHA {
+		summary = new(IndexSummary)
+	}
+	return m.buildIndex(context.Background(), log, summary)
+}
+
+func (m *Models) buildIndex(ctx context.Context, log applog.Logger, summary *IndexSummary) error {
 	currentIndex := m.loadIndex()
 
 	m.biMutex.Lock()
@@ -82,6 +107,7 @@ func (m *Models) BuildIndex(log applog.Logger, checkSHA bool) error {
 	}
 
 	index := make(map[string]Path)
+	checked := make(map[string]bool)
 	cat, err := NewResolver(m, filepath.Join(m.basePath, "catalog", "catalog.yaml")).Load()
 	if err != nil {
 		return fmt.Errorf("build-index: catalog: %w", err)
@@ -193,8 +219,6 @@ func (m *Models) BuildIndex(log applog.Logger, checkSHA bool) error {
 				}
 			}
 
-			ctx := context.Background()
-
 			for modelID, files := range modelfiles {
 				indexKey := canonicalID(org, modelID)
 				prev := currentIndex[indexKey]
@@ -247,55 +271,21 @@ func (m *Models) BuildIndex(log applog.Logger, checkSHA bool) error {
 						mp.DraftFile = draft.Original
 					}
 				}
-				for _, file := range []string{mp.DraftFile, mp.MTPFile} {
-					if file == "" {
-						continue
-					}
-					if _, err := os.Stat(file); err != nil || checkModel(file, false) != nil {
-						isValidated = false
-					}
-				}
-
-				validated := isValidated
-				if checkSHA {
-					validated = true
-
-					for _, file := range files {
-						log(ctx, "running check ", "model", path.Base(file))
-						if err := checkModel(file, true); err != nil {
-							log(ctx, "running check ", "model", path.Base(file), "ERROR", err)
-							validated = false
-						}
-					}
-
-					if mp.ProjFile != "" {
-						log(ctx, "running check ", "proj", path.Base(mp.ProjFile))
-						if err := checkModel(mp.ProjFile, true); err != nil {
-							log(ctx, "running check ", "proj", path.Base(mp.ProjFile), "ERROR", err)
-							validated = false
-						}
-					}
-
-					companions := []string{mp.DraftFile}
-					if mp.MTPFile != mp.DraftFile {
-						companions = append(companions, mp.MTPFile)
-					}
-					for _, file := range companions {
+				switch {
+				case summary != nil:
+					isValidated = summary.checkFiles(ctx, log, checked, mp)
+				case isValidated:
+					for _, file := range []string{mp.DraftFile, mp.MTPFile} {
 						if file == "" {
 							continue
 						}
-						log(ctx, "running check ", "draft", path.Base(file))
-						if _, err := os.Stat(file); err != nil {
-							validated = false
-						}
-						if err := checkModel(file, true); err != nil {
-							log(ctx, "running check ", "draft", path.Base(file), "ERROR", err)
-							validated = false
+						if _, err := os.Stat(file); err != nil || checkModel(file, false) != nil {
+							isValidated = false
 						}
 					}
 				}
 
-				mp.Validated = validated
+				mp.Validated = isValidated
 				mp.TokenizerFingerprint = tokenizerFingerprintFromFile(files[0])
 
 				index[indexKey] = mp
@@ -314,6 +304,39 @@ func (m *Models) BuildIndex(log applog.Logger, checkSHA bool) error {
 	}
 
 	return nil
+}
+
+// A companion can appear under multiple roles or models. Count it once,
+// but apply a failed check to every model that depends on it.
+func (s *IndexSummary) checkFiles(ctx context.Context, log applog.Logger, checked map[string]bool, mp Path) bool {
+	valid := true
+	for _, file := range append(mp.ModelFiles, mp.ProjFile, mp.DraftFile, mp.MTPFile) {
+		if file == "" {
+			continue
+		}
+		if ok, seen := checked[file]; seen {
+			valid = valid && ok
+			continue
+		}
+
+		log(ctx, "running check", "file", filepath.Base(file))
+		hasDigest, err := checkModelFile(ctx, applog.DiscardLogger, file, true)
+		if !hasDigest && err == nil {
+			_, err = os.Stat(file)
+		}
+		checked[file] = err == nil
+		switch {
+		case err != nil:
+			log(ctx, "running check", "file", filepath.Base(file), "ERROR", err)
+			s.Failed++
+			valid = false
+		case hasDigest:
+			s.Verified++
+		default:
+			s.Unverified++
+		}
+	}
+	return valid
 }
 
 // matchMTPToModel finds the main-model key in modelfiles that the MTP

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { api } from '../services/api';
+import { translatorModels } from '../services/buckyModels';
 import { FieldLabel, labelWithTip } from './ParamTooltips';
 import type {
   BuckyModelEntry,
@@ -125,9 +126,7 @@ export default function Translator() {
   const [models, setModels] = useState<BuckyModelEntry[]>([]);
   const [modelsLoading, setModelsLoading] = useState(true);
   const [modelsError, setModelsError] = useState<string | null>(null);
-  const [selectedModel, setSelectedModel] = useState<string>(
-    () => localStorage.getItem(STORAGE_KEY) || '',
-  );
+  const [selectedModel, setSelectedModel] = useState('');
   const [modelDetails, setModelDetails] = useState<BuckyModelDetails | null>(null);
 
   const [language, setLanguage] = useState<string>('');
@@ -157,10 +156,13 @@ export default function Translator() {
     setModelsError(null);
     try {
       const resp = await api.listBuckyModels();
-      setModels(resp.models ?? []);
+      const choices = translatorModels(resp.models ?? [], localStorage.getItem(STORAGE_KEY));
+      setModels(choices.models);
+      setSelectedModel(choices.selectedModel);
     } catch (err) {
       setModelsError((err as Error).message);
       setModels([]);
+      setSelectedModel('');
     } finally {
       setModelsLoading(false);
     }
@@ -169,14 +171,6 @@ export default function Translator() {
   useEffect(() => {
     loadModels();
   }, [loadModels]);
-
-  useEffect(() => {
-    if (models.length === 0) return;
-    const valid = models.some((m) => m.id === selectedModel);
-    if (!valid) {
-      setSelectedModel(models[0].id);
-    }
-  }, [models, selectedModel]);
 
   useEffect(() => {
     if (!selectedModel) {

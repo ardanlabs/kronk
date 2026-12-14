@@ -30,15 +30,12 @@ var (
 )
 
 func (a *app) indexModels(ctx context.Context, r *http.Request) web.Encoder {
-	if err := a.models.BuildIndex(a.log.Info, true); err != nil {
-		return errs.Errorf(errs.Internal, "unable to build model index: %s", err)
+	summary, err := a.models.RebuildIndex(ctx, a.log.Info)
+	if err != nil {
+		return errs.Errorf(errs.Internal, "unable to rebuild model index: %s", err)
 	}
 
-	if err := a.models.ReconcileCatalog(ctx, a.log.Info); err != nil {
-		return errs.Errorf(errs.Internal, "unable to reconcile catalog: %s", err)
-	}
-
-	return nil
+	return IndexResponse(summary)
 }
 
 // listModelsOpenAI returns the OpenAI-compatible model list served at

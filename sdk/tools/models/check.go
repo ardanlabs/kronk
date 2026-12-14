@@ -31,7 +31,8 @@ type verifiedSentinel struct {
 // checkModel verifies modelFile against the sha pointer in <dir>/sha/<base>.
 // A missing pointer passes vacuously, so a hand-dropped .gguf still loads.
 func checkModel(modelFile string, checkSHA bool) error {
-	return checkModelFile(context.Background(), applog.DiscardLogger, modelFile, checkSHA, false)
+	_, err := checkModelFile(context.Background(), applog.DiscardLogger, modelFile, checkSHA)
+	return err
 }
 
 // checkModelStrict is checkModel with the pointer-less pass removed: a
@@ -39,27 +40,26 @@ func checkModel(modelFile string, checkSHA bool) error {
 // because a file nothing can vouch for must not be adopted as the finished
 // artifact — a truncated body, a leftover quant, an HTML page named .gguf.
 func checkModelStrict(ctx context.Context, log applog.Logger, modelFile string) error {
-	return checkModelFile(ctx, log, modelFile, true, true)
+	hasDigest, err := checkModelFile(ctx, log, modelFile, true)
+	if err == nil && !hasDigest {
+		return fmt.Errorf("check-model: no sha pointer for %s: nothing to verify the file against", filepath.Base(modelFile))
+	}
+	return err
 }
 
-// checkModelFile is the body behind checkModel and checkModelStrict, which
-// differ only in how they read a missing pointer.
-func checkModelFile(ctx context.Context, log applog.Logger, modelFile string, checkSHA bool, requirePointer bool) error {
+// checkModelFile reports whether there was a digest to check against.
+func checkModelFile(ctx context.Context, log applog.Logger, modelFile string, checkSHA bool) (bool, error) {
 	integrity, exists, err := loadArtifactIntegrity(modelFile)
 	if err != nil {
-		return fmt.Errorf("check-model: %w", err)
+		return false, fmt.Errorf("check-model: %w", err)
 	}
 	if !exists {
-		if requirePointer {
-			return fmt.Errorf("check-model: no sha pointer for %s: nothing to verify the file against", filepath.Base(modelFile))
-		}
-
-		return nil
+		return false, nil
 	}
 
 	verification, changed, err := model.VerifyArtifactWithLogger(ctx, log, modelFile, integrity.Digest, integrity.Verification, checkSHA)
 	if err != nil {
-		return fmt.Errorf("check-model: %w", err)
+		return true, fmt.Errorf("check-model: %w", err)
 	}
 	if changed {
 		// The verification record is only a cache. Preserve the existing
@@ -68,7 +68,7 @@ func checkModelFile(ctx context.Context, log applog.Logger, modelFile string, ch
 		_ = writeArtifactVerification(modelFile, verification)
 	}
 
-	return nil
+	return true, nil
 }
 
 func loadArtifactIntegrity(modelFile string) (model.ArtifactIntegrity, bool, error) {

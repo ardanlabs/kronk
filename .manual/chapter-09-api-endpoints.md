@@ -945,7 +945,7 @@ an error rather than claiming the installed files are verified.
 | `GET /v1/kronk/models/slots`             | Inspect processing slots and their current activity by model                                |
 | `GET /v1/kronk/models/imc-sessions`      | List active incremental-message-cache sessions                                              |
 | `GET /v1/kronk/models/imc-system-caches` | Inspect cached system prompts by model                                                      |
-| `POST /v1/kronk/models/index`            | Rebuild the local model index                                                               |
+| `POST /v1/kronk/models/index`            | Rebuild the index and return file counts: `verified`, `failed`, `unverified` (no checksum) |
 | `POST /v1/kronk/models/pull`             | Download a model and optional companion files and stream progress                           |
 | `POST /v1/kronk/models/autotune`         | Resolve an automatically tuned runtime configuration for a model                            |
 | `POST /v1/kronk/models/vram`             | Estimate model memory use for the requested runtime settings                                |

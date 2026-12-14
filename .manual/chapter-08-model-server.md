@@ -67,11 +67,19 @@ and stopping. Changing the root does not move existing files.
 kronk server logs
 ```
 
-Press Ctrl+C to stop following the log. To signal the detached process:
+Press Ctrl+C to stop following the log. To request shutdown of the detached server:
 
 ```shell
 kronk server stop
 ```
+
+Kronk records the PID and a unique launch ID in `kronk.pid`. The stop command
+waits up to three seconds for that instance to acknowledge shutdown. Success
+means shutdown has started, not that the server has finished unloading models.
+The command never signals a process by PID. If the file contains only a PID,
+the identity is invalid, or the instance does not respond, the command reports
+an error and leaves the file in place. Keep the data root private and writable
+by the account running both commands.
 
 For a foreground server, use Ctrl+C. For a managed service, use its service
 manager. Kronk handles `SIGINT` and `SIGTERM` and allows time for in-flight

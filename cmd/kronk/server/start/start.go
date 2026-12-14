@@ -13,8 +13,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/ardanlabs/kronk/cmd/kronk/client"
+	"github.com/ardanlabs/kronk/cmd/kronk/server/internal/detached"
 	"github.com/ardanlabs/kronk/cmd/kronk/status"
 	"github.com/ardanlabs/kronk/cmd/server/api/services/kronk"
 	"github.com/ardanlabs/kronk/sdk/tools/defaults"
@@ -57,6 +59,8 @@ func runLocal(cmd *cobra.Command, onReady func()) error {
 		}
 		defer logFile.Close()
 
+		id := uuid.NewV4()
+		envVars = append(envVars, detached.Env+"="+id.String())
 		proc := exec.Command(exePath, "server", "start")
 		proc.Stdout = logFile
 		proc.Stderr = logFile
@@ -68,7 +72,7 @@ func runLocal(cmd *cobra.Command, onReady func()) error {
 			return fmt.Errorf("start: %w", err)
 		}
 
-		if _, err := fmt.Fprint(pidFile, proc.Process.Pid); err != nil {
+		if _, err := fmt.Fprint(pidFile, proc.Process.Pid, " ", id.String()); err != nil {
 			killErr := proc.Process.Kill()
 			return errors.Join(fmt.Errorf("write pid file: %w", err), killErr)
 		}
@@ -111,7 +115,22 @@ func runLocal(cmd *cobra.Command, onReady func()) error {
 		}
 	}
 
-	if err := kronk.Run(cmd.Context(), false, ready); err != nil {
+	ctx := cmd.Context()
+	if value, ok := os.LookupEnv(detached.Env); ok {
+		id, err := uuid.Parse(value)
+		if err != nil {
+			return fmt.Errorf("parse detached server identity: %w", err)
+		}
+		if err := os.Unsetenv(detached.Env); err != nil {
+			return fmt.Errorf("clear detached server identity: %w", err)
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		go detached.Watch(ctx, defaults.BaseDir(client.GetBasePath(cmd)), id, cancel)
+	}
+
+	if err := kronk.Run(ctx, false, ready); err != nil {
 		return fmt.Errorf("run: %w", err)
 	}
 
@@ -314,7 +333,7 @@ func reservePIDFile(ctx context.Context, basePath string, liveURL string) (*os.F
 		return nil, "", fmt.Errorf("kronk server is already running at %s", liveURL)
 	}
 
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
 		return file, path, nil
 	}
@@ -330,6 +349,8 @@ func reservePIDFile(ctx context.Context, basePath string, liveURL string) (*os.F
 	if pidText == "" {
 		return nil, "", fmt.Errorf("another Kronk server start is already in progress")
 	}
+	// Both legacy and current records start with the PID.
+	pidText, _, _ = strings.Cut(pidText, " ")
 	pid, err := strconv.Atoi(pidText)
 	if err == nil && pid > 0 && processAlive(pid) {
 		return nil, "", fmt.Errorf("kronk server process %d is already running or starting; inspect %s", pid, logFilePath(basePath))
