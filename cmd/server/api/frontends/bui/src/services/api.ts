@@ -1182,7 +1182,7 @@ class ApiService {
           const event = JSON.parse(data);
           if (name === 'progress') onProgress?.(event as ImageProgressEvent);
           if (name === 'result') return event as ImageGenerationResponse;
-          if (name === 'error') throw new Error(event.message || 'Image generation failed');
+          if (name === 'error') throw new Error(event?.error?.message || event?.message || 'Image generation failed');
         }
       }
     } finally {
