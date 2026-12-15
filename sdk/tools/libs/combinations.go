@@ -39,10 +39,9 @@ var supportedCombinations = []Combination{
 	{Arch: "amd64", OS: "trixie", Processor: "vulkan"},
 	{Arch: "arm64", OS: "trixie", Processor: "vulkan"},
 
-	// macOS (Apple Silicon plus an x86_64 CPU-only build).
+	// macOS (Apple Silicon).
 	{Arch: "arm64", OS: "darwin", Processor: "metal"},
 	{Arch: "arm64", OS: "darwin", Processor: "cpu"},
-	{Arch: "amd64", OS: "darwin", Processor: "cpu"},
 
 	// Windows.
 	{Arch: "amd64", OS: "windows", Processor: "cpu"},
