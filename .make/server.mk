@@ -14,8 +14,8 @@ bui-run: kronk-docs ## Generate docs and start the browser UI dev server
 bui-build: ## Build the browser UI
 	cd $(BUI_DIR) && npm run build
 
-bui-upgrade: ## Update browser UI dependencies
-	cd $(BUI_DIR) && npm update
+bui-upgrade: ## Update browser UI dependencies and verify the build
+	cd $(BUI_DIR) && npm update && npm run build
 
 bui-upgrade-latest: ## Upgrade browser UI dependencies to latest versions
 	cd $(BUI_DIR) && npx npm-check-updates -u && npm install
