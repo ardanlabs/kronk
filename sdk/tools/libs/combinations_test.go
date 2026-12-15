@@ -52,10 +52,12 @@ func TestOpenVINOResolver(t *testing.T) {
 				t.Fatalf("Resolve() error = %v", err)
 			}
 
+			// TODO: Expect 2026.5.1 once we pick up hybridgroup/yzma#557.
+			// The pinned resolver still returns 2026.5 URLs that b13331 does not publish.
 			if !slices.ContainsFunc(urls, func(url string) bool {
 				return strings.Contains(url, "-openvino-2026.5-x64")
 			}) {
-				t.Errorf("Resolve() URLs = %q, want OpenVINO 2026.5 x64 asset", urls)
+				t.Errorf("Resolve() URLs = %q, want OpenVINO 2026.5 x64 URL", urls)
 			}
 		})
 	}
