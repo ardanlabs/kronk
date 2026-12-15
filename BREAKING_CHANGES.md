@@ -8,6 +8,8 @@
   - [Detached Server Identity](#v1335-detached-server-identity)
   - [DeepSeek V4.1 Prefill Numerics](#v1335-deepseek-v41-prefill-numerics)
   - [OpenVINO Defaults and Compiled Cache](#v1335-openvino-defaults-and-compiled-cache)
+  - [Remote GPU RPC Protocol](#v1335-remote-gpu-rpc-protocol)
+  - [Intel Mac Library Downloads](#v1335-intel-mac-library-downloads)
 - [v1.33.4](#v1334)
   - [IMC Rollback Forks](#v1334-imc-rollback-forks)
   - [Dedicated GPU Memory Budget](#v1334-dedicated-gpu-memory-budget)
@@ -107,7 +109,7 @@ than signaling the PID directly.
 
 ### v1.33.5: DeepSeek V4.1 Prefill Numerics
 
-The pinned llama.cpp b13171 changes DeepSeek V4.1 prompt processing. The
+The pinned llama.cpp b13331 changes DeepSeek V4.1 prompt processing. The
 same prompt can produce different logits and generated text after the upgrade,
 and changing batch boundaries can change results even with a fixed seed or
 greedy sampling. Tokens processed in earlier batches remain visible where
@@ -127,9 +129,9 @@ does not enable DeepSeek V4.1 DSpark support in Kronk.
 
 ### v1.33.5: OpenVINO Defaults and Compiled Cache
 
-The pinned b13171 OpenVINO backend advances the compiled-model cache revision
-from 14 to 17. Rebuild compiled variants in a new
-`GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR`. On NPU, set
+The b13331 OpenVINO backend uses compiled-model cache revision 18. Caches from
+1.33.4 (revision 14) and b13171 (revision 17) cannot be reused. Rebuild
+compiled variants in a new `GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR`. On NPU, set
 `GGML_OPENVINO_SELF_CONTAINED_MMAP=0` for the rebuild. Keep the old directory
 for rollback.
 
@@ -146,6 +148,20 @@ F16. Memory use and numerical results can change. To retain the previous
 use F16. Restart and revalidate the intended Intel workload. See
 [Chapter 2](.manual/chapter-02-installation.md#reusing-compiled-models-after-an-upgrade)
 for migration steps.
+
+### v1.33.5: Remote GPU RPC Protocol
+
+llama.cpp b13331 uses RPC protocol 12.0.0 and cannot connect to protocol 11
+servers. Upgrade every remote RPC server to b13331 alongside the local runtime.
+This change does not affect Kronk's HTTP API or local inference.
+
+### v1.33.5: Intel Mac Library Downloads
+
+`kronk libs` no longer offers a prebuilt `darwin/amd64/cpu` bundle because
+llama.cpp stopped publishing Intel Mac binaries. Use the CLI with a remote
+Kronk server or supply a compatible local build using the
+[library path instructions](.manual/chapter-02-installation.md#selecting-a-library-bundle).
+Apple Silicon CPU and Metal bundles remain available.
 
 ## v1.33.4
 

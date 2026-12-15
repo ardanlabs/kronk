@@ -23,16 +23,16 @@ installation so subsequent library verification can run without network access.
 
 HARDWARE BACKENDS
 
-  cpu   - CPU-only inference (works on all systems)
+  cpu   - CPU-only inference (macOS bundles require Apple Silicon)
   metal - Apple Silicon GPU acceleration (macOS)
   cuda  - NVIDIA GPU acceleration
   rocm  - AMD GPU acceleration
   vulkan - Cross-platform GPU acceleration
   openvino - Preview acceleration for Intel CPUs, GPUs, and NPUs (Linux/Windows amd64)
 
-OpenVINO is supported only on Intel systems. Performance and model compatibility
-vary by target device, so benchmark it against the standard CPU backend and
-validate complete serving workloads before production use.
+The b13331 OpenVINO bundles use 2026.5.1. This release requests the older
+2026.5 filenames, so automatic OpenVINO downloads fail. Use the standard
+CPU bundle or supply a verified OpenVINO build through KRONK_LIB_PATH.
 
 MODES
 

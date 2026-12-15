@@ -95,6 +95,9 @@ the installed release.
 | macOS   | amd64, arm64      | Metal on arm64                                     |
 | Windows | amd64, arm64      | CUDA, Vulkan, and ROCm on amd64; arm64 is CPU-only |
 
+On macOS, the prebuilt llama.cpp bundles for Kronk 1.33.5 require Apple Silicon.
+Intel Macs can still run the CLI against a remote Kronk server.
+
 Not every backend is available for every SDK or architecture. Use the CLI or SDK
 library manager as the source of truth for combinations supported by your installed
 version. See [Installation and Quick Start](.manual/chapter-02-installation.md) for
@@ -111,13 +114,11 @@ See [Breaking Changes](BREAKING_CHANGES.md), the
 [release history](https://github.com/ardanlabs/kronk/releases), and the
 [open issues](https://github.com/ardanlabs/kronk/issues) for current status.
 
-Sometimes there are breaking changes to the family of ggml libraries that require an update to yzma, bucky, malina and/or Kronk. Always choose to use the downloader for each system to make sure you have a compatible version of the libraries. A working version of each library is pinned to each release.
-
 Here are some of the known compatible versions:
 
 | kronk  | yzma    | llama.cpp | bucky  | whisper.cpp | malina | stable-diffusion.cpp |
 | ------ | ------- | --------- | ------ | ----------- | ------ | -------------------- |
-| 1.33.5 | 0c20cca | b13171    | v1.1.7 | v1.9.6      | v1.2.7 | master-1218-1f84309  |
+| 1.33.5 | c822ada | b13331    | v1.1.7 | v1.9.6      | v1.2.7 | master-1218-1f84309  |
 | 1.33.4 | 9ad828d | b13107    | v1.1.7 | v1.9.6      | v1.2.7 | master-1218-1f84309  |
 | 1.33.3 | fb277bd | b12675    | v1.1.7 | v1.9.6      | v1.2.5 | master-1122-3b12781  |
 | 1.33.2 | 7600f25 | b12283    | v1.1.5 | v1.9.5      | v1.2.1 | master-1088-32d516c  |

@@ -806,6 +806,10 @@ is selected when downloading the model and cannot be changed in
 but the quality and speed trade-offs depend on the model, quantizer, and
 hardware. Parameter count alone is not enough to predict whether a model fits.
 
+Kronk recognizes `PTQ1_0` as a ternary weight format. Memory estimates count
+28 bytes per block of 128 weights for each `PTQ1_0` tensor. A GGUF can mix
+formats, so this rate does not necessarily apply to every tensor in the file.
+
 `cache-type-k` and `cache-type-v` quantize runtime attention state instead.
 They do not change model weights. Evaluate weight format and KV-cache format as
 separate choices.
