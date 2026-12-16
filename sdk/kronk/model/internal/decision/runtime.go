@@ -10,8 +10,8 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
-// MaxReadouts bounds the number of decision outputs in one inference pass.
-const MaxReadouts = 255
+// MaxJointScores bounds option scores in one joint prompt, not token outputs.
+const MaxJointScores = 255
 
 // D contains template values.
 type D = map[string]any

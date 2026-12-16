@@ -64,6 +64,31 @@ func TestScheduleDecisionRespectsTokenAndOutputCapacity(t *testing.T) {
 	}
 }
 
+func TestScheduleDecisionEmbeddingRows(t *testing.T) {
+	job := func(rows int) *decisionJob {
+		return newDecisionJob(t.Context(), []decisionWork{{
+			tokens:   make([]llama.Token, rows),
+			readouts: []decisionReadout{{position: rows - 1, embeddingWidth: 3}},
+		}})
+	}
+	for _, rows := range []int{254, 255, 256} {
+		first, second := job(120), job(rows-120)
+		batch, remaining, err := scheduleDecision([]*decisionJob{first, second}, 2, 512, 255)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rows <= 255 {
+			if batch.nOutputs != rows || len(batch.entries) != 2 || len(remaining) != 0 {
+				t.Errorf("%d rows: got %d outputs in %d entries, want both jobs in one batch", rows, batch.nOutputs, len(batch.entries))
+			}
+			continue
+		}
+		if batch.nOutputs != 120 || len(remaining) != 1 || remaining[0] != second || second.next != 0 {
+			t.Errorf("%d rows: got %d outputs, remaining %v, want second job deferred", rows, batch.nOutputs, remaining)
+		}
+	}
+}
+
 func TestScheduleDecisionIsolatesJointWork(t *testing.T) {
 	regular := newDecisionJob(context.Background(), []decisionWork{decisionTestWork(2, 1)})
 	joint := newDecisionJob(context.Background(), []decisionWork{{

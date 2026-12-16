@@ -20,7 +20,7 @@ func TestDecisionContextParams(t *testing.T) {
 	if got.NSeqMax != 4 || got.KVUnified != 1 {
 		t.Fatalf("topology: got sequences=%d unified=%d", got.NSeqMax, got.KVUnified)
 	}
-	if got.NOutputsMax != decisionMaxReadouts || got.NOutputsMaxPerSeq != decisionMaxReadouts {
+	if got.NOutputsMax != 255 || got.NOutputsMaxPerSeq != 255 {
 		t.Fatalf("outputs: got max=%d per-sequence=%d", got.NOutputsMax, got.NOutputsMaxPerSeq)
 	}
 	if got.TypeK != llama.GGMLTypeQ8_0 {
@@ -38,7 +38,7 @@ func TestDecisionContextParamsWholePrompt(t *testing.T) {
 			}
 			switch protocol {
 			case DecisionProtocolLfm2D1Omni:
-				if got.NSeqMax != 1 || got.NCtx != 4096 || got.AttentionType != llama.AttentionTypeNonCausal || got.Embeddings != 1 || got.PoolingType != llama.PoolingTypeNone || got.NOutputsMax != decisionMaxReadouts {
+				if got.NSeqMax != 1 || got.NCtx != 4096 || got.AttentionType != llama.AttentionTypeNonCausal || got.Embeddings != 1 || got.PoolingType != llama.PoolingTypeNone || got.NOutputsMax != 4096 || got.NOutputsMaxPerSeq != 4096 {
 					t.Errorf("whole-prompt isolated embeddings: got %+v", got)
 				}
 			case DecisionProtocolVllmD3, DecisionProtocolLfm3D1, DecisionProtocolLfm3D1Omni:
@@ -88,7 +88,7 @@ func TestStageDecisionParts(t *testing.T) {
 		extendedBatchOutputLogits,
 		extendedBatchOutputNone,
 		extendedBatchOutputLogits,
-		extendedBatchOutputNone,
+		extendedBatchOutputEmbeddings,
 		extendedBatchOutputEmbeddings,
 	}
 
@@ -146,7 +146,26 @@ func TestDecisionContextParamsEmbeddingProtocol(t *testing.T) {
 			if got.NBatch != tt.wantBatch || got.NUbatch != tt.wantBatch {
 				t.Errorf("embedding batch dimensions: got batch=%d ubatch=%d, want %d", got.NBatch, got.NUbatch, tt.wantBatch)
 			}
+			if got.NOutputsMax != tt.wantBatch || got.NOutputsMaxPerSeq != tt.wantBatch {
+				t.Errorf("embedding outputs: got max=%d per-sequence=%d, want %d", got.NOutputsMax, got.NOutputsMaxPerSeq, tt.wantBatch)
+			}
 		})
+	}
+}
+
+func TestDecisionKevPointerAtChoiceLimit(t *testing.T) {
+	// 255 option markers and a final pointer, separated by non-marker rows.
+	work := decisionWork{tokens: make([]llama.Token, 512)}
+	for i := range 256 {
+		work.readouts = append(work.readouts, decisionReadout{position: 2*i + 1, embeddingWidth: 2})
+	}
+	engine := decisionEngine{contextWindow: 1024, maxTokens: 512, maxOutputs: 512}
+	if err := engine.validate([]decisionWork{work}); err != nil {
+		t.Fatal(err)
+	}
+	work.tokens = append(work.tokens, 1)
+	if err := engine.validate([]decisionWork{work}); !errors.Is(err, ErrDecisionBudget) {
+		t.Fatalf("over batch limit: got %v, want ErrDecisionBudget", err)
 	}
 }
 

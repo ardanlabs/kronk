@@ -52,7 +52,7 @@ func (p *systemOneOpenJEVProtocol) Decide(ctx context.Context, req DecisionReque
 			options[0], options[1] = options[1], options[0]
 		}
 		if len(options) > len(p.letterTokens) {
-			return DecisionResponse{}, fmt.Errorf("decision: question %q has %d options, openjev supports at most %d", question.ID, len(options), len(p.letterTokens))
+			return DecisionResponse{}, fmt.Errorf("%w: question %q has %d options, openjev supports at most %d", ErrDecisionRequest, question.ID, len(options), len(p.letterTokens))
 		}
 
 		instructions, err := decisionSystemOneText(question.Instructions)

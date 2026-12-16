@@ -18,6 +18,8 @@ func TestDecisionExecutionEstimateScope(t *testing.T) {
 		{"llama", "vllm-d3", "", false, false},
 		{"llama", "vllm-decision2", "", false, false},
 		{"llama", "lfm3-d1", "", false, false},
+		{"qwen35", "kev", "", false, false},
+		{"qwen35", "", "", false, false},
 	} {
 		t.Run(tt.architecture+"/"+tt.protocol+"/"+tt.causal, func(t *testing.T) {
 			prefix := tt.architecture + "."
@@ -47,7 +49,7 @@ func TestDecisionExecutionEstimateScope(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantBatch, wantSlots, wantRows := int64(128), int64(2), int64(0)
-			if tt.architecture == "llama" {
+			if tt.architecture == "llama" || tt.architecture == "qwen35" && tt.protocol == "" {
 				wantRows = 2
 			}
 			if tt.wholePrompt {

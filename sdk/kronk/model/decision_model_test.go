@@ -6,6 +6,7 @@ import (
 	"context"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -87,6 +88,24 @@ func TestDecisionModels(t *testing.T) {
 				cfg.AutoTuned, cfg.ContextWindow(), cfg.PrefillBatchSize(), cfg.EffectiveNUBatch(), cfg.NSeqMax())
 			if got := cfg.DecisionProtocol; got != fixture.protocol {
 				t.Fatalf("detected protocol: got %v, want %v", got, fixture.protocol)
+			}
+
+			// A sparse embedding request still produces one native output per
+			// input row. Cross the old 255-row limit with only two choices.
+			switch fixture.protocol {
+			case model.DecisionProtocolKev, model.DecisionProtocolLaya, model.DecisionProtocolLfm2D1Omni:
+				response, err := krn.Decision(ctx, model.DecisionRequest{
+					State: strings.Repeat("a1 ", 150),
+					Questions: []model.DecisionQuestion{
+						model.DecisionQuestionChoice("match", "Match", model.DecisionQuestionOpt("a0", "x"), model.DecisionQuestionOpt("a1", "x")),
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if response.Usage.InputTokens <= 255 || len(response.Answers["match"].Probabilities) != 2 {
+					t.Fatalf("long prompt: got %+v, want over 255 input tokens and two probabilities", response)
+				}
 			}
 
 			cases := []struct {

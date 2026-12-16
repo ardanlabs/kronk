@@ -58,7 +58,7 @@ func (p *levProtocol) Decide(ctx context.Context, req DecisionRequest) (Decision
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
 		if len(options) > len(p.labelTokens) {
-			return DecisionResponse{}, fmt.Errorf("decision: question %q has %d options, lev supports at most %d", question.ID, len(options), len(p.labelTokens))
+			return DecisionResponse{}, fmt.Errorf("%w: question %q has %d options, lev supports at most %d", ErrDecisionRequest, question.ID, len(options), len(p.labelTokens))
 		}
 		instructions, err := decisionSortedText(question.Instructions)
 		if err != nil {

@@ -609,8 +609,20 @@ Each question needs a `type` and, unless the protocol allows a default,
 | `score`  | Ordered array of 2–10 levels, or 1–255 for H2O Lightning within its label limit | Numeric `score`, level `legend`, level `probabilities`, and `confidence` |
 | `noul`   | Optional object with `false` and `true` descriptions                            | Probability of `true` in `noul`, from 0 through 1                        |
 
-Choice questions accept 1–255 options unless the protocol imposes a tighter
-limit. Field order can affect results. Keep the order of state fields,
+The 1–255 option limit applies to each `choice` question, including Kev.
+It does not limit the number of questions. Some models impose tighter limits:
+
+- Decision2 accepts 2–255 options per choice question. Two questions with
+  128 options each are valid if each prompt fits.
+- Clef and Clef Omni allow 255 scores across the entire request. Count one
+  per choice option, one per score level, and two per `noul` question.
+  For example, 127 two-option questions fit this limit, but 128 do not.
+- OpenJEV with a `systemone` template accepts at most 52 options. Other
+  OpenJEV models compare larger sets in groups, then compare the winners.
+- Models that assign a label to each option need enough usable single-token
+  labels for all options or score levels. The available labels depend on the model.
+
+Field order can affect results. Keep the order of state fields,
 questions, instructions, and criteria stable when comparing runs. Decision2
 sorts structured state keys, and Clef sorts choice options.
 
@@ -727,10 +739,17 @@ audio decoding; other structured instructions and state remain ordinary JSON.
 
 #### Input limits and concurrency
 
-Kronk rejects oversized decision inputs without truncating them. The formatted
-prompt must fit the context window. Media counts toward `usage.input_tokens`
-and the prompt limit. For Clef and Clef Omni, the entire prompt must also fit
-one physical batch. Limit the number and dimensions of images from untrusted
+The formatted prompt must fit `context-window`. Media counts toward
+`usage.input_tokens` and the prompt limit. For Kev, Laya/Julia, Clef and
+Clef Omni, each prompt must also fit one physical batch. If the prompt exceeds
+that batch, shorten it or increase `prefill-batch-size` in the model configuration.
+For Kev, start with the default `prefill-batch-size: 2048`. Larger batches can
+reserve substantially more GPU memory even for short prompts.
+
+Requests that exceed option, label, or prompt limits return HTTP 400
+(`invalid_argument`). In the Go SDK, check `model.ErrDecisionRequest` for
+option or label counts and `model.ErrDecisionBudget` for prompt limits.
+Limit the number and dimensions of images from untrusted
 sources. See [Chapter 3](https://www.kronkai.com/manual#chapter-3-model-configuration)
 for context and batch settings.
 

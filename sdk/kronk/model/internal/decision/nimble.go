@@ -43,7 +43,7 @@ func (p *nimbleProtocol) Decide(ctx context.Context, req DecisionRequest) (Decis
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
 		if len(options) > len(p.labelTokens) {
-			return DecisionResponse{}, fmt.Errorf("decision: question %q has %d options, nimble supports at most %d", question.ID, len(options), len(p.labelTokens))
+			return DecisionResponse{}, fmt.Errorf("%w: question %q has %d options, nimble supports at most %d", ErrDecisionRequest, question.ID, len(options), len(p.labelTokens))
 		}
 		for j := range options {
 			options[j].label = p.labelStrings[j]

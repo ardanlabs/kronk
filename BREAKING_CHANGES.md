@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.5](#v1335)
+  - [Decision Request Errors](#v1335-decision-request-errors)
   - [Model Index Results](#v1335-model-index-results)
   - [MCP File Editing Removed](#v1335-mcp-file-editing-removed)
   - [Detached Server Identity](#v1335-detached-server-identity)
@@ -83,6 +84,14 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.5
+
+### v1.33.5: Decision Request Errors
+
+Clef requests above 255 total scores and requests exceeding the available
+labels on Lev, Nimble, or SystemOne OpenJEV now return HTTP 400
+(`invalid_argument`) instead of HTTP 500. Handle `model.ErrDecisionRequest`
+in the Go SDK. Reduce the option count or split Clef questions across requests
+instead of retrying the same request.
 
 ### v1.33.5: Model Index Results
 

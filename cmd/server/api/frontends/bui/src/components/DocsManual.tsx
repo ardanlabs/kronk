@@ -4102,7 +4102,14 @@ data: {"type":"response.completed",...}`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>Choice questions accept 1–255 options unless the protocol imposes a tighter limit. Field order can affect results. Keep the order of state fields, questions, instructions, and criteria stable when comparing runs. Decision2 sorts structured state keys, and Clef sorts choice options.</p>
+          <p>The 1–255 option limit applies to each <code>choice</code> question, including Kev. It does not limit the number of questions. Some models impose tighter limits:</p>
+          <ul>
+            <li>Decision2 accepts 2–255 options per choice question. Two questions with 128 options each are valid if each prompt fits.</li>
+            <li>Clef and Clef Omni allow 255 scores across the entire request. Count one per choice option, one per score level, and two per <code>noul</code> question. For example, 127 two-option questions fit this limit, but 128 do not.</li>
+            <li>OpenJEV with a <code>systemone</code> template accepts at most 52 options. Other OpenJEV models compare larger sets in groups, then compare the winners.</li>
+            <li>Models that assign a label to each option need enough usable single-token labels for all options or score levels. The available labels depend on the model.</li>
+          </ul>
+          <p>Field order can affect results. Keep the order of state fields, questions, instructions, and criteria stable when comparing runs. Decision2 sorts structured state keys, and Clef sorts choice options.</p>
           <h4 id="decision-responses">Decision responses</h4>
           <p>Match <code>answers</code> to your question IDs. Score levels start at zero, so the four urgency levels below run from 0 to 3. A fractional score is possible even when every level is an integer. For example:</p>
           <pre className="code-block"><code className="language-json">{`{
@@ -4247,7 +4254,8 @@ data: {"type":"response.completed",...}`}</code></pre>
 }`}</code></pre>
           <p><code>input_audio.data</code> must contain nonempty base64 audio or an audio base64 data URL. Only an instructions object with the exact <code>type</code> value <code>input_audio</code> triggers audio decoding; other structured instructions and state remain ordinary JSON.</p>
           <h4 id="input-limits-and-concurrency">Input limits and concurrency</h4>
-          <p>Kronk rejects oversized decision inputs without truncating them. The formatted prompt must fit the context window. Media counts toward <code>usage.input_tokens</code> and the prompt limit. For Clef and Clef Omni, the entire prompt must also fit one physical batch. Limit the number and dimensions of images from untrusted sources. See <a href="https://www.kronkai.com/manual#chapter-3-model-configuration">Chapter 3</a> for context and batch settings.</p>
+          <p>The formatted prompt must fit <code>context-window</code>. Media counts toward <code>usage.input_tokens</code> and the prompt limit. For Kev, Laya/Julia, Clef and Clef Omni, each prompt must also fit one physical batch. If the prompt exceeds that batch, shorten it or increase <code>prefill-batch-size</code> in the model configuration. For Kev, start with the default <code>prefill-batch-size: 2048</code>. Larger batches can reserve substantially more GPU memory even for short prompts.</p>
+          <p>Requests that exceed option, label, or prompt limits return HTTP 400 (<code>invalid_argument</code>). In the Go SDK, check <code>model.ErrDecisionRequest</code> for option or label counts and <code>model.ErrDecisionBudget</code> for prompt limits. Limit the number and dimensions of images from untrusted sources. See <a href="https://www.kronkai.com/manual#chapter-3-model-configuration">Chapter 3</a> for context and batch settings.</p>
           <ul>
             <li>H2O Lightning limits state to 32,000 tokens before escaping special tokens.</li>
             <li>LFM2 d1 Omni limits a prompt to the smaller of 16,384 tokens and the context window. For <code>n</code> options, the question budget is <code>B = max(96, min(24 × n + 32, 8192))</code> tokens, including its control token. Each option allows <code>max(2, floor((B - 3 × n) / n))</code> tokens, including its leading space and key. Two options allow 96 question tokens and 45 tokens per option. State must fit the remaining prompt budget.</li>
