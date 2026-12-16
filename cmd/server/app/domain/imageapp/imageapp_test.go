@@ -92,14 +92,37 @@ func TestEditParams(t *testing.T) {
 func TestNewBundleParameters(t *testing.T) {
 	source := image.NewRGBA(image.Rect(0, 0, 139, 119))
 	for _, tt := range []struct {
+		model string
+		steps int
+		cfg   float32
+	}{
+		{"mage-flow-turbo", 4, 1},
+		{"minit2i-b-16", 100, 6},
+	} {
+		req := generationRequest{Model: tt.model, Prompt: "a sailboat"}
+		params, err := req.params()
+		if err != nil || params.Steps != tt.steps || params.CFGScale != tt.cfg {
+			t.Errorf("%s: got %d steps, CFG %v, error %v, want %d steps, CFG %v", tt.model, params.Steps, params.CFGScale, err, tt.steps, tt.cfg)
+		}
+		if _, err := editParams(req, source, 0.75); err == nil {
+			t.Errorf("%s accepted an image edit", tt.model)
+		}
+		req.Size = "512x768"
+		if _, err := req.params(); (err != nil) != (tt.model == "minit2i-b-16") {
+			t.Errorf("%s: unexpected 512x768 validation result: %v", tt.model, err)
+		}
+	}
+
+	for _, tt := range []struct {
 		model         string
+		steps         int
 		cfg           float32
 		width, height int
 		reference     bool
 	}{
-		{"moss-image-edit-hq", 7, 128, 112, false},
-		{"qwen-image-2.1", 6, 128, 96, true},
-		{"flux2-klein-base-4b", 4, 136, 112, true},
+		{"moss-image-edit-hq", 20, 7, 128, 112, false},
+		{"mage-flow-edit-turbo", 4, 1, 128, 112, true},
+		{"flux2-klein-base-4b", 20, 4, 136, 112, true},
 	} {
 		t.Run(tt.model, func(t *testing.T) {
 			req := generationRequest{Model: tt.model, Prompt: "make the sky blue"}
@@ -107,8 +130,8 @@ func TestNewBundleParameters(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if params.Width != tt.width || params.Height != tt.height || params.CFGScale != tt.cfg || params.Steps != 20 {
-				t.Fatalf("parameters: got %+v, want %dx%d, CFG %v and 20 steps", params, tt.width, tt.height, tt.cfg)
+			if params.Width != tt.width || params.Height != tt.height || params.CFGScale != tt.cfg || params.Steps != tt.steps {
+				t.Fatalf("parameters: got %+v, want %dx%d, CFG %v and %d steps", params, tt.width, tt.height, tt.cfg, tt.steps)
 			}
 			if tt.reference {
 				if params.InitImage != nil || len(params.RefImages) != 1 || params.RefImages[0] != source {

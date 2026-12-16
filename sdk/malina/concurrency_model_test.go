@@ -31,14 +31,9 @@ const (
 	secondSteps = 11
 )
 
-// These workflows cancel at DGL entry, before any model file is read. No model
-// fixture is needed, but the pinned native library and local Malina fix are.
+// These workflows cancel at DGL entry, before any model file is read.
 func TestMalinaWorkflowCancellation(t *testing.T) {
-	libPath := os.Getenv("MALINA_LIB")
-	if libPath == "" {
-		t.Skip("MALINA_LIB is required for native workflow checks")
-	}
-	if err := malina.Init(malina.WithLibPath(libPath)); err != nil {
+	if err := malina.Init(); err != nil {
 		t.Fatal(err)
 	}
 	for _, workflow := range []string{"detail", "animatediff", "moss"} {
@@ -296,8 +291,11 @@ func TestMalinaUpscaleMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest, err := mdls.LoadManifest(malinamodels.BundleRealESRGANX4Anime)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		t.Skipf("upscaler bundle is not installed: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := malina.Init(malina.WithLibPath(malinalibs.Path(""))); err != nil {
 		t.Fatal(err)
@@ -356,8 +354,11 @@ func TestMalinaDetailMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest, err := mdls.LoadManifest(malinamodels.BundleADetailerFaceYOLOv8N)
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
 		t.Skipf("ADetailer bundle is not installed: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err := malina.Init(malina.WithLibPath(malinalibs.Path(""))); err != nil {
 		t.Fatal(err)

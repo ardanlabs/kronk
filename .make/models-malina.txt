@@ -1,0 +1,17 @@
+sd-1.5
+adetailer-face-yolov8n
+realesrgan-x4-anime
+animatediff-sd1.5
+controlnet-canny-sd1.5
+sdxl-base-1.0
+controlnet-union-sdxl
+flux2-klein-base-4b
+llada-image-turbo
+mage-flow-turbo
+mage-flow-edit-turbo
+minit2i-b-16
+moss-image-edit-hq
+moss-image-sft
+z-image-turbo
+z-image-turbo-controlnet-union
+wan2.2-s2v-14b

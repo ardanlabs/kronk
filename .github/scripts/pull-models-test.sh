@@ -23,6 +23,7 @@ cat > "$tmp/models" <<'EOF'
 
 kronk org/target # Existing two-column entries still work.
 bucky ggml-tiny.bin
+malina sd-1.5
 kronk org/inkling dspark https://huggingface.co/other/draft/resolve/main/spark.gguf
   kronk org/inkling dflash2 https://huggingface.co/other/draft/resolve/main/head.gguf?download=true
 kronk org/other dspark https://huggingface.co/other/draft/resolve/main/Mainline_Support/head.gguf_file
@@ -33,6 +34,7 @@ bash "$script_dir/pull-models.sh" "$tmp/models"
 cat > "$tmp/expected" <<'EOF'
 <model><pull><--local><org/target>
 <bucky><model><pull><--local><ggml-tiny.bin>
+<malina><model><pull><--local><sd-1.5>
 <model><pull><--local><org/inkling><--draft-method><dspark><--draft><https://huggingface.co/other/draft/resolve/main/spark.gguf>
 <model><pull><--local><org/inkling><--draft-method><dflash2><--draft><https://huggingface.co/other/draft/resolve/main/head.gguf?download=true>
 <model><pull><--local><org/other><--draft-method><dspark><--draft><https://huggingface.co/other/draft/resolve/main/Mainline_Support/head.gguf_file>
@@ -45,6 +47,7 @@ for entry in \
   'kronk org/target dspark' \
   'kronk org/target dspark https://example.com/head extra' \
   'bucky ggml-tiny.bin dspark https://example.com/head' \
+  'malina sd-1.5 dspark https://example.com/head' \
   'unknown org/target'; do
   : > "$PULL_MODEL_TEST_CALLS"
   printf '%s\n' "$entry" > "$tmp/models"

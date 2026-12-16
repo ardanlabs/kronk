@@ -93,14 +93,15 @@ directory without `version.json` as read-only. Default verification requires
 managed metadata. The local install command uses the data root, so check
 that the server actually selects the directory you installed.
 
-**Upgrades and offline use.** Malina v1.2.7 uses `master-1218-1f84309`.
+**Upgrades and offline use.** Malina v1.2.8 uses `master-1254-25168e5`.
 After upgrading Kronk, run `kronk malina libs --local` again and restart
 the server. This replaces an older managed release when needed. Neither an
 older nor a newer library is necessarily compatible. Use the default rather
 than `--upgrade` (latest) or `--version` (explicit release) unless you have
 verified compatibility. Before going offline, install the matching release
 for the target platform and download the model. Kronk does not hot-reload
-libraries or update user-managed builds.
+libraries or update user-managed builds. If you manage the directory yourself,
+replace or rebuild the library at the pinned revision before restarting.
 
 ### 19.3 Manage Model Bundles
 
@@ -130,16 +131,16 @@ are not automatic overrides.
 | `z-image-turbo`                         | Set 8 steps and CFG 1.                                                        |
 | `llada-image-turbo`                     | Set 4 steps and CFG 1. Its separate reference editing mode is not available.   |
 | `moss-image-sft`                        | Try CFG 3 and dimensions divisible by 16.                                      |
-| `flux2-klein-4b`, `flux2-klein-9b`      | Gated, distilled models. Set 4 steps.                                         |
+| `mage-flow-turbo`                       | Text only. Defaults to 4 steps and CFG 1. Use multiples of 16.                |
+| `mage-flow-edit-turbo`                  | Reference editing only. Defaults to 4 steps and CFG 1. Use multiples of 16.   |
+| `minit2i-b-16`                          | Text only, 512×512. Defaults to 100 steps and CFG 6.                          |
 | `flux2-klein-base-4b`                   | Undistilled generation and reference editing. Defaults to 20 steps and CFG 4. |
-| `qwen-image-2.1`                        | Generation and reference editing. Defaults to 20 steps and CFG 6. Use multiples of 32. |
 | `moss-image-edit-hq`                    | Editing only. Requires a source image. Use multiples of 16.                    |
 
-For gated FLUX.2 downloads, accept the license on Hugging Face and set
-`KRONK_HF_TOKEN` or `HF_TOKEN` to a token with read access in the environment
-of the process downloading the model. For browser downloads that means the
-server, not the browser. Qwen Image 2.1 is for research and evaluation unless
-you obtain a separate commercial license. Check each bundle's terms.
+All 20 bundles are ungated. Check each bundle's license before use. The two
+Mage-Flow bundles each store a copy of the Qwen3-VL encoder and Mage VAE.
+For reference editing, pull `kronk malina model pull mage-flow-edit-turbo --local`.
+The text-only checkpoint cannot replace the editing checkpoint.
 
 ### 19.4 Server Configuration and Resources
 
@@ -191,8 +192,8 @@ See [Model Pool and Resource Budgets](https://www.kronkai.com/manual#84-model-po
 2. Open **Apps → Image Generator**. Select an installed generation model.
    Changing models resets **Steps** and **CFG scale** to the API defaults.
 3. Choose **Text to image** and describe the result, or **Image to image**,
-   upload a PNG or JPEG and describe the change. MOSS Image Edit HQ selects
-   image mode automatically.
+   upload a PNG or JPEG and describe the change. The browser selects the
+   mode automatically when a bundle supports only one operation.
 4. Leave **Size** on **Automatic** or choose an output size. Open
    **Generation settings** to adjust sampling, seed and, where available,
    edit strength.
@@ -252,8 +253,8 @@ Use these fields for either operation. Generation rejects unknown JSON fields.
 | `prompt`          | Required      | Nonblank description or editing instruction                                    |
 | `negative_prompt` | Empty         | Features to avoid. Neither prompt may contain a NUL character.                 |
 | `size`            | Automatic     | `WIDTHxHEIGHT`, 64–1024 each, multiples of 8 unless stricter rules apply below |
-| `steps`           | `20`          | Integer from 1 to 1,000                                                        |
-| `cfg_scale`       | `7`, `4` or `6` | Positive finite number. See [bundle defaults](#193-manage-model-bundles).   |
+| `steps`           | By bundle     | Integer from 1 to 1,000. See [bundle defaults](#193-manage-model-bundles).    |
+| `cfg_scale`       | By bundle     | Positive finite number. See [bundle defaults](#193-manage-model-bundles).     |
 | `seed`            | `-1`          | Signed 64-bit integer. Use `-1` for a random result.                            |
 | `n`               | `1`           | One image only. Zero also selects the default.                                 |
 | `response_format` | `b64_json`    | Base64 PNG only. No URL output.                                               |
@@ -261,7 +262,7 @@ Use these fields for either operation. Generation rejects unknown JSON fields.
 | `user`            | Empty         | Optional string. Does not select a model or grant access.                     |
 
 Omit `size` for automatic sizing. Text generation defaults to `512x512`.
-Qwen Image 2.1 requires multiples of 32 for both operations.
+MiniT2I accepts only `512x512`. Both Mage-Flow bundles require multiples of 16.
 
 #### Edit an image
 
@@ -287,7 +288,7 @@ differently depending on the model:
 | ---------------------------------- | ----------------------------------------------------------------------------- | ---------------- |
 | Standard image-to-image            | Resizes the source to the output size and uses it as the starting image.       | 8 pixels         |
 | `moss-image-edit-hq`               | Resizes the source for the bundled editing workflow. No strength control.      | 16 pixels        |
-| `qwen-image-2.1`                   | Uses the source as a reference for the instruction. No strength control.       | 32 pixels        |
+| `mage-flow-edit-turbo`             | Uses the source as a reference for the instruction. No strength control.       | 16 pixels        |
 | `flux2-klein-base-4b`              | Uses the source as a reference for the instruction. No strength control.       | 8 pixels         |
 
 For standard edits, `strength` defaults to `0.75`. Use a finite number
@@ -297,7 +298,7 @@ Omit `strength` for MOSS Image Edit HQ and reference edits.
 With automatic sizing, the server scales down proportionally to fit within
 1024×1024, then rounds each side down to the required multiple. For example,
 1600×901 becomes 1024×576 with SD 1.5. A 139×119 source becomes 128×112
-with MOSS Image Edit HQ or 128×96 with Qwen. If a side falls below 64 pixels,
+with MOSS Image Edit HQ or Mage-Flow Edit Turbo. If a side falls below 64 pixels,
 crop or resize the source first.
 
 An explicit `size` must already be aligned. It can stretch a standard or
@@ -392,7 +393,15 @@ depth, scribble, Canny edges, surface normals or segmentation. Selecting a
 task does not prepare the input. The SD 1.5 Canny bundle needs no task
 selection. ADetailer inpainting and AnimateDiff output dimensions must be
 multiples of 64. AnimateDiff does not accept image or audio conditioning.
+Wan S2V runs text and audio encoding on the CPU on Metal to avoid a native
+crash. Use the returned frame rate for playback: Wan S2V outputs 16 fps.
 Video results can include audio, but Motion-JPEG AVI export is video-only.
+
+For direct SDK use, set `Steps` and `CFGScale` explicitly to match the table.
+For Mage-Flow, set `DiffusionModelPath`, `LLMPath` and `VAEPath`. For editing,
+also set `LLMVisionPath` and supply `RefImages` instead of `InitImage`.
+For MiniT2I, set `DiffusionModelPath` and point `T5XXLPath` at FLAN-T5 Large.
+Leave `VAEPath` empty. Kronk does not expose embedded media metadata inspection.
 
 The server does not accept masks, multiple reference uploads, video inputs
 or arbitrary generation scripts. A prompt containing a path or URL does

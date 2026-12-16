@@ -51,7 +51,7 @@ function Invoke-BuckyDiarizationExample {
 
 # ./pwr.ps1 example-chat
 function Invoke-ChatExample {
-    Invoke-GoExample -ExamplePath "./chat/main.go"
+    Invoke-GoExample -ExamplePath "./chat"
 }
 
 # ./pwr.ps1 example-concurrency
@@ -62,6 +62,16 @@ function Invoke-ConcurrencyExample {
 # ./pwr.ps1 example-decision
 function Invoke-DecisionExample {
     Invoke-GoExample -ExamplePath "./decision/main.go"
+}
+
+# ./pwr.ps1 example-decision-audio
+function Invoke-DecisionAudioExample {
+    Invoke-GoExample -ExamplePath "./decision-audio/main.go"
+}
+
+# ./pwr.ps1 example-decision-image
+function Invoke-DecisionImageExample {
+    Invoke-GoExample -ExamplePath "./decision-image/main.go"
 }
 
 # ./pwr.ps1 example-embedding
@@ -144,9 +154,15 @@ function Invoke-ResponseExample {
     Invoke-GoExample -ExamplePath "./response/main.go"
 }
 
-# ./pwr.ps1 example-session-store
-function Invoke-SessionStoreExample {
-    Invoke-GoExample -ExamplePath "./session-store/..."
+# ./pwr.ps1 example-imc-storage -Arguments "-phase", "save", "-model", "C:\models\model.gguf"
+function Invoke-ImcStorageExample {
+    param([string[]]$ExampleArguments = @())
+    Invoke-GoExample -ExamplePath "./imc-storage" -AdditionalArguments $ExampleArguments
+}
+
+# ./pwr.ps1 example-speech
+function Invoke-SpeechExample {
+    Invoke-GoExample -ExamplePath "./speech/main.go"
 }
 
 # ./pwr.ps1 example-vision
@@ -200,6 +216,11 @@ function Invoke-YzmaStep8Example {
 # ./pwr.ps1 example-yzma-step9
 function Invoke-YzmaStep9Example {
     Invoke-GoExample -ExamplePath "./yzma/step9/main.go"
+}
+
+# ./pwr.ps1 example-yzma-step10
+function Invoke-YzmaStep10Example {
+    Invoke-GoExample -ExamplePath "./yzma/step10/main.go"
 }
 
 function Invoke-YzmaCurlRequest {

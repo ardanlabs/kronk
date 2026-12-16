@@ -161,7 +161,9 @@ func (m *Malina) Detail(ctx context.Context, params model.DetailParams) (model.G
 	return value.(model.GeneratedImage), nil
 }
 
-// GenerateVideo admits and synchronously executes one AnimateDiff generation.
+// GenerateVideo runs AnimateDiff or audio-conditioned Wan S2V synchronously.
+// Use the returned FPS for playback. Wan S2V produces 16 fps even when the
+// requested rate differs.
 func (m *Malina) GenerateVideo(ctx context.Context, params model.VideoParams) (model.GeneratedVideo, error) {
 	if err := params.Validate(); err != nil {
 		return model.GeneratedVideo{}, err

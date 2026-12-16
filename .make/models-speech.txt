@@ -1,0 +1,4 @@
+ggml-org/chatterbox-turbo-Q8_0
+ggml-org/Qwen3-TTS-12Hz-1.7B-Base-Q8_0
+ggml-org/Kokoro-82M-F32
+ggml-org/tiny-voca-F32

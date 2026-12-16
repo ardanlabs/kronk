@@ -121,7 +121,7 @@ function Invoke-GhTestsOnly {
 
                 $sdkPackages = @(go list ./sdk/...)
                 Assert-NativeCommandSucceeded -Command "go list ./sdk/..."
-                $sdkPackages = @($sdkPackages | Where-Object { $_ -notlike "*/sdk/kronk/tests" })
+                $sdkPackages = @($sdkPackages | Where-Object { $_ -notmatch '/sdk/kronk/tests(/|$)' })
                 go test -v -p=1 -count=1 $sdkPackages
                 Assert-NativeCommandSucceeded -Command "go test SDK packages"
 
@@ -134,13 +134,13 @@ function Invoke-GhTestsOnly {
                 go test -v -count=1 -timeout 6m -run '^TestSuite$' ./sdk/kronk/tests/draft
                 Assert-NativeCommandSucceeded -Command "go test draft"
 
-                go test -v -count=1 -timeout 6m -run '^TestSuite/SimpleMedia$' ./sdk/kronk/tests/vision
+                go test -v -count=1 -timeout 6m -run '^(TestSuite|Test_PooledVision|TestUncachedMediaSmallBatch)$' ./sdk/kronk/tests/vision
                 Assert-NativeCommandSucceeded -Command "go test vision"
 
                 go test -v -count=1 -timeout 6m -run '^TestSuite$' ./sdk/kronk/tests/vision_imc
                 Assert-NativeCommandSucceeded -Command "go test vision_imc"
 
-                go test -v -count=1 -timeout 6m -run '^(TestSuite|TestConcurrentEmbeddings)$' ./sdk/kronk/tests/embed
+                go test -v -count=1 -timeout 6m -run '^TestSuite$' ./sdk/kronk/tests/embed
                 Assert-NativeCommandSucceeded -Command "go test embed"
 
                 go test -v -count=1 -timeout 6m -run '^TestSuite$' ./sdk/kronk/tests/rerank
@@ -154,6 +154,12 @@ function Invoke-GhTestsOnly {
 
                 go test -v -count=1 -timeout 6m -run '^TestSuite$' ./sdk/kronk/tests/hybrid_vision_imc
                 Assert-NativeCommandSucceeded -Command "go test hybrid_vision_imc"
+
+                go test -v -count=1 -timeout 20m -run '^(TestSuite|TestSuiteMultiSlot)$' ./sdk/kronk/tests/inkling2
+                Assert-NativeCommandSucceeded -Command "go test inkling2"
+
+                go test -v -count=1 -timeout 20m ./sdk/kronk/tests/qwen4
+                Assert-NativeCommandSucceeded -Command "go test qwen4"
             }
         }
 }
@@ -167,28 +173,63 @@ function Invoke-GhTests {
     Show-GoFixDiff
 }
 
-# Run the native Malina SDK and model-server integration tests explicitly.
-# These tests require stable-diffusion.cpp and the sd-1.5 model, and are not
-# part of the ordinary local or GitHub test suites.
+function Invoke-LocalTestSuite {
+    param([scriptblock]$Suite)
+
+    Invoke-WithEnvironment -Remove $LocalTestEnvironmentOverrides -Variables @{ GITHUB_WORKSPACE = $RepoRoot } -Action {
+        Invoke-InDirectory -Path $RepoRoot -Action $Suite
+    }
+}
+
+# ./pwr.ps1 test-bucky
+function Invoke-BuckyTests {
+    Write-Section "RUN BUCKY TESTS"
+    Invoke-LocalTestSuite {
+        Invoke-KronkCli -CommandArguments @("bucky", "libs", "--local")
+        Install-BuckyModels
+        go test -v -p=1 -count=1 -timeout 10m ./sdk/bucky/... ./sdk/tools/bucky/...
+        Assert-NativeCommandSucceeded -Command "go test Bucky"
+    }
+}
+
+# ./pwr.ps1 test-speech
+function Invoke-SpeechTests {
+    Install-Libraries
+    Write-Section "RUN SPEECH TESTS"
+    Invoke-LocalTestSuite {
+        go test -v -p=1 -count=1 -timeout 20m -tags speech_integration ./sdk/kronk/model/internal/speech
+        Assert-NativeCommandSucceeded -Command "go test speech integration"
+
+        go test -v -p=1 -count=1 -timeout 20m -run Speech ./sdk/kronk/model ./sdk/kronk/modelprofile ./sdk/kronk/modelprofile/arch ./sdk/kronk/vram ./sdk/kronk/pool
+        Assert-NativeCommandSucceeded -Command "go test speech"
+    }
+}
+
+# ./pwr.ps1 test-decision
+function Invoke-DecisionTests {
+    Install-TestDecision
+    Write-Section "RUN DECISION INTEGRATION TESTS"
+    Invoke-LocalTestSuite {
+        go test -v -p=1 -count=1 -timeout 60m -tags=decision_integration -run '^TestDecisionModels$' ./sdk/kronk/model
+        Assert-NativeCommandSucceeded -Command "go test decision integration"
+    }
+}
+
 # ./pwr.ps1 test-malina
 function Invoke-MalinaTests {
     Install-TestMalina
 
     Write-Section "RUN MALINA INTEGRATION TESTS"
-    Invoke-WithEnvironment `
-        -Remove $LocalTestEnvironmentOverrides `
-        -Variables @{
-            GITHUB_WORKSPACE = $RepoRoot
-        } `
-        -Action {
-            Invoke-InDirectory -Path $RepoRoot -Action {
-                go test -v -p=1 -count=1 -timeout 20m -tags=malina_integration -run '^TestMalinaModelInference$' ./sdk/malina
-                Assert-NativeCommandSucceeded -Command "go test Malina SDK integration"
+    Invoke-LocalTestSuite {
+        go test -v -p=1 -count=1 ./sdk/tools/malina/... ./cmd/server/app/domain/imageapp
+        Assert-NativeCommandSucceeded -Command "go test Malina tools and image requests"
 
-                go test -v -p=1 -count=1 -timeout 20m -tags=malina_integration -run '^TestImageGenerationModel$' ./cmd/server/app/domain/imageapp
-                Assert-NativeCommandSucceeded -Command "go test Malina server integration"
-            }
-        }
+        go test -v -p=1 -count=1 -timeout 60m -tags=malina_integration -run '^TestMalina' ./sdk/malina ./sdk/malina/pool
+        Assert-NativeCommandSucceeded -Command "go test Malina SDK integration"
+
+        go test -v -p=1 -count=1 -timeout 20m -tags=malina_integration -run '^(TestImageGenerationModel|TestListMalina.*)$' ./cmd/server/api/services/kronk/tests
+        Assert-NativeCommandSucceeded -Command "go test Malina server integration"
+    }
 }
 
 # Run the native OpenVINO diagnostic and inference probe explicitly. This test

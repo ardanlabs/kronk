@@ -57,20 +57,20 @@ var (
 	// BundleMOSSImageEditHQ identifies the MOSS-Image Edit HQ bundle.
 	BundleMOSSImageEditHQ = newBundleName("moss-image-edit-hq")
 
-	// BundleQwenImage21 identifies the Qwen Image 2.1 bundle.
-	BundleQwenImage21 = newBundleName("qwen-image-2.1")
+	// BundleMageFlowTurbo identifies the Mage-Flow text-to-image bundle.
+	BundleMageFlowTurbo = newBundleName("mage-flow-turbo")
+
+	// BundleMageFlowEditTurbo identifies the Mage-Flow reference editing bundle.
+	BundleMageFlowEditTurbo = newBundleName("mage-flow-edit-turbo")
+
+	// BundleMiniT2IB16 identifies the MiniT2I B/16 bundle.
+	BundleMiniT2IB16 = newBundleName("minit2i-b-16")
 
 	// BundleFlux2KleinBase4B identifies the undistilled FLUX.2 Klein Base 4B bundle.
 	BundleFlux2KleinBase4B = newBundleName("flux2-klein-base-4b")
 
 	// BundleZImageTurboControlNetUnion identifies the Z-Image-Turbo Union ControlNet bundle.
 	BundleZImageTurboControlNetUnion = newBundleName("z-image-turbo-controlnet-union")
-
-	// BundleFlux2Klein4B identifies the FLUX.2 Klein 4B bundle.
-	BundleFlux2Klein4B = newBundleName("flux2-klein-4b")
-
-	// BundleFlux2Klein9B identifies the FLUX.2 Klein 9B bundle.
-	BundleFlux2Klein9B = newBundleName("flux2-klein-9b")
 )
 
 // BundleName identifies a curated model bundle.
@@ -199,6 +199,9 @@ const ManifestFilename = "manifest.json"
 
 // Catalog returns the curated model bundles supported by Kronk's Malina SDK.
 func Catalog() []Bundle {
+	mageLLM := BundleFile{Role: RoleLLM, Filename: "Qwen3-VL-4B-Instruct-Q4_K_M.gguf", URL: "https://huggingface.co/unsloth/Qwen3-VL-4B-Instruct-GGUF/resolve/00c00da0690c4b14b5539b02c4ea5d7c9102b35e/Qwen3-VL-4B-Instruct-Q4_K_M.gguf", Size: "2.5 GB"}
+	mageVAE := BundleFile{Role: RoleVAE, Filename: "mage_flow_vae_bf16.safetensors", URL: "https://huggingface.co/Comfy-Org/Mage-Flow/resolve/6ff68fbf3c667325e961d551691b246791d5eec0/vae/mage_flow_vae_bf16.safetensors", Size: "345 MB"}
+
 	return []Bundle{
 		{
 			Name:             BundleSD15,
@@ -558,35 +561,35 @@ func Catalog() []Bundle {
 			},
 		},
 		{
-			Name:             BundleQwenImage21,
-			Description:      "Qwen Image 2.1 — generation and reference-image editing with Q4_K_M diffusion, Qwen3-VL-8B text and vision encoders, and matching VAE. Four files (~11.2 GB total); research/evaluation only without a commercial license.",
-			License:          "Qwen Research (research/evaluation only; commercial license required for commercial use)",
+			Name:             BundleMageFlowTurbo,
 			BasicTextToImage: true,
+			Description:      "Mage-Flow Turbo with INT8 diffusion, Qwen3-VL 4B and Mage VAE. Four-step text-to-image (~7.0 GB total).",
+			License:          "MIT / Apache-2.0",
 			Files: []BundleFile{
-				{
-					Role:     RoleDiffusion,
-					Filename: "qwen-image-2.1-Q4_K_M.gguf",
-					URL:      "https://huggingface.co/unsloth/Qwen-Image-2.1-GGUF/resolve/2c31ccd392b367a6637841a143813320a02dff55/qwen-image-2.1-Q4_K_M.gguf",
-					Size:     "4.2 GB",
-				},
-				{
-					Role:     RoleLLM,
-					Filename: "Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf",
-					URL:      "https://huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF/resolve/b93a7ee713758252c555be4210c00540df954dc2/Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf",
-					Size:     "5.1 GB",
-				},
-				{
-					Role:     RoleLLMVision,
-					Filename: "mmproj-BF16.gguf",
-					URL:      "https://huggingface.co/unsloth/Qwen3-VL-8B-Instruct-GGUF/resolve/b93a7ee713758252c555be4210c00540df954dc2/mmproj-BF16.gguf",
-					Size:     "1.2 GB",
-				},
-				{
-					Role:     RoleVAE,
-					Filename: "qwen_image_2.1_vae_bf16.safetensors",
-					URL:      "https://huggingface.co/unsloth/Qwen-Image-2.1-FP8/resolve/bb21a8ba7f0371c19ad1f72c82a5e8fc10f39939/vae/qwen_image_2.1_vae_bf16.safetensors",
-					Size:     "676 MB",
-				},
+				{Role: RoleDiffusion, Filename: "mage_flow_turbo_int8_convrot.safetensors", URL: "https://huggingface.co/Comfy-Org/Mage-Flow/resolve/6ff68fbf3c667325e961d551691b246791d5eec0/diffusion_models/mage_flow_turbo_int8_convrot.safetensors", Size: "4.2 GB"},
+				mageLLM,
+				mageVAE,
+			},
+		},
+		{
+			Name:        BundleMageFlowEditTurbo,
+			Description: "Mage-Flow Edit Turbo with INT8 diffusion, Qwen3-VL 4B, vision projector and Mage VAE. Four-step reference-image editing (~7.8 GB total).",
+			License:     "MIT / Apache-2.0",
+			Files: []BundleFile{
+				{Role: RoleDiffusion, Filename: "mage_flow_edit_turbo_int8_convrot.safetensors", URL: "https://huggingface.co/Comfy-Org/Mage-Flow/resolve/6ff68fbf3c667325e961d551691b246791d5eec0/diffusion_models/mage_flow_edit_turbo_int8_convrot.safetensors", Size: "4.2 GB"},
+				mageLLM,
+				{Role: RoleLLMVision, Filename: "mmproj-BF16.gguf", URL: "https://huggingface.co/unsloth/Qwen3-VL-4B-Instruct-GGUF/resolve/00c00da0690c4b14b5539b02c4ea5d7c9102b35e/mmproj-BF16.gguf", Size: "839 MB"},
+				mageVAE,
+			},
+		},
+		{
+			Name:             BundleMiniT2IB16,
+			BasicTextToImage: true,
+			Description:      "MiniT2I B/16 text-to-image with FLAN-T5 Large. Two files (~4.2 GB total); no separate VAE.",
+			License:          "MIT / Apache-2.0",
+			Files: []BundleFile{
+				{Role: RoleDiffusion, Filename: "minit2i-b-16.safetensors", URL: "https://huggingface.co/MiniT2I/MiniT2I/resolve/5b4da2870d1554992670d1005567e9d55b1b37bb/minit2i-b-16/transformer/diffusion_pytorch_model.safetensors", Size: "1.0 GB"},
+				{Role: RoleT5XXL, Filename: "flan-t5-large.safetensors", URL: "https://huggingface.co/google/flan-t5-large/resolve/0613663d0d48ea86ba8cb3d7a44f0f65dc596a2a/model.safetensors", Size: "3.1 GB"},
 			},
 		},
 		{
@@ -612,60 +615,6 @@ func Catalog() []Bundle {
 					Filename: "Qwen3-4B-Q4_K_M.gguf",
 					URL:      "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/22c9fc8a8c7700b76a1789366280a6a5a1ad1120/Qwen3-4B-Q4_K_M.gguf",
 					Size:     "2.5 GB",
-				},
-			},
-		},
-		{
-			Name:             BundleFlux2Klein4B,
-			Description:      "FLUX.2 [klein] 4B — compact 4-step distilled model with Qwen3-4B text encoder. Three files (~5.3 GB total).",
-			License:          "FLUX Non-Commercial",
-			Gated:            true,
-			BasicTextToImage: true,
-			Files: []BundleFile{
-				{
-					Role:     RoleDiffusion,
-					Filename: "flux-2-klein-4b-Q4_0.gguf",
-					URL:      "https://huggingface.co/leejet/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_0.gguf",
-					Size:     "2.5 GB",
-				},
-				{
-					Role:     RoleVAE,
-					Filename: "ae.safetensors",
-					URL:      "https://huggingface.co/black-forest-labs/FLUX.2-dev/resolve/main/ae.safetensors",
-					Size:     "335 MB",
-				},
-				{
-					Role:     RoleLLM,
-					Filename: "Qwen3-4B-Q4_K_M.gguf",
-					URL:      "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
-					Size:     "2.5 GB",
-				},
-			},
-		},
-		{
-			Name:             BundleFlux2Klein9B,
-			Description:      "FLUX.2 [klein] 9B — flagship 4-step distilled model with Qwen3-8B text encoder. Three files (~16 GB total).",
-			License:          "FLUX Non-Commercial",
-			Gated:            true,
-			BasicTextToImage: true,
-			Files: []BundleFile{
-				{
-					Role:     RoleDiffusion,
-					Filename: "flux-2-klein-9b-Q4_0.gguf",
-					URL:      "https://huggingface.co/leejet/FLUX.2-klein-9B-GGUF/resolve/main/flux-2-klein-9b-Q4_0.gguf",
-					Size:     "5.6 GB",
-				},
-				{
-					Role:     RoleVAE,
-					Filename: "ae.safetensors",
-					URL:      "https://huggingface.co/black-forest-labs/FLUX.2-dev/resolve/main/ae.safetensors",
-					Size:     "335 MB",
-				},
-				{
-					Role:     RoleLLM,
-					Filename: "Qwen3-8B-Q4_K_M.gguf",
-					URL:      "https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf",
-					Size:     "5.0 GB",
 				},
 			},
 		},
