@@ -245,60 +245,22 @@ type Model struct {
 // memory, batch engine, and (when configured) draft model; release them
 // via Model.Unload when finished.
 func NewModel(ctx context.Context, cfg Config) (_ *Model, err error) {
-	l := cfg.Log
-	if cfg.Log == nil {
-		l = func(ctx context.Context, msg string, args ...any) {}
+	m := Model{cfg: cfg, log: cfg.Log, projFile: cfg.ProjFile}
+	if err := m.prepareModelConfig(ctx); err != nil {
+		return nil, err
 	}
 
-	if cfg.ChatTemplateKwargs != nil {
-		cfg.ChatTemplateKwargs = cfg.ChatTemplateKwargs.Clone()
-	}
-
-	if len(cfg.ModelFiles) == 0 {
-		return nil, fmt.Errorf("model required")
-	}
-
-	if err := validateConfig(ctx, cfg, l); err != nil {
-		return nil, fmt.Errorf("validate-config: unable to validate config: %w", err)
-	}
-
-	var projDevice llama.GGMLBackendDevice
-	if cfg.ProjDevice != "" {
-		projDevice = resolveBackendDevice(cfg.ProjDevice)
-		if projDevice == 0 {
-			return nil, fmt.Errorf("resolve projector device: unknown device: %s", cfg.ProjDevice)
-		}
-	}
-
-	// -------------------------------------------------------------------------
-
-	plan, err := resolveSpeculationPlan(ctx, l, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("resolve speculation: %w", err)
-	}
-	cfg.speculationPlan = plan
-
-	mParams, ka, err := buildModelParams(ctx, &cfg, plan.LoadMTP, l)
+	mParams, ka, err := buildModelParams(ctx, &m.cfg, m.cfg.speculationPlan.LoadMTP, m.log)
 	if err != nil {
 		return nil, err
 	}
 
-	applyNUMA(ctx, cfg, l)
-
-	// -------------------------------------------------------------------------
-
-	mdl, loadDuration, err := loadModel(ctx, l, cfg.ModelFiles, mParams, ka)
+	applyNUMA(ctx, m.cfg, m.log)
+	mdl, loadDuration, err := loadModel(ctx, m.log, m.cfg.ModelFiles, mParams, ka)
 	if err != nil {
 		return nil, err
 	}
-
-	m := Model{
-		cfg:        cfg,
-		log:        l,
-		model:      mdl,
-		projFile:   cfg.ProjFile,
-		projDevice: projDevice,
-	}
+	m.model = mdl
 
 	// Until construction succeeds, this function owns the shared resources.
 	// Runtime initialization releases its own partial resources on failure.
@@ -313,113 +275,169 @@ func NewModel(ctx context.Context, cfg Config) (_ *Model, err error) {
 		}
 	}()
 
+	if err := m.resolveModelCapabilities(ctx); err != nil {
+		return nil, err
+	}
+
+	// Speech uses its own context and decoder, without a chat template.
+	if m.modelInfo.IsSpeechModel {
+		if err := m.initSpeechModel(ctx); err != nil {
+			return nil, err
+		}
+		m.recordVRAM(ctx)
+		metrics.AddModelFileLoadTime(m.modelInfo.ID, loadDuration)
+	} else {
+		if err := m.configureRuntime(ctx); err != nil {
+			return nil, err
+		}
+		metrics.AddModelFileLoadTime(m.modelInfo.ID, loadDuration)
+		m.recordVRAM(ctx)
+
+		if err := m.resolveModelParameters(ctx); err != nil {
+			return nil, err
+		}
+		if err := m.loadAdapters(ctx); err != nil {
+			return nil, err
+		}
+		if err := m.initRuntime(ctx); err != nil {
+			return nil, errors.Join(err, m.freeAdapters())
+		}
+	}
+
+	loaded = true
+	return &m, nil
+}
+
+func (m *Model) prepareModelConfig(ctx context.Context) error {
+	if m.log == nil {
+		m.log = func(ctx context.Context, msg string, args ...any) {}
+	}
+	if m.cfg.ChatTemplateKwargs != nil {
+		m.cfg.ChatTemplateKwargs = m.cfg.ChatTemplateKwargs.Clone()
+	}
+
+	if len(m.cfg.ModelFiles) == 0 {
+		return fmt.Errorf("model required")
+	}
+	if err := validateConfig(ctx, m.cfg, m.log); err != nil {
+		return fmt.Errorf("validate-config: unable to validate config: %w", err)
+	}
+
+	if m.cfg.ProjDevice != "" {
+		m.projDevice = resolveBackendDevice(m.cfg.ProjDevice)
+		if m.projDevice == 0 {
+			return fmt.Errorf("resolve projector device: unknown device: %s", m.cfg.ProjDevice)
+		}
+	}
+
+	plan, err := resolveSpeculationPlan(ctx, m.log, m.cfg)
+	if err != nil {
+		return fmt.Errorf("resolve speculation: %w", err)
+	}
+	m.cfg.speculationPlan = plan
+	return nil
+}
+
+func (m *Model) resolveModelCapabilities(ctx context.Context) error {
+	plan := m.cfg.speculationPlan
 	if plan.Source == speculationSourceMTP && plan.MTPArtifact == mtpArtifactEmbedded {
-		targetEmbeddingWidth := llama.ModelNEmbd(mdl)
-		mtpOutputWidth := llama.ModelNEmbdOut(mdl)
+		targetEmbeddingWidth := llama.ModelNEmbd(m.model)
+		mtpOutputWidth := llama.ModelNEmbdOut(m.model)
 		compatiblePlan, err := mtpengine.ResolveEmbeddedCompatibility(plan, targetEmbeddingWidth, mtpOutputWidth)
 		if err != nil {
-			return nil, fmt.Errorf("resolve speculation compatibility: %w", err)
+			return fmt.Errorf("resolve speculation compatibility: %w", err)
 		}
 		if compatiblePlan.Source == speculationSourceNone {
-			l(ctx, "speculation", "status", "DISABLED",
+			m.log(ctx, "speculation", "status", "DISABLED",
 				"source", "embedded-mtp",
 				"reason", "embedding-width-mismatch",
 				"mtp-output-width", mtpOutputWidth,
 				"target-embedding-width", targetEmbeddingWidth)
 		}
-		plan = compatiblePlan
-		cfg.speculationPlan = plan
+		m.cfg.speculationPlan = compatiblePlan
 	}
 
-	configuredPrefillBatchSize := cfg.PrefillBatchSize()
-	modelInfo, err := toModelInfo(cfg, mdl)
+	modelInfo, err := toModelInfo(m.cfg, m.model)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
 	if modelInfo.IsRerankModel {
-		m.rerank, err = loadRerankSpec(cfg.ModelFiles, modelInfo, mdl)
+		m.rerank, err = loadRerankSpec(m.cfg.ModelFiles, modelInfo, m.model)
 		if err != nil {
-			return nil, fmt.Errorf("load rerank model %q: %w", modelInfo.ID, err)
+			return fmt.Errorf("load rerank model %q: %w", modelInfo.ID, err)
 		}
 	}
 
-	cfg.DecisionProtocol = modelInfo.decisionProtocol
+	m.cfg.DecisionProtocol = modelInfo.decisionProtocol
 
 	// Capability discovery needs the same thread defaults as the eventual
 	// runtime, but must precede its batch, cache, sampler and template setup.
-	cfg = adjustThreads(cfg)
-	m.cfg = cfg
+	m.cfg = adjustThreads(m.cfg)
 	m.modelInfo = modelInfo
 	if err := m.loadCapabilities(ctx); err != nil {
-		return nil, err
+		return err
 	}
 
 	// Native-only detection covers bundles without explicit speech metadata.
 	// Mixed chat/audio models retain their existing chat runtime.
 	if m.mtmdCapsKnown && m.mtmdCapabilities.AudioGen && !m.mtmdCapabilities.Chat &&
 		(!modelInfo.IsEmbedModel && !modelInfo.IsRerankModel && !modelInfo.IsDecisionModel) {
-		modelInfo.IsSpeechModel = true
-		modelInfo.profile.Purpose = modelprofile.PurposeSpeech
+		m.modelInfo.IsSpeechModel = true
+		m.modelInfo.profile.Purpose = modelprofile.PurposeSpeech
+	}
+	return nil
+}
+
+func (m *Model) initSpeechModel(ctx context.Context) error {
+	switch {
+	case m.cfg.ProjFile == "":
+		return fmt.Errorf("load speech model %q: matching audio decoder is required: %w", m.modelInfo.ID, ErrSpeechUnsupported)
+	case !m.mtmdCapsKnown:
+		return fmt.Errorf("load speech model %q: native audio-generation capabilities are unavailable: %w", m.modelInfo.ID, ErrSpeechUnsupported)
+	case !m.mtmdCapabilities.AudioGen:
+		return fmt.Errorf("load speech model %q: native bundle does not support audio generation: %w", m.modelInfo.ID, ErrSpeechUnsupported)
 	}
 
-	if modelInfo.IsSpeechModel {
-		switch {
-		case cfg.ProjFile == "":
-			return nil, fmt.Errorf("load speech model %q: matching audio decoder is required: %w", modelInfo.ID, ErrSpeechUnsupported)
-		case !m.mtmdCapsKnown:
-			return nil, fmt.Errorf("load speech model %q: native audio-generation capabilities are unavailable: %w", modelInfo.ID, ErrSpeechUnsupported)
-		case !m.mtmdCapabilities.AudioGen:
-			return nil, fmt.Errorf("load speech model %q: native bundle does not support audio generation: %w", modelInfo.ID, ErrSpeechUnsupported)
-		}
-		m.modelInfo = modelInfo
-		if err := initSpeechRuntime(ctx, &m); err != nil {
-			return nil, fmt.Errorf("load speech model %q: %w", modelInfo.ID, err)
-		}
-		var diag string
-		m.modelInfo.VRAMTotal, m.modelInfo.SlotMemory, diag = calculateVRAMDiag(m.cfg, m.modelInfo)
-		l(ctx, "calculate-vram", "vram-total", humanBytes(m.modelInfo.VRAMTotal),
-			"slot-memory", humanBytes(m.modelInfo.SlotMemory), "diag", diag)
-		metrics.SetVRAM(modelInfo.ID, m.modelInfo.VRAMTotal, m.modelInfo.SlotMemory)
-		metrics.AddModelFileLoadTime(modelInfo.ID, loadDuration)
-		loaded = true
-		return &m, nil
+	if err := initSpeechRuntime(ctx, m); err != nil {
+		return fmt.Errorf("load speech model %q: %w", m.modelInfo.ID, err)
 	}
+	return nil
+}
 
-	// All model/bundle capabilities are now available for runtime selection.
-	// Keep the existing classification and initialization behavior unchanged.
-	pooled := modelInfo.IsEmbedModel || modelInfo.IsRerankModel
-	if err := validateIMCSessionCapacity(cfg, pooled); err != nil {
-		return nil, err
+func (m *Model) configureRuntime(ctx context.Context) error {
+	pooled := m.modelInfo.IsEmbedModel || m.modelInfo.IsRerankModel
+	if err := validateIMCSessionCapacity(m.cfg, pooled); err != nil {
+		return err
 	}
-	cfg = adjustConfig(cfg, mdl, pooled)
+	configuredPrefillBatchSize := m.cfg.PrefillBatchSize()
+	cfg := adjustConfig(m.cfg, m.model, pooled)
 	prefillChunk := cfg.PrefillBatchSize()
 
 	if cfg.MoECacheSize() > 0 {
 		switch {
-		case !modelInfo.profile.MoE.IsMoE:
+		case !m.modelInfo.profile.MoE.IsMoE:
 			moe := *cfg.PtrMoE
 			moe.PtrCacheSize = nil
 			cfg.PtrMoE = &moe
 		case cfg.PtrSplitMode != nil && *cfg.PtrSplitMode == SplitModeTensor:
-			return nil, fmt.Errorf("validate-config: moe cache-size does not support tensor parallelism")
+			return fmt.Errorf("validate-config: moe cache-size does not support tensor parallelism")
 		}
 	}
 
+	plan := cfg.speculationPlan
 	generationRowsPerSlot := 0
 	if !pooled && cfg.DecisionProtocol.IsZero() {
 		generationRowsPerSlot = plan.RowsPerSequence()
-	}
-	if !pooled && cfg.DecisionProtocol.IsZero() {
 		cfg = adjustGenerationBatch(cfg, generationRowsPerSlot, plan.MTP() && plan.Active())
 	}
 
 	generationReserve := cfg.NSeqMax() * generationRowsPerSlot
 	if err := validateGenerationBatchCapacity(cfg.EffectiveNBatch(), generationReserve); err != nil {
-		return nil, fmt.Errorf("resolve batch sizing: %w", err)
+		return fmt.Errorf("resolve batch sizing: %w", err)
 	}
 	effectivePrefill := min(prefillChunk, max(cfg.EffectiveNBatch()-generationReserve, 0))
-	l(ctx, "batch-sizing", "status", "resolved",
+	m.log(ctx, "batch-sizing", "status", "resolved",
 		"configured-prefill-batch-size", configuredPrefillBatchSize,
 		"prefill-batch-size", prefillChunk,
 		"physical-batch-size", cfg.PhysicalBatchSize(),
@@ -435,15 +453,15 @@ func NewModel(ctx context.Context, cfg Config) (_ *Model, err error) {
 		"speculation-active", plan.Active(),
 		"automatic-padding", true)
 
-	cfg.DefaultParams = resolveSamplingDefaults(cfg.DefaultParams, modelInfo.Metadata, cfg.ContextWindow())
+	cfg.DefaultParams = resolveSamplingDefaults(cfg.DefaultParams, m.modelInfo.Metadata, cfg.ContextWindow())
+	m.cfg = cfg
+	return nil
+}
 
-	metrics.AddModelFileLoadTime(modelInfo.ID, loadDuration)
-
-	// -------------------------------------------------------------------------
-
-	var vramDiag string
-	modelInfo.VRAMTotal, modelInfo.SlotMemory, vramDiag = calculateVRAMDiag(cfg, modelInfo)
-	nativeSWALayers, swaErr := llama.ModelNLayerSWA(mdl)
+func (m *Model) recordVRAM(ctx context.Context) {
+	info := &m.modelInfo
+	var diag string
+	info.VRAMTotal, info.SlotMemory, diag = calculateVRAMDiag(m.cfg, *info)
 
 	// The SDK-side calculation can return slot-memory=0 for architectures
 	// whose head_count_kv is stored as a per-layer ARRAY (notably
@@ -451,32 +469,29 @@ func NewModel(ctx context.Context, cfg Config) (_ *Model, err error) {
 	// values so those keys never make it into modelInfo.Metadata. The pool
 	// (and the BUI display path it feeds) overlays a more accurate value
 	// using sdk/tools/models.CalculateVRAM in that case.
-	l(ctx, "calculate-vram",
-		"vram-total", humanBytes(modelInfo.VRAMTotal),
-		"slot-memory", humanBytes(modelInfo.SlotMemory),
-		"n-swa", modelInfo.NSWA,
-		"native-swa-layers", nativeSWALayers,
-		"native-swa-layers-available", swaErr == nil,
-		"diag", vramDiag,
-	)
+	args := []any{"vram-total", humanBytes(info.VRAMTotal), "slot-memory", humanBytes(info.SlotMemory)}
+	if !info.IsSpeechModel {
+		nativeSWALayers, swaErr := llama.ModelNLayerSWA(m.model)
+		args = append(args, "n-swa", info.NSWA, "native-swa-layers", nativeSWALayers, "native-swa-layers-available", swaErr == nil)
+	}
+	m.log(ctx, "calculate-vram", append(args, "diag", diag)...)
+	metrics.SetVRAM(info.ID, info.VRAMTotal, info.SlotMemory)
+}
 
-	metrics.SetVRAM(modelInfo.ID, modelInfo.VRAMTotal, modelInfo.SlotMemory)
-
-	template, err := retrieveTemplate(cfg, modelInfo.ID, mdl)
+func (m *Model) resolveModelParameters(ctx context.Context) error {
+	template, err := retrieveTemplate(m.cfg, m.modelInfo.ID, m.model)
 	if err != nil {
-		return nil, fmt.Errorf("retrieve-template: failed to retrieve model template: %w", err)
+		return fmt.Errorf("retrieve-template: failed to retrieve model template: %w", err)
 	}
 
-	modelInfo.Template = template
+	m.template = template
+	m.modelInfo.Template = template
 
 	// Use the loaded vocabulary's effective BOS policy. llama.cpp resolves
 	// metadata defaults and model-family overrides while loading the vocab.
-	vocab := llama.ModelGetVocab(mdl)
-	addBOSToken := llama.VocabGetAddBOS(vocab)
-
-	// -------------------------------------------------------------------------
-
-	ctxParams := modelCtxParams(cfg, modelInfo)
+	m.vocab = llama.ModelGetVocab(m.model)
+	m.addBOSToken = llama.VocabGetAddBOS(m.vocab)
+	m.ctxParams = modelCtxParams(m.cfg, m.modelInfo)
 
 	// Reflect the KV cache types that llama.cpp will actually use back into
 	// cfg. When the user leaves CacheTypeK/V as GGMLTypeAuto, modelCtxParams
@@ -484,83 +499,56 @@ func NewModel(ctx context.Context, cfg Config) (_ *Model, err error) {
 	// those resolved values via ModelConfig() keeps user-facing diagnostics
 	// honest — krn.ModelConfig().CacheTypeK now reports "f16" instead of
 	// "auto" when no explicit value was set.
-	cfg.CacheTypeK = GGMLTypeFromYZMA(ctxParams.TypeK)
-	cfg.CacheTypeV = GGMLTypeFromYZMA(ctxParams.TypeV)
+	m.cfg.CacheTypeK = GGMLTypeFromYZMA(m.ctxParams.TypeK)
+	m.cfg.CacheTypeV = GGMLTypeFromYZMA(m.ctxParams.TypeV)
 
-	l(ctx, "MODEL-INFO", "values", modelInfo.String(), "addBOSToken", addBOSToken)
-	l(ctx, "MODEL-CONFIG", "values", cfg.String())
+	m.log(ctx, "MODEL-INFO", "values", m.modelInfo.String(), "addBOSToken", m.addBOSToken)
+	m.log(ctx, "MODEL-CONFIG", "values", m.cfg.String())
+	logMoEConfig(ctx, m.cfg, m.log)
+	logContextParamsTrace(ctx, m.ctxParams, m.cfg.ContextWindow(), m.log)
 
-	logMoEConfig(ctx, cfg, l)
-	logContextParamsTrace(ctx, ctxParams, cfg.ContextWindow(), l)
-
-	// -------------------------------------------------------------------------
-
-	m.cfg = cfg
-	m.vocab = vocab
-	m.suppressTokens = copySuppressTokens(vocab)
-	m.ctxParams = ctxParams
-	m.template = template
-	m.modelInfo = modelInfo
+	m.suppressTokens = copySuppressTokens(m.vocab)
 	m.paramsResolved = true
-	m.addBOSToken = addBOSToken
+	return nil
+}
 
-	// Initialize the runtime selected for this model. Supported embed/rerank
-	// models use the sequence-batch engine, other embed/rerank models use the
-	// context-pool fallback, and generation models use the generation engine.
-	nSlots := max(cfg.NSeqMax(), 1)
-
-	isGenerationModel := !(modelInfo.IsEmbedModel || modelInfo.IsRerankModel || modelInfo.IsDecisionModel)
-
-	if err := m.loadAdapters(ctx); err != nil {
-		return nil, err
-	}
-
+// Each runtime releases its partial resources before NewModel frees adapters.
+func (m *Model) initRuntime(ctx context.Context) error {
+	nSlots := max(m.cfg.NSeqMax(), 1)
 	switch {
-	case modelInfo.IsDecisionModel:
-		if err := initDecisionRuntime(&m); err != nil {
-			adapterErr := m.freeAdapters()
-			return nil, errors.Join(err, adapterErr)
+	case m.modelInfo.IsDecisionModel:
+		if err := initDecisionRuntime(m); err != nil {
+			return err
 		}
-		if err := initDecisionProtocol(&m); err != nil {
+		if err := initDecisionProtocol(m); err != nil {
 			m.decision.scheduler.stop()
 			batchErr := m.decision.batch.free()
 			m.decision = nil
 			llama.Free(m.lctx)
 			m.lctx = 0
 			m.mem = 0
-			adapterErr := m.freeAdapters()
-			return nil, errors.Join(err, batchErr, adapterErr)
+			return errors.Join(err, batchErr)
 		}
 
-	case supportsBatchSeq(modelInfo):
-		if err := initBatchSeqRuntime(ctx, &m); err != nil {
-			adapterErr := m.freeAdapters()
-			return nil, errors.Join(err, adapterErr)
-		}
+	case supportsBatchSeq(m.modelInfo):
+		return initBatchSeqRuntime(ctx, m)
 
-	case !isGenerationModel:
-		pool, err := newContextPool(ctx, mdl, ctxParams, l, nSlots)
+	case m.modelInfo.IsEmbedModel || m.modelInfo.IsRerankModel:
+		pool, err := newContextPool(ctx, m.model, m.ctxParams, m.log, nSlots)
 		if err != nil {
-			adapterErr := m.freeAdapters()
-			return nil, errors.Join(fmt.Errorf("new-context-pool: unable to create context pool: %w", err), adapterErr)
+			return fmt.Errorf("new-context-pool: unable to create context pool: %w", err)
 		}
 		m.pool = pool
 		if err := m.applyAdaptersToPool(); err != nil {
 			poolErr := m.pool.close()
 			m.pool = nil
-			adapterErr := m.freeAdapters()
-			return nil, errors.Join(err, poolErr, adapterErr)
+			return errors.Join(err, poolErr)
 		}
 
 	default:
-		if err := initGenerationRuntime(ctx, &m, nSlots, plan); err != nil {
-			adapterErr := m.freeAdapters()
-			return nil, errors.Join(err, adapterErr)
-		}
+		return initGenerationRuntime(ctx, m, nSlots, m.cfg.speculationPlan)
 	}
-
-	loaded = true
-	return &m, nil
+	return nil
 }
 
 // loadCapabilities discovers native bundle capabilities before runtime-specific
