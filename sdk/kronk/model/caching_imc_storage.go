@@ -74,6 +74,21 @@ func (m *Model) imcStorageEnabled() bool {
 // execution configuration must not reuse opaque state from another setup.
 // This runs once at model construction, not on the batch engine.
 func (m *Model) imcStorageCompatibility(ctx context.Context) ([sha256.Size]byte, error) {
+	// Include the effective state layout and RoPE settings of each context
+	// we serialize. Shared-KV drafters have no independent snapshot.
+	targetID, ok := stateSeqCompatID(m.lctx)
+	if !ok {
+		return [sha256.Size]byte{}, errors.New("storage compatibility requires target sequence compatibility ID")
+	}
+	sequenceIDs := []uint64{targetID}
+	if draft, ok := m.draft.(draftKVExternalizer); ok {
+		draftID, ok := stateSeqCompatID(draft.draftKVCtx())
+		if !ok {
+			return [sha256.Size]byte{}, errors.New("storage compatibility requires draft sequence compatibility ID")
+		}
+		sequenceIDs = append(sequenceIDs, draftID)
+	}
+
 	files := slices.Clone(m.cfg.ModelFiles)
 	for _, path := range []string{m.cfg.ProjFile, m.cfg.DrafterFile} {
 		if path != "" {
@@ -123,7 +138,8 @@ func (m *Model) imcStorageCompatibility(ctx context.Context) ([sha256.Size]byte,
 		Native, Bindings, OS, Arch, Config, Template string
 		Artifacts                                    []string
 		Context                                      llama.ContextParams
-	}{1, llama.StateSeqVersion, llama.Version(), bindings, runtime.GOOS, runtime.GOARCH, m.cfg.String(), m.template.Script, digests, m.ctxParams})
+		SequenceCompatIDs                            []uint64
+	}{1, llama.StateSeqVersion, llama.Version(), bindings, runtime.GOOS, runtime.GOARCH, m.cfg.String(), m.template.Script, digests, m.ctxParams, sequenceIDs})
 	if err != nil {
 		return [sha256.Size]byte{}, fmt.Errorf("encode compatibility: %w", err)
 	}

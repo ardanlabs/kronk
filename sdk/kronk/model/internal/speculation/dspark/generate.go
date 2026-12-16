@@ -65,6 +65,8 @@ func (r *Resources) Generate(seq llama.SeqId, anchor llama.Token, position llama
 	block := r.blockState[:(count+1)*r.width]
 	clear(block)
 	copy(block, state)
+	// DSpark packs proposals in NextN. Leave logits off for every row,
+	// including the anchor, or llama.cpp builds logits for the whole block.
 	for i := range count + 1 {
 		token := r.mask
 		if i == 0 {
@@ -79,9 +81,6 @@ func (r *Resources) Generate(seq llama.SeqId, anchor llama.Token, position llama
 		}
 		if err := llama.BatchExtSetPos(r.batch, idx, position+llama.Pos(i)); err != nil {
 			return Proposal{}, fmt.Errorf("DSpark block position %d: %w", i, err)
-		}
-		if err := llama.BatchExtSetOutputLogits(r.batch, idx, true); err != nil {
-			return Proposal{}, fmt.Errorf("DSpark block output %d: %w", i, err)
 		}
 		if err := llama.BatchExtSetEmbdState(r.batch, idx, block[i*r.width:(i+1)*r.width], r.width); err != nil {
 			return Proposal{}, fmt.Errorf("DSpark block state %d: %w", i, err)
