@@ -27,6 +27,49 @@ func TestParseMetadataRejectsTruncatedMetadata(t *testing.T) {
 	}
 }
 
+func TestParseHeaderAndTensorsMetadataAllocations(t *testing.T) {
+	// Both headers end before the first key. A larger count should not
+	// allocate additional map storage for entries we never read.
+	allocs := func(count uint64) float64 {
+		var data bytes.Buffer
+		header := Header{Magic: Magic, Version: Version, MetadataKvCount: count}
+		if err := binary.Write(&data, binary.LittleEndian, header); err != nil {
+			t.Fatalf("write header: %v", err)
+		}
+		return testing.AllocsPerRun(5, func() {
+			if _, _, err := ParseHeaderAndTensors(data.Bytes(), int64(data.Len())); err == nil {
+				t.Fatal("ParseHeaderAndTensors: got nil, want truncated metadata error")
+			}
+		})
+	}
+
+	baseline := allocs(1)
+	if got := allocs(1 << 16); got > baseline+5 {
+		t.Errorf("large metadata count: got %.0f allocations, want close to %.0f", got, baseline)
+	}
+}
+
+func TestParsersRejectNestedArrays(t *testing.T) {
+	var data bytes.Buffer
+	for _, value := range []any{
+		Header{Magic: Magic, Version: Version, MetadataKvCount: 1},
+		uint64(1), []byte("x"), uint32(MetadataValueTypeArray),
+		uint32(MetadataValueTypeArray), uint64(1),
+		uint32(MetadataValueTypeUInt8), uint64(1), uint8(42),
+	} {
+		if err := binary.Write(&data, binary.LittleEndian, value); err != nil {
+			t.Fatalf("write metadata: %v", err)
+		}
+	}
+
+	if _, err := ParseMetadata(data.Bytes()); err == nil {
+		t.Error("ParseMetadata: got nil, want nested array error")
+	}
+	if _, _, err := ParseHeaderAndTensors(data.Bytes(), int64(data.Len())); err == nil {
+		t.Error("ParseHeaderAndTensors: got nil, want nested array error")
+	}
+}
+
 func TestParseMetadataIdentifiers(t *testing.T) {
 	for _, tt := range []struct {
 		name, key, value string

@@ -126,7 +126,8 @@ func ParseHeaderAndTensors(data []byte, fileSize int64) (metadata map[string]str
 		return nil, nil, fmt.Errorf("parse-header-tensors: data_len=%d, file_size=%d: %w", len(data), fileSize, err)
 	}
 
-	metadata = make(map[string]string, header.MetadataKvCount)
+	// Grow only as entries are read, never from the untrusted count.
+	metadata = make(map[string]string)
 	for i := uint64(0); i < header.MetadataKvCount; i++ {
 		key, value, kvErr := readMetadataKV(reader)
 		if kvErr != nil {

@@ -3,6 +3,7 @@ package gguf
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 )
@@ -180,6 +181,12 @@ func readMetadataValue(r *bytes.Reader, valueType uint32) (any, error) {
 		var arrayType uint32
 		if err := binary.Read(r, binary.LittleEndian, &arrayType); err != nil {
 			return nil, err
+		}
+
+		// Match llama.cpp and prevent nested arrays from allocating against
+		// the same remaining bytes at every level.
+		if arrayType == MetadataValueTypeArray {
+			return nil, errors.New("read-metadata-value: nested arrays are not supported")
 		}
 
 		var arrayLen uint64
