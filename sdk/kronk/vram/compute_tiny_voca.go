@@ -75,7 +75,7 @@ func tinyVocaDecoderResult(metadata map[string]string, tensors []gguf.TensorInfo
 		}
 		*dst = value
 	}
-	dimensions := make(map[string][]int64, len(tensors))
+	byName := make(map[string]gguf.TensorInfo, len(tensors))
 	var hostTables int64
 	for _, tensor := range tensors {
 		elements := int64(1)
@@ -85,7 +85,7 @@ func tinyVocaDecoderResult(metadata map[string]string, tensors []gguf.TensorInfo
 			}
 			elements *= dim
 		}
-		dimensions[tensor.Name] = tensor.Dims
+		byName[tensor.Name] = tensor
 		// Conservatively charge an F32 host copy of every tensor. This
 		// covers shared G2P and prosody tables even for quantized fixtures.
 		hostTables += 4 * elements
@@ -102,14 +102,8 @@ func tinyVocaDecoderResult(metadata map[string]string, tensors []gguf.TensorInfo
 		"a.gen.voc.harmonic.weight": {width, 98},
 		"a.gen.voc.noise.weight":    {width, 36},
 	} {
-		got := dimensions[name]
-		if len(got) != len(want) {
-			return Result{}, fmt.Errorf("tiny-voca decoder estimate requires %s dimensions %v, got %v", name, want, got)
-		}
-		for i, dim := range want {
-			if got[i] != dim {
-				return Result{}, fmt.Errorf("tiny-voca decoder estimate requires %s dimensions %v, got %v", name, want, got)
-			}
+		if !byName[name].MatchesShape(want...) {
+			return Result{}, fmt.Errorf("tiny-voca decoder estimate requires %s dimensions %v, got %v", name, want, byName[name].Dims)
 		}
 	}
 	// Two prosody and five acoustic layers run in fresh, serialized contexts

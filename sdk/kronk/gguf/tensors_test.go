@@ -8,6 +8,30 @@ import (
 	"testing"
 )
 
+func TestTensorFitsRank(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		dims []int64
+		rank int
+		want bool
+	}{
+		{"scalar head", []int64{768, 1, 1, 1}, 1, true},
+		{"two-class head", []int64{768, 2, 1, 1}, 2, true},
+		{"two-class head as scalar", []int64{768, 2, 1, 1}, 1, false},
+		{"single output channel", []int64{7, 96, 1, 1}, 3, true},
+		{"zero is not padding", []int64{768, 2, 0, 1}, 2, false},
+		{"nontrivial fourth axis", []int64{7, 96, 1, 3}, 2, false},
+		{"missing axis", []int64{768}, 2, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tensor := TensorInfo{Dims: tt.dims}
+			if got := tensor.FitsRank(tt.rank); got != tt.want {
+				t.Errorf("FitsRank(%d) for %v: got %t, want %t", tt.rank, tt.dims, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestParseTensorIdentifiers(t *testing.T) {
 	for _, tt := range []struct {
 		name    string

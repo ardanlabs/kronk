@@ -40,7 +40,7 @@ func LazyTableForShards(profile modelprofile.Profile, shards [][]gguf.TensorInfo
 			if tensor.Name != "per_layer_token_embd.weight" {
 				continue
 			}
-			if table.Bytes > 0 || len(tensor.Dims) != 2 || tensor.Dims[0] <= 0 || tensor.Dims[1] <= 0 {
+			if table.Bytes > 0 || !tensor.FitsRank(2) || tensor.Dims[0] <= 0 || tensor.Dims[1] <= 0 {
 				return LazyTable{}
 			}
 			rowBytes := gguf.GGMLRowSize(tensor.GGMLType, tensor.Dims[0])

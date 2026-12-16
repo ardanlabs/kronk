@@ -19,7 +19,7 @@ func configureDSpark(input *Input, metadata map[string]string, tensors []gguf.Te
 	}
 	var vocabulary int64
 	for _, tensor := range tensors {
-		if tensor.Name == "markov_w1.weight" && len(tensor.Dims) == 2 {
+		if tensor.Name == "markov_w1.weight" && tensor.FitsRank(2) {
 			vocabulary = tensor.Dims[1]
 		}
 	}

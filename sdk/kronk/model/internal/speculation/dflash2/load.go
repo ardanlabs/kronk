@@ -3,7 +3,6 @@ package dflash2
 import (
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	yzmaspec "github.com/hybridgroup/yzma/exp/speculative"
@@ -146,7 +145,7 @@ func validateVocab(req LoadRequest, model llama.Model) error {
 	}
 	for _, tensor := range req.DraftTensors {
 		if tensor.Name == "selector_predecessor.weight" || tensor.Name == "selector_successor.weight" {
-			if !slices.Equal(tensor.Dims, []int64{rank, int64(n)}) {
+			if !tensor.MatchesShape(rank, int64(n)) {
 				return fmt.Errorf("DFlash2 load: selector codebook %q does not cover public vocabulary", tensor.Name)
 			}
 		}

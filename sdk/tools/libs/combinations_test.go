@@ -32,12 +32,14 @@ func TestOpenVINOCombinations(t *testing.T) {
 }
 
 func TestOpenVINOResolver(t *testing.T) {
+	version := versionTag(defaultVersion)
 	tests := []struct {
-		name  string
-		opSys download.OS
+		name    string
+		opSys   download.OS
+		archive string
 	}{
-		{name: "linux", opSys: download.Linux},
-		{name: "windows", opSys: download.Windows},
+		{name: "linux", opSys: download.Linux, archive: "ubuntu-openvino-2026.5.1-x64.tar.gz"},
+		{name: "windows", opSys: download.Windows, archive: "win-openvino-2026.5.1-x64.zip"},
 	}
 
 	for _, tt := range tests {
@@ -46,18 +48,17 @@ func TestOpenVINOResolver(t *testing.T) {
 				Arch:      download.AMD64,
 				OS:        tt.opSys,
 				Processor: download.OpenVINO,
-				Version:   versionTag(defaultVersion),
+				Version:   version,
 			})
 			if err != nil {
 				t.Fatalf("Resolve() error = %v", err)
 			}
 
-			// TODO: Expect 2026.5.1 once we pick up hybridgroup/yzma#557.
-			// The pinned resolver still returns 2026.5 URLs that b13331 does not publish.
+			want := "/llama-" + version + "-bin-" + tt.archive
 			if !slices.ContainsFunc(urls, func(url string) bool {
-				return strings.Contains(url, "-openvino-2026.5-x64")
+				return strings.HasSuffix(url, want)
 			}) {
-				t.Errorf("Resolve() URLs = %q, want OpenVINO 2026.5 x64 URL", urls)
+				t.Errorf("Resolve(): got %q, want URL ending in %q", urls, want)
 			}
 		})
 	}

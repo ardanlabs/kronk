@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"slices"
 )
 
 // TensorInfo holds parsed tensor descriptor information from a GGUF file.
@@ -15,6 +16,26 @@ type TensorInfo struct {
 	GGMLType uint32
 	Offset   uint64
 	Bytes    int64
+}
+
+// FitsRank reports whether the tensor has at least rank dimensions and only
+// singleton dimensions beyond that rank. The GGUF writer pads to four axes,
+// so the caller determines which trailing ones belong to the tensor.
+func (t TensorInfo) FitsRank(rank int) bool {
+	if rank < 1 || rank > len(t.Dims) {
+		return false
+	}
+	for _, dim := range t.Dims[rank:] {
+		if dim != 1 {
+			return false
+		}
+	}
+	return true
+}
+
+// MatchesShape compares the expected axes and allows only trailing singleton padding.
+func (t TensorInfo) MatchesShape(dims ...int64) bool {
+	return t.FitsRank(len(dims)) && slices.Equal(t.Dims[:len(dims)], dims)
 }
 
 // ggmlTypeInfo holds block size and type size for ggml quantization types.

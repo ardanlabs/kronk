@@ -134,7 +134,7 @@ func ModelInfoFromPath(id string, modelFiles []string, projFile string, drafterF
 		result.Weights = &wb
 	}
 	for _, tensor := range tensors {
-		if (tensor.Name == "token_embd.weight" || tensor.Name == "output.weight") && len(tensor.Dims) == 2 {
+		if (tensor.Name == "token_embd.weight" || tensor.Name == "output.weight") && tensor.FitsRank(2) {
 			result.vocabularySize = max(result.vocabularySize, tensor.Dims[1])
 		}
 	}

@@ -30,10 +30,6 @@ HARDWARE BACKENDS
   vulkan - Cross-platform GPU acceleration
   openvino - Preview acceleration for Intel CPUs, GPUs, and NPUs (Linux/Windows amd64)
 
-The b13331 OpenVINO bundles use 2026.5.1. This release requests the older
-2026.5 filenames, so automatic OpenVINO downloads fail. Use the standard
-CPU bundle or supply a verified OpenVINO build through KRONK_LIB_PATH.
-
 MODES
 
   Web Mode (default): Installs via the running server at localhost:11435.
@@ -54,6 +50,9 @@ ENVIRONMENT VARIABLES (Local Mode)
 
   # Install CUDA libraries explicitly
   KRONK_PROCESSOR=cuda kronk libs --local
+
+  # Install OpenVINO libraries explicitly
+  KRONK_PROCESSOR=openvino kronk libs --local
 
   # List supported (arch, os, processor) combinations
   kronk libs --list-combinations

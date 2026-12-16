@@ -504,15 +504,6 @@ func NewModel(ctx context.Context, cfg Config) (_ *Model, err error) {
 	m.paramsResolved = true
 	m.addBOSToken = addBOSToken
 
-	if cfg.Storage.Store != nil {
-		identity, err := m.imcStorageCompatibility(ctx)
-		if err != nil {
-			m.log(ctx, "imc-storage", "status", "disabled", "err", err)
-		} else {
-			m.imcCompatibility = identity
-		}
-	}
-
 	// Initialize the runtime selected for this model. Supported embed/rerank
 	// models use the sequence-batch engine, other embed/rerank models use the
 	// context-pool fallback, and generation models use the generation engine.
@@ -970,6 +961,15 @@ func initGenerationRuntime(ctx context.Context, m *Model, nSlots int, plan inter
 	if m.cfg.IncrementalCache() && externalizesDraftKV {
 		for _, sess := range m.imcSessions {
 			sess.draftKVState = &imcCheckpoint{}
+		}
+	}
+
+	if m.cfg.Storage.Store != nil {
+		identity, err := m.imcStorageCompatibility(ctx)
+		if err != nil {
+			m.log(ctx, "imc-storage", "status", "disabled", "err", err)
+		} else {
+			m.imcCompatibility = identity
 		}
 	}
 

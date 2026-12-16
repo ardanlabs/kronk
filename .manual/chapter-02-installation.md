@@ -439,7 +439,7 @@ The default location is:
 Examples include `darwin/arm64/metal` and `linux/amd64/cuda`. You can install
 several bundles side by side. Installing one does not make it the default.
 
-On macOS, llama.cpp b13331 provides CPU and Metal bundles for Apple Silicon
+On macOS, llama.cpp b13372 provides CPU and Metal bundles for Apple Silicon
 only. On an Intel Mac, use the CLI with a remote Kronk server or supply a
 compatible local build as described below.
 
@@ -521,12 +521,12 @@ installation, and removal. The compatibility matrix is kept in the repository
 environment settings and their restart requirements are covered in
 [Chapter 3](https://www.kronkai.com/manual#native-backend-environment-settings).
 
-The 1.33.5 release candidate pins llama.cpp b13331. If you installed a newer
+The 1.33.5 release candidate pins llama.cpp b13372. If you installed a newer
 build and need to restore this release's pinned bundle, stop the server and
 run the following command while online, then restart the server:
 
 ```shell
-kronk libs --local --version=b13331@sha256:c61723e51725fea6c07bbc5ddd90c3496868976b6bb76d13546f8bb24148f20a
+kronk libs --local --version=b13372@sha256:8cd89d22836e54b02eb902365a5eca12663c23bbcdd05cac097c685f0a98ac14
 ```
 
 Remove any conflicting `KRONK_LIB_VERSION` or automatic upgrade setting before
@@ -535,8 +535,8 @@ restarting. For other Kronk releases, use their matching native version.
 ##### Remote GPUs with RPC
 
 If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers
-alongside Kronk's native runtime. b13331 uses RPC protocol 12 and cannot connect
-to protocol 11 servers. Use b13331 on both ends. This does not change Kronk's
+alongside Kronk's native runtime. b13372 uses RPC protocol 12 and cannot connect
+to protocol 11 servers. Use b13372 on both ends. This does not change Kronk's
 HTTP API or affect inference using only local CPUs/GPUs.
 
 Check that your local bundle includes the RPC backend and the remote host has
@@ -547,17 +547,12 @@ drivers, and networking. TCP-only builds do not need the RDMA packages.
 
 #### OpenVINO preview bundles
 
-**OpenVINO downloads fail in the 1.33.5 release candidate.** The downloader
-requests OpenVINO 2026.5 filenames, but [llama.cpp b13331](https://github.com/ggml-org/llama.cpp/releases/tag/b13331)
-publishes 2026.5.1. Use the standard CPU bundle with `KRONK_PROCESSOR=cpu`
-or provide a verified b13331 OpenVINO build. See [Yzma issue 557](https://github.com/hybridgroup/yzma/issues/557).
-
 OpenVINO targets Intel CPUs, GPUs, and NPUs on Linux amd64 and Windows amd64.
 For AMD GPUs use ROCm or Vulkan. For NVIDIA GPUs use CUDA.
 
 Linux hosts need the OpenMP runtime (`libgomp1` on Debian/Ubuntu). Windows
 hosts need the Microsoft Visual C++ 2015–2022 x64 Redistributable. The bundles
-include the OpenVINO runtime. Install Intel GPU or NPU drivers separately and
+include the OpenVINO 2026.5.1 runtime. Install Intel GPU or NPU drivers separately and
 give the account running Kronk access to the device.
 
 Kronk never selects OpenVINO automatically. Set these environment variables
@@ -565,19 +560,25 @@ before starting Kronk and restart after changing them:
 
 - `KRONK_PROCESSOR=openvino` selects the OpenVINO llama.cpp bundle.
 - `GGML_OPENVINO_DEVICE=CPU|GPU|GPU.<index>|NPU` selects the device used by
-  OpenVINO. The default is `CPU`. With b13331, requesting an unavailable device
+  OpenVINO. The default is `CPU`. Requesting an unavailable device
   reports an error listing the available devices. OpenVINO does not silently
   switch to CPU.
 
-For a user-managed build on Linux, set `KRONK_LIB_PATH` to the directory
-containing `libllama.so` and its companion libraries. Verify the files yourself
-first. The flags below also disable managed verification for Bucky and Malina.
+To install the pinned bundle and start Kronk on an Intel GPU on Linux:
 
 ```shell
-KRONK_LIB_PATH=/path/to/llama-openvino-libraries \
-KRONK_PROCESSOR=openvino \
-GGML_OPENVINO_DEVICE=GPU \
-kronk server start --lib-download-enabled=false --lib-verify-enabled=false
+export KRONK_PROCESSOR=openvino
+kronk libs --local
+GGML_OPENVINO_DEVICE=GPU kronk server start
+```
+
+On Windows (PowerShell):
+
+```powershell
+$env:KRONK_PROCESSOR = "openvino"
+kronk libs --local
+$env:GGML_OPENVINO_DEVICE = "GPU"
+kronk server start
 ```
 
 Check the startup logs, then send a [chat request](#27-verify-the-installation)
@@ -605,17 +606,16 @@ Set `GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR` to reuse compiled models across
 starts. `GGML_OPENVINO_CACHE_DIR` controls a separate plugin cache. Neither
 cache stores conversation history or requires clearing Kronk's IMC.
 
-The b13331 runtime uses compiled-model cache revision 18. Use a new directory
+The b13372 runtime uses compiled-model cache revision 18. Use a new directory
 and keep the old one for rollback. To build the cache for an Intel NPU on
-Linux, stop the server and use the same verified library directory:
+Linux, stop the server and run:
 
 ```shell
-KRONK_LIB_PATH=/path/to/llama-openvino-libraries \
 KRONK_PROCESSOR=openvino \
 GGML_OPENVINO_DEVICE=NPU \
-GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13331" \
+GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13372" \
 GGML_OPENVINO_SELF_CONTAINED_MMAP=0 \
-kronk server start --lib-download-enabled=false --lib-verify-enabled=false
+kronk server start
 ```
 
 Run each intended workload once. Keep the same model, device, context size,
@@ -625,7 +625,7 @@ the compiled-model cache enabled, this setting fails if a required model is
 missing from the cache. Set it back to `0` to rebuild.
 
 For other device-specific settings and restrictions, see the
-[OpenVINO guide for b13331](https://github.com/ggml-org/llama.cpp/blob/b13331/docs/backend/OPENVINO.md).
+[OpenVINO guide for b13372](https://github.com/ggml-org/llama.cpp/blob/b13372/docs/backend/OPENVINO.md).
 
 #### Bucky and Malina libraries
 

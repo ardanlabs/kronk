@@ -50,10 +50,7 @@ func kokoroBackboneMemory(input Input) ComputeMemory {
 // The graph allowance is provisional: b13098 Metal reservation measurements
 // plus source-based liveness, not a portable allocator upper bound.
 func kokoroDecoderResult(tensors []gguf.TensorInfo, size int64, cfg Config) (Result, error) {
-	dimensions := make(map[string][]int64, len(tensors))
-	for _, tensor := range tensors {
-		dimensions[tensor.Name] = tensor.Dims
-	}
+	byName := tensorsByName(tensors)
 	for name, rank := range map[string]int{
 		"a.gen.pred.duration_proj.linear_layer.weight": 2,
 		"a.gen.bert_enc.weight":                        2,
@@ -62,9 +59,8 @@ func kokoroDecoderResult(tensors []gguf.TensorInfo, size int64, cfg Config) (Res
 		"a.gen.dec.generator.ups.1.weight":             3,
 		"a.gen.dec.generator.conv_post.weight":         3,
 	} {
-		dims := dimensions[name]
-		if len(dims) != rank {
-			return Result{}, fmt.Errorf("kokoro decoder estimate requires %s with %d dimensions, got %v", name, rank, dims)
+		if !byName[name].FitsRank(rank) {
+			return Result{}, fmt.Errorf("kokoro decoder estimate requires %s with %d dimensions, got %v", name, rank, byName[name].Dims)
 		}
 	}
 	for _, tensor := range tensors {
@@ -80,11 +76,11 @@ func kokoroDecoderResult(tensors []gguf.TensorInfo, size int64, cfg Config) (Res
 	// prosody allocates its aligned features. Keep the theoretical host bound
 	// and, for compatibility with b12972, the uncapped output allowance.
 	// MaxFrames is autoregressive-only.
-	frames := kokoroSegmentTokens * dimensions["a.gen.pred.duration_proj.linear_layer.weight"][1]
+	frames := kokoroSegmentTokens * byName["a.gen.pred.duration_proj.linear_layer.weight"].Dims[1]
 	// F0 has 2*frames steps, 300 samples per step, STFT hop 5. Native
 	// generator strides come from the two transposed-convolution kernels.
-	up0 := dimensions["a.gen.dec.generator.ups.0.weight"][0] / 2
-	up1 := dimensions["a.gen.dec.generator.ups.1.weight"][0] / 2
+	up0 := byName["a.gen.dec.generator.ups.0.weight"].Dims[0] / 2
+	up1 := byName["a.gen.dec.generator.ups.1.weight"].Dims[0] / 2
 	if up0 != 10 || up1 != 6 {
 		return Result{}, fmt.Errorf("kokoro decoder estimate requires native generator strides 10 and 6, got %d and %d", up0, up1)
 	}
@@ -93,13 +89,13 @@ func kokoroDecoderResult(tensors []gguf.TensorInfo, size int64, cfg Config) (Res
 	var readback, voice int64
 	for _, tensor := range tensors {
 		name, dims := tensor.Name, tensor.Dims
-		if strings.HasPrefix(name, "voice.") && len(dims) == 2 {
+		if strings.HasPrefix(name, "voice.") && tensor.FitsRank(2) {
 			voice = max(voice, 4*dims[0]*dims[1])
 		}
 		if !strings.HasPrefix(name, "a.gen.") {
 			continue
 		}
-		if len(dims) != 3 {
+		if inferredRank(tensor) != 3 {
 			// Host LSTMs/linear layers read weights as F32 even when the
 			// model is quantized. Summing all reads overestimates overlap.
 			elements := int64(1)
@@ -117,7 +113,7 @@ func kokoroDecoderResult(tensors []gguf.TensorInfo, size int64, cfg Config) (Res
 	// its CPU arena; retain the separate source-derived host allowance.
 	const reservedFrames int64 = 2048
 	const observedCompute int64 = 1528765472
-	graph := max(observedCompute, kokoroDecoderWorkspace(dimensions, reservedFrames))
+	graph := max(observedCompute, kokoroDecoderWorkspace(byName, reservedFrames))
 	// encode_kokoro retains text CNN, shared LSTM/ASR and F0/energy arrays
 	// through the call. Add the maximum host phase, not all temporaries from
 	// prosody, harmonic synthesis and ISTFT simultaneously. Waveform output
@@ -143,7 +139,7 @@ func kokoroDecoderResult(tensors []gguf.TensorInfo, size int64, cfg Config) (Res
 // duration. ggml-alloc.c frees parents after their last consumer; the same
 // scheduler resets between TEXT/F0N/DEC. Earlier layers and stages are not
 // simultaneously live. Fragmentation/backend differences remain approximate.
-func kokoroDecoderWorkspace(dimensions map[string][]int64, frames int64) int64 {
+func kokoroDecoderWorkspace(byName map[string]gguf.TensorInfo, frames int64) int64 {
 	// ggml_conv_1d uses F16 im2col (F32 only for BF16 weights, which Kokoro
 	// does not use). Allow six F32 channel slabs: residual, branch input,
 	// branch accumulator, normalization/snake intermediates and output/layout.
@@ -151,13 +147,13 @@ func kokoroDecoderWorkspace(dimensions map[string][]int64, frames int64) int64 {
 	// every convolution. Only actual graph convolution weights are visited.
 	var peak int64
 	conv := func(name string, length int64) {
-		dims := dimensions[name+".weight"]
-		if len(dims) == 3 {
+		if tensor := byName[name+".weight"]; tensor.FitsRank(3) {
+			dims := tensor.Dims
 			peak = max(peak, 2*length*dims[0]*dims[1]+24*length*max(dims[1], dims[2]))
 		}
 	}
 	residual := func(name string, length int64) int64 {
-		if _, ok := dimensions[name+".pool.weight"]; ok {
+		if _, ok := byName[name+".pool.weight"]; ok {
 			length *= 2
 		}
 		for _, suffix := range []string{".conv1", ".conv2", ".conv1x1"} {
@@ -167,7 +163,7 @@ func kokoroDecoderWorkspace(dimensions map[string][]int64, frames int64) int64 {
 	}
 	for i := 0; ; i++ {
 		name := fmt.Sprintf("a.gen.text.cnn.%d.0", i)
-		if _, ok := dimensions[name+".weight"]; !ok {
+		if _, ok := byName[name+".weight"]; !ok {
 			break
 		}
 		conv(name, kokoroSegmentTokens)
@@ -190,14 +186,14 @@ func kokoroDecoderWorkspace(dimensions map[string][]int64, frames int64) int64 {
 	length := residual("a.gen.dec.encode", frames)
 	for block := 0; ; block++ {
 		name := fmt.Sprintf("a.gen.dec.decode.%d", block)
-		if _, ok := dimensions[name+".conv1.weight"]; !ok {
+		if _, ok := byName[name+".conv1.weight"]; !ok {
 			break
 		}
 		length = residual(name, length)
 	}
 	for block := range 2 {
 		prefix := "a.gen.dec.generator."
-		dims := dimensions[fmt.Sprintf("%sups.%d.weight", prefix, block)]
+		dims := byName[fmt.Sprintf("%sups.%d.weight", prefix, block)].Dims
 		stride := dims[0] / 2
 		raw := (length-1)*stride + dims[0]
 		// ggml_conv_transpose_1d is a direct op, not im2col/mul_mat.
