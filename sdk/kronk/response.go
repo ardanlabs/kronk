@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"uuid"
@@ -295,8 +296,8 @@ type streamState struct {
 	msgOutputIndex  int
 	msgID           string
 	msgItemEmitted  bool
-	fullText        string
-	fullReasoning   string
+	fullText        strings.Builder
+	fullReasoning   strings.Builder
 	reasoningID     string
 	reasoningIndex  int
 	fcItems         []ResponseOutputItem
@@ -401,7 +402,7 @@ func (ss *streamState) complete(lastResp model.ChatResponse) []ResponseStreamEve
 	if ss.reasoningID != "" {
 		output[ss.reasoningIndex] = ResponseOutputItem{
 			Type: "reasoning", ID: ss.reasoningID, Status: finalResp.Status,
-			Summary: []ResponseSummaryPart{{Type: "summary_text", Text: ss.fullReasoning}},
+			Summary: []ResponseSummaryPart{{Type: "summary_text", Text: ss.fullReasoning.String()}},
 		}
 	}
 	if ss.msgItemEmitted {
@@ -411,7 +412,7 @@ func (ss *streamState) complete(lastResp model.ChatResponse) []ResponseStreamEve
 			Status: finalResp.Status,
 			Role:   model.RoleAssistant,
 			Content: []ResponseContentItem{
-				{Type: "output_text", Text: ss.fullText, Annotations: []string{}},
+				{Type: "output_text", Text: ss.fullText.String(), Annotations: []string{}},
 			},
 		}
 	}
@@ -479,7 +480,7 @@ func (ss *streamState) handleReasoningDelta(delta string) []ResponseStreamEvent 
 		})
 		ss.seq++
 	}
-	ss.fullReasoning += delta
+	ss.fullReasoning.WriteString(delta)
 	events = append(events, ResponseStreamEvent{
 		Type:           "response.reasoning_summary_text.delta",
 		SequenceNumber: ss.seq,
@@ -497,19 +498,19 @@ func (ss *streamState) finalizeReasoningItem(status string) []ResponseStreamEven
 		{
 			Type: "response.reasoning_summary_text.done", SequenceNumber: ss.seq,
 			ItemID: ss.reasoningID, OutputIndex: new(ss.reasoningIndex), SummaryIndex: new(0),
-			Text: ss.fullReasoning,
+			Text: ss.fullReasoning.String(),
 		},
 		{
 			Type: "response.reasoning_summary_part.done", SequenceNumber: ss.seq + 1,
 			ItemID: ss.reasoningID, OutputIndex: new(ss.reasoningIndex), SummaryIndex: new(0),
-			Part: &ResponseContentItem{Type: "summary_text", Text: ss.fullReasoning},
+			Part: &ResponseContentItem{Type: "summary_text", Text: ss.fullReasoning.String()},
 		},
 		{
 			Type: "response.output_item.done", SequenceNumber: ss.seq + 2,
 			OutputIndex: new(ss.reasoningIndex),
 			Item: &ResponseOutputItem{
 				Type: "reasoning", ID: ss.reasoningID, Status: status,
-				Summary: []ResponseSummaryPart{{Type: "summary_text", Text: ss.fullReasoning}},
+				Summary: []ResponseSummaryPart{{Type: "summary_text", Text: ss.fullReasoning.String()}},
 			},
 		},
 	}
@@ -524,7 +525,7 @@ func (ss *streamState) handleTextDelta(delta string) []ResponseStreamEvent {
 		events = append(events, ss.emitMessageItemAdded()...)
 	}
 
-	ss.fullText += delta
+	ss.fullText.WriteString(delta)
 	outputIndex := ss.msgOutputIndex
 	contentIndex := 0
 	events = append(events, ResponseStreamEvent{
@@ -651,12 +652,12 @@ func (ss *streamState) finalizeMessageItem(status string) []ResponseStreamEvent 
 			ItemID:         ss.msgID,
 			OutputIndex:    &outputIndex,
 			ContentIndex:   &contentIndex,
-			Text:           ss.fullText,
+			Text:           ss.fullText.String(),
 		},
 	}
 	ss.seq++
 
-	contentPart := ResponseContentItem{Type: "output_text", Text: ss.fullText, Annotations: []string{}}
+	contentPart := ResponseContentItem{Type: "output_text", Text: ss.fullText.String(), Annotations: []string{}}
 	events = append(events, ResponseStreamEvent{
 		Type:           "response.content_part.done",
 		SequenceNumber: ss.seq,
@@ -673,7 +674,7 @@ func (ss *streamState) finalizeMessageItem(status string) []ResponseStreamEvent 
 		Status: status,
 		Role:   model.RoleAssistant,
 		Content: []ResponseContentItem{
-			{Type: "output_text", Text: ss.fullText, Annotations: []string{}},
+			{Type: "output_text", Text: ss.fullText.String(), Annotations: []string{}},
 		},
 	}
 	events = append(events, ResponseStreamEvent{

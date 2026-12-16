@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -67,6 +68,59 @@ func TestStreamStateIndexesMessageAfterTool(t *testing.T) {
 
 	assertEventIndexes(t, toolEvents, 0)
 	assertEventIndexes(t, messageEvents, 1)
+}
+
+func TestStreamStateAccumulatesDeltas(t *testing.T) {
+	tests := []struct {
+		name     string
+		delta    func(*streamState, string) []ResponseStreamEvent
+		finalize func(*streamState, string) []ResponseStreamEvent
+		itemText func(*ResponseOutputItem) string
+	}{
+		{
+			name:     "text",
+			delta:    (*streamState).handleTextDelta,
+			finalize: (*streamState).finalizeMessageItem,
+			itemText: func(item *ResponseOutputItem) string { return item.Content[0].Text },
+		},
+		{
+			name:     "reasoning",
+			delta:    (*streamState).handleReasoningDelta,
+			finalize: (*streamState).finalizeReasoningItem,
+			itemText: func(item *ResponseOutputItem) string { return item.Summary[0].Text },
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// stream returns the bytes allocated while streaming n deltas.
+			stream := func(n int) uint64 {
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+
+				var ss streamState
+				for range n {
+					tt.delta(&ss, "word")
+				}
+				events := tt.finalize(&ss, "completed")
+
+				runtime.ReadMemStats(&after)
+
+				want := strings.Repeat("word", n)
+				if events[0].Text != want || events[1].Part.Text != want || tt.itemText(events[2].Item) != want {
+					t.Errorf("done events for %d deltas do not carry the streamed text", n)
+				}
+
+				return after.TotalAlloc - before.TotalAlloc
+			}
+
+			// Four times the deltas costs about 4x when linear, 16x when quadratic.
+			small, large := stream(4000), stream(16000)
+			if large > 8*small {
+				t.Errorf("allocated %d bytes for 4000 deltas and %d for 16000, want linear growth", small, large)
+			}
+		})
+	}
 }
 
 func assertEventIndexes(t *testing.T, events []ResponseStreamEvent, want int) {
