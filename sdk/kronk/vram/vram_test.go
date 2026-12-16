@@ -338,6 +338,34 @@ func TestFromBytesKokoroDecoderMemory(t *testing.T) {
 	}
 }
 
+func TestFromBytesTinyVocaDecoderShapes(t *testing.T) {
+	metadata := map[string]string{
+		"general.architecture": "clip", "clip.has_gen_audio_encoder": "true",
+		"clip.gen.audio.projector_type": "tiny_voca", "clip.gen.audio.embedding_length": "256",
+		"clip.gen.audio.feed_forward_length": "1024", "clip.gen.audio.attention.head_count": "4",
+	}
+	tensors := []gguf.TensorInfo{
+		{Name: "a.gen.tok_embd.weight", Dims: []int64{256, 76}},
+		{Name: "a.gen.stress_embd.weight", Dims: []int64{256, 3}},
+		{Name: "a.gen.dur.conv1.weight", Dims: []int64{3, 256, 128}},
+		{Name: "a.gen.dur.conv2.weight", Dims: []int64{3, 128, 128}},
+		{Name: "a.gen.dur.out.weight", Dims: []int64{128, 2}},
+		{Name: "a.gen.voc.harmonic.weight", Dims: []int64{256, 98}},
+		{Name: "a.gen.voc.noise.weight", Dims: []int64{256, 36}},
+	}
+	result, err := FromBytes(deepseek41Header(t, metadata, tensors), 16<<20, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Input.ComputeKind != modelprofile.ComputeTinyVocaDecoder {
+		t.Fatalf("got %v, want Tiny-Voca decoder", result.Input.ComputeKind)
+	}
+	tensors[2].Dims = []int64{3, 256, 128, 2}
+	if _, err := FromBytes(deepseek41Header(t, metadata, tensors), 16<<20, Config{}); err == nil {
+		t.Fatal("accepted a fourth convolution axis as padding")
+	}
+}
+
 func TestFromBytesQwen3TTSMemory(t *testing.T) {
 	metadata := map[string]string{
 		"general.architecture": "qwen3tts", "qwen3tts.block_count": "28",
@@ -584,7 +612,8 @@ func TestFromBytesQwen3TTSDecoderMemory(t *testing.T) {
 		// 2400 samples/frame instead of 1920 for readback and buffered output.
 		{name: "DAC stride", tensor: 9, dims: []int64{20, 768, 1536}, gpuDelta: 6144, cpuDelta: 6036480},
 		{name: "missing state tensor", tensor: 2, dims: nil, wantErr: true},
-		{name: "wrong tensor rank", tensor: 2, dims: []int64{512, 1024, 1}, wantErr: true},
+		{name: "wrong tensor rank", tensor: 2, dims: []int64{512, 1024, 2}, wantErr: true},
+		{name: "zero is not padding", tensor: 2, dims: []int64{512, 1024, 0}, wantErr: true},
 		{name: "zero tensor width", tensor: 2, dims: []int64{512, 0}, wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1448,10 +1477,11 @@ func deepseek41Header(t *testing.T, metadata map[string]string, tensors []gguf.T
 	}
 	for _, tensor := range tensors {
 		writeString(tensor.Name)
-		write(uint32(len(tensor.Dims)))
-		for _, dim := range tensor.Dims {
-			write(uint64(dim))
-		}
+		// The native GGUF writer stores all four axes, including padding.
+		dims := [4]int64{1, 1, 1, 1}
+		copy(dims[:], tensor.Dims)
+		write(uint32(len(dims)))
+		write(dims)
 		write(tensor.GGMLType)
 		write(tensor.Offset)
 	}

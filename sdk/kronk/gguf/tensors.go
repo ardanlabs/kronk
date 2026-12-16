@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"slices"
 )
 
 // TensorInfo holds parsed tensor descriptor information from a GGUF file.
@@ -30,6 +31,11 @@ func (t TensorInfo) FitsRank(rank int) bool {
 		}
 	}
 	return true
+}
+
+// MatchesShape compares the expected axes and allows only trailing singleton padding.
+func (t TensorInfo) MatchesShape(dims ...int64) bool {
+	return t.FitsRank(len(dims)) && slices.Equal(t.Dims[:len(dims)], dims)
 }
 
 // ggmlTypeInfo holds block size and type size for ggml quantization types.

@@ -2,7 +2,6 @@ package vram
 
 import (
 	"errors"
-	"slices"
 	"strings"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
@@ -23,18 +22,18 @@ func configureDFlash2(input *Input, metadata map[string]string, tensors []gguf.T
 	if input.Architecture != "dflash" {
 		return nil
 	}
-	var predecessor, successor, hidden []int64
+	var predecessor, successor, hidden gguf.TensorInfo
 	for _, tensor := range tensors {
 		switch tensor.Name {
 		case "selector_predecessor.weight":
-			predecessor = tensor.Dims
+			predecessor = tensor
 		case "selector_successor.weight":
-			successor = tensor.Dims
+			successor = tensor
 		case "selector_hidden.weight":
-			hidden = tensor.Dims
+			hidden = tensor
 		}
 	}
-	if len(hidden) == 0 {
+	if hidden.Name == "" {
 		return nil
 	}
 	for _, tensor := range tensors {
@@ -58,14 +57,15 @@ func configureDFlash2(input *Input, metadata map[string]string, tensors []gguf.T
 	block, rank, topK := values["dflash.block_size"], values["dflash.selector_rank"], values["dflash.selector_top_k"]
 	width := input.EmbeddingLength
 	if block < 2 || width <= 0 || topK*(topK+1) > width || width%values["dflash.conv_group_size"] != 0 ||
-		!slices.Equal(hidden, []int64{width, rank}) || len(predecessor) != 2 || predecessor[0] != rank || predecessor[1] < topK || !slices.Equal(predecessor, successor) {
+		!hidden.MatchesShape(width, rank) || !predecessor.FitsRank(2) || predecessor.Dims[0] != rank ||
+		predecessor.Dims[1] < topK || !successor.MatchesShape(rank, predecessor.Dims[1]) {
 		return errors.New("dflash2 estimate has incompatible selector or convolution dimensions")
 	}
 	layers, err := gguf.ParseInt64OrArray(metadata, "dflash.target_layers")
 	if err != nil {
 		return errors.New("dflash2 estimate requires target extraction layers")
 	}
-	input.VocabularySize = max(input.VocabularySize, predecessor[1])
+	input.VocabularySize = max(input.VocabularySize, predecessor.Dims[1])
 	input.dflash2 = dflash2Input{
 		BlockSize: block, FeatureWidth: int64(len(layers)) * width,
 		SelectorRank: rank, SelectorTopK: topK,

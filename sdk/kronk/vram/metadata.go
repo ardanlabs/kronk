@@ -79,6 +79,25 @@ func projectorResult(profile modelprofile.Profile, metadata map[string]string, t
 	}, nil
 }
 
+func tensorsByName(tensors []gguf.TensorInfo) map[string]gguf.TensorInfo {
+	byName := make(map[string]gguf.TensorInfo, len(tensors))
+	for _, tensor := range tensors {
+		byName[tensor.Name] = tensor
+	}
+	return byName
+}
+
+// For estimates that infer the operation from its weights, use the smallest
+// rank consistent with the stored axes. Known operations use FitsRank instead
+// because a single output channel can be a required dimension.
+func inferredRank(tensor gguf.TensorInfo) int {
+	rank := len(tensor.Dims)
+	for rank > 1 && tensor.Dims[rank-1] == 1 {
+		rank--
+	}
+	return rank
+}
+
 // inputFromProfile keeps the shared profile/config translation and capacity
 // normalization together. Family-specific preparation follows this mapping.
 func inputFromProfile(profile modelprofile.Profile, shards [][]gguf.TensorInfo, tensors []gguf.TensorInfo, modelSizeBytes int64, cfg Config) Input {
@@ -141,7 +160,7 @@ func inputFromProfile(profile modelprofile.Profile, shards [][]gguf.TensorInfo, 
 		// GGUF commonly omits vocab_size. Tensor dimensions retain the
 		// exact count even when token strings contain spaces or delimiters.
 		for _, tensor := range tensors {
-			if (tensor.Name == "token_embd.weight" || tensor.Name == "output.weight") && len(tensor.Dims) == 2 {
+			if (tensor.Name == "token_embd.weight" || tensor.Name == "output.weight") && tensor.FitsRank(2) {
 				vocabularySize = max(vocabularySize, tensor.Dims[1])
 			}
 		}

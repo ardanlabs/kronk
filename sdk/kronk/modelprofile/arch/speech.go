@@ -1,8 +1,6 @@
 package arch
 
 import (
-	"slices"
-
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 )
@@ -17,11 +15,11 @@ func ResolveWithTensors(values map[string]string, tensors []gguf.TensorInfo) mod
 	for _, tensor := range tensors {
 		switch tensor.Name {
 		case "token_embd.weight":
-			tokenTable = slices.Equal(tensor.Dims, []int64{1024, 56839})
+			tokenTable = tensor.MatchesShape(1024, 56839)
 		case "position_embd.weight":
-			positions = slices.Equal(tensor.Dims, []int64{1024, 8196})
+			positions = tensor.MatchesShape(1024, 8196)
 		case "a.gen.est.time_embed_mixer.weight":
-			meanflow = slices.Equal(tensor.Dims, []int64{2048, 1024})
+			meanflow = tensor.MatchesShape(2048, 1024)
 		case "a.gen.t3.text_pos_emb":
 			multilingual = true
 		}

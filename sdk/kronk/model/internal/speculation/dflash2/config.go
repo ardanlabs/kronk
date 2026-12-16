@@ -3,7 +3,6 @@ package dflash2
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
@@ -86,13 +85,13 @@ func ProposalLimit(target, draft map[string]string, tensors []gguf.TensorInfo, r
 		"token_embd_norm.weight": {width},
 		"selector_hidden.weight": {width, rank},
 	} {
-		if !slices.Equal(byName[name].Dims, dims) {
+		if !byName[name].MatchesShape(dims...) {
 			return 0, fmt.Errorf("DFlash2 tensor %q has dimensions %v, require %v", name, byName[name].Dims, dims)
 		}
 	}
-	prev, next := byName["selector_predecessor.weight"].Dims, byName["selector_successor.weight"].Dims
-	if len(prev) != 2 || prev[0] != rank || prev[1] <= 0 || !slices.Equal(prev, next) {
-		return 0, fmt.Errorf("DFlash2 selector codebooks have incompatible dimensions %v/%v", prev, next)
+	prev, next := byName["selector_predecessor.weight"], byName["selector_successor.weight"]
+	if !prev.FitsRank(2) || prev.Dims[0] != rank || prev.Dims[1] <= 0 || !next.MatchesShape(rank, prev.Dims[1]) {
+		return 0, fmt.Errorf("DFlash2 selector codebooks have incompatible dimensions %v/%v", prev.Dims, next.Dims)
 	}
 	if requested <= 0 {
 		requested = 3

@@ -171,11 +171,11 @@ func chatterboxTurboDecoderResult(tensors []gguf.TensorInfo, size int64, cfg Con
 				readbackTemporary = max(readbackTemporary, 2*elements)
 			}
 		}
-		if speaker && len(tensor.Dims) == 3 {
+		if speaker && inferredRank(tensor) == 3 {
 			// CAMPPlus TDNN/CAM runs after stride-2 time downsampling.
 			referenceGraph += speechReferenceConvGraph(tensor.Dims, 1501)
 		}
-		if speaker && len(tensor.Dims) == 4 {
+		if speaker && inferredRank(tensor) == 4 {
 			// FCM conv2d strides frequency only: 80 -> 40 -> 20 -> 10.
 			// Each block's output rate sizes im2col/output arrays; the two
 			// input-sized copies also cover a stride-2 block's larger input.

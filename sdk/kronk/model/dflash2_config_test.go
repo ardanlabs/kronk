@@ -63,6 +63,7 @@ func TestDFlash2SelectionCompatibility(t *testing.T) {
 		{name: "anchor-only block", key: "dflash.block_size", value: uint32(1), wantErr: "dimensions"},
 		{name: "missing selector", tensor: "selector_hidden.weight", wantErr: "selector_hidden"},
 		{name: "wrong selector rank", tensor: "selector_hidden.weight", dims: []int64{2304, 128}, wantErr: "selector_hidden"},
+		{name: "extra selector axis", tensor: "selector_hidden.weight", dims: []int64{2304, 256, 2, 1}, wantErr: "selector_hidden"},
 		{name: "missing embed norm", tensor: "token_embd_norm.weight", wantErr: "token_embd_norm"},
 		{name: "codebook mismatch", tensor: "selector_successor.weight", dims: []int64{256, 4}, wantErr: "codebooks"},
 	} {
@@ -75,8 +76,8 @@ func TestDFlash2SelectionCompatibility(t *testing.T) {
 				}
 			}
 			dimensions := map[string][]int64{
-				"token_embd_norm.weight": {2304}, "selector_hidden.weight": {2304, 256},
-				"selector_predecessor.weight": {256, 3}, "selector_successor.weight": {256, 3},
+				"token_embd_norm.weight": {2304, 1, 1, 1}, "selector_hidden.weight": {2304, 256, 1, 1},
+				"selector_predecessor.weight": {256, 3, 1, 1}, "selector_successor.weight": {256, 3, 1, 1},
 			}
 			if tt.tensor != "" {
 				dimensions[tt.tensor] = tt.dims

@@ -439,7 +439,7 @@ The default location is:
 Examples include `darwin/arm64/metal` and `linux/amd64/cuda`. You can install
 several bundles side by side. Installing one does not make it the default.
 
-On macOS, llama.cpp b13331 provides CPU and Metal bundles for Apple Silicon
+On macOS, llama.cpp b13372 provides CPU and Metal bundles for Apple Silicon
 only. On an Intel Mac, use the CLI with a remote Kronk server or supply a
 compatible local build as described below.
 
@@ -521,12 +521,12 @@ installation, and removal. The compatibility matrix is kept in the repository
 environment settings and their restart requirements are covered in
 [Chapter 3](https://www.kronkai.com/manual#native-backend-environment-settings).
 
-The 1.33.5 release candidate pins llama.cpp b13331. If you installed a newer
+The 1.33.5 release candidate pins llama.cpp b13372. If you installed a newer
 build and need to restore this release's pinned bundle, stop the server and
 run the following command while online, then restart the server:
 
 ```shell
-kronk libs --local --version=b13331@sha256:c61723e51725fea6c07bbc5ddd90c3496868976b6bb76d13546f8bb24148f20a
+kronk libs --local --version=b13372@sha256:8cd89d22836e54b02eb902365a5eca12663c23bbcdd05cac097c685f0a98ac14
 ```
 
 Remove any conflicting `KRONK_LIB_VERSION` or automatic upgrade setting before
@@ -535,8 +535,8 @@ restarting. For other Kronk releases, use their matching native version.
 ##### Remote GPUs with RPC
 
 If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers
-alongside Kronk's native runtime. b13331 uses RPC protocol 12 and cannot connect
-to protocol 11 servers. Use b13331 on both ends. This does not change Kronk's
+alongside Kronk's native runtime. b13372 uses RPC protocol 12 and cannot connect
+to protocol 11 servers. Use b13372 on both ends. This does not change Kronk's
 HTTP API or affect inference using only local CPUs/GPUs.
 
 Check that your local bundle includes the RPC backend and the remote host has

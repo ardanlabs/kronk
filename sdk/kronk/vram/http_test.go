@@ -125,13 +125,12 @@ func TestFromFilesLazyTables(t *testing.T) {
 					var offset uint64
 					for _, name := range names {
 						writeString(name)
-						write(uint32(2))
-						write(uint64(512))
 						rows := uint64(8)
 						if name == "per_layer_token_embd.weight" {
 							rows = 1 << 22
 						}
-						write(rows)
+						write(uint32(4))
+						write([4]uint64{512, rows, 1, 1})
 						write(uint32(8)) // Q8_0: each 512-element row is 544 bytes.
 						write(offset)
 						offset += 544 * rows
