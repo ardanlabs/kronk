@@ -74,8 +74,7 @@ test-bucky: ## Install Whisper libraries and small fixtures, then run Bucky test
 	unset KRONK_TEST_HOSTED KRONK_BASE_PATH KRONK_LIB_PATH KRONK_BUCKY_LIB_PATH KRONK_MALINA_LIB_PATH MALINA_LIB KRONK_PROCESSOR KRONK_ARCH KRONK_OS && \
 	export GITHUB_WORKSPACE="$(shell pwd)" && \
 	go run ./cmd/kronk bucky libs --local && \
-	go run ./cmd/kronk bucky model pull --local "ggml-tiny.bin" && \
-	go run ./cmd/kronk bucky model pull --local "silero-vad" && \
+	while read -r model; do go run ./cmd/kronk bucky model pull --local "$$model" || exit 1; done < .make/models-bucky.txt && \
 	go test -v -p=1 -count=1 -timeout 10m ./sdk/bucky/... ./sdk/tools/bucky/...
 
 # Requires make install-speak-models fixtures.

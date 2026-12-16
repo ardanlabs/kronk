@@ -1,0 +1,11 @@
+kronk unsloth/Qwen3-0.6B-Q8_0
+kronk unsloth/Qwen3.5-0.8B-Q8_0
+kronk mradermacher/Qwopus3.5-4B-Coder.Q8_0
+kronk ornith-ai/Ornith-1.5-9B-Q4_K_M
+kronk ggml-org/Qwen2.5-Omni-3B-Q8_0
+kronk Qwen/Qwen3-Embedding-0.6B-Q8_0.gguf
+kronk gpustack/bge-reranker-v2-m3-Q8_0
+bucky ggml-tiny.bin
+malina sd-1.5
+kronk chaoliangUNSW/Jev-Style-0.8B-Decision-v3-Q8_0.gguf
+kronk LiquidAI/d1-Omni-2B-Q8_0

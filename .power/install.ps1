@@ -82,13 +82,23 @@ function Install-TestGhModels {
     }
 
     Write-Section "INSTALL MODELS"
-    foreach ($line in Get-Content (Join-Path $RepoRoot ".github/test-models.txt")) {
+    Install-ModelList ".github/test-models.txt"
+}
+
+# Match .github/scripts/pull-models.sh without requiring Bash on Windows.
+function Install-ModelList {
+    param([string]$ListPath)
+
+    foreach ($line in Get-Content (Join-Path $RepoRoot $ListPath)) {
         $entry = ($line -replace '#.*$', '').Trim()
         if (-not $entry) { continue }
 
         $fields = $entry -split '\s+'
         if ($fields[0] -eq "bucky" -and $fields.Count -eq 2) {
             Install-BuckyModel $fields[1]
+        }
+        elseif ($fields[0] -eq "malina" -and $fields.Count -eq 2) {
+            Install-MalinaModel $fields[1]
         }
         elseif ($fields[0] -eq "kronk" -and $fields.Count -eq 2) {
             Install-KronkModel $fields[1]
@@ -97,7 +107,7 @@ function Install-TestGhModels {
             Install-KronkModel $fields[1] -DraftMethod $fields[2] -Draft $fields[3]
         }
         else {
-            throw "Invalid GitHub model entry: $line"
+            throw "Invalid model entry in ${ListPath}: $line"
         }
     }
 }
@@ -112,31 +122,17 @@ function Install-TestModels {
     }
 
     Write-Section "INSTALL KRONK MODELS"
-    Install-KronkModel "unsloth/Qwen3-0.6B-Q8_0"
-    Install-KronkModel "unsloth/Qwen3.5-0.8B-Q8_0"
-    Install-KronkModel "mradermacher/Qwopus3.5-4B-Coder.Q4_K_M"
-    Install-KronkModel "unsloth/LFM2-700M-Q8_0"
-    Install-KronkModel "unsloth/gemma-4-26B-A4B-it-UD-Q4_K_M"
-    Install-KronkModel "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q2_K_XL"
-    Install-KronkModel "unsloth/Qwen4-35B-A3B-UD-Q2_K_XL"
-    $dflash = "https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf"
-    Install-KronkModel "ggml-org/Inkling-2-Mini-Q8_0" -DraftMethod dflash2 -Draft $dflash
-    Install-KronkModel "unsloth/Inkling-2-Mini-UD-Q8_K_XL" -DraftMethod dspark -Draft "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/dspark-Inkling-2-Mini-Q8_0.gguf"
-    Install-KronkModel "unsloth/Inkling-2-Mini-UD-Q8_K_XL" -DraftMethod dflash2 -Draft $dflash
-    Install-KronkModel "ggml-org/Qwen2.5-Omni-3B-Q4_K_M"
-    Install-KronkModel "unsloth/gpt-oss-20b-Q8_0"
-    Install-KronkModel "unsloth/Qwen3-1.7B-Q4_K_M"
-    Install-KronkModel "nomic-ai/nomic-embed-text-v1.5.Q8_0"
-    Install-KronkModel "gpustack/bge-reranker-v2-m3-Q8_0"
-    Install-KronkModel "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/qwen3-reranker-0.6b-q8_0.gguf"
-    Install-KronkModel "chaoliangUNSW/Jev-Style-0.8B-Decision-v3-Q8_0.gguf"
-    Install-KronkModel "LiquidAI/d1-Omni-2B-Q8_0"
-    Install-KronkModel "LiquidAI/LFM3-1.7B-Q4_K_M"
+    Install-ModelList ".make/models-test.txt"
     Install-SpeakModels -SkipKronkInstall
 
     Write-Section "INSTALL BUCKY MODELS"
-    Install-BuckyModel "ggml-tiny.bin"
-    Install-BuckyModel "silero-vad"
+    Install-BuckyModels
+}
+
+function Install-BuckyModels {
+    foreach ($model in Get-Content (Join-Path $RepoRoot ".make/models-bucky.txt")) {
+        Install-BuckyModel $model
+    }
 }
 
 # ./pwr.ps1 install-speak-models
@@ -147,7 +143,7 @@ function Install-SpeakModels {
         Install-Kronk
     }
     Write-Section "INSTALL SPEECH MODELS"
-    foreach ($model in Get-Content (Join-Path $RepoRoot ".make/speech-models.txt")) {
+    foreach ($model in Get-Content (Join-Path $RepoRoot ".make/models-speech.txt")) {
         Install-KronkModel $model
     }
 }
@@ -158,7 +154,7 @@ function Install-TestDecision {
     Write-Section "INSTALL DECISION LIBRARIES AND MODELS"
     Invoke-WithEnvironment -Remove $LocalTestEnvironmentOverrides -Action {
         Invoke-KronkCli -CommandArguments @("libs", "--local")
-        foreach ($model in Get-Content (Join-Path $RepoRoot ".make/decision-models.txt")) {
+        foreach ($model in Get-Content (Join-Path $RepoRoot ".make/models-decision.txt")) {
             Install-KronkModel $model
         }
     }
@@ -173,7 +169,7 @@ function Install-TestMalina {
     Write-Host
 
     Write-Section "INSTALL MALINA TEST MODELS"
-    foreach ($model in Get-Content (Join-Path $RepoRoot ".make/malina-models.txt")) {
+    foreach ($model in Get-Content (Join-Path $RepoRoot ".make/models-malina.txt")) {
         Install-MalinaModel $model
     }
 }
@@ -184,17 +180,7 @@ function Install-ClassModels {
     Install-Kronk
 
     Write-Section "INSTALL MODELS"
-    Install-KronkModel "unsloth/Qwen3-0.6B-Q8_0"
-    Install-KronkModel "unsloth/Qwen3.5-0.8B-Q8_0"
-    Install-KronkModel "mradermacher/Qwopus3.5-4B-Coder.Q8_0"
-    Install-KronkModel "ornith-ai/Ornith-1.5-9B-Q4_K_M"
-    Install-KronkModel "ggml-org/Qwen2.5-Omni-3B-Q8_0"
-    Install-KronkModel "Qwen/Qwen3-Embedding-0.6B-Q8_0.gguf"
-    Install-KronkModel "gpustack/bge-reranker-v2-m3-Q8_0"
-    Install-BuckyModel "ggml-tiny.bin"
-    Install-MalinaModel "sd-1.5"
-    Install-KronkModel "chaoliangUNSW/Jev-Style-0.8B-Decision-v3-Q8_0.gguf"
-    Install-KronkModel "LiquidAI/d1-Omni-2B-Q8_0"
+    Install-ModelList ".make/models-class.txt"
 }
 
 # Install the Docker images.

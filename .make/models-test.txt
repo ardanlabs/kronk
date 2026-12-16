@@ -1,0 +1,21 @@
+# Local test fixtures. install-test-models also pulls models-speech.txt and models-bucky.txt.
+kronk unsloth/Qwen3-0.6B-Q8_0
+kronk unsloth/Qwen3.5-0.8B-Q8_0
+kronk mradermacher/Qwopus3.5-4B-Coder.Q4_K_M
+kronk unsloth/LFM2-700M-Q8_0
+kronk unsloth/gemma-4-26B-A4B-it-UD-Q4_K_M
+kronk unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q2_K_XL
+kronk unsloth/Qwen4-35B-A3B-UD-Q2_K_XL
+kronk ggml-org/Inkling-2-Mini-Q8_0 dflash2 https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf
+# Keep both sidecars; the final pull leaves DFlash2 as the catalog default.
+kronk unsloth/Inkling-2-Mini-UD-Q8_K_XL dspark https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/dspark-Inkling-2-Mini-Q8_0.gguf
+kronk unsloth/Inkling-2-Mini-UD-Q8_K_XL dflash2 https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf
+kronk ggml-org/Qwen2.5-Omni-3B-Q4_K_M
+kronk unsloth/gpt-oss-20b-Q8_0
+kronk unsloth/Qwen3-1.7B-Q4_K_M
+kronk nomic-ai/nomic-embed-text-v1.5.Q8_0
+kronk gpustack/bge-reranker-v2-m3-Q8_0
+kronk ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/qwen3-reranker-0.6b-q8_0.gguf
+kronk chaoliangUNSW/Jev-Style-0.8B-Decision-v3-Q8_0.gguf
+kronk LiquidAI/d1-Omni-2B-Q8_0
+kronk LiquidAI/LFM3-1.7B-Q4_K_M

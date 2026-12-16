@@ -2,8 +2,8 @@
 # per line, backend `kronk` or `bucky`; blank lines and `#` comments ignored.
 # Optional draft columns pin a kronk companion instead of relying on discovery.
 #
-# Used by GitHub race, API and SDK test jobs. Local Make targets keep
-# their separate inline lists in .make/install.mk.
+# Used by GitHub race, API and SDK test jobs and install-test-gh-models.
+# Make and PowerShell share separate local fixtures in .make/models-*.txt.
 # Existing validated models are reused rather than downloaded again.
 
 kronk unsloth/Qwen3-0.6B-Q8_0

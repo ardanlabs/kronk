@@ -50,57 +50,11 @@ install-test-gh-models: install-kronk ## Download the GitHub test fixtures
 # Use this to install the test models.
 install-test-models: install-kronk ## Download test models
 	@echo ========== INSTALL KRONK MODELS ==========
-	kronk model pull --local "unsloth/Qwen3-0.6B-Q8_0"
-	@echo
-	kronk model pull --local "unsloth/Qwen3.5-0.8B-Q8_0"
-	@echo
-	kronk model pull --local "mradermacher/Qwopus3.5-4B-Coder.Q4_K_M"
-	@echo
-	kronk model pull --local "unsloth/LFM2-700M-Q8_0"
-	@echo
-	kronk model pull --local "unsloth/gemma-4-26B-A4B-it-UD-Q4_K_M"
-	@echo
-	kronk model pull --local "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q2_K_XL"
-	@echo
-	kronk model pull --local "unsloth/Qwen4-35B-A3B-UD-Q2_K_XL"
-	@echo
-	kronk model pull --local "ggml-org/Inkling-2-Mini-Q8_0" \
-		--draft-method dflash2 \
-		--draft "https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf"
-	@echo
-	# Keep both sidecars; the final pull leaves DFlash2 as the catalog default.
-	kronk model pull --local "unsloth/Inkling-2-Mini-UD-Q8_K_XL" \
-		--draft-method dspark \
-		--draft "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/dspark-Inkling-2-Mini-Q8_0.gguf"
-	@echo
-	kronk model pull --local "unsloth/Inkling-2-Mini-UD-Q8_K_XL" \
-		--draft-method dflash2 \
-		--draft "https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf"
-	@echo
-	kronk model pull --local "ggml-org/Qwen2.5-Omni-3B-Q4_K_M"
-	@echo
-	kronk model pull --local "unsloth/gpt-oss-20b-Q8_0"
-	@echo
-	kronk model pull --local "unsloth/Qwen3-1.7B-Q4_K_M"
-	@echo
-	kronk model pull --local "nomic-ai/nomic-embed-text-v1.5.Q8_0"
-	@echo
-	kronk model pull --local "gpustack/bge-reranker-v2-m3-Q8_0"
-	@echo
-	kronk model pull --local "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/qwen3-reranker-0.6b-q8_0.gguf"
-	@echo
-	kronk model pull --local "chaoliangUNSW/Jev-Style-0.8B-Decision-v3-Q8_0.gguf"
-	@echo
-	kronk model pull --local "LiquidAI/d1-Omni-2B-Q8_0"
-	@echo
-	kronk model pull --local "LiquidAI/LFM3-1.7B-Q4_K_M"
-	@echo
-	while read -r model; do kronk model pull --local "$$model" || exit 1; done < .make/speech-models.txt
+	./.github/scripts/pull-models.sh .make/models-test.txt
+	while read -r model; do kronk model pull --local "$$model" || exit 1; done < .make/models-speech.txt
 	@echo
 	@echo ========== INSTALL BUCKY MODELS ==========
-	kronk bucky model pull --local "ggml-tiny.bin"
-	@echo
-	kronk bucky model pull --local "silero-vad"
+	while read -r model; do kronk bucky model pull --local "$$model" || exit 1; done < .make/models-bucky.txt
 	@echo
 
 # Download published llama.cpp speech bundles and their auto-discovered decoders.
@@ -108,7 +62,7 @@ install-test-models: install-kronk ## Download test models
 # the single-file GGUFs for other runtimes are not interchangeable with these.
 install-speak-models: install-kronk ## Download published speech model bundles
 	@echo ========== INSTALL SPEECH MODELS ==========
-	while read -r model; do kronk model pull --local "$$model" || exit 1; done < .make/speech-models.txt
+	while read -r model; do kronk model pull --local "$$model" || exit 1; done < .make/models-speech.txt
 	@echo "Soprano and Pocket TTS are not installed: compatible backbone/mmproj bundles have not been verified."
 	@echo "Downloading these models does not verify Kronk speech runtime or pool support."
 	@echo
@@ -120,43 +74,23 @@ install-test-malina: install-kronk ## Download Malina test fixtures
 	go run ./cmd/kronk malina libs --local
 	@echo
 	@echo ========== INSTALL MALINA TEST MODELS ==========
-	while read -r model; do go run ./cmd/kronk malina model pull --local "$$model" || exit 1; done < .make/malina-models.txt
+	while read -r model; do go run ./cmd/kronk malina model pull --local "$$model" || exit 1; done < .make/models-malina.txt
 	@echo
 
 # Install the libraries and published fixtures for the opt-in decision suite.
-# Keep decision-models.txt aligned with TestDecisionModels in sdk/kronk/model.
+# Keep models-decision.txt aligned with TestDecisionModels in sdk/kronk/model.
 install-test-decision: install-kronk ## Download local decision test fixtures
 	@echo ========== INSTALL DECISION LIBRARIES AND MODELS ==========
 	unset KRONK_TEST_HOSTED KRONK_BASE_PATH KRONK_LIB_PATH KRONK_PROCESSOR KRONK_ARCH KRONK_OS && \
 	kronk libs --local && \
-	while read -r model; do kronk model pull --local "$$model" || exit 1; done < .make/decision-models.txt
+	while read -r model; do kronk model pull --local "$$model" || exit 1; done < .make/models-decision.txt
 	@echo "Decision2 is skipped until an upstream-compatible GGUF is published."
 	@echo
 
 # Use this to install models for the class.
 install-class-models: install-kronk ## Download class models
 	@echo ========== INSTALL MODELS ==========
-	kronk model pull --local "unsloth/Qwen3-0.6B-Q8_0"
-	@echo
-	kronk model pull --local "unsloth/Qwen3.5-0.8B-Q8_0"
-	@echo
-	kronk model pull --local "mradermacher/Qwopus3.5-4B-Coder.Q8_0"
-	@echo
-	kronk model pull --local "ornith-ai/Ornith-1.5-9B-Q4_K_M"
-	@echo
-	kronk model pull --local "ggml-org/Qwen2.5-Omni-3B-Q8_0"
-	@echo
-	kronk model pull --local "Qwen/Qwen3-Embedding-0.6B-Q8_0.gguf"
-	@echo
-	kronk model pull --local "gpustack/bge-reranker-v2-m3-Q8_0"
-	@echo
-	kronk bucky model pull --local "ggml-tiny.bin"
-	@echo
-	kronk malina model pull --local "sd-1.5"
-	@echo
-	kronk model pull --local "chaoliangUNSW/Jev-Style-0.8B-Decision-v3-Q8_0.gguf"
-	@echo
-	kronk model pull --local "LiquidAI/d1-Omni-2B-Q8_0"
+	./.github/scripts/pull-models.sh .make/models-class.txt
 	@echo
 
 OPENWEBUI  := ghcr.io/open-webui/open-webui:v0.11.1

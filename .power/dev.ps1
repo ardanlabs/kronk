@@ -186,8 +186,7 @@ function Invoke-BuckyTests {
     Write-Section "RUN BUCKY TESTS"
     Invoke-LocalTestSuite {
         Invoke-KronkCli -CommandArguments @("bucky", "libs", "--local")
-        Install-BuckyModel "ggml-tiny.bin"
-        Install-BuckyModel "silero-vad"
+        Install-BuckyModels
         go test -v -p=1 -count=1 -timeout 10m ./sdk/bucky/... ./sdk/tools/bucky/...
         Assert-NativeCommandSucceeded -Command "go test Bucky"
     }

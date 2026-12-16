@@ -42,15 +42,15 @@ while IFS= read -r line || [[ -n "$line" ]]; do
         kronk model pull --local "$model"
       fi
       ;;
-    bucky)
+    bucky|malina)
       if [[ "$#" -ne 2 ]]; then
         echo "::error file=${list}::Draft companions require the kronk backend: $line"
         exit 1
       fi
-      kronk bucky model pull --local "$model"
+      kronk "$backend" model pull --local "$model"
       ;;
     *)
-      echo "::error file=${list}::Unknown backend '$backend' (expected 'kronk' or 'bucky')"
+      echo "::error file=${list}::Unknown backend '$backend' (expected 'kronk', 'bucky' or 'malina')"
       exit 1
       ;;
   esac

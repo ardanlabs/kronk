@@ -1,0 +1,2 @@
+ggml-tiny.bin
+silero-vad
