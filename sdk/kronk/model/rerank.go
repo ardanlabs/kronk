@@ -40,11 +40,11 @@ func loadRerankSpec(files []string, mi ModelInfo, mdl llama.Model) (rerankSpec, 
 			switch tensor.Name {
 			case "cls.output.weight":
 				// GGUF may omit the trailing singleton dimension of scalar heads.
-				head = (len(tensor.Dims) == 1 && spec.outputs == 1) ||
-					(len(tensor.Dims) == 2 && tensor.Dims[1] == int64(spec.outputs))
+				head = (tensor.FitsRank(1) && spec.outputs == 1) ||
+					(tensor.FitsRank(2) && tensor.Dims[1] == int64(spec.outputs))
 			case "cls.weight":
 				// Jina's single-layer classifier has no cls.output projection.
-				singleHead = len(tensor.Dims) == 1 || (len(tensor.Dims) == 2 && tensor.Dims[1] == 1)
+				singleHead = tensor.FitsRank(1)
 			}
 		}
 	}

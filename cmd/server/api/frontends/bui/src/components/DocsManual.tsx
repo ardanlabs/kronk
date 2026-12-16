@@ -411,34 +411,36 @@ KRONK_PROCESSOR=cpu kronk server start`}</code></pre>
           <p>If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers alongside Kronk's native runtime. b13331 uses RPC protocol 12 and cannot connect to protocol 11 servers. Use b13331 on both ends. This does not change Kronk's HTTP API or affect inference using only local CPUs/GPUs.</p>
           <p>Check that your local bundle includes the RPC backend and the remote host has the RPC server. Availability varies by build. On Linux, check dependencies with <code>ldd /path/to/libggml-rpc.so</code>. On Debian/Ubuntu, install <code>libgomp1</code> for OpenMP. RDMA builds also require <code>libibverbs1</code>, <code>librdmacm1</code>, and compatible hardware, drivers, and networking. TCP-only builds do not need the RDMA packages.</p>
           <h4 id="openvino-preview-bundles">OpenVINO preview bundles</h4>
-          <p><strong>OpenVINO downloads fail in the 1.33.5 release candidate.</strong> The downloader requests OpenVINO 2026.5 filenames, but <a href="https://github.com/ggml-org/llama.cpp/releases/tag/b13331">llama.cpp b13331</a> publishes 2026.5.1. Use the standard CPU bundle with <code>KRONK_PROCESSOR=cpu</code> or provide a verified b13331 OpenVINO build. See <a href="https://github.com/hybridgroup/yzma/issues/557">Yzma issue 557</a>.</p>
           <p>OpenVINO targets Intel CPUs, GPUs, and NPUs on Linux amd64 and Windows amd64. For AMD GPUs use ROCm or Vulkan. For NVIDIA GPUs use CUDA.</p>
-          <p>Linux hosts need the OpenMP runtime (<code>libgomp1</code> on Debian/Ubuntu). Windows hosts need the Microsoft Visual C++ 2015–2022 x64 Redistributable. The bundles include the OpenVINO runtime. Install Intel GPU or NPU drivers separately and give the account running Kronk access to the device.</p>
+          <p>Linux hosts need the OpenMP runtime (<code>libgomp1</code> on Debian/Ubuntu). Windows hosts need the Microsoft Visual C++ 2015–2022 x64 Redistributable. The bundles include the OpenVINO 2026.5.1 runtime. Install Intel GPU or NPU drivers separately and give the account running Kronk access to the device.</p>
           <p>Kronk never selects OpenVINO automatically. Set these environment variables before starting Kronk and restart after changing them:</p>
           <ul>
             <li><code>KRONK_PROCESSOR=openvino</code> selects the OpenVINO llama.cpp bundle.</li>
-            <li><code>GGML_OPENVINO_DEVICE=CPU|GPU|GPU.&lt;index&gt;|NPU</code> selects the device used by OpenVINO. The default is <code>CPU</code>. With b13331, requesting an unavailable device reports an error listing the available devices. OpenVINO does not silently switch to CPU.</li>
+            <li><code>GGML_OPENVINO_DEVICE=CPU|GPU|GPU.&lt;index&gt;|NPU</code> selects the device used by OpenVINO. The default is <code>CPU</code>. Requesting an unavailable device reports an error listing the available devices. OpenVINO does not silently switch to CPU.</li>
           </ul>
-          <p>For a user-managed build on Linux, set <code>KRONK_LIB_PATH</code> to the directory containing <code>libllama.so</code> and its companion libraries. Verify the files yourself first. The flags below also disable managed verification for Bucky and Malina.</p>
-          <pre className="code-block"><code className="language-shell">{`KRONK_LIB_PATH=/path/to/llama-openvino-libraries \\
-KRONK_PROCESSOR=openvino \\
-GGML_OPENVINO_DEVICE=GPU \\
-kronk server start --lib-download-enabled=false --lib-verify-enabled=false`}</code></pre>
+          <p>To install the pinned bundle and start Kronk on an Intel GPU on Linux:</p>
+          <pre className="code-block"><code className="language-shell">{`export KRONK_PROCESSOR=openvino
+kronk libs --local
+GGML_OPENVINO_DEVICE=GPU kronk server start`}</code></pre>
+          <p>On Windows (PowerShell):</p>
+          <pre className="code-block"><code className="language-powershell">{`$env:KRONK_PROCESSOR = "openvino"
+kronk libs --local
+$env:GGML_OPENVINO_DEVICE = "GPU"
+kronk server start`}</code></pre>
           <p>Check the startup logs, then send a <a href="#27-verify-the-installation">chat request</a> with the model and settings you plan to use. The first request can take longer while OpenVINO compiles the model. Listing a device alone does not establish that a particular model runs on it. Compare performance with <code>KRONK_PROCESSOR=cpu</code> before choosing OpenVINO for CPU inference.</p>
           <h5>Memory and disk space</h5>
           <p>Keep loaded GGUF files available and unchanged until you unload the model. On Linux GPUs, OpenVINO can release host memory and later read the files again. Set <code>GGML_OPENVINO_RELEASE_WEIGHTS=0</code> to retain those weights in RAM.</p>
           <p>On Linux and Windows, <code>GGML_OPENVINO_MEMORY_OPTIMIZE=1</code> can use temporary disk space during CPU or GPU model loading and compilation. Allow more free space than the model size on a writable disk. Use <code>GGML_OPENVINO_COMPILE_MEM_SPILL_DIR</code> to choose the directory or <code>GGML_OPENVINO_COMPILE_MEM_SPILL=0</code> to avoid these writes at the cost of potentially higher RAM use. Windows does not support the fractional RAM limit available on Linux 5.4 and newer.</p>
           <h5>Reusing compiled models after an upgrade</h5>
           <p>Set <code>GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR</code> to reuse compiled models across starts. <code>GGML_OPENVINO_CACHE_DIR</code> controls a separate plugin cache. Neither cache stores conversation history or requires clearing Kronk's IMC.</p>
-          <p>The b13331 runtime uses compiled-model cache revision 18. Use a new directory and keep the old one for rollback. To build the cache for an Intel NPU on Linux, stop the server and use the same verified library directory:</p>
-          <pre className="code-block"><code className="language-shell">{`KRONK_LIB_PATH=/path/to/llama-openvino-libraries \\
-KRONK_PROCESSOR=openvino \\
+          <p>The b13372 runtime uses compiled-model cache revision 18. Use a new directory and keep the old one for rollback. To build the cache for an Intel NPU on Linux, stop the server and run:</p>
+          <pre className="code-block"><code className="language-shell">{`KRONK_PROCESSOR=openvino \\
 GGML_OPENVINO_DEVICE=NPU \\
-GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13331" \\
+GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13372" \\
 GGML_OPENVINO_SELF_CONTAINED_MMAP=0 \\
-kronk server start --lib-download-enabled=false --lib-verify-enabled=false`}</code></pre>
+kronk server start`}</code></pre>
           <p>Run each intended workload once. Keep the same model, device, context size, cache directory, and compilation settings on later starts. On NPU, you can then set <code>GGML_OPENVINO_SELF_CONTAINED_MMAP=1</code> to reduce peak RAM use. With the compiled-model cache enabled, this setting fails if a required model is missing from the cache. Set it back to <code>0</code> to rebuild.</p>
-          <p>For other device-specific settings and restrictions, see the <a href="https://github.com/ggml-org/llama.cpp/blob/b13331/docs/backend/OPENVINO.md">OpenVINO guide for b13331</a>.</p>
+          <p>For other device-specific settings and restrictions, see the <a href="https://github.com/ggml-org/llama.cpp/blob/b13372/docs/backend/OPENVINO.md">OpenVINO guide for b13372</a>.</p>
           <h4 id="bucky-and-malina-libraries">Bucky and Malina libraries</h4>
           <p>Speech-to-text and image generation use separate bundles. To install them explicitly without a running server:</p>
           <pre className="code-block"><code className="language-shell">{`kronk bucky libs --local
