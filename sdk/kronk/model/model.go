@@ -305,6 +305,7 @@ func NewModel(ctx context.Context, cfg Config) (_ *Model, err error) {
 	}
 
 	loaded = true
+
 	return &m, nil
 }
 
