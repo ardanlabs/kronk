@@ -20,11 +20,11 @@ func TestCalculateVRAM(t *testing.T) {
 		llmSize       = int64(2_500_000_000)
 		contexts      = int64(2)
 	)
-	m.index[BundleFlux2Klein4B.String()] = backend.ModelPath{
+	m.index[BundleFlux2KleinBase4B.String()] = backend.ModelPath{
 		FileSizes: []int64{diffusionSize, vaeSize, llmSize},
 	}
 
-	got, err := m.CalculateVRAM(BundleFlux2Klein4B.String(), malinavram.Config{Contexts: contexts})
+	got, err := m.CalculateVRAM(BundleFlux2KleinBase4B.String(), malinavram.Config{Contexts: contexts})
 	if err != nil {
 		t.Fatalf("CalculateVRAM() error = %v", err)
 	}

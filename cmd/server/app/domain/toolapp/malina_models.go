@@ -88,6 +88,16 @@ func (m MalinaModelActionResponse) Encode() ([]byte, string, error) {
 
 // =============================================================================
 
+func supportsImageEdits(name malinamodels.BundleName, textToImage bool) bool {
+	switch name {
+	case malinamodels.BundleMageFlowEditTurbo, malinamodels.BundleMOSSImageEditHQ:
+		return true
+	case malinamodels.BundleMageFlowTurbo, malinamodels.BundleMiniT2IB16:
+		return false
+	}
+	return textToImage
+}
+
 func (a *app) listMalinaModels(ctx context.Context, r *http.Request) web.Encoder {
 	installed, err := a.malinaModels.Installed()
 	if err != nil {
@@ -101,7 +111,7 @@ func (a *app) listMalinaModels(ctx context.Context, r *http.Request) web.Encoder
 			Description:      bundle.Description,
 			Size:             bundle.Size,
 			BasicTextToImage: bundle.BasicTextToImage,
-			ImageToImage:     bundle.BasicTextToImage || bundle.Name.Equal(malinamodels.BundleMOSSImageEditHQ),
+			ImageToImage:     supportsImageEdits(bundle.Name, bundle.BasicTextToImage),
 		})
 	}
 
@@ -129,7 +139,7 @@ func (a *app) listMalinaCatalog(ctx context.Context, r *http.Request) web.Encode
 			License:          bundle.License,
 			Gated:            bundle.Gated,
 			BasicTextToImage: bundle.BasicTextToImage,
-			ImageToImage:     bundle.BasicTextToImage || bundle.Name.Equal(malinamodels.BundleMOSSImageEditHQ),
+			ImageToImage:     supportsImageEdits(bundle.Name, bundle.BasicTextToImage),
 			Files:            files,
 		}
 	}

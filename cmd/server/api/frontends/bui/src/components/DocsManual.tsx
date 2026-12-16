@@ -4305,7 +4305,8 @@ data: {"type":"response.completed",...}`}</code></pre>
   -F steps=20`}</code></pre>
           <p><code>GET /v1/images/events</code> streams server-wide Malina model-loading and image-generation progress. Events report <code>scope: "global"</code>, <code>status</code>, <code>step</code>, <code>steps</code>, <code>percent</code>, and <code>seconds_per_step</code>. They do not identify the request or client that caused the activity.</p>
           <p>For request-local progress instead, set <code>stream: true</code> in the generation JSON body or <code>stream=true</code> in the edit multipart fields. The POST returns SSE with named <code>progress</code> events with <code>scope: "request"</code>, <code>step</code>, <code>steps</code>, and <code>percent</code>. Events may also include <code>stage</code>, <code>detail</code>, <code>unit</code>, and <code>sample_pass</code>. The stream ends with a <code>result</code> event containing the normal image response or an <code>error</code> event containing <code>code</code> and <code>message</code>. A zero <code>steps</code> means unknown total work. Disconnecting requests cancellation, which may take time. Requests without streaming return JSON.</p>
-          <p>MOSS Image Edit HQ requires <code>/v1/images/edits</code> and dimensions divisible by 16. Qwen Image 2.1 requires dimensions divisible by 32; Qwen and Klein Base edit with reference conditioning rather than generic img2img. Automatic edit sizes align to each model's required multiple. Generic <code>strength</code> does not control these three editing workflows. Klein Base defaults to CFG 4 and Qwen to CFG 6; both default to 20 steps. Other image models retain CFG 7.</p>
+          <p>Mage-Flow Turbo and MiniT2I B/16 accept text generation only. MiniT2I requires 512×512 and defaults to 100 steps and CFG 6. Both Mage-Flow bundles default to 4 steps and CFG 1 and require dimensions divisible by 16.</p>
+          <p>Mage-Flow Edit Turbo and MOSS Image Edit HQ require <code>/v1/images/edits</code>. Automatic sizing rounds both down to multiples of 16. Mage-Flow Edit Turbo and Klein Base use the upload as a reference. Omit <code>strength</code> for reference edits and MOSS Image Edit HQ. Klein Base defaults to 20 steps and CFG 4.</p>
           <p>The HTTP API does not offer ControlNet, ADetailer, video generation, or upscaling. See <a href="https://www.kronkai.com/manual#chapter-19-malina-image-generation">Chapter 19</a> for Malina model requirements and capabilities.</p>
           <h4 id="audio-transcription-and-translation">Audio transcription and translation</h4>
           <p><code>POST /v1/audio/transcriptions</code> accepts multipart audio uploads and uses the Bucky speech-to-text runtime. <code>POST /v1/audio/translations</code> accepts the same file, model, prompt, temperature, and response-format fields and translates speech from a supported language into English. Their request fields, formats, and administrative operations are documented in <a href="https://www.kronkai.com/manual#1861-request-and-response">Chapter 18</a>.</p>
@@ -6579,11 +6580,11 @@ fi`}</code></pre>
               </tr>
               <tr>
                 <td>Reference-image editing</td>
-                <td>Upload a reference and describe the edits. Qwen Image 2.1 and Klein Base use this approach in image mode without a strength control.</td>
+                <td>Upload a reference and describe the edits. Mage-Flow Edit Turbo and Klein Base use this approach without a strength control.</td>
               </tr>
             </tbody>
           </table>
-          <p>MOSS supports image mode only. Adjust the negative prompt, output size, steps, CFG scale, and seed as appropriate. Progress shows the stages and sampling steps for the current request. <strong>Cancel generation</strong> asks the server to stop; cancellation can take time. Check the dimensions and download the finished PNG to your browser machine. See <a href="https://www.kronkai.com/manual#chapter-19-malina-image-generation">Chapter 19</a> for model limitations.</p>
+          <p>Mage-Flow Edit Turbo and MOSS Image Edit HQ select image mode automatically. Mage-Flow Turbo and MiniT2I B/16 use text mode only. MiniT2I fixes the size at 512×512. Adjust the negative prompt, output size, steps, CFG scale, and seed as appropriate. Progress shows the stages and sampling steps for the current request. <strong>Cancel generation</strong> asks the server to stop; cancellation can take time. Check the dimensions and download the finished PNG to your browser machine. See <a href="https://www.kronkai.com/manual#chapter-19-malina-image-generation">Chapter 19</a> for model limitations.</p>
           <h3 id="135-system">13.5 System</h3>
           <p>Use <strong>Running</strong> to check memory, <strong>Slots</strong> to investigate a request in progress, <strong>IMC Sessions</strong> to inspect cache reuse, and <strong>Info</strong> to check the server environment.</p>
           <h4 id="1351-running">13.5.1 Running</h4>
@@ -9048,7 +9049,7 @@ kronk malina libs --list-installs --local`}</code></pre>
             </tbody>
           </table>
           <p>For a server override, specify the installation directory, not its parent. An empty directory can receive a new installation. Kronk treats a nonempty directory without <code>version.json</code> as read-only. Default verification requires managed metadata. The local install command uses the data root, so check that the server actually selects the directory you installed.</p>
-          <p><strong>Upgrades and offline use.</strong> Malina v1.2.7 uses <code>master-1218-1f84309</code>. After upgrading Kronk, run <code>kronk malina libs --local</code> again and restart the server. This replaces an older managed release when needed. Neither an older nor a newer library is necessarily compatible. Use the default rather than <code>--upgrade</code> (latest) or <code>--version</code> (explicit release) unless you have verified compatibility. Before going offline, install the matching release for the target platform and download the model. Kronk does not hot-reload libraries or update user-managed builds.</p>
+          <p><strong>Upgrades and offline use.</strong> Malina v1.2.8 uses <code>master-1254-25168e5</code>. After upgrading Kronk, run <code>kronk malina libs --local</code> again and restart the server. This replaces an older managed release when needed. Neither an older nor a newer library is necessarily compatible. Use the default rather than <code>--upgrade</code> (latest) or <code>--version</code> (explicit release) unless you have verified compatibility. Before going offline, install the matching release for the target platform and download the model. Kronk does not hot-reload libraries or update user-managed builds. If you manage the directory yourself, replace or rebuild the library at the pinned revision before restarting.</p>
           <h3 id="193-manage-model-bundles">19.3 Manage Model Bundles</h3>
           <p>The catalog lists available bundles, file counts, licenses, access restrictions and descriptions. The installed list shows sizes and local paths.</p>
           <pre className="code-block"><code className="language-shell">{`kronk malina model catalog --local
@@ -9081,16 +9082,20 @@ kronk malina model list --local`}</code></pre>
                 <td>Try CFG 3 and dimensions divisible by 16.</td>
               </tr>
               <tr>
-                <td><code>flux2-klein-4b</code>, <code>flux2-klein-9b</code></td>
-                <td>Gated, distilled models. Set 4 steps.</td>
+                <td><code>mage-flow-turbo</code></td>
+                <td>Text only. Defaults to 4 steps and CFG 1. Use multiples of 16.</td>
+              </tr>
+              <tr>
+                <td><code>mage-flow-edit-turbo</code></td>
+                <td>Reference editing only. Defaults to 4 steps and CFG 1. Use multiples of 16.</td>
+              </tr>
+              <tr>
+                <td><code>minit2i-b-16</code></td>
+                <td>Text only, 512×512. Defaults to 100 steps and CFG 6.</td>
               </tr>
               <tr>
                 <td><code>flux2-klein-base-4b</code></td>
                 <td>Undistilled generation and reference editing. Defaults to 20 steps and CFG 4.</td>
-              </tr>
-              <tr>
-                <td><code>qwen-image-2.1</code></td>
-                <td>Generation and reference editing. Defaults to 20 steps and CFG 6. Use multiples of 32.</td>
               </tr>
               <tr>
                 <td><code>moss-image-edit-hq</code></td>
@@ -9098,7 +9103,7 @@ kronk malina model list --local`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>For gated FLUX.2 downloads, accept the license on Hugging Face and set <code>KRONK_HF_TOKEN</code> or <code>HF_TOKEN</code> to a token with read access in the environment of the process downloading the model. For browser downloads that means the server, not the browser. Qwen Image 2.1 is for research and evaluation unless you obtain a separate commercial license. Check each bundle's terms.</p>
+          <p>All 20 bundles are ungated. Check each bundle's license before use. The two Mage-Flow bundles each store a copy of the Qwen3-VL encoder and Mage VAE. For reference editing, pull <code>kronk malina model pull mage-flow-edit-turbo --local</code>. The text-only checkpoint cannot replace the editing checkpoint.</p>
           <h3 id="194-server-configuration-and-resources">19.4 Server Configuration and Resources</h3>
           <p>Media backends are enabled by default. <code>--media-backends-enabled=false</code> or <code>KRONK_MEDIA_BACKENDS_ENABLED=false</code> skips startup downloads and initialization for <strong>both Malina and Bucky</strong>. Installing files does not enable a disabled backend. To enable both on startup:</p>
           <pre className="code-block"><code className="language-shell">{`kronk server start --media-backends-enabled=true`}</code></pre>
@@ -9147,7 +9152,7 @@ malina-models:
           <ol>
             <li>Open <code>http://localhost:11435/admin/</code>. Check <strong>Malina → Libs → Manage</strong> and <strong>Malina → Models → List</strong>. Choose <strong>Pull</strong> if the model is missing.</li>
             <li>Open <strong>Apps → Image Generator</strong>. Select an installed generation model. Changing models resets <strong>Steps</strong> and <strong>CFG scale</strong> to the API defaults.</li>
-            <li>Choose <strong>Text to image</strong> and describe the result, or <strong>Image to image</strong>, upload a PNG or JPEG and describe the change. MOSS Image Edit HQ selects image mode automatically.</li>
+            <li>Choose <strong>Text to image</strong> and describe the result, or <strong>Image to image</strong>, upload a PNG or JPEG and describe the change. The browser selects the mode automatically when a bundle supports only one operation.</li>
             <li>Leave <strong>Size</strong> on <strong>Automatic</strong> or choose an output size. Open <strong>Generation settings</strong> to adjust sampling, seed and, where available, edit strength.</li>
             <li>Choose <strong>Generate Image</strong> or <strong>Transform Image</strong>. Check the dimensions beside the result and choose <strong>Download PNG</strong> to save it.</li>
           </ol>
@@ -9204,12 +9209,12 @@ jq -er '.data[0].b64_json' generation.json | base64 -d > lighthouse.png`}</code>
               </tr>
               <tr>
                 <td><code>steps</code></td>
-                <td><code>20</code></td>
-                <td>Integer from 1 to 1,000</td>
+                <td>By bundle</td>
+                <td>Integer from 1 to 1,000. See <a href="#193-manage-model-bundles">bundle defaults</a>.</td>
               </tr>
               <tr>
                 <td><code>cfg_scale</code></td>
-                <td><code>7</code>, <code>4</code> or <code>6</code></td>
+                <td>By bundle</td>
                 <td>Positive finite number. See <a href="#193-manage-model-bundles">bundle defaults</a>.</td>
               </tr>
               <tr>
@@ -9239,7 +9244,7 @@ jq -er '.data[0].b64_json' generation.json | base64 -d > lighthouse.png`}</code>
               </tr>
             </tbody>
           </table>
-          <p>Omit <code>size</code> for automatic sizing. Text generation defaults to <code>512x512</code>. Qwen Image 2.1 requires multiples of 32 for both operations.</p>
+          <p>Omit <code>size</code> for automatic sizing. Text generation defaults to <code>512x512</code>. MiniT2I accepts only <code>512x512</code>. Both Mage-Flow bundles require multiples of 16.</p>
           <h4 id="edit-an-image">Edit an image</h4>
           <p>Send <code>multipart/form-data</code> to <code>POST /v1/images/edits</code>. This example uses the PNG from the previous request. The response has the same JSON format.</p>
           <pre className="code-block"><code className="language-shell">{`curl -fsS http://localhost:11435/v1/images/edits \\
@@ -9270,9 +9275,9 @@ jq -er '.data[0].b64_json' edit.json | base64 -d > watercolor.png`}</code></pre>
                 <td>16 pixels</td>
               </tr>
               <tr>
-                <td><code>qwen-image-2.1</code></td>
+                <td><code>mage-flow-edit-turbo</code></td>
                 <td>Uses the source as a reference for the instruction. No strength control.</td>
-                <td>32 pixels</td>
+                <td>16 pixels</td>
               </tr>
               <tr>
                 <td><code>flux2-klein-base-4b</code></td>
@@ -9282,7 +9287,7 @@ jq -er '.data[0].b64_json' edit.json | base64 -d > watercolor.png`}</code></pre>
             </tbody>
           </table>
           <p>For standard edits, <code>strength</code> defaults to <code>0.75</code>. Use a finite number greater than 0 and at most 1. Lower values retain more of the original. Omit <code>strength</code> for MOSS Image Edit HQ and reference edits.</p>
-          <p>With automatic sizing, the server scales down proportionally to fit within 1024×1024, then rounds each side down to the required multiple. For example, 1600×901 becomes 1024×576 with SD 1.5. A 139×119 source becomes 128×112 with MOSS Image Edit HQ or 128×96 with Qwen. If a side falls below 64 pixels, crop or resize the source first.</p>
+          <p>With automatic sizing, the server scales down proportionally to fit within 1024×1024, then rounds each side down to the required multiple. For example, 1600×901 becomes 1024×576 with SD 1.5. A 139×119 source becomes 128×112 with MOSS Image Edit HQ or Mage-Flow Edit Turbo. If a side falls below 64 pixels, crop or resize the source first.</p>
           <p>An explicit <code>size</code> must already be aligned. It can stretch a standard or MOSS edit if the proportions differ. For reference edits it sets the output size, not the reference size. The server scales the reference down only if a side exceeds 1024 pixels.</p>
           <h3 id="197-progress-and-administration">19.7 Progress and Administration</h3>
           <h4 id="follow-one-request">Follow one request</h4>
@@ -9405,7 +9410,8 @@ jq -er '.data[0].b64_json' edit.json | base64 -d > watercolor.png`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>SDXL Union requires a prepared control image and an explicit task: pose, depth, scribble, Canny edges, surface normals or segmentation. Selecting a task does not prepare the input. The SD 1.5 Canny bundle needs no task selection. ADetailer inpainting and AnimateDiff output dimensions must be multiples of 64. AnimateDiff does not accept image or audio conditioning. Video results can include audio, but Motion-JPEG AVI export is video-only.</p>
+          <p>SDXL Union requires a prepared control image and an explicit task: pose, depth, scribble, Canny edges, surface normals or segmentation. Selecting a task does not prepare the input. The SD 1.5 Canny bundle needs no task selection. ADetailer inpainting and AnimateDiff output dimensions must be multiples of 64. AnimateDiff does not accept image or audio conditioning. Wan S2V runs text and audio encoding on the CPU on Metal to avoid a native crash. Use the returned frame rate for playback: Wan S2V outputs 16 fps. Video results can include audio, but Motion-JPEG AVI export is video-only.</p>
+          <p>For direct SDK use, set <code>Steps</code> and <code>CFGScale</code> explicitly to match the table. For Mage-Flow, set <code>DiffusionModelPath</code>, <code>LLMPath</code> and <code>VAEPath</code>. For editing, also set <code>LLMVisionPath</code> and supply <code>RefImages</code> instead of <code>InitImage</code>. For MiniT2I, set <code>DiffusionModelPath</code> and point <code>T5XXLPath</code> at FLAN-T5 Large. Leave <code>VAEPath</code> empty. Kronk does not expose embedded media metadata inspection.</p>
           <p>The server does not accept masks, multiple reference uploads, video inputs or arbitrary generation scripts. A prompt containing a path or URL does not upload an image. Use the multipart edit endpoint. For SDK-specific options, see the Malina and Malina Model references in the browser's SDK documentation. The SDK is experimental and its interface may change.</p>
           <h3 id="199-troubleshooting">19.9 Troubleshooting</h3>
           <table className="flags-table">

@@ -85,14 +85,18 @@ export default function ImageGenerator() {
     [models, selectedModel],
   );
   const editOnly = !!selected && !selected.basic_text_to_image;
-  const referenceEditing = selectedModel === 'qwen-image-2.1' || selectedModel === 'flux2-klein-base-4b';
+  const textOnly = !!selected && !selected.image_to_image;
+  const fixedSize = selectedModel === 'minit2i-b-16';
+  const referenceEditing = selectedModel === 'flux2-klein-base-4b';
   useEffect(() => {
     if (editOnly) setMode('image');
-  }, [editOnly]);
+    if (textOnly) setMode('text');
+  }, [editOnly, textOnly]);
   useEffect(() => {
-    setCFGScale(selectedModel === 'flux2-klein-base-4b' ? 4 : selectedModel === 'qwen-image-2.1' ? 6 : 7);
-    setSteps(20);
-  }, [selectedModel]);
+    const mage = selectedModel === 'mage-flow-turbo' || selectedModel === 'mage-flow-edit-turbo';
+    setCFGScale(mage ? 1 : fixedSize ? 6 : selectedModel === 'flux2-klein-base-4b' ? 4 : 7);
+    setSteps(mage ? 4 : fixedSize ? 100 : 20);
+  }, [selectedModel, fixedSize]);
   const image = result?.data[0];
   const canSubmit = !!selected && !!prompt.trim() && ((mode === 'text' && !editOnly) || !!source) && !submitting;
 
@@ -130,7 +134,7 @@ export default function ImageGenerator() {
         model: selectedModel,
         prompt: prompt.trim(),
         negative_prompt: negativePrompt.trim() || undefined,
-        size: size || undefined,
+        size: fixedSize ? '512x512' : size || undefined,
         steps,
         cfg_scale: cfgScale,
         seed: seed <= 0 ? -1 : seed,
@@ -147,7 +151,7 @@ export default function ImageGenerator() {
       generationRef.current = null;
       setSubmitting(false);
     }
-  }, [canSubmit, cfgScale, editOnly, mode, negativePrompt, prompt, referenceEditing, seed, selectedModel, size, source, steps, strength]);
+  }, [canSubmit, cfgScale, editOnly, fixedSize, mode, negativePrompt, prompt, referenceEditing, seed, selectedModel, size, source, steps, strength]);
 
   const downloadImage = useCallback(() => {
     if (!image) return;
@@ -193,7 +197,7 @@ export default function ImageGenerator() {
               className={`btn ${mode === 'image' ? 'btn-primary' : 'btn-secondary'}`}
               type="button"
               onClick={() => setMode('image')}
-              disabled={submitting}
+              disabled={submitting || textOnly}
             >
               Image to image
             </button>
@@ -222,14 +226,13 @@ export default function ImageGenerator() {
           )}
           {editOnly && (
             <p className="image-generator-model-info">
-              Image-editing workflow: upload a source image and describe the change.
+              Upload a {selectedModel === 'mage-flow-edit-turbo' ? 'reference' : 'source'} image and describe the change.
               Output dimensions must be multiples of 16. Strength is not used.
             </p>
           )}
           {referenceEditing && (
             <p className="image-generator-model-info">
               Image mode uses the upload as a reference for instruction-based editing; strength is not used.
-              {selectedModel === 'qwen-image-2.1' && ' Output dimensions must be multiples of 32. Research/evaluation only; commercial use requires a separate license.'}
             </p>
           )}
 
@@ -306,7 +309,7 @@ export default function ImageGenerator() {
             />
 
             <FieldLabel htmlFor="image-generator-size" tooltipKey="imageGeneratorSize">Size</FieldLabel>
-            <select id="image-generator-size" className="form-select" value={size} onChange={(event) => setSize(event.target.value)} disabled={submitting}>
+            <select id="image-generator-size" className="form-select" value={fixedSize ? '512x512' : size} onChange={(event) => setSize(event.target.value)} disabled={submitting || fixedSize}>
               <option value="">Automatic</option>
               <option value="512x512">512×512</option>
               <option value="768x512">768×512</option>

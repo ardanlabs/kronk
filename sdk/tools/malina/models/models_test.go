@@ -67,15 +67,15 @@ func TestBundleNameConstants(t *testing.T) {
 		BundleControlNetCannySD15,
 		BundleControlNetUnionSDXL,
 		BundleFastWan22TI2V5B,
-		BundleFlux2Klein4B,
-		BundleFlux2Klein9B,
 		BundleFlux2KleinBase4B,
 		BundleKandinskyImageSR20,
 		BundleLLaDAImageTurbo,
+		BundleMageFlowEditTurbo,
+		BundleMageFlowTurbo,
+		BundleMiniT2IB16,
 		BundleMOSSImageEditHQ,
 		BundleMOSSImageSFT,
 		BundleNucleusImage,
-		BundleQwenImage21,
 		BundleRealESRGANX4Anime,
 		BundleSD15,
 		BundleSDXLBase10,
@@ -102,7 +102,7 @@ func TestParseBundleName(t *testing.T) {
 }
 
 func TestBundleNameTextRoundTrip(t *testing.T) {
-	data, err := BundleFlux2Klein4B.MarshalText()
+	data, err := BundleMageFlowTurbo.MarshalText()
 	if err != nil {
 		t.Fatalf("MarshalText() error = %v", err)
 	}
@@ -110,27 +110,8 @@ func TestBundleNameTextRoundTrip(t *testing.T) {
 	if err := name.UnmarshalText(data); err != nil {
 		t.Fatalf("UnmarshalText() error = %v", err)
 	}
-	if !name.Equal(BundleFlux2Klein4B) {
-		t.Errorf("UnmarshalText(): got %q, want %q", name, BundleFlux2Klein4B)
-	}
-}
-
-func TestBundleFlux2Klein4B(t *testing.T) {
-	bundle, ok := BundleByName(BundleFlux2Klein4B)
-	if !ok {
-		t.Fatal("BundleByName(BundleFlux2Klein4B): not found")
-	}
-	if !bundle.Gated {
-		t.Error("Gated: got false, want true")
-	}
-
-	want := []BundleFile{
-		{Role: RoleDiffusion, Filename: "flux-2-klein-4b-Q4_0.gguf", URL: "https://huggingface.co/leejet/FLUX.2-klein-4B-GGUF/resolve/main/flux-2-klein-4b-Q4_0.gguf", Size: "2.5 GB"},
-		{Role: RoleVAE, Filename: "ae.safetensors", URL: "https://huggingface.co/black-forest-labs/FLUX.2-dev/resolve/main/ae.safetensors", Size: "335 MB"},
-		{Role: RoleLLM, Filename: "Qwen3-4B-Q4_K_M.gguf", URL: "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf", Size: "2.5 GB"},
-	}
-	if !slices.Equal(bundle.Files, want) {
-		t.Errorf("Files: got %v, want %v", bundle.Files, want)
+	if !name.Equal(BundleMageFlowTurbo) {
+		t.Errorf("UnmarshalText(): got %q, want %q", name, BundleMageFlowTurbo)
 	}
 }
 
@@ -176,11 +157,12 @@ func TestBundleBasicTextToImage(t *testing.T) {
 		want bool
 	}{
 		{name: "stable diffusion", id: BundleSD15, want: true},
-		{name: "diffusion components", id: BundleFlux2Klein4B, want: true},
+		{name: "diffusion components", id: BundleMageFlowTurbo, want: true},
 		{name: "LLaDA image", id: BundleLLaDAImageTurbo, want: true},
 		{name: "MOSS image", id: BundleMOSSImageSFT, want: true},
 		{name: "MOSS image edit workflow", id: BundleMOSSImageEditHQ, want: false},
-		{name: "Qwen image", id: BundleQwenImage21, want: true},
+		{name: "Mage reference edit", id: BundleMageFlowEditTurbo, want: false},
+		{name: "MiniT2I", id: BundleMiniT2IB16, want: true},
 		{name: "FLUX Klein base", id: BundleFlux2KleinBase4B, want: true},
 		{name: "Z-Image turbo", id: BundleZImageTurbo, want: true},
 		{name: "Z-Image turbo control net workflow", id: BundleZImageTurboControlNetUnion, want: false},

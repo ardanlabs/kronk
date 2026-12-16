@@ -209,7 +209,7 @@ export default function DocsSDKMalinaModel() {
 	Progress        func(GenerationProgress)
 }`}</code>
               </pre>
-              <p className="doc-description">GenerateParams controls one image generation. A zero Canny value disables edge preprocessing; use NewCannyParams to enable it for a control image. RefImages supplies reference conditioning for instruction-based editing, distinct from InitImage's img2img starting latent and Strength.</p>
+              <p className="doc-description">GenerateParams controls one image generation. A zero Canny value disables edge preprocessing; use NewCannyParams to enable it for a control image. RefImages supplies reference conditioning for instruction-based editing, distinct from InitImage's img2img starting latent and Strength. For Mage-Flow Edit Turbo set Config.LLMVisionPath, supply at least one reference, and use dimensions divisible by 16, 4 steps and CFG scale 1.</p>
             </div>
 
             <div className="doc-section" id="type-generatedimage">

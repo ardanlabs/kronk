@@ -882,12 +882,14 @@ the normal image response or an `error` event containing `code` and `message`.
 A zero `steps` means unknown total work. Disconnecting requests cancellation,
 which may take time. Requests without streaming return JSON.
 
-MOSS Image Edit HQ requires `/v1/images/edits` and dimensions divisible by 16.
-Qwen Image 2.1 requires dimensions divisible by 32; Qwen and Klein Base edit
-with reference conditioning rather than generic img2img. Automatic edit sizes
-align to each model's required multiple. Generic `strength` does not control
-these three editing workflows. Klein Base defaults to CFG 4 and Qwen to CFG 6;
-both default to 20 steps. Other image models retain CFG 7.
+Mage-Flow Turbo and MiniT2I B/16 accept text generation only. MiniT2I requires
+512×512 and defaults to 100 steps and CFG 6. Both Mage-Flow bundles default
+to 4 steps and CFG 1 and require dimensions divisible by 16.
+
+Mage-Flow Edit Turbo and MOSS Image Edit HQ require `/v1/images/edits`.
+Automatic sizing rounds both down to multiples of 16. Mage-Flow Edit Turbo
+and Klein Base use the upload as a reference. Omit `strength` for reference
+edits and MOSS Image Edit HQ. Klein Base defaults to 20 steps and CFG 4.
 
 The HTTP API does not offer ControlNet, ADetailer, video generation, or
 upscaling. See [Chapter 19](https://www.kronkai.com/manual#chapter-19-malina-image-generation)

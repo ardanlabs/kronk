@@ -186,9 +186,11 @@ which generation modes and controls are available.
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | Text-to-image           | Describe the image to generate from scratch.                                                                                         |
 | Image-to-image          | Upload a PNG or JPEG and describe the transformation. Adjust strength where supported.                                               |
-| Reference-image editing | Upload a reference and describe the edits. Qwen Image 2.1 and Klein Base use this approach in image mode without a strength control. |
+| Reference-image editing | Upload a reference and describe the edits. Mage-Flow Edit Turbo and Klein Base use this approach without a strength control. |
 
-MOSS supports image mode only. Adjust the negative prompt, output size,
+Mage-Flow Edit Turbo and MOSS Image Edit HQ select image mode automatically.
+Mage-Flow Turbo and MiniT2I B/16 use text mode only. MiniT2I fixes the size
+at 512×512. Adjust the negative prompt, output size,
 steps, CFG scale, and seed as appropriate. Progress shows the stages and
 sampling steps for the current request. **Cancel generation** asks the
 server to stop; cancellation can take time. Check the dimensions and download

@@ -56,8 +56,8 @@ schema = 3
     version = "v1.14.0"
     hash = "sha256-SojgWQ3CbBYtmjQgZNvyqsmcz2t9zOF9gfpwcH1gYPQ="
   [mod."github.com/ardanlabs/malina"]
-    version = "v1.2.7"
-    hash = "sha256-LwDN5gK8MujecNsMIN17sNTqYVaVpAk6x7AjAjnnMFo="
+    version = "v1.2.8"
+    hash = "sha256-4NoKRJNIGYJXRx/xsviDODE9yf/EOvTMUbGiuHmN06s="
   [mod."github.com/arl/statsviz"]
     version = "v0.8.2"
     hash = "sha256-8KmSQolXTl2aBo9bY8/dmby82ItHVHiYLRu/UNGRF8Q="
@@ -116,8 +116,8 @@ schema = 3
     version = "v1.57.1"
     hash = "sha256-F8NMpWvGngVRQV5v84I4ecImFx8UILBWwYfLF740EMA="
   [mod."github.com/aws/smithy-go"]
-    version = "v1.31.0"
-    hash = "sha256-bZT/uoorIHbC89Ur1mYE4KYDY+qvlDPpy8M3Z8v2LCU="
+    version = "v1.31.1"
+    hash = "sha256-xIR+XkO6WLXkZWyPxB5YLicJabaPz4Uhbyqre2f52rE="
   [mod."github.com/beorn7/perks"]
     version = "v1.0.1"
     hash = "sha256-h75GUqfwJKngCJQVE5Ao5wnO3cfKD9lSIteoLp/3xJ4="
@@ -326,8 +326,8 @@ schema = 3
     version = "v0.0.0-20191010083416-a7dc8b61c822"
     hash = "sha256-79URDDFenmGc9JZu+5AXHToMrtTREHb3BC84b/gym9Q="
   [mod."github.com/open-policy-agent/opa"]
-    version = "v1.23.2"
-    hash = "sha256-1arCIw4O9SCNdbW1z1vIZ0kgRH8fAFyEqwzYBrtdGH0="
+    version = "v1.23.3"
+    hash = "sha256-svoiPXQUuLSCWvwkLhp+yGQ2qetNirxsVs7Pmli0Vb4="
   [mod."github.com/pandatix/go-abnf"]
     version = "v0.5.5"
     hash = "sha256-HTxLPMqTr7q4SRTXBEBtXfNpOENm0e0EJh6zFn22hQQ="

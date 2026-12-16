@@ -120,7 +120,8 @@ func WithVAEPath(path string) Option {
 	}
 }
 
-// WithT5XXLPath sets a component T5-XXL text encoder path.
+// WithT5XXLPath sets the T5 encoder path. For MiniT2I B/16 use FLAN-T5
+// Large here and leave VAEPath empty.
 func WithT5XXLPath(path string) Option {
 	return func(cfg *Config) {
 		cfg.T5XXLPath = path
@@ -128,6 +129,7 @@ func WithT5XXLPath(path string) Option {
 }
 
 // WithAudioEncoderPath sets an audio encoder path for audio-conditioned video.
+// On Metal, Malina runs Wan S2V text and audio encoding on the CPU.
 func WithAudioEncoderPath(path string) Option {
 	return func(cfg *Config) {
 		cfg.AudioEncoderPath = path
@@ -336,6 +338,8 @@ func validateConfig(cfg Config) error {
 // edge preprocessing; use NewCannyParams to enable it for a control image.
 // RefImages supplies reference conditioning for instruction-based editing,
 // distinct from InitImage's img2img starting latent and Strength.
+// For Mage-Flow Edit Turbo set Config.LLMVisionPath, supply at least one
+// reference, and use dimensions divisible by 16, 4 steps and CFG scale 1.
 type GenerateParams struct {
 	Prompt          string
 	NegativePrompt  string

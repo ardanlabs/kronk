@@ -136,8 +136,8 @@ func (a *app) generations(ctx context.Context, r *http.Request) web.Encoder {
 	if err != nil {
 		return errs.New(errs.InvalidArgument, err)
 	}
-	if req.Model == malinamodels.BundleMOSSImageEditHQ.String() {
-		return errs.Errorf(errs.InvalidArgument, "MOSS editing requires an image; use /v1/images/edits")
+	if req.Model == malinamodels.BundleMOSSImageEditHQ.String() || req.Model == malinamodels.BundleMageFlowEditTurbo.String() {
+		return errs.Errorf(errs.InvalidArgument, "%s requires an image; use /v1/images/edits", req.Model)
 	}
 
 	return a.generate(ctx, req.Model, params, "text-to-image", req.Stream)
@@ -364,6 +364,9 @@ func decodeImage(file io.ReadSeeker) (image.Image, error) {
 }
 
 func editParams(req generationRequest, source image.Image, strength float32) (model.GenerateParams, error) {
+	if req.Model == malinamodels.BundleMageFlowTurbo.String() || req.Model == malinamodels.BundleMiniT2IB16.String() {
+		return model.GenerateParams{}, fmt.Errorf("%s only supports text-to-image; use /v1/images/generations", req.Model)
+	}
 	params, err := req.params()
 	if err != nil {
 		return model.GenerateParams{}, err
@@ -373,25 +376,13 @@ func editParams(req generationRequest, source image.Image, strength float32) (mo
 		if err != nil {
 			return model.GenerateParams{}, err
 		}
-	}
-	multiple := 8
-	switch req.Model {
-	case malinamodels.BundleMOSSImageEditHQ.String():
-		multiple = 16
-	case malinamodels.BundleQwenImage21.String():
-		multiple = 32
-	}
-	if multiple != 8 {
-		if req.Size == "" {
-			params.Width = params.Width / multiple * multiple
-			params.Height = params.Height / multiple * multiple
-		}
-		if params.Width%multiple != 0 || params.Height%multiple != 0 {
-			return model.GenerateParams{}, fmt.Errorf("%s output dimensions must be multiples of %d", req.Model, multiple)
+		if req.Model == malinamodels.BundleMOSSImageEditHQ.String() || req.Model == malinamodels.BundleMageFlowEditTurbo.String() {
+			params.Width = params.Width / 16 * 16
+			params.Height = params.Height / 16 * 16
 		}
 	}
 	params.Strength = strength
-	if req.Model == malinamodels.BundleQwenImage21.String() || req.Model == malinamodels.BundleFlux2KleinBase4B.String() {
+	if req.Model == malinamodels.BundleMageFlowEditTurbo.String() || req.Model == malinamodels.BundleFlux2KleinBase4B.String() {
 		if source.Bounds().Dx() > 1024 || source.Bounds().Dy() > 1024 {
 			width, height, err := generationSize(source.Bounds())
 			if err != nil {
@@ -456,8 +447,10 @@ func (r generationRequest) params() (model.GenerateParams, error) {
 	switch r.Model {
 	case malinamodels.BundleFlux2KleinBase4B.String():
 		params.CFGScale = 4
-	case malinamodels.BundleQwenImage21.String():
-		params.CFGScale = 6
+	case malinamodels.BundleMageFlowTurbo.String(), malinamodels.BundleMageFlowEditTurbo.String():
+		params.Steps, params.CFGScale = 4, 1
+	case malinamodels.BundleMiniT2IB16.String():
+		params.Steps, params.CFGScale = 100, 6
 	}
 	params.Prompt = r.Prompt
 	params.NegativePrompt = r.NegativePrompt
@@ -478,8 +471,15 @@ func (r generationRequest) params() (model.GenerateParams, error) {
 	if r.Seed != nil {
 		params.Seed = *r.Seed
 	}
-	if r.Model == malinamodels.BundleQwenImage21.String() && (params.Width%32 != 0 || params.Height%32 != 0) {
-		return model.GenerateParams{}, errors.New("qwen image 2.1 output dimensions must be multiples of 32")
+	switch r.Model {
+	case malinamodels.BundleMiniT2IB16.String():
+		if params.Width != 512 || params.Height != 512 {
+			return model.GenerateParams{}, errors.New("MiniT2I B/16 only supports 512x512 output")
+		}
+	case malinamodels.BundleMageFlowTurbo.String(), malinamodels.BundleMageFlowEditTurbo.String(), malinamodels.BundleMOSSImageEditHQ.String():
+		if params.Width%16 != 0 || params.Height%16 != 0 {
+			return model.GenerateParams{}, fmt.Errorf("%s output dimensions must be multiples of 16", r.Model)
+		}
 	}
 	if err := params.Validate(); err != nil {
 		return model.GenerateParams{}, err

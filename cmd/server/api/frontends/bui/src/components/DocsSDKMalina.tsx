@@ -214,7 +214,7 @@ export default function DocsSDKMalina() {
               <pre className="code-block">
                 <code>func (m *Malina) GenerateVideo(ctx context.Context, params model.VideoParams) (model.GeneratedVideo, error)</code>
               </pre>
-              <p className="doc-description">GenerateVideo admits and synchronously executes one AnimateDiff generation.</p>
+              <p className="doc-description">GenerateVideo runs AnimateDiff or audio-conditioned Wan S2V synchronously. Use the returned FPS for playback. Wan S2V produces 16 fps even when the requested rate differs.</p>
             </div>
 
             <div className="doc-section" id="method-malina-modelconfig">

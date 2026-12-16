@@ -129,9 +129,14 @@ func TestListMalinaCatalog(t *testing.T) {
 			for _, entry := range catalog.Models {
 				entries[entry.ID] = entry
 			}
-			flux := entries["flux2-klein-9b"]
-			if !flux.Gated || !flux.BasicTextToImage || len(flux.Files) != 3 {
-				return fmt.Sprintf("flux2-klein-9b: got %+v, want gated text-to-image bundle with 3 files", flux)
+			edit := entries["mage-flow-edit-turbo"]
+			if edit.BasicTextToImage || !edit.ImageToImage || len(edit.Files) != 4 {
+				return fmt.Sprintf("mage-flow-edit-turbo: got %+v, want edit-only bundle with 4 files", edit)
+			}
+			for _, id := range []string{"mage-flow-turbo", "minit2i-b-16"} {
+				if entry := entries[id]; !entry.BasicTextToImage || entry.ImageToImage {
+					return fmt.Sprintf("%s: got %+v, want text-to-image only", id, entry)
+				}
 			}
 			llada := entries["llada-image-turbo"]
 			if llada.Gated || !llada.BasicTextToImage || len(llada.Files) != 5 {
