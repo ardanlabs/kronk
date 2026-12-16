@@ -14,7 +14,7 @@ require (
 	github.com/charmbracelet/x/ansi v0.12.1
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/gen2brain/malgo v0.11.28
-	github.com/hybridgroup/yzma v1.36.0
+	github.com/hybridgroup/yzma v1.36.1-0.20261216163429-99e30475320b
 	golang.org/x/image v0.49.0
 )
 
@@ -129,7 +129,7 @@ require (
 	go.opentelemetry.io/proto/otlp v1.12.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.5 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
-	golang.org/x/exp v0.0.0-20261214193729-c46b427933ef // indirect
+	golang.org/x/exp v0.0.0-20261216152054-b7a3c825e62f // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect

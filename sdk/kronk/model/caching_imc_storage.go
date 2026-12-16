@@ -76,15 +76,15 @@ func (m *Model) imcStorageEnabled() bool {
 func (m *Model) imcStorageCompatibility(ctx context.Context) ([sha256.Size]byte, error) {
 	// Include the effective state layout and RoPE settings of each context
 	// we serialize. Shared-KV drafters have no independent snapshot.
-	targetID, ok := stateSeqCompatID(m.lctx)
-	if !ok {
-		return [sha256.Size]byte{}, errors.New("storage compatibility requires target sequence compatibility ID")
+	targetID, err := llama.StateSeqCompatID(m.lctx)
+	if err != nil {
+		return [sha256.Size]byte{}, fmt.Errorf("storage compatibility requires target sequence compatibility ID: %w", err)
 	}
 	sequenceIDs := []uint64{targetID}
 	if draft, ok := m.draft.(draftKVExternalizer); ok {
-		draftID, ok := stateSeqCompatID(draft.draftKVCtx())
-		if !ok {
-			return [sha256.Size]byte{}, errors.New("storage compatibility requires draft sequence compatibility ID")
+		draftID, err := llama.StateSeqCompatID(draft.draftKVCtx())
+		if err != nil {
+			return [sha256.Size]byte{}, fmt.Errorf("storage compatibility requires draft sequence compatibility ID: %w", err)
 		}
 		sequenceIDs = append(sequenceIDs, draftID)
 	}

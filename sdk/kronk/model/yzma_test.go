@@ -54,12 +54,6 @@ func TestYzmaStateSeqCompatID(t *testing.T) {
 	if err := llama.Init(); err != nil {
 		t.Fatalf("initialize llama.cpp: %v", err)
 	}
-	if err := InitYzmaWorkarounds(libPath); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := stateSeqCompatID(0); ok {
-		t.Fatal("got a compatibility ID for a null context")
-	}
 
 	mdl, err := llama.ModelLoadFromFile(modelPath, llama.ModelDefaultParams())
 	if err != nil {
