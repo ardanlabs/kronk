@@ -140,7 +140,10 @@ func inputFromProfile(profile modelprofile.Profile, shards [][]gguf.TensorInfo, 
 		computeContexts = 2
 	}
 	outputRows := cfg.OutputRows
-	if outputRows <= 0 && profile.Purpose == modelprofile.PurposeGeneration {
+	// Kev's Qwen3.5 graph reserves the vocabulary projection for every
+	// embedding row. Leave the full-batch estimate in place for that graph.
+	fullBatch := profile.ComputeKind == modelprofile.ComputeQwen35 && modelprofile.DecisionContractFor(profile.Decision.Type).Execution.AllTokenOutputs
+	if outputRows <= 0 && profile.Purpose == modelprofile.PurposeGeneration && !fullBatch {
 		switch profile.ComputeKind {
 		case modelprofile.ComputeQwen35, modelprofile.ComputeGPTOSS,
 			modelprofile.ComputeMistral3, modelprofile.ComputeLFM2,

@@ -156,7 +156,7 @@ func decisionLabelTokens(labelAt func(uint32) (string, error), encode func(strin
 func decisionMetadataLabels(labelAt func(uint32) (string, error), encode func(string) []llama.Token) ([]llama.Token, []string, error) {
 	var tokens []llama.Token
 	var labels []string
-	for i := range MaxReadouts {
+	for i := range maxChoiceOptions {
 		label, err := labelAt(uint32(i))
 		if err != nil {
 			return nil, nil, fmt.Errorf("read decision label %d: %w", i, err)
@@ -185,11 +185,11 @@ func decisionAlphabetLabels(encode func(string) []llama.Token) ([]llama.Token, [
 		}
 	}
 
-	for first := 'A'; first <= 'Z' && len(tokens) < MaxReadouts; first++ {
+	for first := 'A'; first <= 'Z' && len(tokens) < maxChoiceOptions; first++ {
 		appendLabel(string(first))
 	}
-	for first := 'A'; first <= 'Z' && len(tokens) < MaxReadouts; first++ {
-		for second := 'A'; second <= 'Z' && len(tokens) < MaxReadouts; second++ {
+	for first := 'A'; first <= 'Z' && len(tokens) < maxChoiceOptions; first++ {
+		for second := 'A'; second <= 'Z' && len(tokens) < maxChoiceOptions; second++ {
 			appendLabel(string([]rune{first, second}))
 		}
 	}

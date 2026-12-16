@@ -24,8 +24,12 @@ type decisionSchedule struct {
 	nOutputs int
 }
 
+func decisionEmbeddingOutputs(readouts []decisionReadout, jointScores int) bool {
+	return jointScores > 0 || len(readouts) > 0 && readouts[0].embeddingWidth > 0
+}
+
 func decisionWorkOutputs(work decisionWork) int {
-	if work.jointScores > 0 {
+	if decisionEmbeddingOutputs(work.readouts, work.jointScores) {
 		return work.rowCount()
 	}
 	return len(work.readouts)
@@ -86,7 +90,7 @@ func scheduleDecision(jobs []*decisionJob, maxSequences, maxTokens, maxOutputs i
 		case outputs > maxOutputs:
 			schedule.failed = append(schedule.failed, decisionJobFailure{
 				job: job,
-				err: fmt.Errorf("schedule-decision: work[%d] has %d outputs but limit is %d", job.next, outputs, maxOutputs),
+				err: fmt.Errorf("%w: work[%d] has %d outputs but limit is %d", ErrDecisionBudget, job.next, outputs, maxOutputs),
 			})
 			deferred = 0
 			continue

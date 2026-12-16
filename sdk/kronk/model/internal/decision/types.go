@@ -178,6 +178,8 @@ type DecisionResponse struct {
 	Usage   DecisionUsage             `json:"usage"`
 }
 
+const maxChoiceOptions = 255
+
 // ValidateRequest validates questions against the selected protocol's contract.
 // Encoded image media validation belongs to the caller.
 func ValidateRequest(req DecisionRequest, protocol string) error {
@@ -205,7 +207,7 @@ func ValidateRequest(req DecisionRequest, protocol string) error {
 
 		switch question.Type {
 		case DecisionQuestionTypeChoice:
-			if err := validateDecisionChoice(question); err != nil {
+			if err := validateDecisionChoice(question, contract.MinChoiceOptions); err != nil {
 				return err
 			}
 
@@ -224,9 +226,9 @@ func ValidateRequest(req DecisionRequest, protocol string) error {
 	return nil
 }
 
-func validateDecisionChoice(question DecisionQuestion) error {
-	if len(question.Options) == 0 || len(question.Options) > 255 {
-		return fmt.Errorf("%w: choice question %q needs 1 to 255 options, got %d", ErrDecisionRequest, question.ID, len(question.Options))
+func validateDecisionChoice(question DecisionQuestion, minOptions int) error {
+	if len(question.Options) < minOptions || len(question.Options) > maxChoiceOptions {
+		return fmt.Errorf("%w: choice question %q needs %d to %d options, got %d", ErrDecisionRequest, question.ID, minOptions, maxChoiceOptions, len(question.Options))
 	}
 
 	seen := make(map[string]bool, len(question.Options))

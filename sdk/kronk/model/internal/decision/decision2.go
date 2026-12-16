@@ -53,9 +53,6 @@ func (p *decision2Protocol) Decide(ctx context.Context, req DecisionRequest) (De
 		if err != nil {
 			return DecisionResponse{}, err
 		}
-		if len(options) < 2 || len(options) > MaxReadouts {
-			return DecisionResponse{}, fmt.Errorf("%w: decision2 question %q needs 2 to %d options", ErrDecisionRequest, question.ID, MaxReadouts)
-		}
 		instructions, err := decisionDeciderText(question.Instructions, false, false)
 		if err != nil {
 			return DecisionResponse{}, err

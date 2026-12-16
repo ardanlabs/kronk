@@ -136,9 +136,6 @@ func (d *labelDecider) questions(req DecisionRequest, state any) ([]finalTokenQu
 		if err != nil {
 			return nil, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
-		if len(options) > MaxReadouts {
-			return nil, fmt.Errorf("%w: question %q has too many options", ErrDecisionRequest, question.ID)
-		}
 		if len(options) > len(d.labels) {
 			return nil, fmt.Errorf("%w: question %q needs %d labels, model provides %d", ErrDecisionRequest, question.ID, len(options), len(d.labels))
 		}

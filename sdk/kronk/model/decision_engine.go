@@ -11,7 +11,8 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
-const decisionMaxReadouts = decision.MaxReadouts
+// Logit protocols share this many output positions across a batch.
+const decisionMaxLogitOutputs = 255
 
 type decisionReadout struct {
 	position       int
@@ -65,8 +66,7 @@ func decisionContextParams(base llama.ContextParams, cfg Config) llama.ContextPa
 	}
 	params.NUbatch = min(uint32(physical), params.NBatch)
 	params.NSeqMax = uint32(nSeqMax)
-	params.NOutputsMax = decisionMaxReadouts
-	params.NOutputsMaxPerSeq = decisionMaxReadouts
+	params.NOutputsMax = decisionMaxLogitOutputs
 	params.KVUnified = 1
 	params.NoPerf = 1
 	if execution.Embeddings {
@@ -89,8 +89,10 @@ func decisionContextParams(base llama.ContextParams, cfg Config) llama.ContextPa
 	}
 	if execution.AllTokenOutputs {
 		params.NOutputsMax = params.NBatch
-		params.NOutputsMaxPerSeq = params.NBatch
 	}
+	params.NOutputsMaxPerSeq = params.NOutputsMax
+	// Native output_reserve also needs at least one slot per sequence.
+	params.NOutputsMax = max(params.NOutputsMax, params.NSeqMax)
 	return params
 }
 
@@ -138,7 +140,7 @@ func initDecisionRuntime(m *Model) error {
 		batch:         batch,
 		nVocab:        int(llama.VocabNTokens(m.vocab)),
 		contextWindow: m.cfg.ContextWindow(),
-		maxTokens:     int(params.NBatch),
+		maxTokens:     min(m.cfg.nBatch, int(params.NBatch)),
 		maxSequences:  int(params.NSeqMax),
 		maxOutputs:    int(params.NOutputsMax),
 		modelID:       m.modelInfo.ID,
@@ -183,8 +185,8 @@ func (e *decisionEngine) validate(work []decisionWork) error {
 			if len(item.readouts) != 0 {
 				return fmt.Errorf("decision work[%d] requests joint scores and positional readouts", i)
 			}
-			if item.jointScores > decisionMaxReadouts {
-				return fmt.Errorf("decision work[%d] needs %d joint scores, limit is %d", i, item.jointScores, decisionMaxReadouts)
+			if item.jointScores > decision.MaxJointScores {
+				return fmt.Errorf("decision work[%d] needs %d joint scores, limit is %d", i, item.jointScores, decision.MaxJointScores)
 			}
 			if item.jointScores > len(item.tokens) {
 				return fmt.Errorf("decision work[%d] needs %d joint scores from %d tokens", i, item.jointScores, len(item.tokens))
@@ -212,8 +214,8 @@ func (e *decisionEngine) validate(work []decisionWork) error {
 		if len(item.poolSpans) != 0 || len(item.poolSpanTypes) != 0 {
 			return fmt.Errorf("decision work[%d] has pool spans without joint scores", i)
 		}
-		if len(item.readouts) == 0 || len(item.readouts) > decisionMaxReadouts {
-			return fmt.Errorf("decision work[%d] needs 1 to %d readouts, got %d", i, decisionMaxReadouts, len(item.readouts))
+		if len(item.readouts) == 0 {
+			return fmt.Errorf("decision work[%d] has no readouts", i)
 		}
 
 		for j, readout := range item.readouts {
@@ -230,6 +232,9 @@ func (e *decisionEngine) validate(work []decisionWork) error {
 			}
 			if len(readout.candidates) > 0 && readout.embeddingWidth > 0 {
 				return fmt.Errorf("decision work[%d] readout[%d] requests logits and embeddings", i, j)
+			}
+			if (readout.embeddingWidth > 0) != (item.readouts[0].embeddingWidth > 0) {
+				return fmt.Errorf("decision work[%d] mixes logit and embedding readouts", i)
 			}
 
 			for _, token := range readout.candidates {
@@ -360,11 +365,12 @@ func stageDecisionParts(batch *extendedBatch, parts []decisionPart) ([][]int32, 
 			}
 		}
 		sequenceIDs := []llama.SeqId{part.sequence}
+		allRows := decisionEmbeddingOutputs(part.readouts, part.jointScores)
 		for _, row := range part.prefixRows {
 			row.poolSpan = 0
 			row.poolSpanType = llama.PoolSpanTypeDefault
 			row.output = extendedBatchOutputNone
-			if part.jointScores > 0 {
+			if allRows {
 				row.output = extendedBatchOutputEmbeddings
 			}
 			_, err := batch.addEntry(row, sequenceIDs)
@@ -372,32 +378,26 @@ func stageDecisionParts(batch *extendedBatch, parts []decisionPart) ([][]int32, 
 				return nil, fmt.Errorf("add part[%d] prefix row: %w", partIndex, err)
 			}
 		}
-		readoutAt := make(map[int]bool, len(part.readouts))
-		for _, readout := range part.readouts {
-			readoutAt[readout.position] = true
-		}
-
+		// Positions are strictly increasing. Only return requested indices,
+		// even when the native batch produces embeddings for every row.
+		next := 0
 		for i, token := range part.tokens {
 			position := part.position + i
+			read := next < len(part.readouts) && part.readouts[next].position == position
 			output := extendedBatchOutputNone
-			if part.jointScores > 0 {
+			if allRows {
 				output = extendedBatchOutputEmbeddings
-			} else if readoutAt[position] {
+			} else if read {
 				output = extendedBatchOutputLogits
-				for _, readout := range part.readouts {
-					if readout.position == position && readout.embeddingWidth > 0 {
-						output = extendedBatchOutputEmbeddings
-						break
-					}
-				}
 			}
 
 			idx, err := batch.addToken(token, llama.Pos(position), sequenceIDs, output)
 			if err != nil {
 				return nil, fmt.Errorf("add part[%d] token at position %d: %w", partIndex, position, err)
 			}
-			if part.jointScores == 0 && output != extendedBatchOutputNone {
+			if read {
 				indices[partIndex] = append(indices[partIndex], idx)
+				next++
 			}
 			if len(part.poolSpans) > 0 {
 				span := part.poolSpans[i]

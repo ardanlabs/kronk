@@ -132,9 +132,6 @@ func (p *lfm3D1Protocol) questions(req DecisionRequest) ([]finalTokenQuestion, e
 		if err != nil {
 			return nil, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
-		if len(options) > MaxReadouts {
-			return nil, fmt.Errorf("%w: question %q has too many options", ErrDecisionRequest, question.ID)
-		}
 		labels, groups, err := decisionD1Labels(question.Type, options, lfm3D1ChoiceCode, func(text string) []llama.Token { return p.encode(text, false) })
 		if err != nil {
 			return nil, fmt.Errorf("decision: question %q: %w", question.ID, err)

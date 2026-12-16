@@ -34,6 +34,8 @@ models:
     cache-min-tokens: 1
     speculation: disabled
   unsloth/Qwen3.5-0.8B-Q8_0:
+    sampling-parameters:
+      enable_thinking: false
     context-window: 8192
     nseq-max: 1
     prefill-batch-size: 512

@@ -92,8 +92,8 @@ func (p *clefProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 		}
 		totalOptions += len(options)
 	}
-	if totalOptions > MaxReadouts {
-		return DecisionResponse{}, fmt.Errorf("decision: clef needs %d option scores, limit is %d", totalOptions, MaxReadouts)
+	if totalOptions > MaxJointScores {
+		return DecisionResponse{}, fmt.Errorf("%w: clef needs %d option scores across all questions, limit is %d", ErrDecisionRequest, totalOptions, MaxJointScores)
 	}
 
 	images := make([]string, len(req.Images))

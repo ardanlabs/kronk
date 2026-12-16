@@ -35,9 +35,6 @@ func (p *lfm2D1Protocol) Decide(ctx context.Context, req DecisionRequest) (Decis
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
-		if len(options) > MaxReadouts {
-			return DecisionResponse{}, fmt.Errorf("%w: question %q has too many options", ErrDecisionRequest, question.ID)
-		}
 		labels, groups, err := decisionD1Labels(question.Type, options, func(index int) string {
 			return fmt.Sprintf("%02d", index)
 		}, func(text string) []llama.Token { return p.encode(text, false) })

@@ -25,6 +25,7 @@ type DecisionExecution struct {
 type DecisionContract struct {
 	Execution            DecisionExecution
 	InstructionsOptional bool
+	MinChoiceOptions     int
 	MinScoreLevels       int
 	MaxScoreLevels       int
 	temperatureBits      int
@@ -39,14 +40,13 @@ type decisionTemperatureBucket struct {
 // DecisionContractFor returns protocol policy, with context batching and
 // float64 calibration precision for unknown protocols.
 func DecisionContractFor(protocol string) DecisionContract {
-	contract := DecisionContract{temperatureBits: 64, MinScoreLevels: 2, MaxScoreLevels: 10}
+	contract := DecisionContract{temperatureBits: 64, MinChoiceOptions: 1, MinScoreLevels: 2, MaxScoreLevels: 10}
 	switch protocol {
-	case "laya", "kev":
+	case "laya", "kev", "clef", "cloudflare-clef-omni":
 		contract.Execution = DecisionExecution{Batch: DecisionBatchPhysical, Embeddings: true}
-	case "clef", "cloudflare-clef-omni":
-		contract.Execution = DecisionExecution{Batch: DecisionBatchPhysical, Embeddings: true, AllTokenOutputs: true}
 	case "vllm-decision2":
-		contract.Execution = DecisionExecution{Batch: DecisionBatchWholePrompt, Embeddings: true, AllTokenOutputs: true}
+		contract.Execution = DecisionExecution{Batch: DecisionBatchWholePrompt, Embeddings: true}
+		contract.MinChoiceOptions = 2
 		contract.temperatureBits = 32
 	case "vllm-d3":
 		contract.Execution = DecisionExecution{Batch: DecisionBatchWholePrompt, SingleSequence: true, NonCausal: true}
@@ -67,6 +67,8 @@ func DecisionContractFor(protocol string) DecisionContract {
 	case "lev":
 		contract.temperatureBuckets = []decisionTemperatureBucket{{8, "small"}, {26, "mid"}, {0, "large"}}
 	}
+	// llama.cpp emits every row in embedding mode, even without pooling.
+	contract.Execution.AllTokenOutputs = contract.Execution.Embeddings
 	return contract
 }
 
