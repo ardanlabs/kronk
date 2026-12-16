@@ -34,13 +34,14 @@ param(
         "help",
         "setup",
         "agents-default-opencode",
-        "agents-default-opencode-v1",
         "install-gotooling",
         "install-tooling",
         "install-kronk",
         "install-libraries",
         "install-test-gh-models",
         "install-test-models",
+        "install-speak-models",
+        "install-test-decision",
         "install-test-malina",
         "install-class-models",
         "install-docker",
@@ -53,6 +54,9 @@ param(
         "test",
         "test-gh-only",
         "test-gh",
+        "test-bucky",
+        "test-speech",
+        "test-decision",
         "test-malina",
         "test-openvino",
         "tidy",
@@ -67,12 +71,14 @@ param(
         "kronk-build",
         "kronk-docs",
         "kronk-server",
+        "kronk-server-llama-log",
         "kronk-server-build",
         "kronk-server-detach",
         "kronk-server-logs",
         "kronk-server-stop",
         "llama-ornith",
         "kronk-diagnose",
+        "kronk-config",
         "kronk-libs",
         "kronk-libs-local",
         "kronk-model-index",
@@ -120,6 +126,8 @@ param(
         "example-chat",
         "example-concurrency",
         "example-decision",
+        "example-decision-audio",
+        "example-decision-image",
         "example-embedding",
         "example-grammar",
         "example-malina",
@@ -136,7 +144,8 @@ param(
         "example-rerank",
         "example-question",
         "example-response",
-        "example-session-store",
+        "example-imc-storage",
+        "example-speech",
         "example-vision",
         "example-yzma-step1",
         "example-yzma-step2",
@@ -147,6 +156,7 @@ param(
         "example-yzma-step7",
         "example-yzma-step8",
         "example-yzma-step9",
+        "example-yzma-step10",
         "example-yzma-parallel-curl1",
         "example-yzma-parallel-curl2",
         "example-yzma-parallel-curl3",
@@ -302,11 +312,16 @@ function Install-WingetPackage {
 function Install-KronkModel {
     param(
         [Parameter(Mandatory)]
-        [string]$Model
+        [string]$Model,
+        [string]$DraftMethod,
+        [string]$Draft
     )
 
-    kronk model pull --local $Model
-    Assert-NativeCommandSucceeded -Command "kronk"
+    $pull = @("model", "pull", "--local", $Model)
+    if ($DraftMethod) {
+        $pull += @("--draft-method", $DraftMethod, "--draft", $Draft)
+    }
+    Invoke-KronkCli -CommandArguments $pull
     Write-Host
 }
 
@@ -316,8 +331,7 @@ function Install-BuckyModel {
         [string]$Model
     )
 
-    kronk bucky model pull --local $Model
-    Assert-NativeCommandSucceeded -Command "kronk"
+    Invoke-KronkCli -CommandArguments @("bucky", "model", "pull", "--local", $Model)
     Write-Host
 }
 
@@ -327,8 +341,7 @@ function Install-MalinaModel {
         [string]$Model
     )
 
-    kronk malina model pull --local $Model
-    Assert-NativeCommandSucceeded -Command "kronk"
+    Invoke-KronkCli -CommandArguments @("malina", "model", "pull", "--local", $Model)
     Write-Host
 }
 
@@ -679,7 +692,6 @@ Targets:
 
 Agents (.power/agents.ps1):
   agents-default-opencode               Install the OpenCode v2 bundle (overwrites config and skills)
-  agents-default-opencode-v1            Install the OpenCode v1 bundle (overwrites config and skills)
 
 Install (.power/install.ps1):
   setup
@@ -689,7 +701,9 @@ Install (.power/install.ps1):
   install-libraries
   install-test-gh-models
   install-test-models
-  install-test-malina
+  install-speak-models                  Download speech bundles for test-speech
+  install-test-decision                 Download decision libraries and models
+  install-test-malina                   Download Malina libraries and all runnable bundles
   install-class-models
   install-docker
 
@@ -703,7 +717,10 @@ Development (.power/dev.ps1):
   test
   test-gh-only
   test-gh
-  test-malina
+  test-bucky                            Install Whisper fixtures and run Bucky tests
+  test-speech                           Run speech tests after install-speak-models
+  test-decision                         Install and test decision models
+  test-malina                           Install and test all runnable Malina bundles
   test-openvino
   tidy
   deps-upgrade
@@ -719,6 +736,7 @@ Server (.power/server.ps1):
   kronk-build
   kronk-docs
   kronk-server
+  kronk-server-llama-log                Start the server with llama.cpp logging
   kronk-server-build
   kronk-server-detach
   kronk-server-logs
@@ -730,6 +748,7 @@ CLI (.power/cli.ps1):
   Targets with -local operate directly on local files without a server.
 
   kronk-diagnose                         Diagnose the host and installed library bundles (no server)
+  kronk-config                           Write model_config.yaml interactively
   kronk-libs                             Install pinned llama.cpp libraries
   kronk-libs-local                       Install all pinned inference libraries locally
   kronk-model-index                      Rebuild the model index
@@ -784,6 +803,8 @@ Examples (.power/examples.ps1):
   example-chat
   example-concurrency
   example-decision
+  example-decision-audio
+  example-decision-image
   example-embedding
   example-grammar
   example-malina
@@ -800,7 +821,8 @@ Examples (.power/examples.ps1):
   example-rerank
   example-question
   example-response
-  example-session-store
+  example-imc-storage -Arguments <args...>
+  example-speech
   example-vision
   example-yzma-step1
   example-yzma-step2
@@ -811,6 +833,7 @@ Examples (.power/examples.ps1):
   example-yzma-step7
   example-yzma-step8
   example-yzma-step9
+  example-yzma-step10
   example-yzma-parallel-curl1
   example-yzma-parallel-curl2
   example-yzma-parallel-curl3
@@ -841,9 +864,6 @@ switch ($Target) {
     "agents-default-opencode" {
         Install-OpenCodeBundle
     }
-    "agents-default-opencode-v1" {
-        Install-OpenCodeBundle -V1
-    }
     "install-gotooling" {
         Install-GoTooling
     }
@@ -861,6 +881,12 @@ switch ($Target) {
     }
     "install-test-models" {
         Install-TestModels
+    }
+    "install-speak-models" {
+        Install-SpeakModels
+    }
+    "install-test-decision" {
+        Install-TestDecision
     }
     "install-test-malina" {
         Install-TestMalina
@@ -897,6 +923,15 @@ switch ($Target) {
     }
     "test-gh" {
         Invoke-GhTests
+    }
+    "test-bucky" {
+        Invoke-BuckyTests
+    }
+    "test-speech" {
+        Invoke-SpeechTests
+    }
+    "test-decision" {
+        Invoke-DecisionTests
     }
     "test-malina" {
         Invoke-MalinaTests
@@ -940,6 +975,9 @@ switch ($Target) {
     "kronk-server" {
         Start-KronkServer
     }
+    "kronk-server-llama-log" {
+        Start-KronkServer -LlamaLog
+    }
     "kronk-server-build" {
         Start-BuiltKronkServer
     }
@@ -954,6 +992,9 @@ switch ($Target) {
     }
     "llama-ornith" {
         Start-LlamaOrnith
+    }
+    "kronk-config" {
+        Invoke-KronkCli -CommandArguments @("config")
     }
     "kronk-diagnose" {
         Invoke-KronkDiagnose
@@ -1099,6 +1140,12 @@ switch ($Target) {
     "example-decision" {
         Invoke-DecisionExample
     }
+    "example-decision-audio" {
+        Invoke-DecisionAudioExample
+    }
+    "example-decision-image" {
+        Invoke-DecisionImageExample
+    }
     "example-embedding" {
         Invoke-EmbeddingExample
     }
@@ -1147,8 +1194,11 @@ switch ($Target) {
     "example-response" {
         Invoke-ResponseExample
     }
-    "example-session-store" {
-        Invoke-SessionStoreExample
+    "example-imc-storage" {
+        Invoke-ImcStorageExample -ExampleArguments $Arguments
+    }
+    "example-speech" {
+        Invoke-SpeechExample
     }
     "example-vision" {
         Invoke-VisionExample
@@ -1179,6 +1229,9 @@ switch ($Target) {
     }
     "example-yzma-step9" {
         Invoke-YzmaStep9Example
+    }
+    "example-yzma-step10" {
+        Invoke-YzmaStep10Example
     }
     "example-yzma-parallel-curl1" {
         Invoke-YzmaParallelCurl1

@@ -75,6 +75,8 @@ function Build-Kronk {
 # invocation, and the project model configuration overrides that file.
 # ./pwr.ps1 kronk-server
 function Start-KronkServer {
+    param([switch]$LlamaLog)
+
     $variables = Read-DotEnvFile -Path (Join-Path $RepoRoot ".env")
     $variables["KRONK_POOL_MODEL_CONFIG_FILE"] = "zarf/kms/model_config.yaml"
 
@@ -84,6 +86,9 @@ function Start-KronkServer {
             $startInfo = New-Object Diagnostics.ProcessStartInfo
             $startInfo.FileName = $go.Source
             $startInfo.Arguments = "run ./cmd/kronk server start"
+            if ($LlamaLog) {
+                $startInfo.Arguments += " --llama-log=1"
+            }
             $startInfo.WorkingDirectory = $RepoRoot
             $startInfo.UseShellExecute = $false
             $startInfo.RedirectStandardOutput = $true

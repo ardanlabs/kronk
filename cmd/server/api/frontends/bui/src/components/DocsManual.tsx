@@ -9590,6 +9590,42 @@ jq -er '.data[0].b64_json' edit.json | base64 -d > watercolor.png`}</code></pre>
 go build -o /dev/null ./cmd/kronk`}</code></pre>
           <p>The build checks compilation without replacing your installed CLI. To install the checkout, use <code>go install ./cmd/kronk</code>. Use <code>make help</code> to find current targets. Inspect the server target before comparing it with an installed CLI: development targets can select repository configuration and environment files.</p>
           <p><code>make setup</code> configures the repository hooks. The pre-commit hook regenerates documentation, builds the BUI and can refresh Nix dependency data. It stages the BUI directory and embedded assets, which can include unrelated frontend edits. Check the working tree and index before a partial commit.</p>
+          <h4 id="native-windows-development">Native Windows development</h4>
+          <p>Use Windows PowerShell 5.1 or later from the repository root. With Go and Git on your PATH, you can install the CLI and pinned libraries and start the server without Make, Bash or WSL:</p>
+          <pre className="code-block"><code className="language-powershell">{`.\\pwr.ps1 help
+.\\pwr.ps1 install-libraries
+.\\pwr.ps1 kronk-diagnose
+.\\pwr.ps1 kronk-server`}</code></pre>
+          <p>The development server uses <code>zarf/kms/model_config.yaml</code>. Use <code>kronk-server-llama-log</code> instead for llama.cpp logs, or <code>kronk-server-detach</code> to run in the background. Use <code>kronk-server-logs</code> to follow its output and <code>kronk-server-stop</code> to stop it. Run <code>.\pwr.ps1 kronk-config</code> for interactive configuration.</p>
+          <p>Choose a focused test before downloading the full test set:</p>
+          <table className="flags-table">
+            <thead>
+              <tr>
+                <th>PowerShell target</th>
+                <th>What it installs and runs</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>test-bucky</code></td>
+                <td>Installs Whisper, the tiny model and voice activity detector, then runs the transcription tests.</td>
+              </tr>
+              <tr>
+                <td><code>test-speech</code></td>
+                <td>Installs libraries and runs speech tests. Run <code>install-speak-models</code> first for the speech bundles.</td>
+              </tr>
+              <tr>
+                <td><code>test-decision</code></td>
+                <td>Installs and tests the local decision model set.</td>
+              </tr>
+              <tr>
+                <td><code>test-malina</code></td>
+                <td>Installs the image library and all runnable image and video bundles, then runs SDK and server tests.</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>Both <code>make test-malina</code> and <code>.\pwr.ps1 test-malina</code> run <code>install-test-malina</code> first. The initial download can be large. To test only installed bundles with Make, use <code>make -o install-test-malina test-malina</code> with the pinned library and <code>sd-1.5</code> already installed.</p>
+          <p>PowerShell mirrors the installation, development, server, CLI, example and agent targets. When changing those targets, run <code>.\.github\scripts\check-powershell.ps1</code> to check registration, help and example paths without downloading models. Windows CI runs the same check.</p>
           <h4 id="2041-native-library-compatibility-and-sdk-initialization">20.4.1 Native-library compatibility and SDK initialization</h4>
           <p>Treat the binding, pinned native library and backend as a tested set. Check the root and examples modules, installer defaults, README compatibility table, container variants and Nix dependencies together. A successful Go build cannot establish native ABI compatibility.</p>
           <p>Resolve, install and verify the selected library before creating a model. Initialize the SDK with that resolved library path so initialization cannot silently choose a different bundle. Keep library setup separate from model download. Reproduce failures with the same backend, device and model variant before attributing them to scheduling or sampling.</p>

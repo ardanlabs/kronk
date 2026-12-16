@@ -60,18 +60,15 @@ function Install-Libraries {
     Install-Kronk
 
     Write-Section "INSTALL LLAMA LIBRARIES (pinned)"
-    kronk libs --local
-    Assert-NativeCommandSucceeded -Command "kronk"
+    Invoke-KronkCli -CommandArguments @("libs", "--local")
     Write-Host
 
     Write-Section "INSTALL WHISPER LIBRARIES (pinned)"
-    kronk bucky libs --local
-    Assert-NativeCommandSucceeded -Command "kronk"
+    Invoke-KronkCli -CommandArguments @("bucky", "libs", "--local")
     Write-Host
 
     Write-Section "INSTALL STABLE DIFFUSION LIBRARIES (pinned)"
-    kronk malina libs --local
-    Assert-NativeCommandSucceeded -Command "kronk"
+    Invoke-KronkCli -CommandArguments @("malina", "libs", "--local")
     Write-Host
 }
 
@@ -85,14 +82,24 @@ function Install-TestGhModels {
     }
 
     Write-Section "INSTALL MODELS"
-    Install-KronkModel "unsloth/Qwen3.5-0.8B-Q8_0"
-    Install-KronkModel "unsloth/Qwen3-1.7B-Q4_K_M"
-    Install-KronkModel "unsloth/Qwen3-0.6B-Q8_0"
-    Install-KronkModel "mradermacher/Qwopus3.5-4B-Coder.Q4_K_M"
-    Install-KronkModel "nomic-ai/nomic-embed-text-v1.5.Q8_0"
-    Install-KronkModel "gpustack/bge-reranker-v2-m3-Q8_0"
-    Install-KronkModel "https://huggingface.co/chaoliangUNSW/Jev-Style-0.8B-Decision-v3-GGUF/resolve/main/Jev-Style-0.8B-Decision-v3-Q8_0.gguf"
-    Install-BuckyModel "ggml-tiny.bin"
+    foreach ($line in Get-Content (Join-Path $RepoRoot ".github/test-models.txt")) {
+        $entry = ($line -replace '#.*$', '').Trim()
+        if (-not $entry) { continue }
+
+        $fields = $entry -split '\s+'
+        if ($fields[0] -eq "bucky" -and $fields.Count -eq 2) {
+            Install-BuckyModel $fields[1]
+        }
+        elseif ($fields[0] -eq "kronk" -and $fields.Count -eq 2) {
+            Install-KronkModel $fields[1]
+        }
+        elseif ($fields[0] -eq "kronk" -and $fields.Count -eq 4) {
+            Install-KronkModel $fields[1] -DraftMethod $fields[2] -Draft $fields[3]
+        }
+        else {
+            throw "Invalid GitHub model entry: $line"
+        }
+    }
 }
 
 # Use this to install the test models.
@@ -111,30 +118,64 @@ function Install-TestModels {
     Install-KronkModel "unsloth/LFM2-700M-Q8_0"
     Install-KronkModel "unsloth/gemma-4-26B-A4B-it-UD-Q4_K_M"
     Install-KronkModel "unsloth/Qwen3.6-35B-A3B-MTP-GGUF:UD-Q2_K_XL"
+    Install-KronkModel "unsloth/Qwen4-35B-A3B-UD-Q2_K_XL"
+    $dflash = "https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf"
+    Install-KronkModel "ggml-org/Inkling-2-Mini-Q8_0" -DraftMethod dflash2 -Draft $dflash
+    Install-KronkModel "unsloth/Inkling-2-Mini-UD-Q8_K_XL" -DraftMethod dspark -Draft "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/dspark-Inkling-2-Mini-Q8_0.gguf"
+    Install-KronkModel "unsloth/Inkling-2-Mini-UD-Q8_K_XL" -DraftMethod dflash2 -Draft $dflash
     Install-KronkModel "ggml-org/Qwen2.5-Omni-3B-Q4_K_M"
     Install-KronkModel "unsloth/gpt-oss-20b-Q8_0"
     Install-KronkModel "unsloth/Qwen3-1.7B-Q4_K_M"
     Install-KronkModel "nomic-ai/nomic-embed-text-v1.5.Q8_0"
     Install-KronkModel "gpustack/bge-reranker-v2-m3-Q8_0"
-    Install-KronkModel "https://huggingface.co/chaoliangUNSW/Jev-Style-0.8B-Decision-v3-GGUF/resolve/main/Jev-Style-0.8B-Decision-v3-Q8_0.gguf"
+    Install-KronkModel "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/qwen3-reranker-0.6b-q8_0.gguf"
+    Install-KronkModel "chaoliangUNSW/Jev-Style-0.8B-Decision-v3-Q8_0.gguf"
+    Install-KronkModel "LiquidAI/d1-Omni-2B-Q8_0"
+    Install-KronkModel "LiquidAI/LFM3-1.7B-Q4_K_M"
+    Install-SpeakModels -SkipKronkInstall
 
     Write-Section "INSTALL BUCKY MODELS"
     Install-BuckyModel "ggml-tiny.bin"
     Install-BuckyModel "silero-vad"
 }
 
-# Use this to install the library and model required by the opt-in Malina tests.
+# ./pwr.ps1 install-speak-models
+function Install-SpeakModels {
+    param([switch]$SkipKronkInstall)
+
+    if (-not $SkipKronkInstall) {
+        Install-Kronk
+    }
+    Write-Section "INSTALL SPEECH MODELS"
+    foreach ($model in Get-Content (Join-Path $RepoRoot ".make/speech-models.txt")) {
+        Install-KronkModel $model
+    }
+}
+
+# ./pwr.ps1 install-test-decision
+function Install-TestDecision {
+    Install-Kronk
+    Write-Section "INSTALL DECISION LIBRARIES AND MODELS"
+    Invoke-WithEnvironment -Remove $LocalTestEnvironmentOverrides -Action {
+        Invoke-KronkCli -CommandArguments @("libs", "--local")
+        foreach ($model in Get-Content (Join-Path $RepoRoot ".make/decision-models.txt")) {
+            Install-KronkModel $model
+        }
+    }
+}
+
 # ./pwr.ps1 install-test-malina
 function Install-TestMalina {
     Install-Kronk
 
     Write-Section "INSTALL STABLE DIFFUSION LIBRARIES"
-    kronk malina libs --local
-    Assert-NativeCommandSucceeded -Command "kronk"
+    Invoke-KronkCli -CommandArguments @("malina", "libs", "--local")
     Write-Host
 
-    Write-Section "INSTALL MALINA TEST MODEL"
-    Install-MalinaModel "sd-1.5"
+    Write-Section "INSTALL MALINA TEST MODELS"
+    foreach ($model in Get-Content (Join-Path $RepoRoot ".make/malina-models.txt")) {
+        Install-MalinaModel $model
+    }
 }
 
 # Use this to install models for the class.
@@ -152,6 +193,8 @@ function Install-ClassModels {
     Install-KronkModel "gpustack/bge-reranker-v2-m3-Q8_0"
     Install-BuckyModel "ggml-tiny.bin"
     Install-MalinaModel "sd-1.5"
+    Install-KronkModel "chaoliangUNSW/Jev-Style-0.8B-Decision-v3-Q8_0.gguf"
+    Install-KronkModel "LiquidAI/d1-Omni-2B-Q8_0"
 }
 
 # Install the Docker images.

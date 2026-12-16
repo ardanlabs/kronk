@@ -153,6 +153,44 @@ documentation, builds the BUI and can refresh Nix dependency data. It stages the
 BUI directory and embedded assets, which can include unrelated frontend edits.
 Check the working tree and index before a partial commit.
 
+#### Native Windows development
+
+Use Windows PowerShell 5.1 or later from the repository root. With Go and Git
+on your PATH, you can install the CLI and pinned libraries and start the server
+without Make, Bash or WSL:
+
+```powershell
+.\pwr.ps1 help
+.\pwr.ps1 install-libraries
+.\pwr.ps1 kronk-diagnose
+.\pwr.ps1 kronk-server
+```
+
+The development server uses `zarf/kms/model_config.yaml`. Use
+`kronk-server-llama-log` instead for llama.cpp logs, or `kronk-server-detach`
+to run in the background. Use `kronk-server-logs` to follow its output and
+`kronk-server-stop` to stop it. Run `.\pwr.ps1 kronk-config` for interactive
+configuration.
+
+Choose a focused test before downloading the full test set:
+
+| PowerShell target | What it installs and runs |
+| --- | --- |
+| `test-bucky` | Installs Whisper, the tiny model and voice activity detector, then runs the transcription tests. |
+| `test-speech` | Installs libraries and runs speech tests. Run `install-speak-models` first for the speech bundles. |
+| `test-decision` | Installs and tests the local decision model set. |
+| `test-malina` | Installs the image library and all runnable image and video bundles, then runs SDK and server tests. |
+
+Both `make test-malina` and `.\pwr.ps1 test-malina` run `install-test-malina`
+first. The initial download can be large. To test only installed bundles with
+Make, use `make -o install-test-malina test-malina` with the pinned library and
+`sd-1.5` already installed.
+
+PowerShell mirrors the installation, development, server, CLI, example and
+agent targets. When changing those targets, run
+`.\.github\scripts\check-powershell.ps1` to check registration, help and
+example paths without downloading models. Windows CI runs the same check.
+
 #### 20.4.1 Native-library compatibility and SDK initialization
 
 Treat the binding, pinned native library and backend as a tested set. Check
