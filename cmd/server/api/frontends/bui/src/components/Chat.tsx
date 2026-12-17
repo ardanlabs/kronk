@@ -65,7 +65,7 @@ export default function Chat() {
       includeUsage: defaultSampling.includeUsage,
       logprobs: defaultSampling.logprobs,
       topLogprobs: defaultSampling.topLogprobs,
-      grammar: modelSampling.grammar ?? defaultSampling.grammar,
+      grammar: modelSampling.grammar || null,
       systemPrompt: defaultSampling.systemPrompt,
     };
   }, []);
@@ -73,10 +73,8 @@ export default function Chat() {
   const applySamplingConfig = useCallback((modelSampling: SamplingConfig | undefined) => {
     if (modelSampling) {
       const params = toSamplingParams(modelSampling);
-      const grammarVal = params.grammar;
-      const resolvedParams = grammarVal?.endsWith('.grm') ? { ...params, grammar: '' } : params;
-      setSampling(resolvedParams);
-      setModelBaseline(resolvedParams);
+      setSampling(params);
+      setModelBaseline(params);
     } else {
       setModelBaseline(null);
     }
@@ -165,7 +163,7 @@ export default function Chat() {
         },
         logprobs: sampling.logprobs,
         top_logprobs: sampling.topLogprobs,
-        grammar: sampling.grammar || undefined,
+        grammar: sampling.grammar ?? '',
       },
       onMessage,
       onError,

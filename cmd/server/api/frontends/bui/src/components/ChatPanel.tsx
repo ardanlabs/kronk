@@ -166,7 +166,6 @@ export default function ChatPanel({
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editContent, setEditContent] = useState('');
-  const [grammarMode, setGrammarMode] = useState<'none' | 'custom'>('none');
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -581,14 +580,11 @@ export default function ChatPanel({
             />
           </div>
           <div className="chat-setting chat-setting-grammar">
-            <label>Grammar</label>
+            <FieldLabel tooltipKey="grammar" htmlFor="chat-grammar">Grammar</FieldLabel>
             <select
-              value={grammarMode}
-              onChange={(e) => {
-                const mode = e.target.value as 'none' | 'custom';
-                setGrammarMode(mode);
-                setSampling({ grammar: '' });
-              }}
+              id="chat-grammar"
+              value={sampling.grammar === null ? 'none' : 'custom'}
+              onChange={(e) => setSampling({ grammar: e.target.value === 'none' ? null : modelBaseline?.grammar ?? '' })}
             >
               <option value="none">None</option>
               <option value="custom">Custom</option>
@@ -619,7 +615,7 @@ export default function ChatPanel({
             )}
           </div>
         </div>
-        {grammarMode === 'custom' && (
+        {sampling.grammar !== null && (
           <div className="chat-grammar-editor">
             <textarea
               value={sampling.grammar}
