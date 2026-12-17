@@ -426,6 +426,22 @@ func testPreparationDatasetRoutes(t *testing.T, db *moxiedb.DB) {
 	if err := json.Unmarshal(created.Body.Bytes(), &dataset); err != nil || dataset.Name != "Harbor" || dataset.Version != 1 || !dataset.InitialVersion {
 		t.Fatalf("create: %+v, %v", dataset, err)
 	}
+
+	// A lost response must be recoverable without matching unrelated datasets by name.
+	const retryBody = `{"name":"Harbor","request_id":"4a3b5d4c-cb18-4764-97d8-45e4854afa16"}`
+	var first, retry moxieapp.Dataset
+	for _, result := range []*moxieapp.Dataset{&first, &retry} {
+		w := request(http.MethodPost, "/v1/training/datasets", retryBody, http.StatusOK)
+		if err := json.Unmarshal(w.Body.Bytes(), result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if first.ID == "" || first.ID == dataset.ID || first.ID != retry.ID || retry.Version != 1 || !first.CreatedAt.Equal(retry.CreatedAt) {
+		t.Fatalf("unexpected creation identities: original %s, first %+v, retry %+v", dataset.ID, first, retry)
+	}
+	request(http.MethodPost, "/v1/training/datasets", strings.Replace(retryBody, "Harbor", "Depot", 1), http.StatusConflict)
+	request(http.MethodPost, "/v1/training/datasets", `{"name":"Harbor","request_id":"invalid"}`, http.StatusBadRequest)
+
 	row := optimization.Record{Prompt: "When does the harbor open?", Target: "Dawn.", Evidence: "The harbor opens at dawn.", SourceDocument: "upload-a"}
 	trainingRows := []optimization.Record{row}
 	for i := 1; i < 20; i++ {

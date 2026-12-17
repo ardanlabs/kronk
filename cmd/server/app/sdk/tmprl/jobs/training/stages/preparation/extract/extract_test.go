@@ -62,6 +62,12 @@ func openSource(root *os.Root, info uploads.File) func(context.Context) (io.Read
 
 func TestRunText(t *testing.T) {
 	for _, format := range []string{".txt", ".md"} {
+		t.Run(format+"/blank", func(t *testing.T) {
+			source, workspace, info := roots(t, format, " \n\t ")
+			if _, err := extract.Run(t.Context(), nil, info, openSource(source, info), workspace, nil); !errors.Is(err, providers.ErrEmptyDocument) {
+				t.Fatalf("got %v, want ErrEmptyDocument", err)
+			}
+		})
 		t.Run(format, func(t *testing.T) {
 			text := "# Harbor\n\nThe harbor opens at dawn."
 			source, workspace, info := roots(t, format, text)

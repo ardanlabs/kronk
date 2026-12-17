@@ -17,6 +17,7 @@ const failures: Record<NonNullable<TrainingRun['failure_reason']>, string> = {
   'invalid-training': 'The server rejected the run’s input.',
   'preparation-extractor-unavailable': 'The document conversion service (Docling) was unavailable.',
   'preparation-page-range': 'The selected page range starts after the document’s last page.',
+  'preparation-empty-document': 'No readable content was found. Check the document or selected page range.',
   'preparation-extraction-failed': 'The document conversion service could not read the document.',
   'training-records-insufficient': 'The dataset has too few training records.',
 };
@@ -118,7 +119,11 @@ export function RunIssues({ run, issues, evaluation }: { run: TrainingRun; issue
   return <div className="run-issues">
     <div className="run-issues-heading"><h3>{run.status === 'failed' ? 'Why the run stopped' : notAccepted(run) ? 'Why it wasn’t accepted' : 'Warnings from this run'}</h3></div>
     {issues.map((issue) => <section className="run-issue" key={issue.code}>
-      <h4>{issue.title}</h4><p>{issue.detail}</p>
+      <h4>{issue.title}</h4>
+      {issue.code === 'preparation-extraction-failed' && run.source_document?.toLowerCase().endsWith('.pdf') && (
+        <p>Check that the PDF opens correctly and isn't password-protected.</p>
+      )}
+      <p>{issue.detail}</p>
     </section>)}
     {log.length > 0 && <section className="run-failure-log" aria-label="Failure log"><h4>Failure log</h4><ol>{log.map((entry, index) => <li key={`${entry.code}-${index}`}>
       <time dateTime={entry.time} title={date(entry.time)}>{entry.time ? new Date(entry.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'No time recorded'}</time>

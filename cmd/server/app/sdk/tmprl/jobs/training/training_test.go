@@ -39,6 +39,25 @@ import (
 	"go.temporal.io/sdk/temporal"
 )
 
+func TestEmptyDocumentFailure(t *testing.T) {
+	const code = "preparation-empty-document"
+	for _, test := range []struct {
+		pages preparation.PreparationRequest
+		want  string
+	}{
+		{preparation.PreparationRequest{}, "No readable content was found in this document. Upload a document containing readable text."},
+		{preparation.PreparationRequest{PageStart: 2, PageEnd: 2}, "No readable content was found in the selected pages. Choose a different page range or select the entire document."},
+	} {
+		state := job.Describe(tmprl.Run[job.Request, job.Artifacts]{
+			Status: tmprl.StatusFailed, Step: "extract", FailureTypes: []string{code},
+			Request: job.Request{Prepare: &test.pages},
+		})
+		if state.FailureReason != code || len(state.FailureLog) != 1 || state.FailureLog[0].Message != test.want {
+			t.Fatalf("got %q, %+v, want %q", state.FailureReason, state.FailureLog, test.want)
+		}
+	}
+}
+
 func TestFailureLog(t *testing.T) {
 	stamp := time.Date(2026, 11, 18, 15, 26, 3, 0, time.UTC)
 	for _, test := range []struct {
@@ -784,10 +803,16 @@ func TestTrainingJob(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				empty := saved.Version
+				request = job.Request{Model: "gemma", SavedDataset: &job.SavedDataset{ID: saved.ID, Version: saved.Version}}
+				if _, err := trainingJob.Start(ctx, request); !errors.Is(err, tmprl.ErrInvalidArgument) {
+					t.Fatalf("version not ready for training: got %v, want invalid argument", err)
+				}
 				saved, err = service.Add(ctx, saved.ID, saved.Version, datasetstore.Addition{PublicationID: "import", Source: dataset, Records: records})
 				if err != nil {
 					t.Fatal(err)
+				}
+				if saved.Version != 1 {
+					t.Fatalf("first import: got version %d, want 1", saved.Version)
 				}
 				// Training reads the saved version, never the upload it came from.
 				if err := os.Remove(filepath.Join(uploadRoot, "uploads", dataset.ID, "source"+dataset.Format)); err != nil {
@@ -797,11 +822,6 @@ func TestTrainingJob(t *testing.T) {
 				if _, err := trainingJob.Start(ctx, missing); !errors.Is(err, datasetstore.ErrDatasetNotFound) {
 					t.Fatalf("missing dataset version: got %v, want not found", err)
 				}
-				unready := job.Request{Model: "gemma", SavedDataset: &job.SavedDataset{ID: saved.ID, Version: empty}}
-				if _, err := trainingJob.Start(ctx, unready); !errors.Is(err, tmprl.ErrInvalidArgument) {
-					t.Fatalf("version not ready for training: got %v, want invalid argument", err)
-				}
-				request = job.Request{Model: "gemma", SavedDataset: &job.SavedDataset{ID: saved.ID, Version: saved.Version}}
 			}
 			run, err := trainingJob.Start(ctx, request)
 			if err != nil {

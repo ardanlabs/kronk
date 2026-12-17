@@ -73,6 +73,36 @@ func TestMoxieOnDemandRecovery(t *testing.T) {
 	})
 }
 
+func TestMoxieCallerCancellationDuringInitialization(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		m := newRuntime(t.Context(), func(ctx, serviceCtx context.Context) (Services, func(), error) {
+			<-release
+			return Services{}, func() {}, ctx.Err()
+		})
+		defer m.Close()
+
+		first, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if _, err := m.Resolve(first); !errors.Is(err, context.Canceled) {
+				t.Errorf("first request: got %v, want canceled", err)
+			}
+		})
+		synctest.Wait()
+		wg.Go(func() {
+			if _, err := m.Resolve(t.Context()); err != nil {
+				t.Errorf("waiting request: %v", err)
+			}
+		})
+		synctest.Wait()
+		cancel()
+		close(release)
+		wg.Wait()
+	})
+}
+
 func TestMoxieShutdownDuringInitialization(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stopped := false

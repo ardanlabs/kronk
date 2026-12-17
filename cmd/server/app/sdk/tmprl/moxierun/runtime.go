@@ -71,6 +71,9 @@ func (m *Runtime) Resolve(ctx context.Context) (Services, error) {
 		case <-ctx.Done():
 			return Services{}, ctx.Err()
 		case <-attempt.done:
+			if err := ctx.Err(); err != nil {
+				return Services{}, err
+			}
 			return attempt.cfg, attempt.err
 		}
 	}
@@ -78,7 +81,7 @@ func (m *Runtime) Resolve(ctx context.Context) (Services, error) {
 	m.active = attempt
 	m.mu.Unlock()
 
-	initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	initCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	unhook := context.AfterFunc(m.ctx, cancel)
 	cfg, stop, err := m.start(initCtx, m.ctx)
 	unhook()
@@ -100,6 +103,9 @@ func (m *Runtime) Resolve(ctx context.Context) (Services, error) {
 	m.active = nil
 	close(attempt.done)
 	m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Services{}, err
+	}
 	return cfg, err
 }
 

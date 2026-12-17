@@ -1380,6 +1380,7 @@ const (
 	// Types raised when the document extractor fails.
 	failureExtractorUnavailable = "preparation-extractor-unavailable"
 	failurePageRange            = "preparation-page-range"
+	failureEmpty                = "preparation-empty-document"
 	failureExtractionFailed     = "preparation-extraction-failed"
 )
 
@@ -1389,7 +1390,7 @@ func FailureReason(types []string) string {
 		switch t {
 		case failureDocumentExists, failureQuestionsExist, failureDatasetChanged, failureNoExamples,
 			failureDuplicateQuestion, failureNoSourceUnits, failureRequestBudget, failureNoVerified, failureVerificationLimit, failureCheckpointVersion, failureInvalidRequest,
-			failureExtractorUnavailable, failurePageRange, failureExtractionFailed, "training-records-insufficient":
+			failureExtractorUnavailable, failurePageRange, failureEmpty, failureExtractionFailed, "training-records-insufficient":
 			return t
 		}
 	}
@@ -1408,6 +1409,8 @@ func stepError(err error) error {
 		return temporal.NewApplicationError(err.Error(), failureExtractorUnavailable, err)
 	case errors.Is(err, providers.ErrPageRangePastEnd):
 		return temporal.NewNonRetryableApplicationError(err.Error(), failurePageRange, err)
+	case errors.Is(err, providers.ErrEmptyDocument):
+		return temporal.NewNonRetryableApplicationError(err.Error(), failureEmpty, err)
 	case errors.Is(err, providers.ErrExtractionFailed):
 		return temporal.NewNonRetryableApplicationError(err.Error(), failureExtractionFailed, err)
 	}

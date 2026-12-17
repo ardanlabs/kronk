@@ -87,7 +87,10 @@ func run(ctx context.Context, extractor preparation.DocumentExtractor, sourceInf
 			return providers.Document{}, err
 		}
 		document.Markdown = string(data)
-		structured, err := json.Marshal(map[string]any{"texts": []map[string]string{{"text": string(data)}}})
+		if strings.TrimSpace(document.Markdown) == "" {
+			return providers.Document{}, providers.ErrEmptyDocument
+		}
+		structured, err := json.Marshal(map[string]any{"texts": []map[string]string{{"text": document.Markdown}}})
 		if err != nil {
 			return providers.Document{}, err
 		}

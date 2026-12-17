@@ -417,7 +417,8 @@ func (d Datasets) Encode() ([]byte, string, error) {
 }
 
 type NewDataset struct {
-	Name string `json:"name"`
+	Name      string `json:"name"`
+	RequestID string `json:"request_id,omitempty"`
 }
 
 func (d *NewDataset) Decode(data []byte) error {
