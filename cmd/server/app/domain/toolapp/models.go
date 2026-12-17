@@ -2,6 +2,7 @@ package toolapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -81,13 +82,20 @@ func (a *app) listModels(ctx context.Context, r *http.Request) web.Encoder {
 	// Build resolved configs so the BUI sees the same sampling values the engine
 	// will use (analysis defaults + model_config overrides + GGUF + SDK defaults).
 	var resolvedConfigs map[string]models.ModelConfig
+	var configErrors map[string]string
+
 	if extendedConfig {
 		resolvedConfigs = make(map[string]models.ModelConfig, len(modelFiles))
+		configErrors = make(map[string]string)
+
 		for _, mf := range modelFiles {
 			a.log.Info(ctx, "resolved-model-config", "id", mf.ID)
 			rmc, err := a.pool.Kronk.ResolvedModelConfig(mf.ID)
 			if err != nil {
 				a.log.Info(ctx, "resolved-model-config", "id", mf.ID, "ERROR", err)
+				if count, ok := errors.AsType[gguf.LayerCountError](err); ok {
+					configErrors[mf.ID] = count.Error()
+				}
 				continue
 			}
 			if mi, err := a.models.ModelInformation(mf.ID); err == nil {
@@ -99,7 +107,7 @@ func (a *app) listModels(ctx context.Context, r *http.Request) web.Encoder {
 		}
 	}
 
-	return toListModelsInfo(modelFiles, resolvedConfigs, extendedConfig)
+	return toListModelsInfo(modelFiles, resolvedConfigs, configErrors)
 }
 
 func (a *app) listModelsIntegrity(ctx context.Context, r *http.Request) web.Encoder {

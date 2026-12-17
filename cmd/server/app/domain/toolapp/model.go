@@ -256,6 +256,7 @@ type ListModelDetail struct {
 	HasProjection        bool            `json:"has_projection"`
 	Sampling             *SamplingConfig `json:"sampling,omitempty"`
 	DraftModelID         string          `json:"draft_model_id,omitempty"`
+	Error                string          `json:"error,omitempty"`
 }
 
 // ListModelInfoResponse contains the list of models loaded in the system.
@@ -270,7 +271,7 @@ func (app ListModelInfoResponse) Encode() ([]byte, string, error) {
 	return data, "application/json", err
 }
 
-func toListModelsInfo(modelFiles []models.File, modelConfigs map[string]models.ModelConfig, extendedConfig bool) ListModelInfoResponse {
+func toListModelsInfo(modelFiles []models.File, modelConfigs map[string]models.ModelConfig, configErrors map[string]string) ListModelInfoResponse {
 	list := ListModelInfoResponse{
 		Object: "list",
 	}
@@ -287,14 +288,13 @@ func toListModelsInfo(modelFiles []models.File, modelConfigs map[string]models.M
 			Modified:             mf.Modified,
 			Validated:            mf.Validated,
 			HasProjection:        mf.HasProjection,
+			Error:                configErrors[mf.ID],
 		}
 
-		if extendedConfig {
-			if rmc, ok := modelConfigs[mf.ID]; ok {
-				detail.Sampling = new(toAppSamplingConfig(rmc.Sampling))
-				if rmc.DraftModel != nil && rmc.DraftModel.ModelID != "" {
-					detail.DraftModelID = rmc.DraftModel.ModelID
-				}
+		if rmc, ok := modelConfigs[mf.ID]; ok {
+			detail.Sampling = new(toAppSamplingConfig(rmc.Sampling))
+			if rmc.DraftModel != nil && rmc.DraftModel.ModelID != "" {
+				detail.DraftModelID = rmc.DraftModel.ModelID
 			}
 		}
 

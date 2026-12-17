@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -1105,6 +1106,19 @@ func TestLazyMode(t *testing.T) {
 	var decoded LazyMode
 	if err := json.Unmarshal([]byte(`"mmap"`), &decoded); err == nil {
 		t.Fatal("invalid JSON lazy mode accepted")
+	}
+}
+
+func TestLoadRejectsUnsupportedLayerCount(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "model.gguf")
+	writeTestGGUF(t, file, map[string]any{"llama.block_count": uint32(513)})
+
+	// Exercise the native boundary without relying on any earlier model probes.
+	for _, files := range [][]string{{file}, {file, "second.gguf"}} {
+		_, err := loadModelFromFiles(t.Context(), nil, files, llama.ModelParams{})
+		if count, ok := errors.AsType[gguf.LayerCountError](err); !ok || count != 513 {
+			t.Errorf("%d files: got %v, want layer count error for 513", len(files), err)
+		}
 	}
 }
 

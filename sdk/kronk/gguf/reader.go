@@ -6,7 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
+	"strings"
 )
+
+// llama.cpp asserts this limit (LLAMA_MAX_LAYERS) during model loading.
+const maxLayers = 512
+
+// LayerCountError reports a block_count above llama.cpp's layer limit.
+type LayerCountError uint64
+
+func (e LayerCountError) Error() string {
+	return fmt.Sprintf("unsupported GGUF block_count %d: maximum is %d layers", e, maxLayers)
+}
 
 // ParseMetadata parses the GGUF header and key-value metadata from a byte
 // slice (typically the first HeaderFetchSize bytes of a GGUF file). The
@@ -96,6 +108,19 @@ func readMetadataKV(r *bytes.Reader) (string, any, error) {
 	value, err := readMetadataValue(r, valueType)
 	if err != nil {
 		return key, nil, err
+	}
+
+	// Profiles allocate per-layer tables before architecture validation.
+	// Check every prefix, including fallback keys, before exposing metadata.
+	if strings.HasSuffix(key, ".block_count") {
+		count, err := strconv.ParseUint(fmt.Sprint(value), 10, 64)
+		if err != nil {
+			return key, nil, fmt.Errorf("invalid GGUF block_count: %w", err)
+		}
+		// Speech projectors can legitimately declare zero blocks.
+		if count > maxLayers {
+			return key, nil, LayerCountError(count)
+		}
 	}
 
 	return key, value, nil

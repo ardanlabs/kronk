@@ -3,9 +3,52 @@ package gguf
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
+
+func TestLayerCount(t *testing.T) {
+	const key = "llama.block_count"
+	for _, tt := range []struct {
+		tag     uint32
+		count   any
+		wantErr bool
+	}{
+		{MetadataValueTypeUInt32, uint32(0), false},
+		{MetadataValueTypeUInt32, uint32(512), false},
+		{MetadataValueTypeUInt32, uint32(513), true},
+		{MetadataValueTypeUInt64, uint64(1 << 62), true},
+		{MetadataValueTypeUInt64, ^uint64(0), true},
+	} {
+		t.Run(fmt.Sprint(tt.count), func(t *testing.T) {
+			var data bytes.Buffer
+			for _, value := range []any{
+				Header{Magic: Magic, Version: Version, MetadataKvCount: 1},
+				uint64(len(key)), []byte(key), tt.tag, tt.count,
+			} {
+				if err := binary.Write(&data, binary.LittleEndian, value); err != nil {
+					t.Fatalf("write metadata: %v", err)
+				}
+			}
+
+			_, metadataErr := ParseMetadata(data.Bytes())
+			_, _, tensorErr := ParseHeaderAndTensors(data.Bytes(), int64(data.Len()))
+			for parser, err := range map[string]error{"ParseMetadata": metadataErr, "ParseHeaderAndTensors": tensorErr} {
+				if !tt.wantErr {
+					if err != nil {
+						t.Errorf("%s: got %v, want nil", parser, err)
+					}
+					continue
+				}
+				if _, ok := errors.AsType[LayerCountError](err); !ok || !strings.Contains(err.Error(), fmt.Sprint(tt.count)) {
+					t.Errorf("%s: got %v, want layer count error naming %v", parser, err, tt.count)
+				}
+			}
+		})
+	}
+}
 
 func TestParseMetadataRejectsTruncatedMetadata(t *testing.T) {
 	var data bytes.Buffer
