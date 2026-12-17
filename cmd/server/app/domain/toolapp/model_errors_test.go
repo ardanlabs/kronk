@@ -350,3 +350,24 @@ func TestResolveSWAFull(t *testing.T) {
 		})
 	}
 }
+
+func TestModelInfoReportsConfiguredGrammar(t *testing.T) {
+	const grammar = `root ::= "CONFIGURED-GRAMMAR"`
+	resp := toModelInfo(llamamodels.FileInfo{}, llamamodels.ModelInfo{},
+		llamamodels.ModelConfig{Sampling: llamamodels.SamplingConfig{Grammar: grammar, ReasoningEffort: "high"}}, nil)
+	data, _, err := resp.Encode()
+	if err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	var got struct {
+		ModelConfig struct {
+			Sampling SamplingConfig `json:"sampling-parameters"`
+		} `json:"model_config"`
+	}
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ModelConfig.Sampling.Grammar != grammar {
+		t.Errorf("grammar: got %q, want %q", got.ModelConfig.Sampling.Grammar, grammar)
+	}
+}
