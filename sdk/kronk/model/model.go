@@ -1193,6 +1193,17 @@ func buildDraftSampler(vocab llama.Vocab, suppressTokens []llama.Token, params P
 }
 
 func loadModelFromFiles(ctx context.Context, log applog.Logger, modelFiles []string, params llama.ModelParams) (llama.Model, error) {
+	// The first shard supplies llama.cpp's hyperparameters. Some load modes
+	// skip estimation and speculation probes, so validate before either native call.
+	data, err := gguf.ReadHeaderBytes(modelFiles[0])
+	if err != nil {
+		return 0, fmt.Errorf("model-load: %w", err)
+	}
+
+	if _, err := gguf.ParseMetadata(data); err != nil {
+		return 0, fmt.Errorf("model-load: %w", err)
+	}
+
 	baseModelFile := path.Base(modelFiles[0])
 	loadMode := loadModeName(params.LoadMode)
 
@@ -1204,7 +1215,6 @@ func loadModelFromFiles(ctx context.Context, log applog.Logger, modelFiles []str
 	)
 	defer span.End()
 
-	var err error
 	var mdl llama.Model
 
 	switch len(modelFiles) {

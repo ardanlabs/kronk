@@ -11,6 +11,7 @@ import (
 
 	"github.com/ardanlabs/bucky/pkg/audio"
 	"github.com/ardanlabs/kronk/sdk/kronk"
+	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	"github.com/ardanlabs/kronk/sdk/kronk/hf"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	kronkpool "github.com/ardanlabs/kronk/sdk/kronk/pool"
@@ -103,6 +104,10 @@ func newError(code ErrCode, err error, callerSkip int) *Error {
 
 // FromSDK translates an SDK error into its HTTP application error.
 func FromSDK(err error) *Error {
+	if count, ok := errors.AsType[gguf.LayerCountError](err); ok {
+		return newError(InvalidArgument, count, 2)
+	}
+
 	code := Internal
 
 	switch {

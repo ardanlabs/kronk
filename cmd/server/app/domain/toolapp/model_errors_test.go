@@ -90,7 +90,7 @@ func TestModelSamplingGrammar(t *testing.T) {
 	const grammar = `root ::= "CONFIGURED-GRAMMAR"`
 	cfg := llamamodels.ModelConfig{Sampling: llamamodels.SamplingConfig{Grammar: grammar}}
 
-	list := toListModelsInfo([]llamamodels.File{{ID: "test"}}, map[string]llamamodels.ModelConfig{"test": cfg}, true)
+	list := toListModelsInfo([]llamamodels.File{{ID: "test"}}, map[string]llamamodels.ModelConfig{"test": cfg}, nil)
 	detail := toModelInfo(llamamodels.FileInfo{}, llamamodels.ModelInfo{}, cfg, nil)
 
 	if got := list.Data[0].Sampling.Grammar; got != grammar {

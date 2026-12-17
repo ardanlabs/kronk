@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
 	"github.com/ardanlabs/kronk/sdk/tools/devices"
@@ -54,7 +56,12 @@ func (m *Models) resolvedModelConfig(modelID string, mc map[string]ModelConfig, 
 
 	// Speech has a fixed runtime envelope, not chat AutoTune recommendations.
 	// Resolve it before the fallback can introduce incompatible chat defaults.
-	if info, err := m.ModelInformation(modelID); err == nil && info.IsSpeechModel {
+	info, err := m.ModelInformation(modelID)
+	if _, ok := errors.AsType[gguf.LayerCountError](err); ok {
+		return ModelConfig{}, false, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
+	}
+
+	if err == nil && info.IsSpeechModel {
 		cfg, err := resolveSpeechModelConfig(mc[modelID])
 		if err != nil {
 			return ModelConfig{}, false, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
