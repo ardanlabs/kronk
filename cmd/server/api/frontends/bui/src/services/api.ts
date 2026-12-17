@@ -1302,8 +1302,8 @@ class ApiService {
     return this.request(`/training/datasets/${encodeURIComponent(datasetID)}/instructions`, { method: 'PUT', body: JSON.stringify({ instructions }) });
   }
 
-  async createPreparationDataset(name: string): Promise<PreparationDataset> {
-    return this.request('/training/datasets', { method: 'POST', body: JSON.stringify({ name }) });
+  async createPreparationDataset(name: string, requestID: string): Promise<PreparationDataset> {
+    return this.request('/training/datasets', { method: 'POST', body: JSON.stringify({ name, request_id: requestID }) });
   }
 
   async preparationDataset(id: string, signal?: AbortSignal, version?: number): Promise<PreparationDataset> {

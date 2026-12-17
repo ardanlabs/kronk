@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+	"uuid"
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/datasets/store"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training"
@@ -98,13 +99,26 @@ func (s *Service) SavePreparationInstructions(ctx context.Context, id, instructi
 	return instructions, nil
 }
 
-// Create preserves file-only callers and coordinates a durable create intent in SQL mode.
+// Create allocates a new dataset even if another dataset has the same name.
 func (s *Service) Create(ctx context.Context, name string) (store.Dataset, error) {
+	return s.CreateWithRequestID(ctx, name, "")
+}
+
+// CreateWithRequestID lets a caller repeat a create whose response was lost.
+func (s *Service) CreateWithRequestID(ctx context.Context, name, requestID string) (store.Dataset, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > 200 {
 		return store.Dataset{}, fmt.Errorf("%w: dataset name must contain 1–200 bytes", tmprl.ErrInvalidArgument)
 	}
-	id, operation := "dataset-"+rand.Text(), "create-initial/"+rand.Text()
+	key := rand.Text()
+	if requestID != "" {
+		parsed, err := uuid.Parse(requestID)
+		if err != nil || parsed == uuid.Nil() {
+			return store.Dataset{}, fmt.Errorf("%w: invalid dataset request ID", tmprl.ErrInvalidArgument)
+		}
+		key = parsed.String()
+	}
+	id, operation := "dataset-"+key, "create-initial/"+key
 	if s.db == nil {
 		return s.files.CreateOperation(ctx, id, name, operation, inputDigest(name))
 	}

@@ -50,6 +50,7 @@ func failureLog(run tmprl.Run[Request, Artifacts]) []FailureEntry {
 		"invalid-training":                     "The run input failed validation.",
 		"preparation-extractor-unavailable":    "The document conversion service (Docling) was unavailable.",
 		"preparation-page-range":               "The selected page range starts after the document's last page.",
+		failureEmpty:                           "No readable content was found in this document. Upload a document containing readable text.",
 		"preparation-extraction-failed":        "The document conversion service could not read the document.",
 		"training-records-insufficient":        "The dataset has too few training records.",
 		"invalid-step-output":                  "The step returned an invalid result.",
@@ -64,6 +65,9 @@ func failureLog(run tmprl.Run[Request, Artifacts]) []FailureEntry {
 		"workflow-terminated":                  "The workflow was terminated before it finished.",
 		"deadlineExceededError":                "The operation did not finish before its request deadline.",
 		"PathError":                            "A required file could not be accessed.",
+	}
+	if run.Request.Prepare != nil && run.Request.Prepare.PageStart > 0 {
+		messages[failureEmpty] = "No readable content was found in the selected pages. Choose a different page range or select the entire document."
 	}
 	for _, kind := range run.FailureTypes {
 		if text, ok := messages[kind]; ok {

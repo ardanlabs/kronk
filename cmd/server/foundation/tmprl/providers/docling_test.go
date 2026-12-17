@@ -110,6 +110,28 @@ func batch(page int, heading, text string) string {
 		`"pictures":[],"tables":[],"pages":{"%d":{"page_no":%d}}}`, heading, page, text, page, page)
 }
 
+func TestDoclingBlankPages(t *testing.T) {
+	extractor, err := NewDoclingExtractor("", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := DocumentCheckpoint{Load: func(start, end int) (Document, error) {
+		if start == 1 {
+			return Document{StructuredJSON: json.RawMessage(`{"texts":[],"tables":[],"pictures":[],"pages":{"1":{}}}`)}, nil
+		}
+		return Document{Markdown: "Page 11", StructuredJSON: json.RawMessage(batch(11, "Hours", "Page 11"))}, nil
+	}}
+	pages := DocumentOptions{PageStart: 1, PageEnd: 10}
+	if _, err := extractor.Convert(t.Context(), "source.pdf", pages, nil, checkpoint); !errors.Is(err, ErrEmptyDocument) {
+		t.Fatalf("blank selection: got %v, want ErrEmptyDocument", err)
+	}
+	pages.PageEnd = 11
+	doc, err := extractor.Convert(t.Context(), "source.pdf", pages, nil, checkpoint)
+	if err != nil || doc.Markdown != "Page 11" {
+		t.Fatalf("text after blank batch: got %q, %v", doc.Markdown, err)
+	}
+}
+
 func TestDoclingPageBatches(t *testing.T) {
 	for _, test := range []struct {
 		name    string
@@ -295,7 +317,7 @@ func TestDoclingPageBatches(t *testing.T) {
 }
 
 func TestDoclingCancellationAndInvalidResult(t *testing.T) {
-	for _, mode := range []string{"pending", "invalid"} {
+	for _, mode := range []string{"pending", "invalid", "missing collections"} {
 		t.Run(mode, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == "POST" {
@@ -305,6 +327,10 @@ func TestDoclingCancellationAndInvalidResult(t *testing.T) {
 					} else {
 						fmt.Fprint(w, `{"task_id":"task-1","task_status":"success"}`)
 					}
+					return
+				}
+				if mode == "missing collections" {
+					fmt.Fprint(w, `{"status":"success","document":{"md_content":"","json_content":{}}}`)
 					return
 				}
 				fmt.Fprint(w, `{"status":"success","document":{"md_content":"Missing structured content","json_content":{}}}`)
@@ -328,7 +354,7 @@ func TestDoclingCancellationAndInvalidResult(t *testing.T) {
 			if err == nil || mode == "pending" && !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("%s result: %v", mode, err)
 			}
-			if mode == "invalid" && (errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "invalid or empty document content")) {
+			if mode != "pending" && (!errors.Is(err, ErrExtractionFailed) || !strings.Contains(err.Error(), "invalid or empty document content")) {
 				t.Fatalf("invalid content was not rejected: %v", err)
 			}
 		})
