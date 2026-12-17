@@ -30,9 +30,8 @@ import (
 )
 
 var (
-	libraryLocation string
-	initMu          sync.Mutex
-	initDone        bool
+	initMu   sync.Mutex
+	initDone bool
 )
 
 type initOptions struct {
@@ -175,7 +174,6 @@ func Init(opts ...InitOption) error {
 		whisper.LogSet(whisper.LogNormal)
 	}
 
-	libraryLocation = libPath
 	initDone = true
 
 	return nil
