@@ -435,6 +435,26 @@ func TestRepair(t *testing.T) {
 			input: "{\"content\":\"func foo() {\n\treturn bar\n\\\t}\",\"filePath\":\"main.go\"}",
 			keys:  map[string]string{"content": "foo", "filePath": "main.go"},
 		},
+		{
+			name:      "escaped backslash keeps raw line feed",
+			input:     "{\"a\":\"x\\\\\ny\",\"b\":\"p\\\nq\"}",
+			wantExact: map[string]string{"a": "x\\\ny", "b": "p\nq"},
+		},
+		{
+			name:      "escaped backslash keeps raw tab",
+			input:     "{\"a\":\"x\\\\\ty\",\"b\":\"p\\\tq\"}",
+			wantExact: map[string]string{"a": "x\\\ty", "b": "p\tq"},
+		},
+		{
+			name:      "escaped backslash keeps raw carriage return",
+			input:     "{\"a\":\"x\\\\\ry\",\"b\":\"p\\\rq\"}",
+			wantExact: map[string]string{"a": "x\\\ry", "b": "p\rq"},
+		},
+		{
+			name:      "escaped and stray backslash in one value",
+			input:     "{\"a\":\"x\\\\\ny\\\nz\"}",
+			wantExact: map[string]string{"a": "x\\\ny\nz"},
+		},
 
 		// =================================================================
 		// Gemma nested <|"|> tokens inside Go source with URL

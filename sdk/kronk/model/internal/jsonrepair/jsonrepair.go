@@ -131,6 +131,10 @@ func normalizeBackslashControlChars(s string) string {
 	for i := 0; i < len(s); i++ {
 		if s[i] == '\\' && i+1 < len(s) {
 			switch s[i+1] {
+			case '\\':
+				b.WriteString(s[i : i+2])
+				i++
+				continue
 			case '\t':
 				b.WriteString(`\t`)
 				i++
