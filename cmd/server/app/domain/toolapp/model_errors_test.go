@@ -86,6 +86,21 @@ func TestModelSummaryEncoding(t *testing.T) {
 	}
 }
 
+func TestModelSamplingGrammar(t *testing.T) {
+	const grammar = `root ::= "CONFIGURED-GRAMMAR"`
+	cfg := llamamodels.ModelConfig{Sampling: llamamodels.SamplingConfig{Grammar: grammar}}
+
+	list := toListModelsInfo([]llamamodels.File{{ID: "test"}}, map[string]llamamodels.ModelConfig{"test": cfg}, true)
+	detail := toModelInfo(llamamodels.FileInfo{}, llamamodels.ModelInfo{}, cfg, nil)
+
+	if got := list.Data[0].Sampling.Grammar; got != grammar {
+		t.Errorf("list grammar: got %q, want %q", got, grammar)
+	}
+	if got := detail.ModelConfig.Sampling.Grammar; got != grammar {
+		t.Errorf("detail grammar: got %q, want %q", got, grammar)
+	}
+}
+
 func TestMoECacheCPUShareEncoding(t *testing.T) {
 	for _, share := range []float32{0, 0.25, 1} {
 		resp := toModelInfo(llamamodels.FileInfo{}, llamamodels.ModelInfo{},

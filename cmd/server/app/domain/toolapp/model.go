@@ -291,27 +291,7 @@ func toListModelsInfo(modelFiles []models.File, modelConfigs map[string]models.M
 
 		if extendedConfig {
 			if rmc, ok := modelConfigs[mf.ID]; ok {
-				detail.Sampling = &SamplingConfig{
-					Temperature:      rmc.Sampling.Temperature,
-					TopK:             rmc.Sampling.TopK,
-					TopP:             rmc.Sampling.TopP,
-					MinP:             rmc.Sampling.MinP,
-					MaxTokens:        rmc.Sampling.MaxTokens,
-					RepeatPenalty:    rmc.Sampling.RepeatPenalty,
-					RepeatLastN:      rmc.Sampling.RepeatLastN,
-					DryMultiplier:    rmc.Sampling.DryMultiplier,
-					DryBase:          rmc.Sampling.DryBase,
-					DryAllowedLen:    rmc.Sampling.DryAllowedLen,
-					DryPenaltyLast:   rmc.Sampling.DryPenaltyLast,
-					XtcProbability:   rmc.Sampling.XtcProbability,
-					XtcThreshold:     rmc.Sampling.XtcThreshold,
-					XtcMinKeep:       rmc.Sampling.XtcMinKeep,
-					FrequencyPenalty: rmc.Sampling.FrequencyPenalty,
-					PresencePenalty:  rmc.Sampling.PresencePenalty,
-					EnableThinking:   rmc.Sampling.EnableThinking,
-					ReasoningEffort:  rmc.Sampling.ReasoningEffort,
-					Grammar:          rmc.Sampling.Grammar,
-				}
+				detail.Sampling = new(toAppSamplingConfig(rmc.Sampling))
 				if rmc.DraftModel != nil && rmc.DraftModel.ModelID != "" {
 					detail.DraftModelID = rmc.DraftModel.ModelID
 				}
@@ -729,26 +709,7 @@ func toModelInfo(fi models.FileInfo, mi models.ModelInfo, rmc models.ModelConfig
 			PtrYarnBetaFast:                    rmc.PtrYarnBetaFast,
 			PtrYarnBetaSlow:                    rmc.PtrYarnBetaSlow,
 			PtrYarnOrigCtx:                     rmc.PtrYarnOrigCtx,
-			Sampling: SamplingConfig{
-				Temperature:      rmc.Sampling.Temperature,
-				TopK:             rmc.Sampling.TopK,
-				TopP:             rmc.Sampling.TopP,
-				MinP:             rmc.Sampling.MinP,
-				MaxTokens:        rmc.Sampling.MaxTokens,
-				RepeatPenalty:    rmc.Sampling.RepeatPenalty,
-				RepeatLastN:      rmc.Sampling.RepeatLastN,
-				DryMultiplier:    rmc.Sampling.DryMultiplier,
-				DryBase:          rmc.Sampling.DryBase,
-				DryAllowedLen:    rmc.Sampling.DryAllowedLen,
-				DryPenaltyLast:   rmc.Sampling.DryPenaltyLast,
-				XtcProbability:   rmc.Sampling.XtcProbability,
-				XtcThreshold:     rmc.Sampling.XtcThreshold,
-				XtcMinKeep:       rmc.Sampling.XtcMinKeep,
-				FrequencyPenalty: rmc.Sampling.FrequencyPenalty,
-				PresencePenalty:  rmc.Sampling.PresencePenalty,
-				EnableThinking:   rmc.Sampling.EnableThinking,
-				ReasoningEffort:  rmc.Sampling.ReasoningEffort,
-			},
+			Sampling:                           toAppSamplingConfig(rmc.Sampling),
 		},
 		Vram: vramResp,
 	}
@@ -1292,6 +1253,30 @@ type SamplingConfig struct {
 	EnableThinking   string  `json:"enable_thinking"`
 	ReasoningEffort  string  `json:"reasoning_effort"`
 	Grammar          string  `json:"grammar"`
+}
+
+func toAppSamplingConfig(s models.SamplingConfig) SamplingConfig {
+	return SamplingConfig{
+		Temperature:      s.Temperature,
+		TopK:             s.TopK,
+		TopP:             s.TopP,
+		MinP:             s.MinP,
+		MaxTokens:        s.MaxTokens,
+		RepeatPenalty:    s.RepeatPenalty,
+		RepeatLastN:      s.RepeatLastN,
+		DryMultiplier:    s.DryMultiplier,
+		DryBase:          s.DryBase,
+		DryAllowedLen:    s.DryAllowedLen,
+		DryPenaltyLast:   s.DryPenaltyLast,
+		XtcProbability:   s.XtcProbability,
+		XtcThreshold:     s.XtcThreshold,
+		XtcMinKeep:       s.XtcMinKeep,
+		FrequencyPenalty: s.FrequencyPenalty,
+		PresencePenalty:  s.PresencePenalty,
+		EnableThinking:   s.EnableThinking,
+		ReasoningEffort:  s.ReasoningEffort,
+		Grammar:          s.Grammar,
+	}
 }
 
 // MoEConfig configures Mixture of Experts tensor placement.
