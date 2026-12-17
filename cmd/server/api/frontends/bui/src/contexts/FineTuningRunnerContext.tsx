@@ -64,7 +64,24 @@ export interface SourceDocument {
   error: string;
 }
 
+// The draft lives as long as the uploads, even while another page is open or
+// the user has removed the last document to replace it.
+export interface PreparationDraft {
+  key: string;
+  datasetID: string;
+  datasetName: string;
+  preparation: PreparationOptions;
+  originalInstructions: string | null;
+  maxQuestions: string;
+  limitExamples: boolean;
+  ranges: Record<string, { use: boolean; start: string; end: string }>;
+  creation?: { requestID: string; id?: string };
+  busy: boolean;
+}
+
 interface FineTuningRunnerValue {
+  draft: PreparationDraft | null;
+  setDraft: React.Dispatch<React.SetStateAction<PreparationDraft | null>>;
   documents: SourceDocument[];
   documentsUploading: boolean;
   submitting: boolean;
@@ -98,6 +115,7 @@ export function FineTuningRunnerProvider({ children }: { children: ReactNode }) 
   const { moxieEnabled } = useAuth();
   const matchesFineTuningPage = useMatch('/fine-tuning') !== null;
   const onFineTuningPage = moxieEnabled && matchesFineTuningPage;
+  const [draft, setDraft] = useState<PreparationDraft | null>(null);
   const [documents, setDocuments] = useState<SourceDocument[]>([]);
   const documentsUploading = documents.some((item) => !item.upload && !item.error);
   const [submitting, setSubmitting] = useState(false);
@@ -254,7 +272,7 @@ export function FineTuningRunnerProvider({ children }: { children: ReactNode }) 
 
   return (
     <FineTuningRunnerContext.Provider value={{
-      documents, documentsUploading, submitting, preparationRun, error, adopting, adoptionError,
+      draft, setDraft, documents, documentsUploading, submitting, preparationRun, error, adopting, adoptionError,
       preparationActivity: documentsUploading ? { kind: 'preparation', title: 'Uploading documents…', stage: documents.filter((item) => !item.upload && !item.error).map((item) => item.file.name).join(', '), completed: 0, total: 0 }
         : activePreparation?.stage === 'preparation' ? {
           kind: 'preparation', paused: runStopState(activePreparation) === 'stopped',

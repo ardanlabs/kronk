@@ -1,15 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, Navigate, useLocation, useNavigationType, useSearchParams } from 'react-router-dom';
-import { DEFAULT_TRAINING_OPTIONS, requestMessage, useFineTuningRunner } from '../contexts/FineTuningRunnerContext';
+import { DEFAULT_TRAINING_OPTIONS, requestMessage, useFineTuningRunner, type PreparationDraft } from '../contexts/FineTuningRunnerContext';
 import { api, ApiError } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
 import type { CatalogModelResponse, PreparationDataset, PreparationOptions, TrainingRun } from '../types';
 import { FieldLabel, ParamTooltip } from './ParamTooltips';
 import DatasetDashboard from './DatasetDashboard';
 
-// Match the runner's upload lifetime, including navigation away from this page.
-// An uncertain create is never repeated; a confirmed destination is reused.
-const uploadDestinations = new Map<string, { id?: string; uncertain: boolean }>();
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
 export default function FineTuning() {
@@ -19,19 +16,21 @@ export default function FineTuning() {
   const workspaceVisible = params.get('workspace') === 'live' || view === 'prepare';
   const location = useLocation();
   const navigationType = useNavigationType();
-  const { documents, removeDocument } = useFineTuningRunner();
-  const [draftKey, setDraftKey] = useState<string | null>(null);
-  // Only an explicit New dataset click discards the draft. History and the upload
-  // indicator return to the same workspace, even if the history entry has newDataset set.
+  const { draft, setDraft, documents, removeDocument } = useFineTuningRunner();
+  const datasetID = params.get('dataset') || '';
+  // Back can revisit a history entry marked newDataset. Only a new click or
+  // a different destination should discard the current draft.
+  const newDataset = navigationType === 'PUSH' && location.state?.newDataset && draft?.key !== location.key;
+  const needsDraft = workspaceVisible && (newDataset || draft?.datasetID !== datasetID);
   useEffect(() => {
-    if (!workspaceVisible) return;
-    if (navigationType === 'PUSH' && location.state?.newDataset) {
-      for (const item of documents) removeDocument(item.key);
-      setDraftKey(location.key);
-    } else {
-      setDraftKey((current) => current ?? location.key);
-    }
-  }, [workspaceVisible, location, navigationType]);
+    if (!needsDraft) return;
+    for (const item of documents) removeDocument(item.key);
+    setDraft({
+      key: location.key, datasetID, datasetName: '', busy: false,
+      preparation: { model: '', goal: 'question_answer', instructions: '', preview_records: 3 },
+      originalInstructions: null, maxQuestions: '5', limitExamples: false, ranges: {},
+    });
+  }, [needsDraft, location.key, datasetID]);
   if (!moxieEnabled) return <Navigate replace to="/" />;
   // History is part of the dashboard now, and every run opens on the dashboard.
   if (view === 'history') return <Navigate replace to="/fine-tuning" />;
@@ -43,45 +42,39 @@ export default function FineTuning() {
   }
   return <>
     <div hidden={workspaceVisible}><DatasetDashboard visible={!workspaceVisible} /></div>
-    <div hidden={!workspaceVisible}>
-      {draftKey && <FineTuningWorkspace key={draftKey} visible={workspaceVisible} />}
-    </div>
+    {workspaceVisible && !needsDraft && draft && <FineTuningWorkspace key={draft.key} draft={draft} />}
   </>;
 }
 
-function FineTuningWorkspace({ visible }: { visible: boolean }) {
-  const { documents, documentsUploading, submitting, addDocuments, removeDocument: removeSource, cancelPreparation, startPreparations } = useFineTuningRunner();
-  const [preparation, setPreparation] = useState<PreparationOptions>({ model: '', goal: 'question_answer', instructions: '', preview_records: 3 });
-  const [maxQuestions, setMaxQuestions] = useState('5');
-  const [limitExamples, setLimitExamples] = useState(false);
-  // Page ranges for PDF documents, by document key. Each PDF may cover different pages.
-  const [ranges, setRanges] = useState<Record<string, { use: boolean; start: string; end: string }>>({});
+function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
+  const { setDraft, documents, documentsUploading, submitting, addDocuments, removeDocument: removeSource, cancelPreparation, startPreparations } = useFineTuningRunner();
+  const { datasetID, datasetName, preparation, originalInstructions, maxQuestions, limitExamples, ranges, creation } = draft;
+  const updateDraft = (changes: Partial<PreparationDraft>) => {
+    setDraft((current) => current?.key === draft.key ? { ...current, ...changes } : current);
+  };
+  const updatePreparation = (changes: Partial<PreparationOptions>) => {
+    setDraft((current) => current?.key === draft.key ? { ...current, preparation: { ...current.preparation, ...changes } } : current);
+  };
   const [startNotice, setStartNotice] = useState('');
   const [catalog, setCatalog] = useState<CatalogModelResponse[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState('');
   const [catalogAttempt, setCatalogAttempt] = useState(0);
-  const [originalInstructions, setOriginalInstructions] = useState<string | null>(null);
-  const [instructionsDatasetID, setInstructionsDatasetID] = useState<string | null>(null);
-  const [instructionsLoading, setInstructionsLoading] = useState(true);
+  const [instructionsLoading, setInstructionsLoading] = useState(originalInstructions === null);
   const [instructionsError, setInstructionsError] = useState('');
   const [instructionsAttempt, setInstructionsAttempt] = useState(0);
   // Add documents opens this form for one existing dataset; otherwise it creates a new one.
   const [selectedDataset, setSelectedDataset] = useState<PreparationDataset | null>(null);
-  const [datasetName, setDatasetName] = useState('');
   const [datasetLoading, setDatasetLoading] = useState(false);
-  const [datasetBusy, setDatasetBusy] = useState(false);
   const [datasetError, setDatasetError] = useState('');
   const [datasetChanged, setDatasetChanged] = useState(false);
   const [datasetAttempt, setDatasetAttempt] = useState(0);
-  const [creationUncertain, setCreationUncertain] = useState(false);
   const datasetPending = useRef(false);
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [, setSearchParams] = useSearchParams();
   const preparedInput = useRef<HTMLInputElement>(null);
   const pageTop = useRef<HTMLDivElement>(null);
-  const datasetID = searchParams.get('dataset') || '';
   // Document uploads run on their own, so more documents can be chosen meanwhile.
-  const busy = submitting || datasetBusy;
+  const busy = submitting || draft.busy;
   const uploaded = documents.filter((item) => item.upload);
   const uploadFailed = documents.filter((item) => !item.upload && item.error);
   // The same file twice would be prepared twice; the second save would then be rejected.
@@ -113,28 +106,23 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
     const index = documents.indexOf(item);
     return [errors.start && { message: `${item.file.name}: ${errors.start}`, field: `fine-page-start-${index}` }, errors.end && { message: `${item.file.name}: ${errors.end}`, field: `fine-page-end-${index}` }].filter((issue) => !!issue);
   });
-  const settingsValid = !capError && !pageIssues.length && !instructionsTooLong;
-  const ready = uploaded.length > 0 && !documentsUploading && !uploadFailed.length && !duplicates.size && settingsValid && !catalogLoading && !catalogError && preparationModelInstalled && !datasetLoading && (!datasetID || !datasetError) && !datasetChanged && !creationUncertain && !instructionsLoading && originalInstructions !== null && instructionsDatasetID === datasetID && (datasetID ? selectedDataset?.id === datasetID : !!datasetName.trim());
-
-  const uploadIDs = uploaded.map((item) => item.upload!.id).join();
-  useEffect(() => {
-    const destination = uploaded.map((item) => uploadDestinations.get(item.upload!.id)).find(Boolean);
-    setCreationUncertain(destination?.uncertain ?? false);
-  }, [uploadIDs]);
+  const datasetNameTooLong = !datasetID && new TextEncoder().encode(datasetName.trim()).length > 200;
+  const settingsValid = !capError && !pageIssues.length && !instructionsTooLong && !datasetNameTooLong;
+  const ready = uploaded.length > 0 && !documentsUploading && !uploadFailed.length && !duplicates.size && settingsValid && !catalogLoading && !catalogError && preparationModelInstalled && !datasetLoading && (!datasetID || !datasetError) && !datasetChanged && !instructionsLoading && originalInstructions !== null && (datasetID ? selectedDataset?.id === datasetID : !!datasetName.trim());
 
   useEffect(() => {
     setSelectedDataset(null);
     setDatasetChanged(false);
     setDatasetError('');
     setDatasetLoading(false);
-    if (!visible || !datasetID) return;
+    if (!datasetID) return;
     const controller = new AbortController();
     setDatasetLoading(true);
     api.preparationDataset(datasetID, controller.signal).then((result) => { if (!controller.signal.aborted) setSelectedDataset(result); })
       .catch((err) => { if (!controller.signal.aborted) setDatasetError(requestMessage(err, 'Could not load this dataset.')); })
       .finally(() => { if (!controller.signal.aborted) setDatasetLoading(false); });
     return () => controller.abort();
-  }, [visible, datasetID, datasetAttempt]);
+  }, [datasetID, datasetAttempt]);
 
   useEffect(() => {
     let cancelled = false;
@@ -148,23 +136,20 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   }, [catalogAttempt]);
 
   useEffect(() => {
-    if (!visible || instructionsDatasetID === datasetID) return;
+    if (originalInstructions !== null) return;
     const controller = new AbortController();
     setInstructionsLoading(true);
     setInstructionsError('');
-    setOriginalInstructions(null);
-    setInstructionsDatasetID(null);
     api.preparationInstructions(datasetID, controller.signal)
       .then((result) => {
         if (controller.signal.aborted) return;
-        setPreparation((current) => ({ ...current, instructions: result.instructions }));
-        setOriginalInstructions(result.default_instructions);
-        setInstructionsDatasetID(datasetID);
+        updatePreparation({ instructions: result.instructions });
+        updateDraft({ originalInstructions: result.default_instructions });
       })
       .catch((err) => { if (!controller.signal.aborted) setInstructionsError(requestMessage(err, 'Could not load preparation instructions.')); })
       .finally(() => { if (!controller.signal.aborted) setInstructionsLoading(false); });
     return () => controller.abort();
-  }, [visible, datasetID, instructionsAttempt]);
+  }, [datasetID, instructionsAttempt]);
 
   const readinessIssues: { message: string; field?: string }[] = [];
   if (documentsUploading) readinessIssues.push({ message: 'Wait for the document uploads.', field: 'fine-source' });
@@ -173,19 +158,20 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   if (duplicates.size) readinessIssues.push({ message: 'Remove the duplicate document.', field: 'fine-source' });
   readinessIssues.push(...pageIssues);
   if (datasetLoading) readinessIssues.push({ message: 'Wait for the dataset to load.' });
-  else if (datasetError || datasetChanged || creationUncertain || (datasetID && !selectedDataset)) readinessIssues.push({ message: 'Review the dataset.', field: 'fine-destination-section' });
+  else if (datasetChanged || (datasetID && (datasetError || !selectedDataset))) readinessIssues.push({ message: 'Review the dataset.', field: 'fine-destination-section' });
   else if (!datasetID && !datasetName.trim()) readinessIssues.push({ message: 'Name the new dataset.', field: 'fine-dataset-name' });
   if (catalogLoading) readinessIssues.push({ message: 'Wait for preparation models to load.' });
   else if (catalogError || !preparationModelInstalled) readinessIssues.push({ message: catalogError ? 'Retry the preparation model catalog.' : 'Select a preparation model.', field: 'fine-model-section' });
   if (capError) readinessIssues.push({ message: capError, field: 'fine-max-questions' });
   if (instructionsLoading) readinessIssues.push({ message: 'Wait for preparation instructions to finish loading.' });
-  else if (originalInstructions === null || instructionsDatasetID !== datasetID) readinessIssues.push({ message: 'Retry loading preparation instructions.', field: 'fine-preparation-instructions' });
+  else if (originalInstructions === null) readinessIssues.push({ message: 'Retry loading preparation instructions.', field: 'fine-preparation-instructions' });
   if (instructionsTooLong) readinessIssues.push({ message: 'Keep preparation instructions within 2000 characters.', field: 'fine-preparation-instructions' });
   if (busy) readinessIssues.push({ message: 'Wait for the current operation to finish.' });
   const formErrors = [
     ...documents.filter((item) => item.error).map((item) => `${item.file.name}: ${item.error}`),
     ...(duplicates.size ? ['Remove the duplicate document.'] : []),
     ...pageIssues.map((issue) => issue.message),
+    datasetNameTooLong && 'Dataset name is too long. Please enter a shorter name.',
     datasetError,
     catalogError && `Could not load preparation models: ${catalogError}`,
     capError,
@@ -202,35 +188,30 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
   const start = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     pageTop.current?.scrollIntoView({ block: 'start' });
-    if (!ready || datasetPending.current) return;
+    if (!ready || busy || datasetPending.current) return;
     datasetPending.current = true;
-    setDatasetBusy(true);
+    updateDraft({ busy: true });
     setDatasetError('');
     setInstructionsError('');
     try {
       const requestedInstructions = preparation.instructions;
       // One destination serves every document. It is created once, even across retries.
-      const ids = uploaded.map((item) => item.upload!.id);
       let destination = selectedDataset;
-      const previous = ids.map((id) => uploadDestinations.get(id)).find(Boolean);
-      if (!destination && previous?.id) destination = await api.preparationDataset(previous.id);
-      if (!destination && previous?.uncertain) {
-        setCreationUncertain(true);
-        throw new Error('Refresh datasets and select the created dataset before submitting again.');
-      }
+      if (!destination && creation?.id) destination = await api.preparationDataset(creation.id);
       if (!destination) {
-        // Persist the destination before submitting the runs. A retry reuses it.
-        for (const id of ids) uploadDestinations.set(id, { uncertain: true });
+        const requestID = creation?.requestID ?? crypto.randomUUID();
+        updateDraft({ creation: { requestID } });
         try {
-          destination = await api.createPreparationDataset(datasetName.trim());
+          destination = await api.createPreparationDataset(datasetName.trim(), requestID);
+          updateDraft({ creation: { requestID, id: destination.id } });
         } catch (err) {
-          const rejected = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408;
-          if (!rejected) setCreationUncertain(true);
-          else for (const id of ids) uploadDestinations.delete(id);
-          throw err;
+          if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408) {
+            if (!creation || err.status === 400) updateDraft({ creation: undefined });
+            throw err;
+          }
+          throw new Error('Could not confirm dataset creation. Check your connection and try again.');
         }
       }
-      for (const id of ids) uploadDestinations.set(id, { id: destination.id, uncertain: false });
       let instructions: string;
       try {
         const result = await api.savePreparationInstructions(destination.id, requestedInstructions);
@@ -250,10 +231,10 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
           ...(item.upload!.format === '.pdf' && range?.use ? { page_start: Number(range.start), page_end: Number(range.end) } : {}),
         };
       });
-      setStartNotice(runs.length && runs.length < ids.length ? `${count(runs.length, 'preparation')} started and ${runs.length === 1 ? 'is' : 'are'} on the dashboard. Fix or remove the documents below, then generate again.` : '');
+      setStartNotice(runs.length && runs.length < uploaded.length ? `${count(runs.length, 'preparation')} started and ${runs.length === 1 ? 'is' : 'are'} on the dashboard. Fix or remove the documents below, then generate again.` : '');
       // A failed submission may have used an outdated version. Check the saved
       // version instead of guessing from the error message; refreshing stays manual.
-      if (datasetID && runs.length < ids.length) {
+      if (datasetID && runs.length < uploaded.length) {
         try {
           const latest = await api.preparationDataset(target.id);
           setDatasetChanged(latest.version !== target.version);
@@ -261,8 +242,9 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
           setDatasetError(requestMessage(err, 'Could not check the latest dataset.'));
         }
       }
-      if (runs.length === ids.length) {
-        setRanges({});
+      if (runs.length === uploaded.length) {
+        setDraft((current) => current?.key === draft.key ? null : current);
+        if (!pageTop.current) return;
         if (runs.length === 1) showPreparation(runs[0], true);
         else setSearchParams({}, { replace: true });
       }
@@ -270,7 +252,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
       setDatasetError(err instanceof Error ? err.message : 'Could not create dataset.');
     } finally {
       datasetPending.current = false;
-      setDatasetBusy(false);
+      updateDraft({ busy: false });
     }
   };
 
@@ -333,14 +315,18 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
               {documents.length > 0 && <ul className="fine-doc-list" aria-label="Source documents">
                 {documents.map((item, index) => {
                   const range = ranges[item.key] ?? { use: false, start: '', end: '' };
-                  const setRange = (change: Partial<typeof range>) => setRanges((current) => ({ ...current, [item.key]: { ...range, ...change } }));
+                  const setRange = (change: Partial<typeof range>) => updateDraft({ ranges: { ...ranges, [item.key]: { ...range, ...change } } });
                   const errors = rangeErrors(item.key);
                   const pdf = item.upload?.format === '.pdf';
                   const state = item.upload ? 'stored' : item.error ? 'failed' : 'uploading';
                   return <li key={item.key} className="fine-doc">
                     <div className="fine-doc-head">
                       <div><strong>{item.file.name}</strong><span className={`fine-doc-state fine-doc-${state}`}>{item.upload ? `Stored · ${(item.upload.size_bytes / 1024).toFixed(1)} KiB` : item.error ? 'Not uploaded' : 'Uploading…'}</span></div>
-                      <button className="btn btn-secondary" type="button" disabled={busy} aria-label={`Remove ${item.file.name}`} onClick={() => { removeSource(item.key); setRanges(({ [item.key]: _, ...rest }) => rest); }}>Remove</button>
+                      <button className="btn btn-secondary" type="button" disabled={busy} aria-label={`Remove ${item.file.name}`} onClick={() => {
+                        removeSource(item.key);
+                        const { [item.key]: _, ...rest } = ranges;
+                        updateDraft({ ranges: rest });
+                      }}>Remove</button>
                     </div>
                     {item.upload && <div className="fine-doc-pages" role="group" aria-label={`Pages of ${item.file.name}`}>
                       <span className="fine-doc-pages-label">Pages<ParamTooltip tooltipKey="fineTuningPageStart" /></span>
@@ -366,14 +352,13 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
           <section className="fine-panel" id="fine-destination-section" tabIndex={-1} aria-label="Save to dataset">
               <div className="fine-panel-heading"><div><span>Step 2</span><h3>{datasetID ? 'Adding to dataset' : <FieldLabel htmlFor="fine-dataset-name" tooltipKey="fineTuningDatasetName">Name your dataset</FieldLabel>}</h3></div></div>
               {!datasetID && <div className="form-group">
-                <input id="fine-dataset-name" className="form-input" required placeholder="Enter a dataset name" value={datasetName} disabled={busy || creationUncertain} aria-invalid={!!datasetName && !datasetName.trim()} onChange={(event) => setDatasetName(event.target.value)} />
+                <input id="fine-dataset-name" className="form-input" required placeholder="Enter a dataset name" value={datasetName} disabled={busy || !!creation} aria-invalid={datasetNameTooLong || (!!datasetName && !datasetName.trim())} onChange={(event) => updateDraft({ datasetName: event.target.value })} />
               </div>}
               {datasetID && selectedDataset && <div className="fine-dataset-ready">
                 <div><strong>{selectedDataset.name}</strong><span>{count(selectedDataset.documents.length, 'document')} · {count(selectedDataset.record_count, 'record')} · version {selectedDataset.version}</span></div>
               </div>}
               {datasetLoading && <p role="status">Loading dataset…</p>}
               {datasetID && !datasetLoading && !datasetError && !selectedDataset && <p className="fine-error" role="alert">This dataset is unavailable. <Link to="/fine-tuning">Return to the dashboard</Link></p>}
-              {creationUncertain && <p className="fine-action-note" role="alert">Dataset creation could not be confirmed. Check the dashboard; if the dataset was created, open it and choose Add documents. A new dataset will not be created automatically.</p>}
               {datasetID && (datasetError || datasetChanged) && <div className="fine-actions"><button className="btn btn-secondary" type="button" disabled={busy || datasetLoading} onClick={() => setDatasetAttempt((value) => value + 1)}>Refresh dataset</button></div>}
               {selectedDataset && <div className="fine-recipe-details">
                 <p className="fine-action-note"><strong>{selectedDataset.record_count} existing records stay as they are.</strong> Only the documents above are prepared, and each saves its records as a new version. Version {selectedDataset.version} stays available.</p>
@@ -387,7 +372,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
               <div className="form-group" id="fine-model-section" tabIndex={-1}>
                 <FieldLabel htmlFor="fine-preparation-model" tooltipKey="fineTuningPreparationModel">Preparation model (required)</FieldLabel>
                 <div className="fine-model-picker">
-                <select id="fine-preparation-model" className="form-input" required value={preparationModelInstalled ? preparation.model : ''} disabled={busy || catalogLoading || !!catalogError} onChange={(event) => setPreparation((current) => ({ ...current, model: event.target.value }))}>
+                <select id="fine-preparation-model" className="form-input" required value={preparationModelInstalled ? preparation.model : ''} disabled={busy || catalogLoading || !!catalogError} onChange={(event) => updatePreparation({ model: event.target.value })}>
                   <option value="">Select a preparation model</option>
                   {preparationModels.map((model) => <option key={model.id} value={model.id}>{model.id} · Installed</option>)}
                 </select>
@@ -397,7 +382,7 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
               <div className="fine-preparation-options">
               <div className="form-group">
                 <FieldLabel htmlFor="fine-preparation-goal" tooltipKey="fineTuningGoal">Preparation goal</FieldLabel>
-                <select id="fine-preparation-goal" className="form-input" value={preparation.goal} disabled={busy} onChange={(event) => setPreparation((current) => ({ ...current, goal: event.target.value as PreparationOptions['goal'] }))}>
+                <select id="fine-preparation-goal" className="form-input" value={preparation.goal} disabled={busy} onChange={(event) => updatePreparation({ goal: event.target.value as PreparationOptions['goal'] })}>
                   <option value="question_answer">Question answering</option>
                   <option value="classification">Classification</option>
                   <option value="numeric_prediction">Numeric prediction</option>
@@ -406,29 +391,29 @@ function FineTuningWorkspace({ visible }: { visible: boolean }) {
               </div>
               <div className="form-group fine-preview-count">
                 <FieldLabel htmlFor="fine-preview-count" tooltipKey="fineTuningPreviewCount">Preview examples</FieldLabel>
-                <select id="fine-preview-count" className="form-input" value={preparation.preview_records} disabled={busy} onChange={(event) => setPreparation((current) => ({ ...current, preview_records: Number(event.target.value) }))}>
+                <select id="fine-preview-count" className="form-input" value={preparation.preview_records} disabled={busy} onChange={(event) => updatePreparation({ preview_records: Number(event.target.value) })}>
                   {[1, 2, 3, 4, 5].map((count) => <option key={count} value={count}>{count} {count === 1 ? 'example' : 'examples'}</option>)}
                 </select>
               </div>
               </div>
               <div className="form-group">
                 <FieldLabel htmlFor="fine-example-limit" tooltipKey="fineTuningRecordTarget">Record target (optional)</FieldLabel>
-                <select id="fine-example-limit" className="form-input" value={limitExamples ? 'limit' : 'unlimited'} disabled={busy} onChange={(event) => setLimitExamples(event.target.value === 'limit')}>
+                <select id="fine-example-limit" className="form-input" value={limitExamples ? 'limit' : 'unlimited'} disabled={busy} onChange={(event) => updateDraft({ limitExamples: event.target.value === 'limit' })}>
                   <option value="unlimited">Unlimited</option>
                   <option value="limit">Set record count</option>
                 </select>
                 {limitExamples && <>
                   <FieldLabel htmlFor="fine-max-questions" tooltipKey="fineTuningMaxQuestions">Requested records</FieldLabel>
-                  <input id="fine-max-questions" className="form-input" type="text" inputMode="numeric" autoComplete="off" data-lpignore="true" required value={maxQuestions} disabled={busy} aria-invalid={!!capError} aria-describedby="fine-cap-help fine-preview-requirements" onChange={(event) => setMaxQuestions(event.target.value)} />
+                  <input id="fine-max-questions" className="form-input" type="text" inputMode="numeric" autoComplete="off" data-lpignore="true" required value={maxQuestions} disabled={busy} aria-invalid={!!capError} aria-describedby="fine-cap-help fine-preview-requirements" onChange={(event) => updateDraft({ maxQuestions: event.target.value })} />
                 </>}
                 <p id="fine-cap-help" className="fine-action-note">Training requires at least 20 records. We recommend starting with 50 records for better results.</p>
               </div>
 
               <div className="form-group fine-preparation-instructions">
                 <FieldLabel htmlFor="fine-preparation-instructions" tooltipKey="fineTuningDatasetInstructions">Preparation instructions</FieldLabel>
-                <textarea id="fine-preparation-instructions" className="form-input" rows={7} value={preparation.instructions} disabled={busy || instructionsLoading || originalInstructions === null || instructionsDatasetID !== datasetID} aria-describedby="fine-instructions-status" aria-invalid={instructionsTooLong} onChange={(event) => setPreparation((current) => ({ ...current, instructions: event.target.value }))} />
+                <textarea id="fine-preparation-instructions" className="form-input" rows={7} value={preparation.instructions} disabled={busy || instructionsLoading || originalInstructions === null} aria-describedby="fine-instructions-status" aria-invalid={instructionsTooLong} onChange={(event) => updatePreparation({ instructions: event.target.value })} />
                 <div className="fine-actions">
-                  <button className="btn btn-secondary" type="button" disabled={busy || instructionsLoading || originalInstructions === null || instructionsDatasetID !== datasetID || preparation.instructions === originalInstructions} onClick={() => { if (originalInstructions !== null) setPreparation((current) => ({ ...current, instructions: originalInstructions })); }}>Reset to original prompt</button>
+                  <button className="btn btn-secondary" type="button" disabled={busy || instructionsLoading || originalInstructions === null || preparation.instructions === originalInstructions} onClick={() => { if (originalInstructions !== null) updatePreparation({ instructions: originalInstructions }); }}>Reset to original prompt</button>
                   <span id="fine-instructions-status" className="fine-action-note" role="status">{instructionsLoading ? 'Loading instructions…' : 'Instructions are saved when you generate a preview.'}</span>
                   <button className="prep-inline-link fine-back-to-top" type="button" onClick={() => {
                     pageTop.current?.querySelector('h2')?.focus({ preventScroll: true });

@@ -116,7 +116,7 @@ func (a *app) createDataset(ctx context.Context, r *http.Request) web.Encoder {
 	if err := web.Decode(r, &input); err != nil {
 		return errs.New(errs.InvalidArgument, err)
 	}
-	dataset, err := a.datasets.Create(ctx, input.Name)
+	dataset, err := a.datasets.CreateWithRequestID(ctx, input.Name, input.RequestID)
 	if err != nil {
 		return toAppError(err)
 	}

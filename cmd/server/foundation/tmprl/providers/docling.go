@@ -25,6 +25,7 @@ import (
 var (
 	ErrExtractorUnavailable = errors.New("document extractor is unavailable")
 	ErrPageRangePastEnd     = errors.New("page range starts after the last page")
+	ErrEmptyDocument        = errors.New("no readable content")
 	ErrExtractionFailed     = errors.New("document extraction failed")
 )
 
@@ -186,7 +187,15 @@ func (e *DoclingExtractor) Convert(ctx context.Context, path string, options Doc
 		Tables   []json.RawMessage `json:"tables"`
 		Pictures []json.RawMessage `json:"pictures"`
 	}
-	if strings.TrimSpace(document.Markdown) == "" || json.Unmarshal(document.StructuredJSON, &structured) != nil || len(structured.Texts)+len(structured.Tables)+len(structured.Pictures) == 0 {
+	err = json.Unmarshal(document.StructuredJSON, &structured)
+	blank := strings.TrimSpace(document.Markdown) == ""
+	items := len(structured.Texts) + len(structured.Tables) + len(structured.Pictures)
+
+	switch {
+	case err == nil && blank && items == 0 &&
+		structured.Texts != nil && structured.Tables != nil && structured.Pictures != nil:
+		return Document{}, ErrEmptyDocument
+	case err != nil || blank || items == 0:
 		return Document{}, fmt.Errorf("%w: docling returned invalid or empty document content", ErrExtractionFailed)
 	}
 	return document, nil
