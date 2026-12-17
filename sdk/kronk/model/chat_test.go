@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -2489,6 +2490,36 @@ func TestParseParamsPreservesResolvedZeroDefaults(t *testing.T) {
 	}
 }
 
+func TestChatIntegerParams(t *testing.T) {
+	m := Model{log: noopLog}
+	for _, tt := range []struct {
+		field string
+		value any
+	}{
+		{"max_tokens", "NaN"},
+		{"max_tokens", json.Number("1.9")},
+		{"max_tokens", json.Number("9223372036854775808")},
+		{"max_tokens", float64(1 << 63)},
+		{"max_completion_tokens", math.Inf(1)},
+		{"top_logprobs", float32(1.5)},
+		{"top_k", json.Number("4294967297")},
+		{"top_k", "4294967297"},
+		{"top_k", "1.00000000000000001"},
+		{"top_k", uint64(math.MaxUint64)},
+		{"repeat_last_n", int64(math.MaxInt32) + 1},
+		{"dry_penalty_last_n", int64(math.MinInt32) - 1},
+		{"dry_allowed_length", "2147483648"},
+		{"xtc_min_keep", -1},
+		{"xtc_min_keep", "4294967296"},
+	} {
+		d := D{"messages": []D{{"role": "user", "content": "Hello"}}, tt.field: tt.value}
+		_, err := m.validateDocument(t.Context(), d)
+		if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), tt.field) {
+			t.Errorf("%s=%v: got %v, want ErrInvalidRequest naming the field", tt.field, tt.value, err)
+		}
+	}
+}
+
 func TestParseParamsSamplingSentinels(t *testing.T) {
 	contextWindow := 4096
 	defaults := resolveSamplingDefaults(Params{}, nil, contextWindow)
@@ -2506,6 +2537,23 @@ func TestParseParamsSamplingSentinels(t *testing.T) {
 		doc  D
 		want func(Params) bool
 	}{
+		{
+			name: "whole decimals and exponents",
+			doc:  D{"max_tokens": "1.0", "top_k": json.Number("1e3"), "top_logprobs": 21},
+			want: func(p Params) bool { return p.MaxTokens == 1 && p.TopK == 1000 && p.TopLogprobs == DefMaxTopLogprobs },
+		},
+		{
+			name: "exact integer limits",
+			doc:  D{"max_tokens": json.Number(fmt.Sprint(math.MaxInt)), "top_k": "2147483647", "xtc_min_keep": uint32(math.MaxUint32)},
+			want: func(p Params) bool {
+				return p.MaxTokens == math.MaxInt && p.TopK == math.MaxInt32 && p.XtcMinKeep == math.MaxUint32
+			},
+		},
+		{
+			name: "history cannot exceed context",
+			doc:  D{"repeat_last_n": 268435456, "dry_penalty_last_n": 4097},
+			want: func(p Params) bool { return p.RepeatLastN == 4096 && p.DryPenaltyLast == 4096 },
+		},
 		{
 			name: "DRY enabled uses full context default",
 			doc:  D{"dry_multiplier": 1.0},

@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.5](#v1335)
+  - [Chat Integer Parameters](#v1335-chat-integer-parameters)
   - [Decision Request Errors](#v1335-decision-request-errors)
   - [Model Index Results](#v1335-model-index-results)
   - [MCP File Editing Removed](#v1335-mcp-file-editing-removed)
@@ -85,6 +86,19 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.5
+
+### v1.33.5: Chat Integer Parameters
+
+Chat requests now reject fractional, non-finite, and overflowing values for
+`max_tokens`, `max_completion_tokens`, `top_logprobs`, `top_k`, `repeat_last_n`,
+`dry_allowed_length`, `dry_penalty_last_n`, and `xtc_min_keep`. The SDK returns
+`model.ErrInvalidRequest` and the server returns HTTP 400. Send a whole number
+within the range named in the error. For example, send `max_tokens: 1` instead
+of relying on Kronk to truncate `1.9`. Whole values such as `"1.0"` and `1e3`
+still work.
+
+Kronk limits `repeat_last_n` and `dry_penalty_last_n` to the model's context
+window. Use `-1` for the full context or `0` to disable the window.
 
 ### v1.33.5: Decision Request Errors
 
