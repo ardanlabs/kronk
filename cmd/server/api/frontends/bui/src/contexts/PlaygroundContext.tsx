@@ -29,7 +29,9 @@ interface PlaygroundState {
   activeTab: 'chat' | 'tools';
   setActiveTab: React.Dispatch<React.SetStateAction<'chat' | 'tools'>>;
 
-  // System prompt
+  // Basic chat
+  grammar: string | null;
+  setGrammar: React.Dispatch<React.SetStateAction<string | null>>;
   systemPrompt: string;
   setSystemPrompt: React.Dispatch<React.SetStateAction<string>>;
 
@@ -87,6 +89,7 @@ export function PlaygroundProvider({ children }: { children: ReactNode }) {
   const [sweepMode, setSweepMode] = useState<'sampling' | 'config'>('sampling');
   const [activeTab, setActiveTab] = useState<'chat' | 'tools'>('chat');
   const [systemPrompt, setSystemPrompt] = useState('You are a helpful assistant.');
+  const [grammar, setGrammar] = useState<string | null>(null);
   const [lastTPS, setLastTPS] = useState<number | null>(null);
   const [templateMode, setTemplateMode] = useState<'builtin' | 'custom'>('builtin');
   const [selectedTemplate, setSelectedTemplate] = useState('');
@@ -114,6 +117,7 @@ export function PlaygroundProvider({ children }: { children: ReactNode }) {
     sweepMode, setSweepMode,
     activeTab, setActiveTab,
     systemPrompt, setSystemPrompt,
+    grammar, setGrammar,
     lastTPS, setLastTPS,
     templateMode, setTemplateMode,
     selectedTemplate, setSelectedTemplate,
@@ -133,7 +137,7 @@ export function PlaygroundProvider({ children }: { children: ReactNode }) {
     tensorBuftOverrides, setTensorBuftOverrides,
     hydratedModelId, setHydratedModelId,
   }), [
-    session, chatMessages, selectedModel, playgroundMode, sweepMode, activeTab, systemPrompt, lastTPS,
+    session, chatMessages, selectedModel, playgroundMode, sweepMode, activeTab, systemPrompt, grammar, lastTPS,
     templateMode, selectedTemplate, customScript, contextWindow, prefillBatchSize, physicalBatchSize,
     prefillBatchSizeWhileGenerating,
     nSeqMax, flashAttention, cacheType, kvCacheMode, loadMode, cacheMode, moeMode, moeKeepTopN, tensorBuftOverrides, hydratedModelId,

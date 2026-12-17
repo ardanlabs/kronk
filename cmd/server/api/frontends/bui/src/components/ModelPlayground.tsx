@@ -50,6 +50,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
     setSweepMode,
     activeTab, setActiveTab,
     systemPrompt, setSystemPrompt,
+    grammar, setGrammar,
     templateMode, setTemplateMode,
     selectedTemplate, setSelectedTemplate,
     customScript, setCustomScript,
@@ -187,6 +188,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
       .then((info) => {
         if (cancelled) return;
         const mc = info.model_config;
+        setGrammar(mc?.['sampling-parameters']?.grammar || null);
         setPrefillBatchSizeWhileGenerating(mc?.['prefill-batch-size-while-generating'] ?? undefined);
         setPhysicalBatchSize(mc?.['physical-batch-size'] ?? undefined);
         if (mc) {
@@ -224,7 +226,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
       .finally(() => { if (!cancelled) setConfigLoading(false); });
 
     return () => { cancelled = true; };
-  }, [selectedModel, hydratedModelId]);
+  }, [selectedModel, hydratedModelId, setGrammar]);
 
   useEffect(() => {
     return () => {
@@ -473,11 +475,11 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
     includeUsage: true,
     logprobs: false,
     topLogprobs: 0,
-    grammar: '',
+    grammar,
     systemPrompt,
   }), [maxTokens, temperature, topP, topK, minP, presencePenalty, repeatPenalty, repeatLastN,
     dryMultiplier, dryBase, dryAllowedLength, dryPenaltyLastN, xtcProbability, xtcThreshold,
-    xtcMinKeep, frequencyPenalty, enableThinking, reasoningEffort, systemPrompt]);
+    xtcMinKeep, frequencyPenalty, enableThinking, reasoningEffort, grammar, systemPrompt]);
 
   const setPlaygroundSampling = useCallback((partial: Partial<SamplingParams>) => {
     if (partial.maxTokens !== undefined) setMaxTokens(partial.maxTokens);
@@ -498,8 +500,9 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
     if (partial.frequencyPenalty !== undefined) setFrequencyPenalty(partial.frequencyPenalty);
     if (partial.enableThinking !== undefined) setEnableThinking(partial.enableThinking as 'true' | 'false');
     if (partial.reasoningEffort !== undefined) setReasoningEffort(partial.reasoningEffort as typeof reasoningEffort);
+    if (partial.grammar !== undefined) setGrammar(partial.grammar);
     if (partial.systemPrompt !== undefined) setSystemPrompt(partial.systemPrompt);
-  }, [setSystemPrompt]);
+  }, [setGrammar, setSystemPrompt]);
 
   const playgroundTransport = useCallback<StreamTransport>(({ messages, sampling, onMessage, onError, onComplete }) => {
     if (!session) {
@@ -530,7 +533,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
         xtc_min_keep: sampling.xtcMinKeep,
         enable_thinking: (sampling.enableThinking || undefined) as 'true' | 'false' | undefined,
         reasoning_effort: (sampling.reasoningEffort || undefined) as PlaygroundChatRequest['reasoning_effort'],
-        grammar: sampling.grammar || undefined,
+        grammar: sampling.grammar ?? '',
         logprobs: sampling.logprobs,
         top_logprobs: sampling.topLogprobs,
       },

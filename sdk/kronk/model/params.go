@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"math/big"
 	"runtime"
 	"slices"
 	"strconv"
@@ -436,11 +437,11 @@ func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
 	}
 
 	if val, exists := d["dry_allowed_length"]; exists {
-		dryAllowedLen, err := parseInt("dry_allowed_length", val)
+		dryAllowedLen, err := parseInt[int32]("dry_allowed_length", val)
 		if err != nil {
 			return Params{}, err
 		}
-		p.DryAllowedLen = int32(dryAllowedLen)
+		p.DryAllowedLen = dryAllowedLen
 	}
 
 	if val, exists := d["dry_base"]; exists {
@@ -460,11 +461,11 @@ func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
 	}
 
 	if val, exists := d["dry_penalty_last_n"]; exists {
-		dryPenaltyLast, err := parseInt("dry_penalty_last_n", val)
+		dryPenaltyLast, err := parseInt[int32]("dry_penalty_last_n", val)
 		if err != nil {
 			return Params{}, err
 		}
-		p.DryPenaltyLast = int32(dryPenaltyLast)
+		p.DryPenaltyLast = dryPenaltyLast
 	}
 
 	if val, exists := d["frequency_penalty"]; exists {
@@ -534,7 +535,7 @@ func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
 	}
 
 	if val, exists := d["max_tokens"]; exists {
-		maxTokens, err := parseInt("max_tokens", val)
+		maxTokens, err := parseInt[int]("max_tokens", val)
 		if err != nil {
 			return Params{}, err
 		}
@@ -542,7 +543,7 @@ func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
 	}
 
 	if val, exists := d["max_completion_tokens"]; exists {
-		maxTokens, err := parseInt("max_completion_tokens", val)
+		maxTokens, err := parseInt[int]("max_completion_tokens", val)
 		if err != nil {
 			return Params{}, err
 		}
@@ -574,11 +575,11 @@ func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
 	}
 
 	if val, exists := d["repeat_last_n"]; exists {
-		repeatLastN, err := parseInt("repeat_last_n", val)
+		repeatLastN, err := parseInt[int32]("repeat_last_n", val)
 		if err != nil {
 			return Params{}, err
 		}
-		p.RepeatLastN = int32(repeatLastN)
+		p.RepeatLastN = repeatLastN
 	}
 
 	if val, exists := d["repeat_penalty"]; exists {
@@ -640,20 +641,20 @@ func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
 	}
 
 	if val, exists := d["top_k"]; exists {
-		topK, err := parseInt("top_k", val)
+		topK, err := parseInt[int32]("top_k", val)
 		if err != nil {
 			return Params{}, err
 		}
-		p.TopK = int32(topK)
+		p.TopK = topK
 	}
 
 	if val, exists := d["top_logprobs"]; exists {
-		topLogprobs, err := parseInt("top_logprobs", val)
+		topLogprobs, err := parseInt[int]("top_logprobs", val)
 		if err != nil {
 			return Params{}, err
 		}
 
-		// Clamp to valid range (0-20 per OpenAI spec)
+		// Clamp to the supported logprob range.
 		if topLogprobs < 0 {
 			topLogprobs = DefTopLogprobs
 		}
@@ -679,11 +680,11 @@ func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
 	}
 
 	if val, exists := d["xtc_min_keep"]; exists {
-		xtcMinKeep, err := parseInt("xtc_min_keep", val)
+		xtcMinKeep, err := parseInt[uint32]("xtc_min_keep", val)
 		if err != nil {
 			return Params{}, err
 		}
-		p.XtcMinKeep = uint32(xtcMinKeep)
+		p.XtcMinKeep = xtcMinKeep
 	}
 
 	if val, exists := d["xtc_probability"]; exists {
@@ -821,6 +822,13 @@ func (m *Model) adjustParams(p Params, request D) Params {
 	// reasoning_effort in {none, high}).
 	if adj, ok := m.parser.(ParamsAdjuster); ok {
 		p = adj.AdjustParams(p)
+	}
+
+	// Native samplers allocate history based on these windows, even when the
+	// request cannot fill them. Keep zero and negative sentinels intact.
+	if window := m.cfg.ContextWindow(); window > 0 && window <= math.MaxInt32 {
+		p.RepeatLastN = min(p.RepeatLastN, int32(window))
+		p.DryPenaltyLast = min(p.DryPenaltyLast, int32(window))
 	}
 
 	return p
@@ -1060,109 +1068,89 @@ func parseFloat32(fieldName string, val any) (float32, error) {
 	return result, nil
 }
 
-func parseInt(fieldName string, val any) (int, error) {
-	var result int
-
-	switch v := val.(type) {
-	case string:
-		temp32, err := strconv.ParseFloat(v, 32)
-		if err != nil {
-			return 0, fmt.Errorf("parse-int: field-name[%s] is not valid: %w", fieldName, err)
-		}
-		result = int(temp32)
-
-	case float32:
-		result = int(v)
-
-	case float64:
-		result = int(v)
-
-	case json.Number:
-		temp64, err := v.Float64()
-		if err != nil {
-			return 0, fmt.Errorf("parse-int: field-name[%s] is not valid: %w", fieldName, err)
-		}
-		result = int(temp64)
-
-	case int:
-		result = v
-
+func parseInt[T int | int32 | uint32](fieldName string, val any) (T, error) {
+	lo, hi := int64(math.MinInt), int64(math.MaxInt)
+	switch any(T(0)).(type) {
 	case int32:
-		result = int(v)
-
-	case int64:
-		result = int(v)
-
-	default:
-		return 0, fmt.Errorf("parse-int: field-name[%s] is not a valid type", fieldName)
+		lo, hi = math.MinInt32, math.MaxInt32
+	case uint32:
+		lo, hi = 0, math.MaxUint32
 	}
 
-	return result, nil
+	n, ok := wholeNumber(val)
+	if !ok || n < lo || n > hi {
+		return 0, fmt.Errorf("%w: parse-int: field-name[%s] must be an integer between %d and %d", ErrInvalidRequest, fieldName, lo, hi)
+	}
+	return T(n), nil
+}
+
+func wholeNumber(val any) (int64, bool) {
+	switch v := val.(type) {
+	case int:
+		return int64(v), true
+	case int8:
+		return int64(v), true
+	case int16:
+		return int64(v), true
+	case int32:
+		return int64(v), true
+	case int64:
+		return v, true
+	case uint:
+		return wholeNumber(uint64(v))
+	case uint8:
+		return int64(v), true
+	case uint16:
+		return int64(v), true
+	case uint32:
+		return int64(v), true
+	case uint64:
+		if v > math.MaxInt64 {
+			return 0, false
+		}
+		return int64(v), true
+	case float32:
+		return wholeNumber(float64(v))
+	case float64:
+		// The upper bound is exclusive: float64(math.MaxInt64) rounds to 2^63.
+		if v < math.MinInt64 || v >= 1<<63 || math.Trunc(v) != v {
+			return 0, false
+		}
+		return int64(v), true
+	case json.Number:
+		return wholeNumber(v.String())
+	case string:
+		if !strings.ContainsAny(v, ".eEpP") {
+			n, err := strconv.ParseInt(v, 10, 64)
+			return n, err == nil
+		}
+
+		// Check decimal and exponent forms exactly: rounding to float64 can
+		// turn a fraction into an integer. Reject non-float syntax such as 2/1.
+		if _, err := strconv.ParseFloat(v, 64); err != nil {
+			return 0, false
+		}
+		n, ok := new(big.Rat).SetString(v)
+		if !ok || !n.IsInt() || !n.Num().IsInt64() {
+			return 0, false
+		}
+		return n.Num().Int64(), true
+	default:
+		return 0, false
+	}
 }
 
 func parseSeed(val any) (uint32, error) {
-	invalid := func() (uint32, error) {
+	// Unlike other sampling parameters, quoted seeds require decimal digits.
+	s, ok := val.(string)
+	if !ok {
+		return parseInt[uint32]("seed", val)
+	}
+	n, err := strconv.ParseUint(s, 10, 32)
+	if err != nil {
 		return 0, fmt.Errorf("%w: parse-seed: field-name[seed] must be an integer between 0 and %d", ErrInvalidRequest, uint64(math.MaxUint32))
 	}
-	fromUint64 := func(v uint64) (uint32, error) {
-		if v > math.MaxUint32 {
-			return invalid()
-		}
-		return uint32(v), nil
-	}
-	fromInt64 := func(v int64) (uint32, error) {
-		if v < 0 {
-			return invalid()
-		}
-		return fromUint64(uint64(v))
-	}
-	fromFloat64 := func(v float64) (uint32, error) {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > math.MaxUint32 || math.Trunc(v) != v {
-			return invalid()
-		}
-		return uint32(v), nil
-	}
-
-	switch v := val.(type) {
-	case string:
-		parsed, err := strconv.ParseUint(v, 10, 32)
-		if err != nil {
-			return invalid()
-		}
-		return uint32(parsed), nil
-	case json.Number:
-		parsed, err := strconv.ParseFloat(string(v), 64)
-		if err != nil {
-			return invalid()
-		}
-		return fromFloat64(parsed)
-	case float32:
-		return fromFloat64(float64(v))
-	case float64:
-		return fromFloat64(v)
-	case int:
-		return fromInt64(int64(v))
-	case int8:
-		return fromInt64(int64(v))
-	case int16:
-		return fromInt64(int64(v))
-	case int32:
-		return fromInt64(int64(v))
-	case int64:
-		return fromInt64(v)
-	case uint:
-		return fromUint64(uint64(v))
-	case uint8:
-		return uint32(v), nil
-	case uint16:
-		return uint32(v), nil
-	case uint32:
-		return v, nil
-	case uint64:
-		return fromUint64(v)
-	default:
-		return invalid()
-	}
+	return uint32(n), nil
 }
 
 func parseBool(fieldName string, val any) (bool, error) {

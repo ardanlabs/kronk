@@ -24,7 +24,7 @@ export interface SamplingParams {
   includeUsage: boolean;
   logprobs: boolean;
   topLogprobs: number;
-  grammar: string;
+  grammar: string | null; // null selects None; an empty string keeps the Custom editor open.
   systemPrompt: string;
 }
 
@@ -50,7 +50,7 @@ export const defaultSampling: SamplingParams = {
   includeUsage: true,
   logprobs: false,
   topLogprobs: 0,
-  grammar: '',
+  grammar: null,
   systemPrompt: '',
 };
 
@@ -135,7 +135,7 @@ export function formatBaselineValue<K extends keyof SamplingParams>(
 
 // Basic (non-advanced) sampling parameter keys
 const basicSamplingKeys: (keyof SamplingParams)[] = [
-  'maxTokens', 'temperature', 'topP', 'topK'
+  'maxTokens', 'temperature', 'topP', 'topK', 'grammar'
 ];
 
 // Advanced sampling parameter keys
