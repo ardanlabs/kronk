@@ -42,6 +42,7 @@ func readIMCSnapshotSkippedTotal(t *testing.T) float64 {
 func Test_CacheIMCQwen3PureHitSnapshotSkip(t *testing.T) {
 	cfg := model.Config{
 		ModelFiles:          testlib.MPThinkToolChat.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: testlib.MaxReasoningTokens},
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(512),
 		CacheTypeK:          model.GGMLTypeF16,
@@ -100,6 +101,7 @@ func Test_CacheIMCQwen3PureHitSnapshotSkip(t *testing.T) {
 func Test_CacheIMCQwen3ExtensionDoesNotSkip(t *testing.T) {
 	cfg := model.Config{
 		ModelFiles:          testlib.MPThinkToolChat.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: testlib.MaxReasoningTokens},
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(512),
 		CacheTypeK:          model.GGMLTypeF16,

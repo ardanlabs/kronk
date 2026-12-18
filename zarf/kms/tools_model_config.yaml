@@ -10,6 +10,8 @@ kms:
 models:
   # Quick-check fixtures: one/two-slot workloads, IMC and speculation modes.
   unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL/QUICK-CHECK: &quick
+    sampling-parameters: &reasoningBudget
+      max_reasoning_tokens: 2048
     nseq-max: 1
     context-window: 32768
     queue-depth: 2
@@ -145,6 +147,7 @@ models:
     sampling-parameters:
       enable_thinking: false
       reasoning_effort: none
+      max_reasoning_tokens: 2048
 
   unsloth/Inkling-2-Mini-UD-Q8_K_XL/QUICK-CHECK-NO-DRAFT:
     <<: *quickInkling
@@ -198,6 +201,7 @@ models:
 
   # Reliability aliases preserve tool sizing without changing /AGENT defaults.
   unsloth/mtp-Qwen3.6-35B-A3B-UD-Q8_K_XL/TOOLS-MTP-ON-IMC-ON: &embedded
+    sampling-parameters: *reasoningBudget
     nseq-max: 4
     context-window: 131072
     queue-depth: 2
@@ -218,6 +222,7 @@ models:
     incremental-cache: false
 
   unsloth/Qwen3.8-27B-UD-Q6_K/TOOLS-MTP-ON-IMC-ON: &companion
+    sampling-parameters: *reasoningBudget
     nseq-max: 2
     context-window: 131072
     queue-depth: 2
@@ -238,6 +243,7 @@ models:
     incremental-cache: false
 
   unsloth/Qwen3.8-Flash-Next-UD-Q2_K_XL/TOOLS-MTP-ON-IMC-ON: &hybrid
+    sampling-parameters: *reasoningBudget
     nseq-max: 1
     context-window: 131072
     queue-depth: 2
@@ -295,6 +301,7 @@ models:
 
   # Attention-only text state/context, with 4K/8K/16K retrieval stages.
   unsloth/Qwen3-0.6B-Q8_0/TOOLS-MTP-OFF-IMC-ON: &attentionText
+    sampling-parameters: *reasoningBudget
     nseq-max: 1
     context-window: 32768
     queue-depth: 2
@@ -309,6 +316,7 @@ models:
   # One-slot aliases remain available for low-level custom investigations.
   ggml-org/Qwen2.5-VL-3B-Instruct-Q8_0/TOOLS-MTP-OFF-IMC-ON: &attentionImage
     <<: *attentionText
+    sampling-parameters: {} # Qwen2.5-VL has no reasoning end marker.
     nseq-max: 2
 
   ggml-org/Qwen2.5-VL-3B-Instruct-Q8_0/TOOLS-MTP-OFF-IMC-OFF:
@@ -371,6 +379,7 @@ models:
 
   # Separate lifecycle probe; intentionally excluded from test-load-all.
   unsloth/Qwen3-0.6B-Q8_0:
+    sampling-parameters: *reasoningBudget
     nseq-max: 1
     context-window: 8192
     queue-depth: 2

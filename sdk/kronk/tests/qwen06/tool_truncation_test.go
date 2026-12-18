@@ -26,6 +26,7 @@ func TestLengthTerminatedToolCallBecomesContent(t *testing.T) {
 			var rawToolOutput string
 			cfg := model.Config{
 				ModelFiles:          testlib.MPDraft.ModelFiles,
+				DefaultParams:       model.Params{MaxReasoningTokens: testlib.MaxReasoningTokens},
 				PtrContextWindow:    &tt.contextWindow,
 				PtrPrefillBatchSize: new(256),
 				CacheTypeK:          model.GGMLTypeQ8_0,

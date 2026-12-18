@@ -60,6 +60,7 @@ func readIMCSnapshotSkippedTotal(t *testing.T) float64 {
 func Test_CacheIMCHybridPureHitSnapshotSkip(t *testing.T) {
 	cfg := model.Config{
 		ModelFiles:          testlib.MPHybridVision.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: testlib.MaxReasoningTokens},
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(512),
 		CacheTypeK:          model.GGMLTypeF16,

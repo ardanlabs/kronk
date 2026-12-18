@@ -20,6 +20,7 @@ func Test_PooledVision(t *testing.T) {
 
 	krn, err := kronk.New(model.WithConfig(model.Config{
 		ModelFiles:          testlib.MPSimpleVision.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: testlib.MaxReasoningTokens},
 		ProjFile:            testlib.MPSimpleVision.ProjFile,
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(2048),
