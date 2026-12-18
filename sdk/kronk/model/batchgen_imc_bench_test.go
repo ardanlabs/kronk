@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
@@ -13,6 +14,16 @@ import (
 // BenchmarkIMCChat measures a complete SDK request through the first generated
 // token. Model loading, warmup and restoring the starting conversation are untimed.
 func BenchmarkIMCChat(b *testing.B) {
+	benchmarkIMCChat(b, false)
+}
+
+// BenchmarkIMCSnapshot times target capture separately because enabling the
+// logger changes the allocation counts in BenchmarkIMCChat.
+func BenchmarkIMCSnapshot(b *testing.B) {
+	benchmarkIMCChat(b, true)
+}
+
+func benchmarkIMCChat(b *testing.B, measureSnapshot bool) {
 	if testing.Short() {
 		b.Skip("model inference skipped in short mode")
 	}
@@ -27,10 +38,30 @@ func BenchmarkIMCChat(b *testing.B) {
 	if err := kronk.Init(); err != nil {
 		b.Fatal(err)
 	}
-	krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithContextWindow(8192),
+
+	// This single-slot benchmark waits for each Chat to complete. The log
+	// interval includes synchronization, buffer preparation and target capture.
+	var started time.Time
+	var capture time.Duration
+	log := func(_ context.Context, msg string, args ...any) {
+		if msg != "start-slot" || len(args) < 2 || args[0] != "status" {
+			return
+		}
+		switch args[1] {
+		case "imc-snapshot-start":
+			started = time.Now()
+		case "imc-snapshot-done":
+			capture += time.Since(started)
+		}
+	}
+	opts := []model.Option{model.WithModelFiles(path.ModelFiles), model.WithContextWindow(8192),
 		model.WithNSeqMax(1), model.WithQueueDepth(1), model.WithIMCSessionCapacity(1),
 		model.WithIncrementalCache(true), model.WithCacheMinTokens(1), model.WithPrefillBatchSize(512),
-		model.WithSpeculationMode(model.MustParseSpeculationMode("disabled")))
+		model.WithSpeculationMode(model.MustParseSpeculationMode("disabled"))}
+	if measureSnapshot {
+		opts = append(opts, model.WithLog(log))
+	}
+	krn, err := kronk.New(opts...)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -87,6 +118,7 @@ func BenchmarkIMCChat(b *testing.B) {
 
 			var prompt, reused int
 			var ttft float64
+			var snapshots time.Duration
 			b.ReportAllocs()
 			for b.Loop() {
 				if setup != nil {
@@ -94,7 +126,9 @@ func BenchmarkIMCChat(b *testing.B) {
 					setup()
 					b.StartTimer()
 				}
+				capture = 0
 				usage := chat(request)
+				snapshots += capture
 				cached := usage.PromptTokensDetails.CachedTokens
 				switch scenario {
 				case "ignore", "rebuild":
@@ -116,6 +150,12 @@ func BenchmarkIMCChat(b *testing.B) {
 			}
 			b.ReportMetric(float64(prompt)/float64(b.N), "prompt-tokens/op")
 			b.ReportMetric(float64(reused)/float64(b.N), "cached-tokens/op")
+			if measureSnapshot {
+				if (scenario == "append" || scenario == "rebuild") && snapshots == 0 {
+					b.Fatal("no target snapshot observed")
+				}
+				b.ReportMetric(snapshots.Seconds()*1000/float64(b.N), "snapshot-ms/op")
+			}
 			b.ReportMetric(ttft/float64(b.N), "ttft-ms/op")
 		})
 	}
