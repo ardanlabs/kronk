@@ -174,20 +174,24 @@ func BenchmarkIMCCheckpointReset(b *testing.B) {
 			size := mib << 20
 			prepareTestStore(b, &store, size)
 			resetTestStore(b, &store)
-			b.SetBytes(int64(size))
-			b.ReportAllocs()
-			for b.Loop() {
-				buf, err := store.Prepare(ctx, 1)
-				if err != nil {
-					b.Fatal(err)
-				}
-				buf[0] = 1
-				if err := store.Commit(ctx, 1); err != nil {
-					b.Fatal(err)
-				}
-				if err := store.Reset(ctx); err != nil {
-					b.Fatal(err)
-				}
+			for _, prepared := range slices.Compact([]int{1, 1 << 20, size}) {
+				b.Run(fmt.Sprintf("prepared=%d", prepared), func(b *testing.B) {
+					b.SetBytes(int64(prepared))
+					b.ReportAllocs()
+					for b.Loop() {
+						buf, err := store.Prepare(ctx, prepared)
+						if err != nil {
+							b.Fatal(err)
+						}
+						buf[prepared-1] = 1
+						if err := store.Commit(ctx, prepared); err != nil {
+							b.Fatal(err)
+						}
+						if err := store.Reset(ctx); err != nil {
+							b.Fatal(err)
+						}
+					}
+				})
 			}
 		})
 	}
