@@ -62,9 +62,6 @@ func (e *batchEngine) queueIMCMediaPreparation(s *slot, cacheIdx llama.Pos, sess
 			return err
 		}
 		prefix = nil
-		prep.cacheIdx = 0
-		prep.baseTokens = 0
-		prep.position = 0
 	}
 	media := s.mediaSetup.media
 	s.mediaSetup.media = nil
@@ -84,12 +81,27 @@ func (e *batchEngine) queueIMCMediaPreparation(s *slot, cacheIdx llama.Pos, sess
 }
 
 func (e *batchEngine) resetIMCMediaPreparation(s *slot) error {
+	s.resetIMCMediaReuse()
 	e.model.decodeMu.Lock()
 	defer e.model.decodeMu.Unlock()
-	if _, err := llama.MemorySeqRm(e.model.mem, s.seqID, -1, -1); err != nil {
+	if err := clearNativeSequence(e.model.mem, s.seqID); err != nil {
 		return fmt.Errorf("clear IMC media sequence: %w", err)
 	}
 	return e.resetMTPMediaPrefix(s)
+}
+
+// A full replay abandons the planned prefix, not the staged advance's
+// obligation to preserve the original checkpoint until publication.
+func (s *slot) resetIMCMediaReuse() {
+	s.imcPrep.cacheIdx = 0
+	s.imcPrep.baseTokens = 0
+	s.imcPrep.position = 0
+	s.nPast = 0
+	s.reusedPromptTokens = 0
+	s.job.reusedPromptTokens = 0
+	s.job.imcSnapshotReused = false
+	s.job.imcPhysicalCached = 0
+	s.job.imcMatchKind = "rebuild"
 }
 
 func (e *batchEngine) hasIMCPreparation() bool {
@@ -291,10 +303,6 @@ func (e *batchEngine) advanceIMCMediaPreparation(s *slot, selectorStart, selecte
 		if err = e.resetIMCMediaPreparation(s); err == nil {
 			*p = imcMediaPreparation{ctx: p.ctx, span: p.span, bitmaps: p.bitmaps,
 				inputChunks: p.inputChunks, totalPhysicalTokens: p.totalPhysicalTokens}
-			prep.cacheIdx = 0
-			prep.baseTokens = 0
-			prep.position = 0
-			s.nPast = 0
 			return
 		}
 	}
@@ -380,16 +388,18 @@ func (e *batchEngine) clearFailedIMCPreparation(s *slot) error {
 		return err
 	}
 	e.model.decodeMu.Lock()
-	llama.MemorySeqRm(e.model.mem, s.seqID, -1, -1)
+	defer e.model.decodeMu.Unlock()
+	err := clearNativeSequence(e.model.mem, s.seqID)
 	if e.model.draft != nil && e.model.draft.mtp() {
 		if _, ownDraftKV := e.model.draft.(draftKVExternalizer); ownDraftKV {
-			llama.MemorySeqRm(e.model.draft.core().mem, s.seqID, -1, -1)
+			if draftErr := clearNativeSequence(e.model.draft.core().mem, s.seqID); draftErr != nil {
+				err = errors.Join(err, fmt.Errorf("clear IMC draft: %w", draftErr))
+			}
 		}
 		s.draftNPast = 0
 		s.mtp.PendingHidden = s.mtp.PendingHidden[:0]
 	}
-	e.model.decodeMu.Unlock()
-	return nil
+	return err
 }
 
 func imcPreparationChunkEnd(nextToken, position, totalTokens, chunkSize, boundary, finalPosition int) int {

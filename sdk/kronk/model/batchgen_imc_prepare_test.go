@@ -1,6 +1,34 @@
 package model
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
+)
+
+func TestIMCMediaReplayReportsNoReuse(t *testing.T) {
+	var e batchEngine
+	e.speculation = speculation.NewDisabled(&e)
+	var s slot
+	s.job = &chatJob{imcSnapshotReused: true, reusedPromptTokens: 5, imcPhysicalCached: 12,
+		imcMatchKind: "media-append", imcMediaAnchorAdvance: true, imcReservationHeld: true}
+	s.imcPrep = &imcPreparation{cacheIdx: 5, baseTokens: 12, position: 7}
+	s.nPast, s.reusedPromptTokens = 7, 5
+
+	s.resetIMCMediaReuse()
+	if got := e.slotUsage(&s, 0).PromptTokensDetails.CachedTokens; got != 0 {
+		t.Errorf("replayed cached tokens: got %d, want 0", got)
+	}
+	if s.job.imcSnapshotReused || s.job.reusedPromptTokens != 0 || s.job.imcPhysicalCached != 0 || s.job.imcMatchKind != "rebuild" {
+		t.Error("replay still reports a cache hit")
+	}
+	if s.nPast != 0 || s.imcPrep.position != 0 || s.imcPrep.baseTokens != 0 || s.imcPrep.cacheIdx != 0 {
+		t.Error("replay retained native prefix positions")
+	}
+	if !s.job.imcMediaAnchorAdvance || !s.job.imcReservationHeld {
+		t.Error("replay lost the staged advance reservation")
+	}
+}
 
 func TestIMCPreparationUsesPrefillBase(t *testing.T) {
 	e := batchEngine{model: &Model{

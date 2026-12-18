@@ -166,6 +166,24 @@ func TestIMCReadOnlyCheckpointOwnership(t *testing.T) {
 	}
 }
 
+func TestIMCReservedSnapshotRead(t *testing.T) {
+	s := &imcSession{cache: &imcPrefix{cachedTokens: []llama.Token{1, 2}, totalTokensCached: 2}, kvState: populatedTestSessionStore(t), reserved: true}
+	m := Model{imcSessions: []*imcSession{s}}
+	publishTestIMCPrefixes(&m)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := m.readIMCSnapshot(ctx, s, s.kvState, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled read: got %v, want cancellation", err)
+	}
+	data, err := m.readIMCSnapshot(t.Context(), s, s.kvState, 1)
+	if err != nil || !slices.Equal(data, []byte{1}) || s.prefixLen != 2 || !s.reserved {
+		t.Fatalf("checkpoint after cancellation: got %v, %v, want intact checkpoint", data, err)
+	}
+	if _, err := m.readIMCSnapshot(t.Context(), s, s.kvState, 2); err == nil || s.prefixLen != 0 || s.kvState.Len() != 0 || !s.reserved {
+		t.Error("short read must invalidate the checkpoint and retain the reservation")
+	}
+}
+
 func TestIMCReadOnlyCanceledRestorePreservesCheckpoint(t *testing.T) {
 	s := &imcSession{cache: &imcPrefix{cachedTokens: []llama.Token{1, 2}, totalTokensCached: 2}, kvState: populatedTestSessionStore(t)}
 	m := Model{cfg: Config{PtrCacheMinTokens: new(1)}, log: applog.DiscardLogger, imcSessions: []*imcSession{s}}
@@ -532,6 +550,27 @@ func TestProcessIMCTokenPlanRebuildsExactTokensWhenRenderFingerprintChanges(t *t
 	}
 	if result.err != nil {
 		t.Errorf("err: got %v, want nil", result.err)
+	}
+}
+
+func TestIMCTextOverflowPreservesSession(t *testing.T) {
+	session := &imcSession{
+		cache:   &imcPrefix{cachedTokens: []llama.Token{1, 2}, totalTokensCached: 2},
+		kvState: populatedTestSessionStore(t),
+	}
+	m := Model{cfg: Config{PtrCacheMinTokens: new(1), PtrContextWindow: new(4)},
+		log: applog.DiscardLogger, imcSessions: []*imcSession{session}}
+	publishTestIMCPrefixes(&m)
+	d := D{"messages": []D{{"role": "user", "content": "unrelated"}}}
+	for _, actual := range [][]llama.Token{{5, 6, 7, 8}, {5, 6, 7, 8, 9}} {
+		plan := m.processIMCTokenPlan(t.Context(), d, actual, actual[:3], nil, time.Now())
+		prepared := preparedChat{object: ObjectChatText, cache: plan}
+		if err := m.prepareTextBudget(t.Context(), &prepared); !errors.Is(err, ErrInvalidRequest) {
+			t.Fatalf("prompt length %d: got %v, want invalid request", len(actual), err)
+		}
+		if session.reserved || session.prefixLen != 2 || session.kvState.Len() != 1 {
+			t.Fatalf("prompt length %d evicted or reserved the working session", len(actual))
+		}
 	}
 }
 

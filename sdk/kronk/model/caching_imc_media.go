@@ -362,7 +362,7 @@ func (m *Model) decodeEmbeddingsIntoCache(embd []float32, nEmbd, nTokens int32, 
 
 		ret, err := batch.process(llama.ProcessTypeDecode)
 		if err == nil && ret == 0 {
-			llama.Synchronize(m.lctx)
+			err = m.synchronizeDecode()
 		}
 
 		if err != nil || ret != 0 {
@@ -422,7 +422,7 @@ func (m *Model) decodeEmbeddingsMRoPEIntoCache(embd []float32, nEmbd, nTokens in
 
 		ret, err := batch.process(llama.ProcessTypeDecode)
 		if err == nil && ret == 0 {
-			llama.Synchronize(m.lctx)
+			err = m.synchronizeDecode()
 		}
 
 		if err != nil || ret != 0 {
@@ -473,7 +473,7 @@ func (m *Model) decodeTextMRoPEIntoCache(tokens []llama.Token, seqID llama.SeqId
 
 		ret, err := batch.process(llama.ProcessTypeDecode)
 		if err == nil && ret == 0 {
-			llama.Synchronize(m.lctx)
+			err = m.synchronizeDecode()
 		}
 
 		if err != nil || ret != 0 {

@@ -18,6 +18,14 @@ func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, sy
 		return result
 	}
 
+	// Leave rejection to prepareTextBudget, but never reserve or evict a
+	// session when the complete prompt leaves no room for generation.
+	if window := m.cfg.ContextWindow(); window > 0 && len(actual) >= window {
+		result.imcTokenPlan = true
+		result.imcSamplerPromptTokens = actual
+		return result
+	}
+
 	// Keep a non-empty inference tail even when the template renders the same
 	// tokens with and without add_generation_prompt. Its final decode produces
 	// logits and captures pendingH for shared-KV Gemma MTP without changing the

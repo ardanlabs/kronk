@@ -339,15 +339,9 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 		var kvState []byte
 		if restoreStore != nil && !residentReused {
 			var err error
-			kvState, err = restoreStore.Bytes(job.ctx)
+			kvState, err = e.model.readIMCSnapshot(job.ctx, job.imcSession, restoreStore, restoreLength)
 			if err != nil {
-				invalidateErr := e.model.imcInvalidateReservedSession(job.ctx, job.imcSession)
-				e.finishSlot(s, errors.Join(fmt.Errorf("start-slot: read imc snapshot: %w", err), invalidateErr))
-				return
-			}
-			if len(kvState) != restoreLength {
-				invalidateErr := e.model.imcInvalidateReservedSession(job.ctx, job.imcSession)
-				e.finishSlot(s, errors.Join(fmt.Errorf("start-slot: read imc snapshot: got %d bytes, want %d", len(kvState), restoreLength), invalidateErr))
+				e.finishSlot(s, fmt.Errorf("start-slot: read imc snapshot: %w", err))
 				return
 			}
 		}
@@ -376,10 +370,10 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			expectedBytes := uint64(len(kvState))
 			if nRead != expectedBytes {
 				e.model.decodeMu.Lock()
-				llama.MemorySeqRm(e.model.mem, s.seqID, -1, -1)
+				clearErr := clearNativeSequence(e.model.mem, s.seqID)
 				e.model.decodeMu.Unlock()
 				invalidateErr := e.model.imcInvalidateReservedSession(job.ctx, job.imcSession)
-				e.finishSlot(s, errors.Join(fmt.Errorf("start-slot: imc restore for seq %d read %d bytes, expected %d", s.seqID, nRead, expectedBytes), invalidateErr))
+				e.finishSlot(s, errors.Join(fmt.Errorf("start-slot: imc restore for seq %d read %d bytes, expected %d", s.seqID, nRead, expectedBytes), clearErr, invalidateErr))
 				return
 			}
 			job.imcSnapshotReused = true
@@ -438,28 +432,14 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 					"old_cached_tokens", cacheIdx)
 
 				e.model.decodeMu.Lock()
-				_, targetClearErr := llama.MemorySeqRm(e.model.mem, s.seqID, -1, -1)
-				if targetClearErr == nil {
-					var maxPos llama.Pos
-					maxPos, targetClearErr = llama.MemorySeqPosMax(e.model.mem, s.seqID)
-					if targetClearErr == nil && maxPos >= 0 {
-						targetClearErr = fmt.Errorf("sequence still contains position %d after clear", maxPos)
-					}
-				}
+				targetClearErr := clearIMCRebuildSequence(e.model.mem, s.seqID)
 				// Clear independently owned MTP KV only. Shared-KV MTP was
 				// already cleared through the target, never its draft alias.
 				var draftClearErr error
 				clear(s.mtp.PendingHidden[:cap(s.mtp.PendingHidden)])
 				s.mtp.PendingHidden = s.mtp.PendingHidden[:0]
 				if e.model.draft != nil && e.model.draft.mtp() && !mtpUsesSharedKV(e.model.draft) {
-					_, draftClearErr = llama.MemorySeqRm(e.model.draft.core().mem, s.seqID, -1, -1)
-					if draftClearErr == nil {
-						var maxPos llama.Pos
-						maxPos, draftClearErr = llama.MemorySeqPosMax(e.model.draft.core().mem, s.seqID)
-						if draftClearErr == nil && maxPos >= 0 {
-							draftClearErr = fmt.Errorf("sequence still contains position %d after clear", maxPos)
-						}
-					}
+					draftClearErr = clearIMCRebuildSequence(e.model.draft.core().mem, s.seqID)
 					s.draftNPast = 0
 				}
 				e.model.decodeMu.Unlock()
@@ -510,11 +490,52 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 		// paths, matching the lock discipline used elsewhere in this file
 		// for target-context KV mutations.
 		e.model.decodeMu.Lock()
-		llama.MemorySeqRm(e.model.mem, s.seqID, -1, -1)
+		err := clearNativeSequence(e.model.mem, s.seqID)
 		e.model.decodeMu.Unlock()
+		if err != nil {
+			e.finishSlot(s, fmt.Errorf("start-slot: clear target sequence: %w", err))
+			return
+		}
 	}
 
 	e.finishStartSlot(s, job, cacheIdx, sessionUpdateDisabled, sessionWasCommitted, buf)
+}
+
+// A canceled read says nothing about the integrity of the reserved checkpoint.
+func (m *Model) readIMCSnapshot(ctx context.Context, session *imcSession, store *imcCheckpoint, expected int) ([]byte, error) {
+	data, err := store.Bytes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) != expected {
+		return nil, errors.Join(fmt.Errorf("got %d bytes, want %d", len(data), expected), m.imcInvalidateReservedSession(ctx, session))
+	}
+	return data, nil
+}
+
+func clearNativeSequence(mem llama.Memory, seqID llama.SeqId) error {
+	removed, err := llama.MemorySeqRm(mem, seqID, -1, -1)
+	if err != nil {
+		return fmt.Errorf("clear sequence %d: %w", seqID, err)
+	}
+	if !removed {
+		return fmt.Errorf("clear sequence %d: native removal rejected", seqID)
+	}
+	return nil
+}
+
+func clearIMCRebuildSequence(mem llama.Memory, seqID llama.SeqId) error {
+	if err := clearNativeSequence(mem, seqID); err != nil {
+		return err
+	}
+	maxPos, err := llama.MemorySeqPosMax(mem, seqID)
+	if err != nil {
+		return err
+	}
+	if maxPos >= 0 {
+		return fmt.Errorf("sequence still contains position %d after clear", maxPos)
+	}
+	return nil
 }
 
 // restoreReadOnlyIMC never binds the source to the job or invalidates it on
@@ -597,6 +618,9 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 	// IMC text preparation may have submitted its final chunk asynchronously.
 	// Complete it before snapshot publication or suffix initialization.
 	if err := e.model.waitForPendingDecode(); err != nil {
+		if sessionWasCommitted {
+			err = errors.Join(err, e.model.imcInvalidateReservedSession(job.ctx, job.imcSession))
+		}
 		e.finishSlot(s, err)
 		return
 	}
@@ -695,11 +719,14 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 			}
 			capBefore := snapshotStore.Cap()
 
-			e.model.decodeMu.Lock()
-			llama.Synchronize(e.model.lctx)
-			kvSize := llama.StateSeqGetSize(e.model.lctx, s.seqID)
-			e.model.decodeMu.Unlock()
-
+			kvSize, err := e.model.imcSnapshotSize(s.seqID)
+			if err != nil {
+				if sessionWasCommitted {
+					err = errors.Join(err, e.model.imcInvalidateReservedSession(job.ctx, job.imcSession))
+				}
+				e.finishSlot(s, err)
+				return
+			}
 			kvBuf, snapshotErr := prepareSessionSnapshot(job.ctx, snapshotStore, kvSize)
 			var nExtracted uint64
 			if snapshotErr == nil {
@@ -1123,6 +1150,15 @@ func (e *batchEngine) applyContextTokenBudget(s *slot, operation string) bool {
 	return true
 }
 
+func (m *Model) imcSnapshotSize(seqID llama.SeqId) (uint64, error) {
+	m.decodeMu.Lock()
+	defer m.decodeMu.Unlock()
+	if err := m.synchronizeDecode(); err != nil {
+		return 0, err
+	}
+	return llama.StateSeqGetSize(m.lctx, seqID), nil
+}
+
 // snapshotSystemCache serializes the live target and independent draft state at
 // the verified system-only token boundary. The model publishes it into the
 // immutable System preload pool. A missing draft snapshot degrades safely to
@@ -1144,10 +1180,12 @@ func (e *batchEngine) snapshotSystemCache(ctx context.Context, s *slot, job *cha
 		return false
 	}
 
-	e.model.decodeMu.Lock()
-	llama.Synchronize(e.model.lctx)
-	targetSize := llama.StateSeqGetSize(e.model.lctx, s.seqID)
-	e.model.decodeMu.Unlock()
+	targetSize, err := e.model.imcSnapshotSize(s.seqID)
+	if err != nil {
+		abortErr := e.model.imcAbortSystemCache(ctx, cache)
+		e.model.log(ctx, "start-slot", "status", "imc-system-target-sync-failed", "err", errors.Join(err, abortErr))
+		return false
+	}
 	targetBuf, targetErr := prepareSessionSnapshot(ctx, targetStore, targetSize)
 	var targetExtracted uint64
 	if targetErr == nil {

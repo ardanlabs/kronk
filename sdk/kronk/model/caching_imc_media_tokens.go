@@ -152,7 +152,7 @@ func (m *Model) processIMCMediaPlans(ctx context.Context, d, stableD D, actual, 
 			result.imcNewCachedTokens = slices.Clone(system)
 		}
 	}
-	if matchKind != "exact" && !result.imcMediaAnchorAdvance {
+	if !result.imcMediaAnchorAdvance {
 		selected.lastUsed = time.Now()
 	}
 	result.imcSession = selected

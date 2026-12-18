@@ -446,6 +446,7 @@ func (m *Model) imcCommitMediaAdvance(ctx context.Context, session *imcSession, 
 	if draftSnapshotOK {
 		session.draftKVState.observe(cachedMsgCount)
 	}
+	session.snapshotBytes = imcSnapshotBytes(session.kvState, session.draftKVState, session.pendingH) + session.rollbackBytes()
 	m.cacheMu.Unlock()
 
 	return oldStore
