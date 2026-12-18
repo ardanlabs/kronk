@@ -20,6 +20,36 @@ const (
 	eog    = "<|content_model_end_sampling|>"
 )
 
+func TestReasoningEndMarker(t *testing.T) {
+	sm := inkling.Parser{}.NewStateMachine()
+	ender := sm.(parsers.ReasoningEnder)
+	if got := ender.ReasoningPrefixes(); len(got) != 1 || got[0] != think {
+		t.Errorf("prefixes: got %q, want [%s]", got, think)
+	}
+	tokens := sm.(parsers.TokenStateMachine)
+	for _, tc := range []struct {
+		input   string
+		special bool
+		want    string
+	}{
+		{think, true, end}, {end, false, end}, {end, true, ""},
+		{header, true, ""}, {invoke, true, ""},
+	} {
+		if _, eog := tokens.ClassifyToken(tc.input, tc.special); eog {
+			t.Errorf("%q ended sampling", tc.input)
+		}
+		if got := ender.ReasoningEndMarker(); got != tc.want {
+			t.Errorf("after %q: got %q, want %q", tc.input, got, tc.want)
+		}
+	}
+	sm.Reset()
+	sm.Classify(think)
+	sm.Reset()
+	if got := ender.ReasoningEndMarker(); got != "" {
+		t.Errorf("after reset: got %q, want empty", got)
+	}
+}
+
 func frame(name, body string) string { return header + name + invoke + body + end }
 
 func collect(t *testing.T, sm parsers.StateMachine, chunks []string, vocabEnd string) map[parsers.Channel]string {

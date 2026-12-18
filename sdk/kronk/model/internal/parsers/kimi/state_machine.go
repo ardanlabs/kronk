@@ -23,6 +23,18 @@ type stateMachine struct {
 	detectedCalls  int
 }
 
+// ReasoningPrefixes lists assistant prefixes that open reasoning.
+func (*stateMachine) ReasoningPrefixes() []string { return []string{thinkOpen} }
+
+// ReasoningEndMarker allows completion of a partial think closer but never
+// inserts it inside another control tag, such as a tool opener.
+func (sm *stateMachine) ReasoningEndMarker() string {
+	if sm.status == parsers.ChannelReasoning && (!sm.inTag || strings.HasPrefix(thinkClose, sm.pending.String())) {
+		return thinkClose
+	}
+	return ""
+}
+
 // Reset returns the stateMachine to its initial state for reuse.
 func (sm *stateMachine) Reset() {
 	sm.status = parsers.ChannelAnswer

@@ -19,6 +19,17 @@ type stateMachine struct {
 	escaped bool
 }
 
+// ReasoningPrefixes lists assistant prefixes that open reasoning.
+func (*stateMachine) ReasoningPrefixes() []string { return []string{thinking} }
+
+// ReasoningEndMarker ends the thinking message without ending sampling.
+func (sm *stateMachine) ReasoningEndMarker() string {
+	if sm.channel == parsers.ChannelReasoning {
+		return endMessage
+	}
+	return ""
+}
+
 // Reset discards every retained byte and queued channel from the previous turn.
 func (sm *stateMachine) Reset() { *sm = stateMachine{} }
 

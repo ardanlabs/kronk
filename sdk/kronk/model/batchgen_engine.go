@@ -15,18 +15,19 @@ import (
 
 // batchEngine manages parallel generation inference slots.
 type batchEngine struct {
-	model       *Model
-	nSlots      int
-	slots       []*slot
-	batch       *extendedBatch
-	requestQ    chan *chatJob
-	wakeCh      chan struct{}
-	admissionCh chan struct{}
-	shutdownCh  chan struct{}
-	admissionMu sync.RWMutex
-	loopDone    chan struct{}
-	cleanupOnce sync.Once
-	stopped     atomic.Bool
+	model            *Model
+	nSlots           int
+	slots            []*slot
+	reasoningClosers map[string][]llama.Token
+	batch            *extendedBatch
+	requestQ         chan *chatJob
+	wakeCh           chan struct{}
+	admissionCh      chan struct{}
+	shutdownCh       chan struct{}
+	admissionMu      sync.RWMutex
+	loopDone         chan struct{}
+	cleanupOnce      sync.Once
+	stopped          atomic.Bool
 
 	// pendingJobs holds jobs that were dequeued from requestQ but couldn't
 	// be assigned to a slot yet (e.g., all slots busy, media slot occupied).
@@ -101,6 +102,7 @@ func newBatchEngine(m *Model, nSlots int) (*batchEngine, error) {
 		model:                     m,
 		nSlots:                    nSlots,
 		slots:                     slots,
+		reasoningClosers:          m.resolveReasoningClosers(slots[0].stateMachine),
 		batch:                     batch,
 		mropeBatch:                mropeBatch,
 		requestQ:                  make(chan *chatJob, nSlots*m.cfg.QueueDepth()),

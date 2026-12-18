@@ -611,6 +611,17 @@ func TestModelConfigLeavesSamplingDefaultsUnset(t *testing.T) {
 	}
 }
 
+func TestModelConfigMaxReasoningTokens(t *testing.T) {
+	var cfg ModelConfig
+	if err := yaml.Unmarshal([]byte("sampling-parameters:\n  max_reasoning_tokens: 2048\n"), &cfg); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	cfg.Sampling = mergeSampling(SamplingConfig{MaxReasoningTokens: 512}, cfg.Sampling)
+	if got := cfg.ToKronkConfig().DefaultParams.MaxReasoningTokens; got != 2048 {
+		t.Errorf("MaxReasoningTokens: got %d, want 2048", got)
+	}
+}
+
 func TestModelConfigSamplingSeed(t *testing.T) {
 	data := []byte(`test-model:
   sampling-parameters:

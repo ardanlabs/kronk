@@ -145,6 +145,17 @@ func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
 		p.MaxTokens = maxTokens
 	}
 
+	if val, exists := d["max_reasoning_tokens"]; exists {
+		maxReasoningTokens, err := parseInt[int]("max_reasoning_tokens", val)
+		if err != nil {
+			return Params{}, err
+		}
+		p.MaxReasoningTokens = maxReasoningTokens
+	}
+	if p.MaxReasoningTokens < 0 {
+		return Params{}, fmt.Errorf("%w: max_reasoning_tokens must be nonnegative", ErrInvalidRequest)
+	}
+
 	if val, exists := d["min_p"]; exists {
 		minP, err := parseFloat32("min_p", val)
 		if err != nil {

@@ -101,6 +101,11 @@ func Load(path string) (Document, error) {
 		doc.MalinaModels = map[string]MalinaModelConfig{}
 	}
 
+	for modelID, cfg := range doc.Models {
+		if cfg.Sampling.MaxReasoningTokens < 0 {
+			return Document{}, fmt.Errorf("load: model %q: max_reasoning_tokens must be nonnegative", modelID)
+		}
+	}
 	for modelID, cfg := range doc.BuckyModels {
 		if strings.TrimSpace(modelID) == "" {
 			return Document{}, fmt.Errorf("load: bucky model id cannot be empty")

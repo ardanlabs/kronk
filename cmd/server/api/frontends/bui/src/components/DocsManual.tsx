@@ -5018,6 +5018,10 @@ Lowest    Kronk baseline`}</code></pre>
                 <td>Use the resolved output limit on Chat Completions or Responses. Messages requires a positive <code>max_tokens</code>.</td>
               </tr>
               <tr>
+                <td><code>max_reasoning_tokens</code></td>
+                <td>Remove the model's reasoning budget for this request. The overall output limit still applies.</td>
+              </tr>
+              <tr>
                 <td><code>seed</code></td>
                 <td>Use zero as an explicit seed. This also works in model configuration.</td>
               </tr>
@@ -5243,6 +5247,13 @@ Lowest    Kronk baseline`}</code></pre>
             </tbody>
           </table>
           <p>On Chat Completions and Responses, an omitted or nonpositive limit uses the model's <code>max_tokens</code> default. If that default is not positive, Kronk uses the configured context window. The prompt and output share that window, and reasoning and tool-call tokens count toward the output limit. The visible answer can therefore be shorter than the requested maximum.</p>
+          <h4 id="reasoning-budget">Reasoning budget</h4>
+          <p>On Chat Completions and Responses, set <code>max_reasoning_tokens</code> to a positive integer to limit reasoning across all reasoning blocks in one response. At the limit, Kronk finishes any partial UTF-8 character, sends the model's reasoning end marker, and continues generating an answer or tool call. The marker counts toward the overall output limit. Leave room for both the marker and the answer. A budget does not turn thinking on or guarantee a final answer.</p>
+          <p>Omit the field to inherit the model setting. The baseline is <code>0</code> (no separate limit). Send <code>"max_reasoning_tokens": 0</code> to remove a configured budget for one request. Kronk rejects negative values and positive budgets on models without a supported reasoning end marker.</p>
+          <p>For example, under a model or variant in <code>model_config.yaml</code>, use:</p>
+          <pre className="code-block"><code className="language-yaml">{`sampling-parameters:
+  max_reasoning_tokens: 2048
+  max_tokens: 16384`}</code></pre>
           <h4 id="stopping-and-delivery">Stopping and delivery</h4>
           <table className="flags-table">
             <thead>

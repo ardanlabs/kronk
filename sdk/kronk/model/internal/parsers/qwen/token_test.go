@@ -141,6 +141,47 @@ func TestParser_TokenFraming(t *testing.T) {
 	}
 }
 
+func TestParser_ReasoningEndMarker(t *testing.T) {
+	state := Parser{}.NewStateMachine()
+	ender := state.(parsers.ReasoningEnder)
+	tokens := state.(parsers.TokenStateMachine)
+	check := func(want string) {
+		t.Helper()
+		if got := ender.ReasoningEndMarker(); got != want {
+			t.Fatalf("reasoning end marker: got %q, want %q", got, want)
+		}
+	}
+
+	if got := ender.ReasoningPrefixes(); len(got) != 1 || got[0] != "<think>" {
+		t.Fatalf("reasoning prefixes: got %q, want [<think>]", got)
+	}
+	state.Classify("<think>")
+	check("</think>")
+	tokens.ClassifyToken("</thi", false)
+	tokens.ClassifyToken("nk>", false)
+	check("")
+	state.Reset()
+	state.(parsers.TokenVocabularyStateMachine).SetTokenVocabulary(func(marker string) bool {
+		return marker == "<think>" || marker == "</think>" || marker == "<tool_call>"
+	})
+	check("")
+	state.Classify("<think>") // Template prefill.
+	check("</think>")
+	tokens.ClassifyToken("</think>", false)
+	check("</think>")
+	tokens.ClassifyToken(ender.ReasoningEndMarker(), true)
+	check("")
+	tokens.ClassifyToken("<think>", true)
+	check("</think>")
+	tokens.ClassifyToken("<tool_call>", true)
+	check("")
+	state.Reset()
+	tokens.ClassifyToken("<think>", true)
+	check("</think>")
+	state.Reset()
+	check("")
+}
+
 func TestParser_TextOnlyVocabulary(t *testing.T) {
 	state := Parser{}.NewStateMachine()
 	state.(parsers.TokenVocabularyStateMachine).SetTokenVocabulary(func(string) bool { return false })

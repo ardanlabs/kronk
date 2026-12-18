@@ -40,6 +40,19 @@ type stateMachine struct {
 	deltaCallIndex int
 }
 
+const thinkClose = "</think>"
+
+// ReasoningPrefixes lists assistant prefixes that open reasoning.
+func (*stateMachine) ReasoningPrefixes() []string { return []string{"<think>"} }
+
+// ReasoningEndMarker returns the closer only while reasoning is open.
+func (sm *stateMachine) ReasoningEndMarker() string {
+	if sm.status == parsers.ChannelReasoning {
+		return thinkClose
+	}
+	return ""
+}
+
 // Reset returns the stateMachine to its initial state for reuse on a new
 // request.
 func (sm *stateMachine) Reset() {
@@ -69,7 +82,7 @@ func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
 // ordinary text, whereas LFM3 also gives those tags dedicated tokens.
 func (sm *stateMachine) SetTokenVocabulary(isSpecial func(string) bool) {
 	sm.specialMarkers = make(map[string]bool)
-	for _, marker := range []string{"<think>", "</think>", "<tool_call>", "</tool_call>", "<|tool_call>", "<tool_call|>", "<function=", "</function>"} {
+	for _, marker := range []string{"<think>", thinkClose, "<tool_call>", "</tool_call>", "<|tool_call>", "<tool_call|>", "<function=", "</function>"} {
 		sm.specialMarkers[marker] = isSpecial(marker)
 	}
 }
@@ -137,7 +150,7 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 
 		markers := []string{"<tool_call>", "<|tool_call>", "<function="}
 		if sm.status != parsers.ChannelTool {
-			markers = append(markers, "<think>", "</think>")
+			markers = append(markers, "<think>", thinkClose)
 		}
 		if sm.toolCallDone {
 			trimmed := strings.TrimLeft(content, " \t\r\n")
@@ -154,9 +167,9 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 					before := content[:i]
 					// Consume only the template's exact newline separators,
 					// not arbitrary trailing whitespace or extra blank lines.
-					if marker == "</think>" && sm.status == parsers.ChannelReasoning {
+					if marker == thinkClose && sm.status == parsers.ChannelReasoning {
 						before = strings.TrimSuffix(before, "\n")
-					} else if sm.status == parsers.ChannelAnswer && marker != "<think>" && marker != "</think>" {
+					} else if sm.status == parsers.ChannelAnswer && marker != "<think>" && marker != thinkClose {
 						before = strings.TrimSuffix(strings.TrimSuffix(before, "\n"), "\n")
 					}
 					sm.emit(before)
@@ -165,7 +178,7 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 					switch marker {
 					case "<think>":
 						sm.status = parsers.ChannelReasoning
-					case "</think>":
+					case thinkClose:
 						sm.status = parsers.ChannelAnswer
 					case "<function=":
 						sm.startToolCall(false, marker)

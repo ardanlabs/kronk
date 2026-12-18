@@ -121,6 +121,20 @@ func (sm *builtinStateMachine) Classify(content string) (Result, bool) {
 
 func (sm *builtinStateMachine) Reset() { sm.state.Reset() }
 
+func (sm *builtinStateMachine) ReasoningPrefixes() []string {
+	if ender, ok := sm.state.(parsers.ReasoningEnder); ok {
+		return ender.ReasoningPrefixes()
+	}
+	return nil
+}
+
+func (sm *builtinStateMachine) ReasoningEndMarker() string {
+	if ender, ok := sm.state.(parsers.ReasoningEnder); ok {
+		return ender.ReasoningEndMarker()
+	}
+	return ""
+}
+
 func (sm *builtinStateMachine) ConsumeVocabEOG(content string) {
 	if consumer, ok := sm.state.(parsers.VocabEOGConsumer); ok {
 		consumer.ConsumeVocabEOG(content)

@@ -195,6 +195,9 @@ func (m *Model) prepareChat(ctx context.Context, d D, streaming bool, requestSta
 		return preparedChat{}, err
 	}
 	params.Stream = streaming
+	if params.MaxReasoningTokens > 0 && len(m.batch.reasoningClosers) == 0 {
+		return preparedChat{}, fmt.Errorf("%w: max_reasoning_tokens requires a supported reasoning marker for this model", ErrInvalidRequest)
+	}
 
 	d, object, err := m.prepareContext(ctx, d)
 	if err != nil {

@@ -21,6 +21,7 @@ export interface SamplingParams {
   frequencyPenalty: number;
   enableThinking: string;
   reasoningEffort: string;
+  maxReasoningTokens: number | null; // null inherits the model budget; zero removes it.
   includeUsage: boolean;
   logprobs: boolean;
   topLogprobs: number;
@@ -47,6 +48,7 @@ export const defaultSampling: SamplingParams = {
   frequencyPenalty: 0,
   enableThinking: '',
   reasoningEffort: '',
+  maxReasoningTokens: null,
   includeUsage: true,
   logprobs: false,
   topLogprobs: 0,
@@ -124,6 +126,7 @@ export function formatBaselineValue<K extends keyof SamplingParams>(
 ): string {
   if (!baseline) return '';
   const val = baseline[key];
+  if (val === null) return 'default';
   if (typeof val === 'boolean') {
     return val ? 'true' : 'false';
   }
@@ -144,7 +147,7 @@ const advancedSamplingKeys: (keyof SamplingParams)[] = [
   'frequencyPenalty',
   'dryMultiplier', 'dryBase', 'dryAllowedLen', 'dryPenaltyLast',
   'xtcProbability', 'xtcThreshold', 'xtcMinKeep',
-  'enableThinking', 'reasoningEffort'
+  'enableThinking', 'reasoningEffort', 'maxReasoningTokens'
 ];
 
 // Check if any sampling parameter differs from baseline

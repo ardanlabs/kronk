@@ -153,6 +153,7 @@ version: 2
 #     enable_thinking: false                    # Thinking mode for supported models (default: true)
 #     frequency_penalty: 0.0                    # Frequency penalty
 #     grammar: ""                               # GBNF grammar constraint
+#     max_reasoning_tokens: 0                   # Reasoning allowance across the response (0 = unlimited)
 #     max_tokens: 0                             # Max tokens to generate (0 = until stop/EOS)
 #     min_p: 0.0                                # Min-P sampling
 #     presence_penalty: 0.0                     # Presence penalty
@@ -214,6 +215,7 @@ models:
     chat-template-kwargs:
       preserve_thinking: true
     sampling-parameters:
+      max_reasoning_tokens: 2048
       max_tokens: 16384
       reasoning_effort: low
 

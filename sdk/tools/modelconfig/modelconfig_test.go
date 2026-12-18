@@ -33,6 +33,11 @@ func TestLoad(t *testing.T) {
 			wantBucky: 2,
 		},
 		{
+			name:    "negative reasoning token limit",
+			yaml:    "version: 2\nmodels:\n  owner/model:\n    sampling-parameters:\n      max_reasoning_tokens: -1\n",
+			wantErr: true,
+		},
+		{
 			name:    "invalid bucky concurrency",
 			yaml:    "version: 2\nbucky-models:\n  tiny:\n    nseq-max: 0\n",
 			wantErr: true,

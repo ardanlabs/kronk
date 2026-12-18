@@ -4,6 +4,8 @@ version: 2
 # logged on load; text-state tests also assert the loaded configuration.
 models:
   unsloth/Qwen3-1.7B-Q4_K_M:
+    sampling-parameters:
+      max_reasoning_tokens: 2048
     context-window: 8192
     nseq-max: 1
     prefill-batch-size: 512

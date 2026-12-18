@@ -62,6 +62,7 @@ export default function Chat() {
       frequencyPenalty: modelSampling.frequency_penalty ?? defaultSampling.frequencyPenalty,
       enableThinking: modelSampling.enable_thinking ?? defaultSampling.enableThinking,
       reasoningEffort: modelSampling.reasoning_effort ?? defaultSampling.reasoningEffort,
+      maxReasoningTokens: modelSampling.max_reasoning_tokens ?? defaultSampling.maxReasoningTokens,
       includeUsage: defaultSampling.includeUsage,
       logprobs: defaultSampling.logprobs,
       topLogprobs: defaultSampling.topLogprobs,
@@ -110,6 +111,7 @@ export default function Chat() {
     setModelMetadata(undefined);
     setSelectedModelDraftId(undefined);
     let cancelled = false;
+    setSampling({ maxReasoningTokens: null });
     api.showModel(selectedModel)
       .then((info) => {
         if (cancelled) return;
@@ -133,7 +135,7 @@ export default function Chat() {
         }
       });
     return () => { cancelled = true; };
-  }, [selectedModel, applySamplingConfig]);
+  }, [selectedModel, applySamplingConfig, setSampling]);
 
   const transport = useCallback<StreamTransport>(({ messages, sampling, onMessage, onError, onComplete }) => {
     return api.streamChat(
@@ -141,6 +143,7 @@ export default function Chat() {
         model: selectedModel,
         messages,
         max_tokens: sampling.maxTokens,
+        max_reasoning_tokens: sampling.maxReasoningTokens ?? undefined,
         temperature: sampling.temperature,
         top_p: sampling.topP,
         top_k: sampling.topK,

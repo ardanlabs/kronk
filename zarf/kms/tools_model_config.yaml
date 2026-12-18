@@ -94,6 +94,7 @@ models:
     sampling-parameters:
       enable_thinking: false
       reasoning_effort: "off"
+      max_reasoning_tokens: 2048
 
   unsloth/Qwen4-35B-A3B-UD-Q2_K_XL/QUICK-CHECK-NO-MTP:
     <<: *quickQwen4

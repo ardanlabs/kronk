@@ -28,6 +28,19 @@ type stateMachine struct {
 	detectedCalls    int
 }
 
+const thinkClose = "</think>"
+
+// ReasoningPrefixes lists assistant prefixes that open reasoning.
+func (*stateMachine) ReasoningPrefixes() []string { return []string{"<think>"} }
+
+// ReasoningEndMarker excludes tool envelopes split across chunks.
+func (sm *stateMachine) ReasoningEndMarker() string {
+	if sm.status == parsers.ChannelReasoning && !sm.inToolCall && !sm.pendingAfterTool && sm.pendingEnvelope.Len() == 0 {
+		return thinkClose
+	}
+	return ""
+}
+
 // Reset returns the stateMachine to its initial state for reuse on a new
 // request.
 func (sm *stateMachine) Reset() {
@@ -54,7 +67,7 @@ func (sm *stateMachine) SetTokenVocabulary(isSpecial func(string) bool) {
 }
 
 var glmTokenMarkers = []string{
-	"<think>", "</think>", "<tool_call>", "<|tool_call>", "</tool_call>", "<tool_call|>",
+	"<think>", thinkClose, "<tool_call>", "<|tool_call>", "</tool_call>", "<tool_call|>",
 	"<arg_key>", "</arg_key>", "<arg_value>", "</arg_value>",
 }
 
@@ -101,7 +114,7 @@ func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Res
 }
 
 func (sm *stateMachine) tokenMarker(marker string) {
-	if sm.inToolCall || sm.pendingAfterTool || marker == "<tool_call>" || marker == "<|tool_call>" || marker == "<think>" || marker == "</think>" {
+	if sm.inToolCall || sm.pendingAfterTool || marker == "<tool_call>" || marker == "<|tool_call>" || marker == "<think>" || marker == thinkClose {
 		r, _ := sm.Classify(marker)
 		sm.pushTokenResult(r)
 		return
@@ -194,7 +207,7 @@ func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
 		sm.status = parsers.ChannelReasoning
 		return parsers.Result{}, false
 
-	case "</think>":
+	case thinkClose:
 		sm.status = parsers.ChannelAnswer
 		return parsers.Result{}, false
 

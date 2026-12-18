@@ -26,6 +26,19 @@ type stateMachine struct {
 	output         []parsers.Result
 }
 
+const thinkClose = "</think>"
+
+// ReasoningPrefixes lists assistant prefixes that open reasoning.
+func (*stateMachine) ReasoningPrefixes() []string { return []string{"<think>"} }
+
+// ReasoningEndMarker excludes DSML blocks, which retain the preceding status.
+func (sm *stateMachine) ReasoningEndMarker() string {
+	if sm.status == parsers.ChannelReasoning && !sm.inPending && !sm.inToolCall && !sm.afterToolCall && !sm.malformedTool {
+		return thinkClose
+	}
+	return ""
+}
+
 // Reset returns the stateMachine to its initial state for reuse.
 func (sm *stateMachine) Reset() {
 	sm.status = parsers.ChannelAnswer
@@ -148,7 +161,7 @@ func (sm *stateMachine) classifyContent(content string) (parsers.Result, bool) {
 	case "<think>":
 		sm.status = parsers.ChannelReasoning
 		return parsers.Result{}, false
-	case "</think>":
+	case thinkClose:
 		sm.status = parsers.ChannelAnswer
 		return parsers.Result{}, false
 	}

@@ -36,10 +36,25 @@ func (e *batchEngine) processSlotToken(s *slot, buf []byte) {
 // phase; constraining reasoning tokens can prevent the model from closing its
 // reasoning block.
 func (e *batchEngine) sampleSlotToken(s *slot, iBatch int32) llama.Token {
-	if s.grammarSampler != nil && s.reasonFlag == 0 {
+	if s.forcingReasoningEnd() {
+		token := s.reasoning.forced[0]
+		if len(s.reasoning.forced) == 1 {
+			e.model.log(s.job.ctx, "chat-completion", "status", "reasoning-budget-forced", "id", s.job.id, "max_reasoning_tokens", s.job.params.MaxReasoningTokens)
+		}
+		llama.SamplerAccept(s.sampler, token)
+		return token
+	}
+	if s.grammarActive() {
 		return s.grammarSampler.SampleWithGrammar(e.model.lctx, s.sampler, iBatch)
 	}
 	return llama.SamplerSample(s.sampler, e.model.lctx, iBatch)
+}
+
+func (s *slot) grammarActive() bool {
+	if s.reasoning != nil {
+		return s.grammarSampler != nil && s.reasoning.marker == ""
+	}
+	return s.grammarSampler != nil && s.reasonFlag == 0
 }
 
 // handleSampledToken processes a sampled token through the full pipeline:
@@ -78,7 +93,7 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 	// grammar is in the main chain. Skip
 	// grammar acceptance during reasoning — reasoning tokens are not
 	// grammar-constrained and must not advance the grammar state machine.
-	if s.grammarSampler != nil && s.reasonFlag == 0 {
+	if s.grammarActive() {
 		s.grammarSampler.Accept(token)
 	}
 
@@ -141,6 +156,15 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 	}
 
 	s.sampled = token
+	if b := s.reasoning; b != nil && (b.lookahead != nil || content == "") {
+		if content != "" {
+			classifyPiece(b.lookahead, content, special)
+		}
+		if err := b.advance(token, len(s.utf8Buf) == 0); err != nil {
+			e.finishSlot(s, err)
+			return
+		}
+	}
 
 	if !s.prefillDone {
 		s.prefillDone = true
@@ -184,15 +208,7 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 			s.stopUTF8Logprobs = append(s.stopUTF8Logprobs, s.currentLogprob)
 		}
 
-		switch {
-		case s.reasonFlag > 0:
-			s.reasonTokens++
-		default:
-			s.completionTokens++
-		}
-		if s.processingSpecToken {
-			s.specCoveredTotal++
-		}
+		accountCurrentChannel(s, s.processingSpecToken)
 
 		outputTokens := s.reasonTokens + s.completionTokens
 
@@ -238,7 +254,7 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 		special:           special,
 		logprob:           s.currentLogprob,
 		utf8Logprobs:      s.stopUTF8Logprobs,
-		provisionalReason: s.reasonFlag > 0,
+		provisionalReason: s.reasoningToken(),
 		speculative:       s.processingSpecToken,
 	}
 	s.stopUTF8Logprobs = nil
@@ -286,6 +302,13 @@ type decodedPieceOutcome struct {
 	err       error
 }
 
+func classifyPiece(state StateMachine, content string, special bool) (Result, bool) {
+	if tokens, ok := state.(TokenStateMachine); ok {
+		return tokens.ClassifyToken(content, special)
+	}
+	return state.Classify(content)
+}
+
 // processDecodedPiece passes one released stop-gate piece through the parser.
 // It reports terminal conditions to its caller and never finalizes the slot.
 func (e *batchEngine) processDecodedPiece(s *slot, piece stopPiece, logprobIndex int, reconcile bool) decodedPieceOutcome {
@@ -293,13 +316,11 @@ func (e *batchEngine) processDecodedPiece(s *slot, piece stopPiece, logprobIndex
 		s.rawOutput.WriteString(piece.content)
 	}
 
-	var result Result
-	var eog bool
-	switch state := s.stateMachine.(type) {
-	case TokenStateMachine:
-		result, eog = state.ClassifyToken(piece.content, piece.special)
-	default:
-		result, eog = state.Classify(piece.content)
+	result, eog := classifyPiece(s.stateMachine, piece.content, piece.special)
+	if b := s.reasoning; b != nil && b.lookahead == nil {
+		if err := b.advance(s.sampled, len(s.utf8Buf) == 0); err != nil {
+			return decodedPieceOutcome{err: err}
+		}
 	}
 
 	if s.suppressTools && result.Channel == ChannelTool {
@@ -370,7 +391,7 @@ func reconcileParserEOGRemainder(s *slot, released []stopPiece) {
 }
 
 func accountCurrentChannel(s *slot, speculative bool) {
-	if s.reasonFlag > 0 {
+	if s.reasoningToken() {
 		s.reasonTokens++
 	} else {
 		s.completionTokens++
@@ -415,6 +436,10 @@ func appendStopPieceLogprobs(s *slot, piece stopPiece) int {
 }
 
 func reconcileStopPiece(s *slot, piece stopPiece) {
+	if s.reasoning != nil {
+		// The budget's lookahead already classified this token before buffering.
+		return
+	}
 	actualReason := s.reasonFlag > 0
 	if actualReason == piece.provisionalReason {
 		return

@@ -30,6 +30,19 @@ type stateMachine struct {
 	awaitingChannel bool
 }
 
+const channelClose = "<channel|>"
+
+// ReasoningPrefixes lists assistant prefixes that open reasoning.
+func (*stateMachine) ReasoningPrefixes() []string { return []string{"<|channel>thought"} }
+
+// ReasoningEndMarker returns the closer only after the channel name.
+func (sm *stateMachine) ReasoningEndMarker() string {
+	if sm.status == parsers.ChannelReasoning && !sm.awaitingChannel {
+		return channelClose
+	}
+	return ""
+}
+
 // Reset returns the stateMachine to its initial state for reuse on a new
 // request.
 func (sm *stateMachine) Reset() {
@@ -47,7 +60,7 @@ func (sm *stateMachine) Reset() {
 // SetTokenVocabulary resolves native framing without changing text-only callers.
 func (sm *stateMachine) SetTokenVocabulary(isSpecial func(string) bool) {
 	sm.specialMarkers = make(map[string]bool)
-	for _, marker := range []string{"<|channel>", "<channel|>", "<tool_call>", "</tool_call>", "<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>", gemmaQuote} {
+	for _, marker := range []string{"<|channel>", channelClose, "<tool_call>", "</tool_call>", "<|tool_call>", "<tool_call|>", "<|tool_response>", "<tool_response|>", gemmaQuote} {
 		sm.specialMarkers[marker] = isSpecial(marker)
 	}
 }
@@ -137,7 +150,7 @@ func (sm *stateMachine) classify(content string, tokenAware, special bool) (pars
 		sm.awaitingChannel = true
 		return parsers.Result{}, false
 
-	case "<channel|>":
+	case channelClose:
 		sm.status = parsers.ChannelAnswer
 		return parsers.Result{}, false
 

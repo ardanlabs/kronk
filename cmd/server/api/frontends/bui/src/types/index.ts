@@ -5,6 +5,7 @@ export interface SamplingConfig {
   min_p: number;
   presence_penalty: number;
   max_tokens: number;
+  max_reasoning_tokens?: number;
   repeat_penalty: number;
   repeat_last_n: number;
   dry_multiplier: number;
@@ -632,6 +633,7 @@ export interface ChatRequest {
   messages: ChatMessage[];
   stream?: boolean;
   max_tokens?: number;
+  max_reasoning_tokens?: number;
   temperature?: number;
   top_p?: number;
   top_k?: number;
@@ -890,6 +892,7 @@ export interface PlaygroundChatRequest {
   top_p?: number;
   min_p?: number;
   max_tokens?: number;
+  max_reasoning_tokens?: number;
   presence_penalty?: number;
   repeat_penalty?: number;
   repeat_last_n?: number;
