@@ -16,11 +16,6 @@ import (
 
 var errIMCMediaNativePrefix = errors.New("mtmd native prefix diverged")
 
-// targetDecodeHandoff consumes a decoded batch while decodeMu is held and its
-// borrowed embeddings/hidden states are valid. Media continuation positions
-// come from mtmd, not from the number of physical rows.
-type targetDecodeHandoff func(batch *extendedBatch, nextPosition llama.Pos) error
-
 const (
 	imcMediaChunkText uint8 = iota + 1
 	imcMediaChunkImage
@@ -205,7 +200,8 @@ func (m *Model) newIMCMediaPreparation(ctx context.Context, cacheD D, seqID llam
 
 // advanceIMCMediaChunk processes one complete media chunk or one bounded text
 // slice. An image's internal decode batches remain indivisible to scheduling.
-func (m *Model) advanceIMCMediaChunk(p *imcMediaPreparation, seqID llama.SeqId, mtmdCtx mtmd.Context, handoff targetDecodeHandoff) (bool, error) {
+func (e *batchEngine) advanceIMCMediaChunk(p *imcMediaPreparation, s *slot) (bool, error) {
+	m, seqID, mtmdCtx := e.model, s.seqID, s.mtmdCtx
 	if err := p.ctx.Err(); err != nil {
 		return false, err
 	}
@@ -236,12 +232,12 @@ func (m *Model) advanceIMCMediaChunk(p *imcMediaPreparation, seqID llama.SeqId, 
 			p.textRemaining = remaining
 			p.textPrepared = true
 		}
-		n := min(len(p.textRemaining), m.cfg.PrefillBatchSize())
+		n := min(len(p.textRemaining), m.cfg.PrefillBatchSize(), e.mropeBatch.capacity)
 		if p.systemBoundaryTokens > p.position {
 			n = min(n, p.systemBoundaryTokens-p.position)
 		}
 		if n > 0 {
-			if _, err := m.decodeTextMRoPEIntoCache(p.textRemaining[:n], seqID, p.position, handoff); err != nil {
+			if err := e.decodeIMCExtendedText(s, p.textRemaining[:n], p.position); err != nil {
 				return false, fmt.Errorf("imc-media-cache: text chunk %d: %w", p.chunkIdx, err)
 			}
 			p.position += n
@@ -281,27 +277,24 @@ func (m *Model) advanceIMCMediaChunk(p *imcMediaPreparation, seqID llama.SeqId, 
 				"chunk", p.chunkIdx, "tokens", nTokens, "pos", p.position,
 				"use_mrope", useMRoPE, "use_noncausal", useNonCausal)
 			decodeStarted := time.Now()
-			var decoded int
-			if useMRoPE {
-				positions := linearMRoPEPositions(nTokens, llama.Pos(p.position))
-				if chunkType == mtmd.InputChunkTypeImage {
-					positions, err = imageTokensDecoderPositions(mtmd.InputChunkGetTokensImage(chunk), llama.Pos(p.position), nTokens)
-					if err != nil {
-						return false, err
-					}
+			var positions []llama.Pos
+			switch {
+			case !useMRoPE:
+				positions = linearPositions(nTokens, llama.Pos(p.position))
+				nPos = int(nTokens)
+			case chunkType == mtmd.InputChunkTypeImage:
+				positions, err = imageTokensDecoderPositions(mtmd.InputChunkGetTokensImage(chunk), llama.Pos(p.position), nTokens)
+				if err != nil {
+					return false, err
 				}
-				decoded, err = m.decodeEmbeddingsMRoPEIntoCache(embd, nEmbd, nTokens, positions, seqID, useNonCausal, llama.Pos(p.position+nPos), handoff)
-			} else {
-				decoded, err = m.decodeEmbeddingsIntoCache(embd, nEmbd, nTokens, seqID, p.position, useNonCausal, handoff)
+			default:
+				positions = linearMRoPEPositions(nTokens, llama.Pos(p.position))
 			}
-			if err != nil {
+			if err := e.decodeEmbeddingsIntoCache(s, embd, nEmbd, nTokens, positions, useMRoPE, useNonCausal, llama.Pos(p.position+nPos)); err != nil {
 				return false, fmt.Errorf("imc-media-cache: decode media chunk %d: %w", p.chunkIdx, err)
 			}
-			if useMRoPE {
-				p.position += nPos
-			} else {
-				p.position += decoded
-			}
+			decoded := int(nTokens)
+			p.position += nPos
 			p.physicalKVCells += decoded
 			p.mediaKVCounts = append(p.mediaKVCounts, decoded)
 			m.log(p.ctx, "imc-media-cache", "status", "decoded-media-chunk", "seq", seqID,
@@ -319,25 +312,22 @@ func (m *Model) advanceIMCMediaChunk(p *imcMediaPreparation, seqID llama.SeqId, 
 	return false, nil
 }
 
-// decodeEmbeddingsIntoCache decodes embeddings into a KV cache sequence with
-// standard linear positioning. Returns the number of KV positions consumed.
-func (m *Model) decodeEmbeddingsIntoCache(embd []float32, nEmbd, nTokens int32, seqID llama.SeqId, startPos int, useNonCausal bool, handoff targetDecodeHandoff) (int, error) {
-	if nTokens == 0 {
-		return 0, nil
+// Keep a media chunk indivisible across native batches. M-RoPE uses the
+// logical end reported by mtmd even when it differs from the row count.
+func (e *batchEngine) decodeEmbeddingsIntoCache(s *slot, embd []float32, nEmbd, nTokens int32, positions []llama.Pos, useMRoPE, useNonCausal bool, nextPosition llama.Pos) error {
+	if useMRoPE && len(positions) != int(nTokens*4) {
+		return fmt.Errorf("mrope embedding positions: got %d, want %d", len(positions), nTokens*4)
 	}
+	if nTokens == 0 {
+		return nil
+	}
+	m := e.model
 	if err := m.validateMediaBatchCapacity(nTokens, useNonCausal); err != nil {
-		return 0, err
+		return err
 	}
 
-	nBatch := m.cfg.EffectiveNBatch()
-	if nBatch <= 0 {
-		nBatch = 512
-	}
-	batch, err := newExtendedBatchCapacity(m.lctx, min(nBatch, int(nTokens)))
-	if err != nil {
-		return 0, fmt.Errorf("imc media cache: create embedding batch: %w", err)
-	}
-	defer batch.free()
+	batch := e.mropeBatch
+	defer batch.clear() // Release the last projector copy even on failure.
 
 	m.decodeMu.Lock()
 	defer m.decodeMu.Unlock()
@@ -348,145 +338,19 @@ func (m *Model) decodeEmbeddingsIntoCache(embd []float32, nEmbd, nTokens int32, 
 		defer llama.SetCausalAttn(m.lctx, wasCausal)
 	}
 
-	pos := startPos
-	sequenceIDs := []llama.SeqId{seqID}
-
-	for start := 0; start < int(nTokens); start += nBatch {
-		end := min(start+nBatch, int(nTokens))
-		batchN := end - start
-
-		positions := linearPositions(int32(batchN), llama.Pos(pos))
-		if err := stageEmbeddingRows(batch, embd[start*int(nEmbd):end*int(nEmbd)], nEmbd, int32(batchN), positions, sequenceIDs, extendedBatchOutputNone); err != nil {
-			return 0, fmt.Errorf("imc media cache: stage embedding rows at position %d: %w", pos, err)
-		}
-
-		ret, err := batch.process(llama.ProcessTypeDecode)
-		if err == nil && ret == 0 {
-			llama.Synchronize(m.lctx)
-		}
-
-		if err != nil || ret != 0 {
-			return 0, decodeError(ret, err)
-		}
-
-		pos += int(batchN)
-		if handoff != nil {
-			if err := handoff(batch, llama.Pos(pos)); err != nil {
-				return 0, err
-			}
-		}
-	}
-
-	return int(nTokens), nil
-}
-
-// decodeEmbeddingsMRoPEIntoCache decodes embeddings with M-RoPE positioning
-// into a KV cache sequence. Returns the number of physical KV cells consumed.
-func (m *Model) decodeEmbeddingsMRoPEIntoCache(embd []float32, nEmbd, nTokens int32, positions []llama.Pos, seqID llama.SeqId, useNonCausal bool, nextPosition llama.Pos, handoff targetDecodeHandoff) (int, error) {
-	if len(positions) != int(nTokens*4) {
-		return 0, fmt.Errorf("mrope embedding positions: got %d, want %d", len(positions), nTokens*4)
-	}
-	if nTokens == 0 {
-		return 0, nil
-	}
-	if err := m.validateMediaBatchCapacity(nTokens, useNonCausal); err != nil {
-		return 0, err
-	}
-
-	nBatch := m.cfg.EffectiveNBatch()
-	if nBatch <= 0 {
-		nBatch = 512
-	}
-	batch, err := newExtendedBatchCapacity(m.lctx, min(nBatch, int(nTokens)))
-	if err != nil {
-		return 0, fmt.Errorf("imc media cache: create M-RoPE embedding batch: %w", err)
-	}
-	defer batch.free()
-
-	m.decodeMu.Lock()
-	defer m.decodeMu.Unlock()
-
-	if useNonCausal {
-		wasCausal := llama.GetCausalAttn(m.lctx)
-		llama.SetCausalAttn(m.lctx, false)
-		defer llama.SetCausalAttn(m.lctx, wasCausal)
-	}
-
-	sequenceIDs := []llama.SeqId{seqID}
-	for start := 0; start < int(nTokens); start += nBatch {
-		end := min(start+nBatch, int(nTokens))
+	for start := 0; start < int(nTokens); start += batch.capacity {
+		end := min(start+batch.capacity, int(nTokens))
 		batch.clear()
-		if err := appendEmbeddingRange(batch, embd, nEmbd, nTokens, positions, start, end, sequenceIDs, extendedBatchOutputNone); err != nil {
-			return 0, fmt.Errorf("imc media cache: stage M-RoPE embedding rows at row %d: %w", start, err)
+		if err := appendEmbeddingRange(batch, embd, nEmbd, nTokens, positions, start, end, s.seqIDs, extendedBatchOutputNone); err != nil {
+			return fmt.Errorf("imc media cache: stage embedding rows at row %d: %w", start, err)
 		}
-
-		ret, err := batch.process(llama.ProcessTypeDecode)
-		if err == nil && ret == 0 {
-			llama.Synchronize(m.lctx)
+		if !useMRoPE {
+			nextPosition = positions[end-1] + 1
 		}
-
-		if err != nil || ret != 0 {
-			return 0, decodeError(ret, err)
-		}
-		if handoff != nil {
-			// The image's logical end is authoritative. No generation can
-			// run between slices; carry hidden state across every slice.
-			if err := handoff(batch, nextPosition); err != nil {
-				return 0, err
-			}
+		if err := e.processIMCReplay(s, nextPosition); err != nil {
+			return err
 		}
 	}
 
-	return int(nTokens), nil
-}
-
-// decodeTextMRoPEIntoCache decodes text tokens with M-RoPE 4D positioning
-// into a KV cache sequence. Returns the number of physical KV cells consumed;
-// the caller advances its logical position with mtmd.InputChunkGetNPos.
-func (m *Model) decodeTextMRoPEIntoCache(tokens []llama.Token, seqID llama.SeqId, startPos int, handoff targetDecodeHandoff) (int, error) {
-	n := len(tokens)
-	if n == 0 {
-		return 0, nil
-	}
-
-	nBatch := m.cfg.EffectiveNBatch()
-	if nBatch <= 0 {
-		nBatch = 512
-	}
-	batch, err := newExtendedBatchCapacity(m.lctx, min(nBatch, n))
-	if err != nil {
-		return 0, fmt.Errorf("imc media cache: create M-RoPE text batch: %w", err)
-	}
-	defer batch.free()
-
-	m.decodeMu.Lock()
-	defer m.decodeMu.Unlock()
-
-	pos := startPos
-	sequenceIDs := []llama.SeqId{seqID}
-
-	for start := 0; start < n; start += nBatch {
-		end := min(start+nBatch, n)
-		if err := stageMRoPEText(batch, tokens[start:end], llama.Pos(pos), sequenceIDs, extendedBatchOutputNone); err != nil {
-			return 0, fmt.Errorf("imc media cache: stage M-RoPE text at position %d: %w", pos, err)
-		}
-
-		ret, err := batch.process(llama.ProcessTypeDecode)
-		if err == nil && ret == 0 {
-			llama.Synchronize(m.lctx)
-		}
-
-		if err != nil || ret != 0 {
-			return 0, decodeError(ret, err)
-		}
-
-		pos += end - start
-		if handoff != nil {
-			if err := handoff(batch, llama.Pos(pos)); err != nil {
-				return 0, err
-			}
-		}
-	}
-
-	return n, nil
+	return nil
 }

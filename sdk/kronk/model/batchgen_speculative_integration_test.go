@@ -544,8 +544,11 @@ func TestResidentConversation(t *testing.T) {
 			}
 			var mu sync.Mutex
 			var hits, restores int
+			var systemPrefix bool
+			var started, finished map[string]any
+			var scheduled, prefilled map[string]any
 			log := func(_ context.Context, msg string, args ...any) {
-				if msg != "start-slot" {
+				if msg != "start-slot" && msg != "batch-engine" && msg != "request-lifecycle" && msg != "imc" {
 					return
 				}
 				fields := make(map[string]any)
@@ -556,6 +559,18 @@ func TestResidentConversation(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				switch fields["status"] {
+				case "plan-ready":
+					systemPrefix = fields["match_reason"] == "system-cache-prefix"
+				case "complete":
+					if fields["stage_name"] == "schedule-job" {
+						scheduled = fields
+					}
+				case "prefill-done":
+					prefilled = fields
+				case "slot-started":
+					started = fields
+				case "slot-finished":
+					finished = fields
 				case "imc-resident-hit":
 					hits++
 					t.Logf("resident: %v", fields)
@@ -594,6 +609,9 @@ func TestResidentConversation(t *testing.T) {
 				}
 				mu.Lock()
 				hits, restores = 0, 0
+				systemPrefix = false
+				started, finished = nil, nil
+				scheduled, prefilled = nil, nil
 				mu.Unlock()
 				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 				resp, err := krn.Chat(ctx, model.D{"messages": requestMessages, "enable_thinking": false,
@@ -610,7 +628,41 @@ func TestResidentConversation(t *testing.T) {
 				}
 				mu.Lock()
 				gotHits, gotRestores := hits, restores
+				plannedSystemPrefix := systemPrefix
+				logs := []map[string]any{started, finished}
+				queue, prefill := scheduled, prefilled
 				mu.Unlock()
+				duration := func(event map[string]any, key string) time.Duration {
+					v, _ := event[key].(string)
+					d, err := time.ParseDuration(v)
+					if err != nil || d < 0 {
+						t.Fatalf("%s: invalid %s: %q", phase, key, v)
+					}
+					return d
+				}
+				wait := duration(queue, "queue_wait")
+				if duration(queue, "engine_pickup_wait")+duration(queue, "pending_slot_wait") != wait || queue["available_slots_at_pickup"] != 2 {
+					t.Errorf("%s: inconsistent scheduling for two idle slots: %v", phase, queue)
+				}
+				ttft := duration(prefill, "ttft")
+				if duration(prefill, "prepared_ttft") < wait+ttft || duration(prefill, "prefill_owner_wait") > ttft {
+					t.Errorf("%s: inconsistent prefill timing: %v, %v", phase, queue, prefill)
+				}
+				cached := resp.Usage.PromptTokensDetails.CachedTokens
+				source := "none"
+				switch {
+				case gotHits > 0:
+					source = "resident"
+				case gotRestores > 0 && plannedSystemPrefix:
+					source = "system"
+				case gotRestores > 0 || logs[1]["imc_match_kind"] == "read-only-hit":
+					source = "checkpoint"
+				}
+				for _, fields := range logs {
+					if fields["imc_cache_hit"] != (source != "none") || fields["imc_reuse_source"] != source || fields["imc_actual_reused_tokens"] != cached {
+						t.Errorf("%s: want %s reuse of %d tokens, got %v", phase, source, cached, fields)
+					}
+				}
 				if phase == "append" && (gotHits != 1 || gotRestores != 0) {
 					t.Errorf("append execution: got %d resident hits and %d restores, want 1 and 0", gotHits, gotRestores)
 				}

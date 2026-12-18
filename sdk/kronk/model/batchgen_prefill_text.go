@@ -34,16 +34,50 @@ func (e *batchEngine) prefillSlotIDs() []int {
 	return ids
 }
 
-// prefillChunkSize limits prompt work only while a peer is generating. Queued,
-// prefilling, and cancelled requests do not trigger the contention limit.
-func (e *batchEngine) prefillChunkSize(owner *slot) int {
-	limit := e.model.cfg.PrefillBatchSize()
+type prefillDecision struct {
+	configured int
+	limit      int
+	reason     string
+	available  int
+	generating int
+	preparing  int
+}
+
+func (d *prefillDecision) capAt(limit int, reason string) {
+	if limit < d.limit {
+		d.limit, d.reason = limit, reason
+	}
+}
+
+// Count slot states at the same instant we choose the policy. Only a live
+// generating peer can trigger the contention limit.
+func (e *batchEngine) prefillDecision(owner *slot) prefillDecision {
+	base := e.model.cfg.PrefillBatchSize()
+	d := prefillDecision{configured: base, limit: base, reason: "configured"}
 	for _, s := range e.slots {
-		if s != owner && s.active && s.prefillDone && s.job.ctx.Err() == nil {
-			return min(limit, e.model.cfg.PrefillBatchSizeWhileGenerating())
+		switch {
+		case e.slotAvailable(s):
+			d.available++
+		case !s.active || s.job.ctx.Err() != nil:
+			continue
+		case !s.prefillDone:
+			d.preparing++
+		case s != owner:
+			d.generating++
 		}
 	}
-	return limit
+	if d.generating > 0 {
+		d.capAt(e.model.cfg.PrefillBatchSizeWhileGenerating(), "while-generating")
+	}
+	return d
+}
+
+// A text request can wait twice: once for IMC and once for its remaining tail.
+func (s *slot) recordPrefillSelection() {
+	if !s.prefillReady.IsZero() {
+		s.prefillOwnerWait += time.Since(s.prefillReady)
+		s.prefillReady = time.Time{}
+	}
 }
 
 // stagedSlotProgress holds ordinary target progress until submission succeeds.

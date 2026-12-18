@@ -134,7 +134,7 @@ func (e *batchEngine) resetMTPMediaPrefix(s *slot) error {
 		return nil
 	}
 	if ext, ok := e.model.draft.(draftKVExternalizer); ok {
-		if _, err := llama.MemorySeqRm(ext.core().mem, s.seqID, -1, -1); err != nil {
+		if err := clearNativeSequence(ext.core().mem, s.seqID); err != nil {
 			return fmt.Errorf("clearing MTP media prefix: %w", err)
 		}
 	}

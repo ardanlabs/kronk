@@ -207,6 +207,10 @@ func TestIMCCommitMediaAdvanceAndReuse(t *testing.T) {
 	if !reflect.DeepEqual(bytesTestStore(t, session.draftKVState), draftBytes) || !reflect.DeepEqual(session.pendingH, []float32{11, 23}) {
 		t.Fatal("media advance discarded its matching draft snapshot or pending hidden state")
 	}
+	// One byte each for target and draft, plus two float32 hidden values.
+	if got := m.IMCSessions()[0].SnapshotBytes; got != 10 {
+		t.Errorf("advanced snapshot bytes: got %d, want 10", got)
+	}
 	wantDigest := messagePrefixHash(nil, advanced.units, []int{len(advanced.units)})[len(advanced.units)]
 	if !session.reserved || session.prefixLen != len(advanced.units) || session.prefixHash != wantDigest {
 		t.Fatal("staged advance did not update prefix hash identity while retaining its reservation")
@@ -215,12 +219,18 @@ func TestIMCCommitMediaAdvanceAndReuse(t *testing.T) {
 	// commit, then only releases its reservation when generation finishes.
 	m.imcReleaseReservation(session.id)
 
+	session.lastUsed = time.Now().Add(-time.Hour)
+	other := &imcSession{cache: &imcPrefix{totalTokensCached: 1}, lastUsed: time.Now().Add(-time.Minute)}
+	m.imcSessions = append(m.imcSessions, other)
 	exactActual := mediaPlan(append(append([]promptUnit{}, advanced.units...), promptUnit{token: 9})...)
 	exact := m.processIMCMediaPlans(context.Background(), d, d, exactActual, advanced, []llama.Token{9}, nil, time.Now())
 	if exact.imcMatchKind != "exact" {
 		t.Fatalf("advanced exact match = %q, want exact", exact.imcMatchKind)
 	}
 	m.imcReleaseReservation(session.id)
+	if m.imcRebuildSession() != other {
+		t.Error("exact media hit left the reused session first in line for eviction")
+	}
 
 	nextActual := mediaPlan(append(append([]promptUnit{}, next.units...), promptUnit{token: 9})...)
 	appendResult := m.processIMCMediaPlans(context.Background(), d, d, nextActual, next, []llama.Token{9}, nil, time.Now())

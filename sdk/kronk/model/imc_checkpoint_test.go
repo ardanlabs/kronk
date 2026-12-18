@@ -109,22 +109,31 @@ func TestStore_PrepareReusesBackingArray(t *testing.T) {
 
 func TestStore_ResetZeroesRetainedCapacity(t *testing.T) {
 	k := newCheckedStore(t)
-	buf := k.Prepare(16)
+	k.Prepare(64)
+	k.Reset()
+	buf := k.Prepare(37)
+	if cap(buf) != 37 {
+		t.Errorf("writable capacity = %d, want only the 37 prepared bytes", cap(buf))
+	}
 	for i := range buf {
 		buf[i] = 0xA5
 	}
-	retained := buf[:cap(buf)]
+	// An abandoned fill can dirty more bytes than a later, shorter snapshot.
+	k.Prepare(16)
 	k.Commit(8)
+	if got := cap(k.Bytes()); got != 8 {
+		t.Errorf("read capacity = %d, want only the 8 committed bytes", got)
+	}
 
 	k.Reset()
 
 	if k.Len() != 0 {
 		t.Fatalf("Len() after Reset = %d, want 0", k.Len())
 	}
-	if k.Cap() != len(retained) {
-		t.Fatalf("Cap() after Reset = %d, want %d", k.Cap(), len(retained))
+	if k.Cap() != 64 {
+		t.Fatalf("Cap() after Reset = %d, want 64", k.Cap())
 	}
-	for i, b := range retained {
+	for i, b := range k.Prepare(64) {
 		if b != 0 {
 			t.Fatalf("retained byte[%d] = 0x%02x, want 0", i, b)
 		}

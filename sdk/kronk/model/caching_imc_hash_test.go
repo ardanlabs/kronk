@@ -79,6 +79,12 @@ func TestIMCPrefixHashCollision(t *testing.T) {
 			m := &Model{cfg: Config{PtrCacheMinTokens: new(1)}, log: applog.DiscardLogger}
 			s := &imcSession{id: 0, cache: &imcPrefix{cachedTokens: []llama.Token{1, 9}, totalTokensCached: 2}, kvState: populatedTestSessionStore(t)}
 			m.imcSessions = []*imcSession{s}
+			if !media {
+				// Exercise the hash filter rather than the small-pool scan.
+				for range imcDirectScanLimit {
+					m.imcSessions = append(m.imcSessions, &imcSession{reserved: true, cache: &imcPrefix{}})
+				}
+			}
 			stable := []llama.Token{1, 2}
 			actual := []llama.Token{1, 2, 3}
 			plan := mediaPlan(promptUnit{token: 1}, promptUnit{isMedia: true, media: [32]byte{2}})

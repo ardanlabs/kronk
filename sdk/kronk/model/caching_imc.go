@@ -8,9 +8,7 @@ import (
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/imc"
-	"github.com/ardanlabs/kronk/sdk/kronk/observ/otel"
 	"github.com/hybridgroup/yzma/pkg/llama"
-	"go.opentelemetry.io/otel/attribute"
 )
 
 // IMCSessionDetail is a scalar snapshot of one allocated IMC cache entry.
@@ -165,69 +163,6 @@ func (m *Model) imcRecordCompletedHistory(session *imcSession, version uint64, h
 	session.completedHistory = history
 }
 
-// decodeTokensIntoCache decodes tokens into a cache sequence starting at startPos.
-// Unlike addTokensToCache, this does NOT clear the sequence first — the caller
-// is responsible for clearing if needed (e.g., rebuild from scratch).
-func (m *Model) decodeTokensIntoCache(ctx context.Context, tokens []llama.Token, seqID llama.SeqId, startPos int, afterDecode func(*extendedBatch) error) error {
-	ctx, decodeSpan := otel.AddSpan(ctx, "cache-decode",
-		attribute.Int("tokens", len(tokens)),
-	)
-	defer decodeSpan.End()
-
-	nBatch := int(m.ctxParams.NBatch)
-	nTokens := len(tokens)
-
-	if nBatch <= 0 {
-		nBatch = m.cfg.EffectiveNBatch()
-	}
-
-	m.log(ctx, "cache", "status", "decoding tokens into cache", "seq", seqID, "tokens", nTokens, "start_pos", startPos, "nbatch", nBatch)
-
-	m.decodeMu.Lock()
-	defer m.decodeMu.Unlock()
-
-	batch, err := newExtendedBatchCapacity(m.lctx, min(nBatch, nTokens))
-	if err != nil {
-		return fmt.Errorf("imc: create replay batch: %w", err)
-	}
-	defer batch.free()
-
-	seqIDs := []llama.SeqId{seqID}
-
-	for i := 0; i < nTokens; i += nBatch {
-		batch.clear()
-
-		end := min(i+nBatch, nTokens)
-
-		for j := i; j < end; j++ {
-			pos := llama.Pos(startPos + j)
-			if _, err := batch.addToken(tokens[j], pos, seqIDs, extendedBatchOutputNone); err != nil {
-				return fmt.Errorf("imc: add extension token at pos %d: %w", pos, err)
-			}
-		}
-
-		m.pendingDecode = true
-		ret, err := batch.process(llama.ProcessTypeDecode)
-		if err != nil || ret != 0 || m.draft != nil {
-			err = errors.Join(err, m.synchronizeDecode())
-		}
-		if err != nil || ret != 0 {
-			return fmt.Errorf("imc: failed to decode extension tokens at pos %d: %w", startPos+i, decodeError(ret, err))
-		}
-		if afterDecode != nil {
-			if err := afterDecode(batch); err != nil {
-				return err
-			}
-		}
-		// The engine may call this with just one chunk per iteration. Leave
-		// output-free text in flight across calls, not only within this loop.
-	}
-
-	m.log(ctx, "cache", "status", "finished (decoding tokens into cache)", "seq", seqID, "tokens", nTokens, "nbatch", nBatch)
-
-	return nil
-}
-
 func resetCurrentSessionMetadata(s *imcSession) {
 	if s == nil {
 		return
@@ -271,6 +206,28 @@ func resetSessionStores(ctx context.Context, s *imcSession) error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// imcReserveRebuild enters and returns with cacheMu held. Hide the victim
+// from both writers and read-only restores while clearing its stores.
+func (m *Model) imcReserveRebuild(ctx context.Context, incomingMessages int) (*imcSession, error) {
+	s := m.imcRebuildSession()
+	if s == nil {
+		return nil, errors.New("imc: server busy processing other requests, try again shortly")
+	}
+	s.reserved = true
+	s.replacing = true
+	m.cacheMu.Unlock()
+	err := resetSessionForRequest(ctx, s, incomingMessages)
+	m.cacheMu.Lock()
+	s.replacing = false
+	resetSessionMetadata(s)
+	if err != nil {
+		return nil, fmt.Errorf("imc: reset session store: %w", err)
+	}
+	m.imcNewStoredIdentity(s)
+	s.reserved = true
+	return s, nil
 }
 
 // resetSessionForRequest is the only reset that may release oversized arrays.
@@ -446,6 +403,7 @@ func (m *Model) imcCommitMediaAdvance(ctx context.Context, session *imcSession, 
 	if draftSnapshotOK {
 		session.draftKVState.observe(cachedMsgCount)
 	}
+	session.snapshotBytes = imcSnapshotBytes(session.kvState, session.draftKVState, session.pendingH) + session.rollbackBytes()
 	m.cacheMu.Unlock()
 
 	return oldStore
@@ -455,13 +413,15 @@ func (m *Model) imcCommitMediaAdvance(ctx context.Context, session *imcSession, 
 // RAM-only sessions become visible to planners immediately. Persistence-enabled
 // sessions retain the reservation through completion and Save so borrowed bytes
 // cannot change underneath storage. Call this only after the RAM checkpoint and
-// metadata have committed for the same prefix.
-func (m *Model) imcPublishSession(session *imcSession) {
+// metadata have committed for the same prefix. It returns whether the job
+// still owns the reservation.
+func (m *Model) imcPublishSession(session *imcSession) bool {
 	if session == nil {
-		return
+		return false
 	}
 
 	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
 	session.updatePrefixHash()
 	session.kvState.observe(session.cache.cachedMsgCount)
 	session.draftKVState.observe(session.cache.cachedMsgCount)
@@ -469,5 +429,5 @@ func (m *Model) imcPublishSession(session *imcSession) {
 	session.snapshotBytes = imcSnapshotBytes(session.kvState, session.draftKVState, session.pendingH) + session.rollbackBytes()
 	session.highWaterContext = max(session.highWaterContext, session.cache.totalTokensCached)
 	session.reserved = m.imcStorageEnabled()
-	m.cacheMu.Unlock()
+	return session.reserved
 }

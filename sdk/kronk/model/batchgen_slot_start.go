@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,45 +22,12 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 	s.job = job
 	s.stopGate = newStopGate(job.params.Stop)
 	job.imcUsageVersion = e.model.imcBeginRequestUsage(job.imcSession)
-	s.reusedPromptTokens = job.reusedPromptTokens
 	s.suppressTools = job.d["tool_choice"] == "none"
 	if stateMachine, ok := s.stateMachine.(ToolAwareStateMachine); ok {
 		tools, _ := job.d["tools"].([]D)
 		stateMachine.SetTools(tools)
 	}
-
-	// If the rendered prompt ends with a reasoning opener followed by any
-	// trailing whitespace, the template has already opened a reasoning block.
-	// Prime the parser and slot so generated tokens are correctly classified
-	// until the corresponding closer. Setting reasonFlag ensures grammar
-	// sampling is skipped during the thinking phase.
-	//
-	// Templates differ in their opener and trailing whitespace: Kimi uses
-	// <|open|>think<|sep|>, while templates using <think> may add whitespace.
-	// Qwen emits exactly "<think>\n", Nemotron emits "<think>\n\n", and
-	// some custom templates may emit "<think>" with no newline. Accept
-	// any of these by trimming trailing ASCII whitespace before checking.
-	//
-	// Skip reasoning mode when grammar is specified — grammar constrains
-	// the output format, so free-form thinking is counterproductive and
-	// would consume max_tokens before producing any constrained content.
-	trimmedPrompt := strings.TrimRight(job.prompt.text, " \t\r\n")
-	if (strings.HasSuffix(trimmedPrompt, "<think>") ||
-		strings.HasSuffix(trimmedPrompt, "<|open|>think<|sep|>")) && job.params.Grammar == "" {
-		// Drive the state machine into reasoning mode by feeding the same
-		// marker the model would have emitted. Parsers that recognize
-		// <think> (fallback, qwen, mistral, glm) flip to ChannelReasoning;
-		// Kimi recognizes its <|open|>think<|sep|> marker. Parsers that don't
-		// (gemma, gpt) treat the marker as content — but
-		// those parsers do not produce a "<think>\n" suffix in the
-		// prompt, so this branch never runs for them.
-		marker := "<think>"
-		if strings.HasSuffix(trimmedPrompt, "<|open|>think<|sep|>") {
-			marker = "<|open|>think<|sep|>"
-		}
-		s.stateMachine.Classify(marker)
-		s.reasonFlag = 1
-	}
+	s.primeReasoning(e.model.parser)
 
 	// End the queue-wait span now that the job has been picked up.
 	var queueWait time.Duration
@@ -76,6 +44,10 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 		"status", "complete",
 		"id", job.id,
 		"slot", s.id,
+		"iteration", e.batchIteration,
+		"engine_pickup_wait", job.enginePickupWait.String(),
+		"pending_slot_wait", (queueWait - job.enginePickupWait).String(),
+		"available_slots_at_pickup", job.availableAtPickup,
 		"queue_wait", queueWait.String(),
 	)
 
@@ -189,22 +161,8 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 	// checkpoint. Either source decodes only up to the stable input boundary
 	// before publishing, then stages the nonempty generation tail.
 	//
-	// Read cache state from the MATCHED session (job.imcSession). The IMC
-	// session pool is at least as large as generation admission capacity, so
-	// there is no
-	// fixed slot-to-session correspondence: the session is bound to this
-	// slot's KV sequence here and unbound in finishSlot.
+	// The matched session binds to this slot's sequence until finishSlot.
 	var cacheIdx llama.Pos
-	var sessionUpdateDisabled bool
-
-	// sessionWasCommitted records whether we called imcCommitSession in
-	// the cache-build / cache-extend branches below. When true, the
-	// session's metadata is up to date but its reserved flag is still set;
-	// the snapshot block must finalize publication (imcPublishSession on
-	// snapshot success, or invalidation on snapshot failure) so a
-	// concurrent token-v2 planner scanner never sees the new metadata against
-	// stale/empty kvState bytes.
-	var sessionWasCommitted bool
 	var restoredPhysicalKVCells int
 
 	switch {
@@ -221,9 +179,8 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 		}
 		if cacheIdx > 0 {
 			job.imcCacheHit = true
-			job.imcSnapshotReused = true
 			job.imcPhysicalCached = int(cacheIdx)
-			job.reusedPromptTokens = int(cacheIdx)
+			s.imcReuseSource = "checkpoint"
 			s.reusedPromptTokens = int(cacheIdx)
 			job.tailTokens = job.samplerPromptTokens[cacheIdx:]
 			job.imcMatchKind = "read-only-hit"
@@ -271,15 +228,7 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 					restoreLength = restoreStore.Len()
 				}
 				sessionVersionOK = !(job.imcReadOnlyReservation || job.imcMediaAnchorAdvance) ||
-					(session.cache.cachedMsgsHash == job.imcExpectedHash &&
-						session.cache.cachedMsgCount == job.imcExpectedCachedMsgs &&
-						session.cache.totalTokensCached == job.imcExpectedTokens &&
-						session.cache.logicalPosition() == job.imcExpectedPosition &&
-						(!job.imcReadOnlyReservation ||
-							(job.imcExpectedRenderHash != "" && session.cache.cachedRenderInputHash == job.imcExpectedRenderHash)) &&
-						(!session.cache.hasMedia || session.cache.promptPlan.equal(job.imcExpectedPromptPlan)) &&
-						session.reserved &&
-						restoreLength > 0)
+					job.imcExpectation.matches(session, job.imcReadOnlyReservation)
 			}
 
 			// Bind the session to this slot's KV sequence id. Sessions
@@ -314,7 +263,8 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			return
 		}
 		e.model.decodeMu.Lock()
-		residentPosition, residentReason, residentErr := e.resumeResidentSequence(s, job)
+		match := e.matchResident(s, job)
+		residentPosition, residentReason, residentErr := e.resumeResidentSequence(s, match)
 		residentReused := residentPosition > 0 && residentErr == nil
 		if !residentReused && residentErr == nil && s.resident != nil {
 			residentErr = e.clearResidentSequence(s)
@@ -324,6 +274,13 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			e.finishSlot(s, residentErr)
 			return
 		}
+		fallbackSource := "checkpoint"
+		switch {
+		case job.imcClearSeq || cacheIdx == 0:
+			fallbackSource = "none"
+		case job.imcSystemCache != nil:
+			fallbackSource = "system"
+		}
 		if residentReused {
 			cacheIdx = llama.Pos(residentPosition)
 			e.model.log(job.ctx, "start-slot", "status", "imc-resident-hit", "execution_source", "resident",
@@ -332,22 +289,15 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 				"fallback_position", job.imcRestorePosition, "stable_position", job.imcNewTotalCached,
 				"target_restore_calls", 0, "draft_restore_calls", 0, "target_restore_bytes_avoided", restoreLength)
 		} else if job.imcTokenPlan {
-			e.model.log(job.ctx, "start-slot", "status", "imc-resident-miss", "execution_source", "checkpoint",
-				"slot", s.id, "seq", s.seqID, "reason", residentReason, "fallback_position", cacheIdx)
+			e.logResidentMiss(s, match, residentReason, fallbackSource)
 		}
 
 		var kvState []byte
 		if restoreStore != nil && !residentReused {
 			var err error
-			kvState, err = restoreStore.Bytes(job.ctx)
+			kvState, err = e.model.readIMCSnapshot(job.ctx, job.imcSession, restoreStore, restoreLength)
 			if err != nil {
-				invalidateErr := e.model.imcInvalidateReservedSession(job.ctx, job.imcSession)
-				e.finishSlot(s, errors.Join(fmt.Errorf("start-slot: read imc snapshot: %w", err), invalidateErr))
-				return
-			}
-			if len(kvState) != restoreLength {
-				invalidateErr := e.model.imcInvalidateReservedSession(job.ctx, job.imcSession)
-				e.finishSlot(s, errors.Join(fmt.Errorf("start-slot: read imc snapshot: got %d bytes, want %d", len(kvState), restoreLength), invalidateErr))
+				e.finishSlot(s, fmt.Errorf("start-slot: read imc snapshot: %w", err))
 				return
 			}
 		}
@@ -376,13 +326,14 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			expectedBytes := uint64(len(kvState))
 			if nRead != expectedBytes {
 				e.model.decodeMu.Lock()
-				llama.MemorySeqRm(e.model.mem, s.seqID, -1, -1)
+				clearErr := clearNativeSequence(e.model.mem, s.seqID)
 				e.model.decodeMu.Unlock()
 				invalidateErr := e.model.imcInvalidateReservedSession(job.ctx, job.imcSession)
-				e.finishSlot(s, errors.Join(fmt.Errorf("start-slot: imc restore for seq %d read %d bytes, expected %d", s.seqID, nRead, expectedBytes), invalidateErr))
+				e.finishSlot(s, errors.Join(fmt.Errorf("start-slot: imc restore for seq %d read %d bytes, expected %d", s.seqID, nRead, expectedBytes), clearErr, invalidateErr))
 				return
 			}
-			job.imcSnapshotReused = true
+			s.reusedPromptTokens = int(cacheIdx)
+			s.imcReuseSource = fallbackSource
 
 			e.model.log(job.ctx, "start-slot", "status", "imc-restore-done",
 				"slot", s.id, "seq", s.seqID, "next_logical_position", cacheIdx,
@@ -424,7 +375,7 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 		// Decode new cache extension tokens into the slot's sequence if any.
 		switch {
 		case job.imcMediaBuild || job.imcMediaAnchorAdvance:
-			if err := e.queueIMCMediaPreparation(s, cacheIdx, sessionUpdateDisabled); err != nil {
+			if err := e.queueIMCMediaPreparation(s, cacheIdx); err != nil {
 				e.finishSlot(s, fmt.Errorf("start-slot: prepare IMC media: %w", err))
 			}
 			return
@@ -438,28 +389,14 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 					"old_cached_tokens", cacheIdx)
 
 				e.model.decodeMu.Lock()
-				_, targetClearErr := llama.MemorySeqRm(e.model.mem, s.seqID, -1, -1)
-				if targetClearErr == nil {
-					var maxPos llama.Pos
-					maxPos, targetClearErr = llama.MemorySeqPosMax(e.model.mem, s.seqID)
-					if targetClearErr == nil && maxPos >= 0 {
-						targetClearErr = fmt.Errorf("sequence still contains position %d after clear", maxPos)
-					}
-				}
+				targetClearErr := clearIMCRebuildSequence(e.model.mem, s.seqID)
 				// Clear independently owned MTP KV only. Shared-KV MTP was
 				// already cleared through the target, never its draft alias.
 				var draftClearErr error
 				clear(s.mtp.PendingHidden[:cap(s.mtp.PendingHidden)])
 				s.mtp.PendingHidden = s.mtp.PendingHidden[:0]
 				if e.model.draft != nil && e.model.draft.mtp() && !mtpUsesSharedKV(e.model.draft) {
-					_, draftClearErr = llama.MemorySeqRm(e.model.draft.core().mem, s.seqID, -1, -1)
-					if draftClearErr == nil {
-						var maxPos llama.Pos
-						maxPos, draftClearErr = llama.MemorySeqPosMax(e.model.draft.core().mem, s.seqID)
-						if draftClearErr == nil && maxPos >= 0 {
-							draftClearErr = fmt.Errorf("sequence still contains position %d after clear", maxPos)
-						}
-					}
+					draftClearErr = clearIMCRebuildSequence(e.model.draft.core().mem, s.seqID)
 					s.draftNPast = 0
 				}
 				e.model.decodeMu.Unlock()
@@ -486,14 +423,15 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			// processBatch. Returning here lets fillSlots bind the remaining jobs
 			// before any one request monopolizes the model context.
 			s.imcPrep = &imcPreparation{
-				cacheIdx:              cacheIdx,
-				tokens:                job.imcNewCachedTokens[cacheIdx:],
-				position:              int(cacheIdx),
-				sessionUpdateDisabled: sessionUpdateDisabled,
+				cacheIdx: cacheIdx,
+				resident: residentReused,
+				tokens:   job.imcNewCachedTokens[cacheIdx:],
+				position: int(cacheIdx),
 			}
+			s.prefillReady = time.Now()
 			e.model.log(job.ctx, "start-slot", "status", "imc-preparation-queued",
-				"slot", s.id, "seq", s.seqID, "tokens", len(s.imcPrep.tokens),
-				"start_position", cacheIdx, "chunk_tokens", e.prefillChunkSize(s))
+				"slot", s.id, "seq", s.seqID, "id", job.id, "tokens", len(s.imcPrep.tokens),
+				"start_position", cacheIdx, "chunk_tokens", e.prefillDecision(s).limit)
 			return
 
 		case cacheIdx > 0:
@@ -510,11 +448,52 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 		// paths, matching the lock discipline used elsewhere in this file
 		// for target-context KV mutations.
 		e.model.decodeMu.Lock()
-		llama.MemorySeqRm(e.model.mem, s.seqID, -1, -1)
+		err := clearNativeSequence(e.model.mem, s.seqID)
 		e.model.decodeMu.Unlock()
+		if err != nil {
+			e.finishSlot(s, fmt.Errorf("start-slot: clear target sequence: %w", err))
+			return
+		}
 	}
 
-	e.finishStartSlot(s, job, cacheIdx, sessionUpdateDisabled, sessionWasCommitted, buf)
+	e.finishStartSlot(s, job, cacheIdx, false, buf)
+}
+
+// A canceled read says nothing about the integrity of the reserved checkpoint.
+func (m *Model) readIMCSnapshot(ctx context.Context, session *imcSession, store *imcCheckpoint, expected int) ([]byte, error) {
+	data, err := store.Bytes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) != expected {
+		return nil, errors.Join(fmt.Errorf("got %d bytes, want %d", len(data), expected), m.imcInvalidateReservedSession(ctx, session))
+	}
+	return data, nil
+}
+
+func clearNativeSequence(mem llama.Memory, seqID llama.SeqId) error {
+	removed, err := llama.MemorySeqRm(mem, seqID, -1, -1)
+	if err != nil {
+		return fmt.Errorf("clear sequence %d: %w", seqID, err)
+	}
+	if !removed {
+		return fmt.Errorf("clear sequence %d: native removal rejected", seqID)
+	}
+	return nil
+}
+
+func clearIMCRebuildSequence(mem llama.Memory, seqID llama.SeqId) error {
+	if err := clearNativeSequence(mem, seqID); err != nil {
+		return err
+	}
+	maxPos, err := llama.MemorySeqPosMax(mem, seqID)
+	if err != nil {
+		return err
+	}
+	if maxPos >= 0 {
+		return fmt.Errorf("sequence still contains position %d after clear", maxPos)
+	}
+	return nil
 }
 
 // restoreReadOnlyIMC never binds the source to the job or invalidates it on
@@ -589,14 +568,17 @@ func (e *batchEngine) restoreReadOnlyIMC(s *slot, job *chatJob) (llama.Pos, erro
 	return pos, nil
 }
 
-// finishStartSlot snapshots and publishes any prepared IMC prefix, then stages
-// the request's ordinary suffix prefill. IMC preparation calls this only
-// after its final resumable chunk has completed.
-func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos, sessionUpdateDisabled, sessionWasCommitted bool, buf []byte) {
+// finishStartSlot snapshots the prepared prefix before suffix prefill. When
+// sessionWasCommitted is true, the new metadata must stay hidden until the
+// matching snapshot is published or the session is invalidated.
+func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos, sessionWasCommitted bool, buf []byte) {
 
 	// IMC text preparation may have submitted its final chunk asynchronously.
 	// Complete it before snapshot publication or suffix initialization.
 	if err := e.model.waitForPendingDecode(); err != nil {
+		if sessionWasCommitted {
+			err = errors.Join(err, e.model.imcInvalidateReservedSession(job.ctx, job.imcSession))
+		}
 		e.finishSlot(s, err)
 		return
 	}
@@ -611,7 +593,7 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 	// StateSeqGetData captures raw KV bytes regardless of whether they were
 	// produced by text tokens or media embeddings (image/audio). For Hybrid
 	// models it also captures recurrent state (DeltaNet/SSM).
-	if e.model.cfg.IncrementalCache() && job.imcCacheHit && !sessionUpdateDisabled && cacheIdx > 0 && job.imcSession != nil {
+	if job.hasIMCReservation() && cacheIdx > 0 {
 		var snapshotPhysicalKVCells int
 		switch {
 		case job.imcMediaAnchorAdvance:
@@ -622,19 +604,8 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 			e.model.cacheMu.RUnlock()
 		}
 
-		// Pure-hit snapshot skip: when token-v2 planner marked this job as an
-		// exact pure hit AND no cached-prefix mutation happened in this
-		// startSlot (no extension tokens, media build, or clear), the
-		// session's externalized kvState already contains
-		// the bytes we just restored from. Re-snapshotting would be a
-		// byte-for-byte round trip. We re-validate the live session
-		// version under cacheMu (a concurrent extend could have moved it
-		// forward between the restore above and here) and confirm MTP
-		// draft state was restored successfully before skipping.
-		//
-		// llama_state_seq_get_data is a host-side serializer (writes only
-		// to its dst buffer); skipping it cannot leave KV state in a bad
-		// shape. See yzma pkg/llama/state.go for the FFI contract.
+		// An unchanged exact hit already has a snapshot. Recheck its version
+		// before skipping serialization.
 		skipSnapshot := false
 		if job.imcReadOnlyReservation &&
 			len(job.imcNewCacheTokens) == 0 &&
@@ -644,20 +615,8 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 			cacheIdx == llama.Pos(job.imcExpectedPosition) {
 
 			e.model.cacheMu.RLock()
-			session := job.imcSession
-			versionOK := session != nil &&
-				session.cache.cachedMsgsHash == job.imcExpectedHash &&
-				session.cache.cachedMsgCount == job.imcExpectedCachedMsgs &&
-				session.cache.totalTokensCached == job.imcExpectedTokens &&
-				session.cache.logicalPosition() == job.imcExpectedPosition &&
-				job.imcExpectedRenderHash != "" &&
-				session.cache.cachedRenderInputHash == job.imcExpectedRenderHash &&
-				(!session.cache.hasMedia || session.cache.promptPlan.equal(job.imcExpectedPromptPlan)) &&
-				session.kvState.Len() > 0 &&
-				session.reserved
+			skipSnapshot = job.imcExpectation.matches(job.imcSession, true)
 			e.model.cacheMu.RUnlock()
-
-			skipSnapshot = versionOK
 		}
 
 		if skipSnapshot {
@@ -695,11 +654,14 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 			}
 			capBefore := snapshotStore.Cap()
 
-			e.model.decodeMu.Lock()
-			llama.Synchronize(e.model.lctx)
-			kvSize := llama.StateSeqGetSize(e.model.lctx, s.seqID)
-			e.model.decodeMu.Unlock()
-
+			kvSize, err := e.model.imcSnapshotSize(s.seqID)
+			if err != nil {
+				if sessionWasCommitted {
+					err = errors.Join(err, e.model.imcInvalidateReservedSession(job.ctx, job.imcSession))
+				}
+				e.finishSlot(s, err)
+				return
+			}
 			kvBuf, snapshotErr := prepareSessionSnapshot(job.ctx, snapshotStore, kvSize)
 			var nExtracted uint64
 			if snapshotErr == nil {
@@ -822,8 +784,7 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 			} else if sessionWasCommitted {
 				switch {
 				case snapshotOK:
-					e.model.imcPublishSession(job.imcSession)
-					job.imcReservationHeld = e.model.imcStorageEnabled()
+					job.imcReservationHeld = e.model.imcPublishSession(job.imcSession)
 				default:
 					if err := e.model.imcInvalidateReservedSession(job.ctx, job.imcSession); err != nil {
 						e.model.log(job.ctx, "start-slot", "status", "imc-session-invalidate-failed", "err", err)
@@ -868,7 +829,8 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 	}
 
 	e.model.log(job.ctx, "batch-engine", "status", "slot-started", "slot", s.id, "seq", s.seqID, "id", job.id,
-		"total_prompt", s.nPrompt, "imc_active", job.imcCacheHit, "imc_cache_hit", job.imcSnapshotReused,
+		"total_prompt", s.nPrompt, "imc_active", job.imcCacheHit, "imc_cache_hit", s.reusedPromptTokens > 0,
+		"imc_reuse_source", cmp.Or(s.imcReuseSource, "none"), "imc_actual_reused_tokens", s.reusedPromptTokens,
 		"imc_cache_entry", job.imcSessionID, "kv_logical_positions", kvUsed)
 }
 
@@ -996,6 +958,7 @@ func (e *batchEngine) startSlotText(s *slot, job *chatJob, cacheIdx llama.Pos) b
 
 	// Store tokens for chunked prefill.
 	s.prefillTokens = tokens
+	s.prefillReady = time.Now()
 	s.nPrefilled = 0
 
 	// processBatch selects the current prefill owner after all generation rows
@@ -1056,6 +1019,7 @@ func (e *batchEngine) startSlotTextMRoPE(s *slot, job *chatJob, cacheIdx llama.P
 	primeSampler(s.sampler, job.samplerPromptTokens, job.params)
 	s.useMRoPE = true
 	s.prefillTokens = tokens
+	s.prefillReady = time.Now()
 	return true
 }
 
@@ -1123,6 +1087,15 @@ func (e *batchEngine) applyContextTokenBudget(s *slot, operation string) bool {
 	return true
 }
 
+func (m *Model) imcSnapshotSize(seqID llama.SeqId) (uint64, error) {
+	m.decodeMu.Lock()
+	defer m.decodeMu.Unlock()
+	if err := m.synchronizeDecode(); err != nil {
+		return 0, err
+	}
+	return llama.StateSeqGetSize(m.lctx, seqID), nil
+}
+
 // snapshotSystemCache serializes the live target and independent draft state at
 // the verified system-only token boundary. The model publishes it into the
 // immutable System preload pool. A missing draft snapshot degrades safely to
@@ -1144,10 +1117,12 @@ func (e *batchEngine) snapshotSystemCache(ctx context.Context, s *slot, job *cha
 		return false
 	}
 
-	e.model.decodeMu.Lock()
-	llama.Synchronize(e.model.lctx)
-	targetSize := llama.StateSeqGetSize(e.model.lctx, s.seqID)
-	e.model.decodeMu.Unlock()
+	targetSize, err := e.model.imcSnapshotSize(s.seqID)
+	if err != nil {
+		abortErr := e.model.imcAbortSystemCache(ctx, cache)
+		e.model.log(ctx, "start-slot", "status", "imc-system-target-sync-failed", "err", errors.Join(err, abortErr))
+		return false
+	}
 	targetBuf, targetErr := prepareSessionSnapshot(ctx, targetStore, targetSize)
 	var targetExtracted uint64
 	if targetErr == nil {

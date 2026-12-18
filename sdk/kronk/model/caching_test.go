@@ -1072,12 +1072,20 @@ func TestIMCCommitDoesNotPublishUntilSnapshot(t *testing.T) {
 	buf := prepareTestStore(t, m.imcSessions[0].kvState, 3)
 	copy(buf, []byte{1, 2, 3})
 	commitTestStore(t, m.imcSessions[0].kvState, 3)
-	m.imcPublishSession(m.imcSessions[0])
-	if m.imcSessions[0].reserved {
+	job := chatJob{imcSession: session, imcSessionID: session.id, imcReservationHeld: true}
+	job.imcReservationHeld = m.imcPublishSession(session)
+	if session.reserved || job.hasIMCReservation() {
 		t.Fatal("published session must be unreserved")
 	}
 	hashes := m.imcCandidateHashes([]llama.Token{1, 2, 3}, nil, false)
 	if session.prefixLen != 2 || !session.matchesPrefixHash(hashes) {
 		t.Fatal("published prefix hash does not discover the new prefix")
+	}
+
+	// Another request can reserve the session before the first job finishes.
+	session.reserved = true
+	job.releaseIMCReservation(m)
+	if !session.reserved {
+		t.Fatal("finishing the previous job released the new owner's reservation")
 	}
 }

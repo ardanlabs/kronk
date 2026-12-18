@@ -13,9 +13,9 @@ import (
 //
 // The zero value is a usable, empty checkpoint.
 type imcCheckpoint struct {
-	buf      []byte
-	length   int
-	prepared int
+	buf      []byte // Length covers every byte exposed for writing since Reset.
+	length   int    // Committed bytes available to readers.
+	prepared int    // Current write limit, independent of earlier larger fills.
 
 	// Allocation-owned evidence survives session metadata resets, but never
 	// moves to a replacement array. Only published working checkpoints count.
@@ -47,7 +47,7 @@ func (s *imcCheckpoint) Bytes(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 
-	return s.buf[:s.length], nil
+	return s.buf[:s.length:s.length], nil
 }
 
 // Prepare returns a borrowed slice of length size, ready to be filled (e.g.,
@@ -82,19 +82,17 @@ func (s *imcCheckpoint) Prepare(ctx context.Context, size int) ([]byte, error) {
 		return nil, errors.New("imc-checkpoint: prepare size must not be negative")
 	}
 
-	s.length = 0
-	s.prepared = size
 	oldCap := cap(s.buf)
 	if oldCap < size {
-		// Add 25% headroom over the previous capacity, but never less
-		// than the requested size. Integer math: oldCap/4 is +25%.
 		newCap := max(oldCap+oldCap/4, size)
-		*s = imcCheckpoint{buf: make([]byte, size, newCap), prepared: size}
-	} else {
+		*s = imcCheckpoint{buf: make([]byte, size, newCap)}
+	} else if size > len(s.buf) {
 		s.buf = s.buf[:size]
 	}
 
-	return s.buf, nil
+	s.length = 0
+	s.prepared = size
+	return s.buf[:size:size], nil
 }
 
 // Commit truncates the store to the actual length n after a fill
@@ -116,16 +114,15 @@ func (s *imcCheckpoint) Commit(ctx context.Context, n int) error {
 	return nil
 }
 
-// Reset zeroes the entire backing array and clears the valid contents
-// (Len becomes 0), while retaining capacity for the next Prepare. Called
-// when a session is rebound to a different conversation so no bytes from
-// the prior conversation survive reuse.
+// Reset leaves the entire retained allocation zeroed. Prepare bounds writable
+// slices, so bytes past len(buf) are already zero. Clear through the largest
+// fill even if it was abandoned or only partially committed.
 func (s *imcCheckpoint) Reset(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	clear(s.buf[:cap(s.buf)])
+	clear(s.buf)
 	s.buf = s.buf[:0]
 	s.length = 0
 	s.prepared = 0

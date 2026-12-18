@@ -370,6 +370,36 @@ func TestBuiltinParser_TokenProvenance(t *testing.T) {
 	}
 }
 
+func TestGemmaToolResponseReasoning(t *testing.T) {
+	parser := selectDefaultParser(Fingerprint{Architecture: "gemma4"})
+	s := slot{stateMachine: parser.NewStateMachine()}
+	sm := s.stateMachine.(TokenStateMachine)
+	const prompt = "<|tool_response>result<tool_response|><|channel>thought\n"
+	for _, tt := range []struct {
+		prompt, grammar string
+		want            Channel
+	}{
+		{prompt, "", ChannelReasoning},
+		{"<|turn>model\n", "", ChannelAnswer},
+		{prompt + "<channel|>", "", ChannelAnswer},
+		{prompt, `root ::= "ok"`, ChannelAnswer},
+	} {
+		s.reset()
+		s.job = &chatJob{prompt: renderedPrompt{text: tt.prompt}, params: Params{Grammar: tt.grammar}}
+		s.primeReasoning(parser)
+		got, _ := sm.ClassifyToken("first", false)
+		if got.Channel != tt.want || got.Content != "first" || (s.reasonFlag > 0) != (tt.want == ChannelReasoning) {
+			t.Errorf("prompt %q grammar %q: got %+v, reasonFlag %d, want first token on %v", tt.prompt, tt.grammar, got, s.reasonFlag, tt.want)
+		}
+		if tt.want == ChannelReasoning {
+			sm.ClassifyToken("<channel|>", true)
+			if got, _ := sm.ClassifyToken("answer", false); got.Channel != ChannelAnswer || got.Content != "answer" {
+				t.Errorf("after thought: got %+v, want answer", got)
+			}
+		}
+	}
+}
+
 func TestSelectParser_InklingPublicContract(t *testing.T) {
 	withCleanRegistry(t)
 	for _, tc := range []struct{ architecture, headerName string }{

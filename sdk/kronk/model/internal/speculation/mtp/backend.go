@@ -65,8 +65,11 @@ func (b Backend) embeddingWidth(model llama.Model) int {
 
 // ownKVContextParams matches an own-KV MTP context to the target execution and
 // positional layout, with no recurrent rollback and one output per sequence.
-func ownKVContextParams(params, target llama.ContextParams) llama.ContextParams {
+func ownKVContextParams(params, target llama.ContextParams, targetCtx llama.Context) llama.ContextParams {
 	params.CtxType = llama.ContextTypeMTP
+	// Let llama.cpp share compatible scheduler buffers with the parent.
+	// Own-KV architectures still allocate independent sequence memory.
+	params.CtxOther = targetCtx
 	params.NCtx = target.NCtx
 	params.NBatch = target.NBatch
 	params.NUbatch = target.NUbatch

@@ -1,21 +1,56 @@
 package model
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
+)
+
+func TestIMCMediaReplayReportsNoReuse(t *testing.T) {
+	var e batchEngine
+	e.speculation = speculation.NewDisabled(&e)
+	var s slot
+	s.imcReuseSource = "checkpoint"
+	s.job = &chatJob{imcPhysicalCached: 12,
+		imcMatchKind: "media-append", imcMediaAnchorAdvance: true, imcReservationHeld: true}
+	s.imcPrep = &imcPreparation{cacheIdx: 5, baseTokens: 12, position: 7}
+	s.nPast, s.reusedPromptTokens = 7, 5
+
+	s.resetIMCMediaReuse()
+	if got := e.slotUsage(&s, 0).PromptTokensDetails.CachedTokens; got != 0 {
+		t.Errorf("replayed cached tokens: got %d, want 0", got)
+	}
+	if s.imcReuseSource != "" || s.job.imcPhysicalCached != 0 || s.job.imcMatchKind != "rebuild" {
+		t.Error("replay still reports a cache hit")
+	}
+	if s.nPast != 0 || s.imcPrep.position != 0 || s.imcPrep.baseTokens != 0 || s.imcPrep.cacheIdx != 0 {
+		t.Error("replay retained native prefix positions")
+	}
+	if !s.job.imcMediaAnchorAdvance || !s.job.imcReservationHeld {
+		t.Error("replay lost the staged advance reservation")
+	}
+}
 
 func TestIMCPreparationUsesPrefillBase(t *testing.T) {
 	e := batchEngine{model: &Model{
 		cfg: adjustGenerationBatch(adjustConfig(NewConfig(WithNSeqMax(4), WithPrefillBatchSize(2048)), 0, false), 1+defMTPNDraft, true),
 	}}
 
-	if got := e.prefillChunkSize(nil); got != 2048 {
+	if got := e.prefillDecision(nil).limit; got != 2048 {
 		t.Errorf("IMC preparation chunk: got %d, want 2048", got)
 	}
 }
 
 func TestIMCPreparationChunkEndStopsAtCheckpoint(t *testing.T) {
-	got := imcPreparationChunkEnd(0, 1000, 5000, 2048, 2500, 6000)
-	if got != 1500 {
-		t.Fatalf("chunk end: got %d, want 1500", got)
+	d := prefillDecision{limit: 2048, reason: "configured"}
+	d.capAtCheckpoints(1000, 2500, 6000, 5488)
+	if d.limit != 1500 || d.reason != "system-boundary" {
+		t.Fatalf("first chunk: got %+v, want 1500 at system boundary", d)
+	}
+	d = prefillDecision{limit: 2048, reason: "configured"}
+	d.capAtCheckpoints(4500, 2500, 6000, 5488)
+	if d.limit != 988 || d.reason != "rollback-boundary" {
+		t.Fatalf("later chunk: got %+v, want 988 at rollback boundary", d)
 	}
 }
 

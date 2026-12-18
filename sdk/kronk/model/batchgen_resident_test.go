@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"testing"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -44,11 +45,47 @@ func TestResidentSidecarBoundaries(t *testing.T) {
 						imcNewCachedTokens: boundary.tokens, samplerPromptTokens: boundary.tokens,
 						imcRestorePosition: boundary.checkpoint, params: Params{IMCReadOnly: boundary.readOnly},
 					}
-					position, reason := e.residentResumePosition(&s, &job)
-					if position != boundary.want || reason != boundary.reason {
-						t.Errorf("resident boundary: got %d/%q, want %d/%q", position, reason, boundary.want, boundary.reason)
+					match := e.matchResident(&s, &job)
+					if match.position != boundary.want || match.reason != boundary.reason {
+						t.Errorf("resident boundary: got %d/%q, want %d/%q", match.position, match.reason, boundary.want, boundary.reason)
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestResidentMissDiagnostics(t *testing.T) {
+	for _, tt := range []struct {
+		name                                            string
+		prompt                                          []llama.Token
+		stable, fallback, common, rewind, extra, decode int
+	}{
+		{"late divergence", []llama.Token{1, 2, 3, 4, 9, 6}, 5, 1, 4, 1, 3, 5},
+		{"stable boundary", []llama.Token{1, 2, 3, 4, 5, 6}, 3, 2, 5, 2, 1, 4},
+		{"checkpoint ahead", []llama.Token{1, 9, 3, 4}, 3, 3, 1, 4, 0, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fields := make(map[string]any)
+			log := func(_ context.Context, _ string, args ...any) {
+				for i := 0; i < len(args); i += 2 {
+					fields[args[i].(string)] = args[i+1]
+				}
+			}
+			e := batchEngine{model: &Model{draft: &mtpDrafter{}, log: log}}
+			s := slot{resident: &residentSequence{tokens: []llama.Token{1, 2, 3, 4, 5}},
+				job: &chatJob{ctx: t.Context(), object: ObjectChatText, imcTokenPlan: true, imcCacheHit: true,
+					imcNewCachedTokens: tt.prompt[:tt.stable], samplerPromptTokens: tt.prompt, imcRestorePosition: llama.Pos(tt.fallback)}}
+			match := e.matchResident(&s, s.job)
+			s.resident = nil
+			e.logResidentMiss(&s, match, match.reason, "checkpoint")
+			for key, want := range map[string]any{
+				"resident_tokens": 5, "common_prefix_tokens": tt.common, "required_rewind_tokens": tt.rewind,
+				"fallback_position": llama.Pos(tt.fallback), "additional_prefill_tokens": tt.extra, "input_tokens_to_decode": tt.decode,
+			} {
+				if got := fields[key]; got != want {
+					t.Errorf("%s: got %v, want %v", key, got, want)
+				}
 			}
 		})
 	}

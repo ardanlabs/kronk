@@ -113,7 +113,7 @@ func TestPrefillChunksWhilePeerGenerates(t *testing.T) {
 				e.slots = append(e.slots, tt.peer)
 			}
 			e.speculation = speculation.NewDisabled(&e)
-			pending, ok := e.addPrefillChunk(s, e.prefillChunkSize(s))
+			pending, ok := e.addPrefillChunk(s, e.prefillDecision(s).limit)
 			if !ok {
 				t.Fatal("prefill contribution was not staged")
 			}
@@ -122,6 +122,30 @@ func TestPrefillChunksWhilePeerGenerates(t *testing.T) {
 				t.Errorf("prefill: got rows %d, progress %d, want %d", e.batch.len(), s.nPrefilled, tt.want)
 			}
 		})
+	}
+}
+
+func TestPrefillDecisionCountsRunnableSlots(t *testing.T) {
+	job := &chatJob{ctx: t.Context()}
+	e := batchEngine{
+		model:           &Model{cfg: NewConfig(WithPrefillBatchSize(2048), WithPrefillBatchSizeWhileGenerating(512))},
+		batchAssembling: true,
+		batchReleased:   []bool{false, false, false, false, true, false},
+		slots: []*slot{
+			{id: 0, active: true, job: job, imcPrep: &imcPreparation{}},
+			{id: 1, active: true, job: job, prefillDone: true},
+			{id: 2, active: true, job: job, prefillTokens: []llama.Token{1}},
+			{id: 3}, {id: 4}, {id: 5, delivery: &slotDelivery{}},
+		},
+	}
+	d := e.prefillDecision(e.slots[0])
+	want := prefillDecision{configured: 2048, limit: 512, reason: "while-generating", available: 1, generating: 1, preparing: 2}
+	if d != want {
+		t.Fatalf("decision: got %+v, want %+v", d, want)
+	}
+	d.capAt(500, "batch-capacity")
+	if d.limit != 500 || d.reason != "batch-capacity" {
+		t.Errorf("limited decision: got %+v, want 500 at batch capacity", d)
 	}
 }
 

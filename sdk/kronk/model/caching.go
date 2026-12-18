@@ -18,7 +18,7 @@ type cacheResult struct {
 	cacheIdx  llama.Pos // Planned fallback checkpoint's next logical position; execution resolves its resume point at slot startup.
 	err       error     // Any error that occurred
 
-	// Token-v2 plans render the complete request twice and split the actual
+	// Token-v2 plans split the complete request's actual
 	// token sequence at the stable-render boundary. The tail is consumed
 	// directly by startSlot; it is never rendered or tokenized independently.
 	imcTokenPlan           bool
@@ -34,22 +34,12 @@ type cacheResult struct {
 	// on any free execution slot — the slot is chosen by the scheduler
 	// at startSlot. imcSessionID identifies the matched session pool
 	// entry (used by imcReleaseReservation lookup and log correlation).
-	imcSessionID    int    // Session-pool index (== imcSession.id) of the matched session.
-	imcExpectedHash string // Expected cachedMsgsHash for stale detection at startSlot
-
-	// Pure-hit snapshot-skip state. Token-v2 exact matches retain an exclusive
-	// reservation through restore and generation, so the externalized bytes
-	// can be reused without a redundant post-restore serialization.
-	imcExpectedCachedMsgs   int    // Expected cachedMsgCount at startSlot for the matched session.
-	imcExpectedTokens       int    // Expected physical KV cells at startSlot for the matched session.
-	imcExpectedPosition     int    // Expected next logical position at startSlot.
-	imcExpectedRenderHash   string // Expected cachedRenderInputHash at startSlot (set on hits; carried forward on builds/extends so commit can refresh the session field).
-	imcExpectedPromptPlan   promptPlan
+	imcSessionID int
+	imcExpectation
 	imcReadOnlyReservation  bool // True when the session is reserved for restore/use without metadata or snapshot mutation.
 	imcMediaAnchorAdvance   bool // True when a prompt-plan extension after a media anchor should be atomically committed as a larger snapshot.
 	imcMediaAppend          bool // True when the media-anchor extension contains new image or audio chunks.
 	imcNewLogicalPosition   int  // Next logical position after a media-anchor advance.
-	imcPureHitSkipSnapshot  bool // True when startSlot may skip the post-restore snapshot.
 	imcSystemBoundaryTokens int  // Exact system-prefix boundary at which to publish a missing immutable preload.
 	imcSystemCache          *imcSystemCache
 
@@ -72,6 +62,44 @@ type cacheResult struct {
 	imcMediaBuild    bool  // True if cache build requires the mtmd pipeline (images/audio in cached messages)
 	imcMediaCacheD   D     // Document with cacheable messages + tools for media cache build
 	imcMediaKVCounts []int // Media KV position counts to preserve during text-only media extend
+}
+
+// imcExpectation travels unchanged from planning to slot startup. The render
+// hash describes the incoming request, so only exact hits compare it against
+// the saved prefix. Extensions publish it with the new checkpoint.
+type imcExpectation struct {
+	imcExpectedHash       string
+	imcExpectedCachedMsgs int
+	imcExpectedTokens     int // Physical KV cells.
+	imcExpectedPosition   int // Next logical position.
+	imcExpectedPromptPlan promptPlan
+	imcExpectedRenderHash string
+}
+
+// bindIMCSession captures the reserved checkpoint under cacheMu.
+func (r *cacheResult) bindIMCSession(s *imcSession, matchKind, renderHash string) {
+	r.imcSession = s
+	r.imcSessionID = s.id
+	r.imcMatchKind = matchKind
+	r.imcReadOnlyReservation = matchKind == "exact"
+	r.imcExpectation = imcExpectation{
+		imcExpectedHash:       s.cache.cachedMsgsHash,
+		imcExpectedCachedMsgs: s.cache.cachedMsgCount,
+		imcExpectedTokens:     s.cache.totalTokensCached,
+		imcExpectedPosition:   s.cache.logicalPosition(),
+		imcExpectedPromptPlan: s.cache.promptPlan,
+		imcExpectedRenderHash: renderHash,
+	}
+}
+
+// matches checks the reserved version under cacheMu before restore or reuse.
+func (v *imcExpectation) matches(s *imcSession, exact bool) bool {
+	c := s.cache
+	return s.reserved && s.kvState != nil && s.kvState.Len() > 0 &&
+		c.cachedMsgsHash == v.imcExpectedHash && c.cachedMsgCount == v.imcExpectedCachedMsgs &&
+		c.totalTokensCached == v.imcExpectedTokens && c.logicalPosition() == v.imcExpectedPosition &&
+		(!exact || (v.imcExpectedRenderHash != "" && c.cachedRenderInputHash == v.imcExpectedRenderHash)) &&
+		(!c.hasMedia || c.promptPlan.equal(v.imcExpectedPromptPlan))
 }
 
 // clearCaches clears all cached prompt states.

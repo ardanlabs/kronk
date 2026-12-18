@@ -142,38 +142,31 @@ func (m *Model) chatStreaming(ctx context.Context, d D, streaming bool) (<-chan 
 	ch := m.wrapChannelForLogging(ctx, returnCh)
 
 	go func() {
-		batching := false
-
+		var submitErr error
 		defer func() {
-			if rec := recover(); rec != nil {
-				if !batching {
-					m.releaseIMCReservationIfHeld(prepared.cache)
-				}
-				m.recordChatFailure(ctx, requestStart, fmt.Errorf("panic: %v", rec))
-				m.sendChatError(ctx, ch, id, fmt.Errorf("%v", rec))
+			rec := recover()
+			if rec == nil && submitErr == nil {
+				return // The batch loop owns the reservation, stream and channel.
 			}
 
-			if !batching {
-				// Decrement activeStreams BEFORE close(ch). The HTTP handler
-				// (and Chat()'s range loop) blocks on the response channel; the
-				// instant close fires, the request is considered done by the
-				// caller and the next sequential request can start. The pool's
-				// evictOneIdle reads ActiveStreams() once and returns
-				// ErrServerBusy when it's still nonzero (no retry), so closing
-				// before decrementing leaves a race window where back-to-back
-				// requests against a one-slot pool flake with "no idle pool
-				// entry available to evict".
-				remaining := m.activeStreams.Add(-1)
-				metrics.AddPoolActiveStreams(m.modelInfo.ID, -1)
-				close(ch)
-				m.log(ctx, "chat-streaming", "status", "finished", "id", id, "active_streams", remaining)
+			m.releaseIMCReservationIfHeld(prepared.cache)
+			if rec != nil {
+				m.recordChatFailure(ctx, requestStart, fmt.Errorf("panic: %v", rec))
+				submitErr = fmt.Errorf("%v", rec)
+			} else {
+				m.recordChatFailure(ctx, requestStart, submitErr)
 			}
+			m.sendChatError(ctx, ch, id, submitErr)
+
+			// A sequential caller can start as soon as it sees EOF. Make the
+			// model eligible for pool eviction before closing the channel.
+			remaining := m.activeStreams.Add(-1)
+			metrics.AddPoolActiveStreams(m.modelInfo.ID, -1)
+			close(ch)
+			m.log(ctx, "chat-streaming", "status", "finished", "id", id, "active_streams", remaining)
 		}()
 
-		if m.submitToBatchEngine(ctx, ch, id, prepared, requestStart) {
-			batching = true
-			return
-		}
+		submitErr = m.submitToBatchEngine(ctx, ch, id, prepared, requestStart)
 	}()
 
 	return returnCh, nil
@@ -352,46 +345,48 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 	cachingEnabled := !params.IMCIgnore && m.cfg.IncrementalCache() &&
 		(object == ObjectChatText || (object == ObjectChatMedia && m.projFile != "" && !params.IMCReadOnly))
 
-	// IMC uses complete-conversation token planning. Render from two
-	// independent top-level maps because the Jinja path injects request
-	// defaults. Nested request data belongs to this request and remains
-	// read-only, so recursive clones are unnecessary.
+	// Each distinct render needs its own top-level map because Jinja injects
+	// request defaults. Nested request data remains read-only.
 	if cachingEnabled {
 		actualD := maps.Clone(d)
-		stableD := maps.Clone(d)
-		stableD["add_generation_prompt"] = false
-
 		actualPrompt, actualMedia, err := m.createPrompt(ctx, actualD)
 		if err != nil {
 			return renderedPrompt{}, nil, cache, fmt.Errorf("chat-streaming: render complete actual prompt: %w", err)
 		}
-		stablePrompt, stableMedia, err := m.createPrompt(ctx, stableD)
-		if err != nil {
-			return renderedPrompt{}, nil, cache, fmt.Errorf("chat-streaming: render complete stable prompt: %w", err)
+		stableD, stablePrompt, stableMedia := actualD, actualPrompt, actualMedia
+		if d["add_generation_prompt"] != false {
+			stableD = maps.Clone(d)
+			stableD["add_generation_prompt"] = false
+			stablePrompt, stableMedia, err = m.createPrompt(ctx, stableD)
+			if err != nil {
+				return renderedPrompt{}, nil, cache, fmt.Errorf("chat-streaming: render complete stable prompt: %w", err)
+			}
 		}
 
-		if params.IMCReadOnly {
+		if object == ObjectChatMedia {
+			system := m.imcSystemTokens(ctx, stableD)
+			cache = m.processIMCMediaTokenPlan(ctx, d, stableD, actualPrompt, stablePrompt, actualMedia, stableMedia, system, requestStart)
+		} else {
 			actual := llama.Tokenize(m.vocab, actualPrompt.text, m.addBOSToken, true)
-			stable := llama.Tokenize(m.vocab, stablePrompt.text, m.addBOSToken, true)
-			cache.modifiedD = d
-			if len(actualMedia) == 0 && len(stableMedia) == 0 && len(actual) > 0 && tokensHavePrefix(actual, stable) {
+			stable := actual
+			if stablePrompt.text != actualPrompt.text {
+				stable = llama.Tokenize(m.vocab, stablePrompt.text, m.addBOSToken, true)
+			}
+			if params.IMCReadOnly {
+				cache.modifiedD = d
+				if len(actualMedia) != 0 || len(stableMedia) != 0 || len(actual) == 0 || !tokensHavePrefix(actual, stable) {
+					return actualPrompt, actualMedia, cache, nil
+				}
 				cache.imcReadTarget = min(len(stable), len(actual)-1)
-				cache.imcExpectedRenderHash, _ = m.imcRenderFingerprint(d, dMessages(d))
+				if cache.imcReadTarget >= m.cfg.CacheMinTokens() {
+					cache.imcExpectedRenderHash, _ = m.imcRenderFingerprint(d, dMessages(d))
+				}
 				cache.imcTokenPlan = true
 				cache.imcSamplerPromptTokens = actual
 				cache.imcTailTokens = actual
+				return actualPrompt, actualMedia, cache, nil
 			}
-			return actualPrompt, actualMedia, cache, nil
-		}
-
-		systemTokens := m.imcSystemTokens(ctx, stableD)
-		if object == ObjectChatMedia {
-			cache = m.processIMCMediaTokenPlan(ctx, d, stableD, actualPrompt, stablePrompt, actualMedia, stableMedia, systemTokens, requestStart)
-		} else {
-			actualTokens := llama.Tokenize(m.vocab, actualPrompt.text, m.addBOSToken, true)
-			stableTokens := llama.Tokenize(m.vocab, stablePrompt.text, m.addBOSToken, true)
-
-			cache = m.processIMCTokenPlan(ctx, d, actualTokens, stableTokens, systemTokens, requestStart)
+			cache = m.processIMCTokenPlan(ctx, d, actual, stable, m.imcSystemTokens(ctx, stableD), requestStart)
 		}
 		if cache.err != nil {
 			return renderedPrompt{}, nil, cache, cache.err
@@ -414,26 +409,23 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 	return prompt, media, cache, nil
 }
 
-// releaseIMCReservationIfHeld releases an IMC session reservation when the
-// batch engine does not take ownership. Pure cache read-only exact/anchor hits
-// carry an explicit reservation too.
-func (m *Model) releaseIMCReservationIfHeld(cache cacheResult) {
-	m.imcReleaseSystemCache(cache.imcSystemCache)
-	if cache.imcSession == nil {
-		return
-	}
-	if len(cache.imcNewCacheTokens) == 0 && !cache.imcMediaBuild && !cache.imcMediaAppend && !cache.imcReadOnlyReservation {
-		return
-	}
-	m.imcReleaseReservation(cache.imcSessionID)
+// Read-only forks resolve their source on the batch loop and never reserve it.
+func (r *cacheResult) hasIMCReservation() bool {
+	return r.imcSession != nil && (r.imcReadOnlyReservation || len(r.imcNewCacheTokens) > 0 || r.imcMediaBuild || r.imcMediaAppend)
 }
 
-// submitToBatchEngine attempts to submit the prepared request to the batch engine.
-// Returns true if the job was submitted (caller should set batching=true),
-// false if batch engine is not available or not applicable.
-func (m *Model) submitToBatchEngine(ctx context.Context, ch chan ChatResponse, id string, prepared preparedChat, requestStart time.Time) bool {
+// releaseIMCReservationIfHeld handles requests the batch loop never accepted.
+func (m *Model) releaseIMCReservationIfHeld(cache cacheResult) {
+	m.imcReleaseSystemCache(cache.imcSystemCache)
+	if cache.hasIMCReservation() {
+		m.imcReleaseReservation(cache.imcSessionID)
+	}
+}
+
+// submitToBatchEngine transfers ownership to the batch loop on success.
+func (m *Model) submitToBatchEngine(ctx context.Context, ch chan ChatResponse, id string, prepared preparedChat, requestStart time.Time) error {
 	cache := prepared.cache
-	imcCacheHit := m.cfg.IncrementalCache() && (cache.cacheIdx > 0 || len(cache.imcNewCacheTokens) > 0 || cache.imcMediaBuild || cache.imcMediaAppend)
+	reserved := cache.hasIMCReservation()
 
 	_, queueSpan := otel.AddSpan(ctx, "queue-wait")
 	m.log(ctx, "request-lifecycle",
@@ -469,22 +461,15 @@ func (m *Model) submitToBatchEngine(ctx context.Context, ch chan ChatResponse, i
 		imcSessionUseMRoPE: cache.imcSession != nil && cache.imcSession.cache.useMRoPE,
 		imcPhysicalCached:  cache.imcExpectedTokens,
 		imcSessionID:       cache.imcSessionID,
-		imcCacheHit:        imcCacheHit,
+		imcCacheHit:        reserved,
 		imcRestorePosition: cache.cacheIdx,
-		reusedPromptTokens: int(cache.cacheIdx),
-		imcExpectedHash:    cache.imcExpectedHash,
 
-		imcExpectedCachedMsgs:   cache.imcExpectedCachedMsgs,
-		imcExpectedTokens:       cache.imcExpectedTokens,
-		imcExpectedPosition:     cache.imcExpectedPosition,
-		imcExpectedRenderHash:   cache.imcExpectedRenderHash,
-		imcExpectedPromptPlan:   cache.imcExpectedPromptPlan,
+		imcExpectation:          cache.imcExpectation,
 		imcReadOnlyReservation:  cache.imcReadOnlyReservation,
 		imcMediaAnchorAdvance:   cache.imcMediaAnchorAdvance,
 		imcMediaAppend:          cache.imcMediaAppend,
 		imcNewLogicalPosition:   cache.imcNewLogicalPosition,
-		imcReservationHeld:      cache.imcReadOnlyReservation || len(cache.imcNewCacheTokens) > 0 || cache.imcMediaBuild || cache.imcMediaAppend,
-		imcPureHitSkipSnapshot:  cache.imcPureHitSkipSnapshot,
+		imcReservationHeld:      reserved,
 		imcSystemBoundaryTokens: cache.imcSystemBoundaryTokens,
 		imcSystemCache:          cache.imcSystemCache,
 
@@ -507,9 +492,6 @@ func (m *Model) submitToBatchEngine(ctx context.Context, ch chan ChatResponse, i
 			metrics.ObserveChatQueueWait(m.modelInfo.ID, time.Since(job.queuedAt))
 		}
 
-		// The batch engine never took ownership, so release any exact,
-		// append, or rebuild reservation made while planning the request.
-		m.releaseIMCReservationIfHeld(cache)
 		m.log(ctx, "request-lifecycle",
 			"stage", 3,
 			"stage_name", "schedule-job",
@@ -519,12 +501,10 @@ func (m *Model) submitToBatchEngine(ctx context.Context, ch chan ChatResponse, i
 			"err", err,
 		)
 
-		m.recordChatFailure(ctx, requestStart, err)
-		m.sendChatError(ctx, ch, id, err)
-		return false
+		return err
 	}
 
-	return true
+	return nil
 }
 
 // prepareTextContext converts messages using the OpenAI array format

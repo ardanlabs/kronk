@@ -328,6 +328,25 @@ Kronk reused 3800 of 4200 prompt tokens, leaving 400 uncached. All 4200
 prompt tokens count toward context usage. The 150 output tokens bring the
 total to 4350. Do not add the cached tokens a second time.
 
+In the `batch-engine` logs, `imc_active` can be true even on a cold build.
+Check `slot-finished` for the result: `imc_cache_hit` is true when
+`imc_actual_reused_tokens` is positive. `imc_reuse_source` tells you whether
+Kronk continued a live sequence (`resident`), restored a conversation
+checkpoint (`checkpoint`) or a system prompt (`system`), or reused nothing
+(`none`).
+
+For text requests eligible for resident reuse, `imc-resident-miss` reports
+how many of the slot's `resident_tokens` match the start of the new prompt
+(`common_prefix_tokens`). `required_rewind_tokens` counts how many resident
+tokens Kronk would have to discard to reach a usable boundary. This can
+include matching tokens beyond the stable prefix.
+
+`fallback_position` is where prefill starts instead. `input_tokens_to_decode`
+counts all remaining prompt tokens. `additional_prefill_tokens` counts only
+the extra work compared with resuming at the matching stable boundary.
+For example, a one-token rewind with 10,000 extra prefill tokens means a
+small rewind could save substantial work if the model supported it.
+
 To check reuse, send a long text prompt, wait for the response, then send
 the full conversation with the response and a follow-up question. Compare
 the cached token count and `usage.time_to_first_token_ms` with the same

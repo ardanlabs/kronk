@@ -62,7 +62,7 @@ func (m *Model) imcRollbackMatch(s *imcSession, target []llama.Token) int {
 func (m *Model) imcRollbackBoundary(s *slot) int {
 	j := s.job
 	if !m.imcRollbackEligible() || j.object != ObjectChatText || len(j.media) != 0 ||
-		j.imcSession == nil || j.imcSessionMedia || s.imcPrep.sessionUpdateDisabled {
+		j.imcSession == nil || j.imcSessionMedia {
 		return 0
 	}
 	boundary := j.imcNewTotalCached - min(512, j.imcNewTotalCached/2)
