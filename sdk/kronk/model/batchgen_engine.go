@@ -235,32 +235,68 @@ func (e *batchEngine) processLoop(ctx context.Context) {
 	}
 }
 
-// processBatch handles one iteration of the batch processing loop.
+// Pending prefill progress belongs to one tray. Generation rows use the
+// engine's reusable stagedGeneration buffer.
+type batchPrefill struct {
+	text          stagedTextPrefill
+	next          int
+	media         *stagedMediaContribution
+	mediaIdx      int
+	isolated      *slot
+	logIMC        bool
+	contributions string
+}
+
 func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
+	defer func() { e.publishDiagnostics(!e.hasActiveSlots()) }()
+	e.beginBatch()
+	trackIMC := e.admitBatch(buf)
+	e.speculation.Prepare()
+	e.stageGeneration()
+	var pending batchPrefill
+	e.stageTextPrefill(&pending, trackIMC)
+	e.stageMediaPrefill(&pending)
+
+	if e.batch.len() == 0 {
+		e.batchAssembling = false
+	} else {
+		started, err := e.decodeBatch(ctx, pending.media)
+		if err != nil {
+			for _, s := range e.slots {
+				e.finishSlot(s, err)
+			}
+			e.batchAssembling = false
+			return
+		}
+		e.commitBatch(ctx, &pending, started)
+		e.speculation.AfterTargetDecode(buf)
+	}
+	if pending.isolated != nil {
+		e.processIsolatedMediaSlot(pending.isolated, pending.mediaIdx, buf)
+	}
+}
+
+func (e *batchEngine) beginBatch() {
 	e.batchIteration++
-	iteration := e.batchIteration
 	e.diagnosticPrefillStart = e.prefillNext
 	e.diagnosticPrefillSelected = -1
 	e.diagnosticIMCStart = e.imcPrepNext
 	e.diagnosticIMCSelected = -1
 	e.diagnosticGenerationRows = 0
 	e.diagnosticGeneration = e.diagnosticGeneration[:0]
-	defer func() {
-		e.publishDiagnostics(!e.hasActiveSlots())
-	}()
 
 	// Clear the batch.
 	e.batch.clear()
 	clear(e.stagedGeneration)
 	e.stagedGeneration = e.stagedGeneration[:0]
-	for i := range e.batchReleased {
-		e.batchReleased[i] = false
-	}
+	clear(e.batchReleased)
 
 	e.speculation.BeginBatch()
 
 	e.releaseCanceledSlots()
+}
 
+func (e *batchEngine) admitBatch(buf []byte) bool {
 	// A slot released after this point is quarantined until the next iteration
 	// so two requests can never contribute rows for the same stable seqID to
 	// one llama.Decode.
@@ -279,8 +315,10 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 		e.advanceIMCPreparation(buf)
 	}
 
-	e.speculation.Prepare()
+	return trackIMCSchedule
+}
 
+func (e *batchEngine) stageGeneration() {
 	// Add generation tokens first. An ordinary slot contributes one row, while
 	// a speculative slot can contribute the sampled token plus its draft rows.
 	// Adding these before prefill keeps output responsive and lets prefill use
@@ -318,24 +356,7 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 		// position, including MTP proposal and verification rows. Classic
 		// drafts still cannot reconstruct a media prefix.
 		if s.useMRoPE && (e.model.draft == nil || !e.model.draft.mtp()) {
-			idx, err := e.batch.addToken(s.sampled, s.nPast, s.seqIDs, extendedBatchOutputLogits)
-			if err != nil {
-				e.finishSlot(s, fmt.Errorf("add M-RoPE generation token: %w", err))
-				continue
-			}
-			e.stagedGeneration = append(e.stagedGeneration, stagedSlotProgress{
-				slot: s, nextPast: s.nPast + 1, outputIndex: idx,
-			})
-			e.speculation.TargetRowsStaged(s.id, speculation.TargetRange{
-				Start:   idx,
-				Count:   1,
-				BasePos: s.nPast,
-			})
-			e.diagnosticGeneration = append(e.diagnosticGeneration, BatchGenerationContribution{
-				SlotID: s.id,
-				Rows:   1,
-				Mode:   "mrope-shared",
-			})
+			e.stageSingleToken(s, "mrope-shared")
 			continue
 		}
 
@@ -345,65 +366,74 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 			continue
 		}
 		if len(generation.Candidates) > 0 {
-			batchStart := e.batch.len()
-			if _, err := e.batch.addToken(s.sampled, s.nPast, s.seqIDs, extendedBatchOutputLogits); err != nil {
-				e.finishSlot(s, fmt.Errorf("add speculative base token: %w", err))
-				continue
-			}
-			addFailed := false
-			for i, tok := range generation.Candidates {
-				if _, err := e.batch.addToken(tok, s.nPast+llama.Pos(1+i), s.seqIDs, extendedBatchOutputLogits); err != nil {
-					rollbackErr := e.batch.truncate(batchStart)
-					e.finishSlot(s, fmt.Errorf("add speculative draft token %d: %w", i, errors.Join(err, rollbackErr)))
-					addFailed = true
-					break
-				}
-			}
-			if addFailed {
-				continue
-			}
-
-			targetRange := speculation.TargetRange{
-				Start:   int32(batchStart),
-				Count:   int32(1 + len(generation.Candidates)),
-				BasePos: s.nPast,
-			}
-			if err := e.speculation.CommitGeneration(s.id, generation.Candidates, targetRange); err != nil {
-				rollbackErr := e.batch.truncate(batchStart)
-				e.finishSlot(s, errors.Join(err, rollbackErr))
-				continue
-			}
-			e.diagnosticGeneration = append(e.diagnosticGeneration, BatchGenerationContribution{
-				SlotID: s.id,
-				Rows:   int(targetRange.Count),
-				Mode:   generation.Mode,
-			})
-			s.iBatch = -1
+			e.stageSpeculativeTokens(s, generation)
 			continue
 		}
-
-		idx, err := e.batch.addToken(s.sampled, s.nPast, s.seqIDs, extendedBatchOutputLogits)
-		if err != nil {
-			e.finishSlot(s, fmt.Errorf("add generation token: %w", err))
-			continue
-		}
-		e.stagedGeneration = append(e.stagedGeneration, stagedSlotProgress{
-			slot: s, nextPast: s.nPast + 1, outputIndex: idx,
-		})
-		e.speculation.TargetRowsStaged(s.id, speculation.TargetRange{
-			Start:   idx,
-			Count:   1,
-			BasePos: s.nPast,
-		})
-		e.diagnosticGeneration = append(e.diagnosticGeneration, BatchGenerationContribution{
-			SlotID: s.id,
-			Rows:   1,
-			Mode:   "ordinary",
-		})
+		e.stageSingleToken(s, "ordinary")
 	}
-	generationRows := e.batch.len()
-	e.diagnosticGenerationRows = generationRows - batchRowsBeforeGeneration
+	e.diagnosticGenerationRows = e.batch.len() - batchRowsBeforeGeneration
+}
 
+func (e *batchEngine) stageSpeculativeTokens(s *slot, generation speculation.Generation) {
+	batchStart := e.batch.len()
+	if _, err := e.batch.addToken(s.sampled, s.nPast, s.seqIDs, extendedBatchOutputLogits); err != nil {
+		e.finishSlot(s, fmt.Errorf("add speculative base token: %w", err))
+		return
+	}
+	for i, tok := range generation.Candidates {
+		if _, err := e.batch.addToken(tok, s.nPast+llama.Pos(1+i), s.seqIDs, extendedBatchOutputLogits); err != nil {
+			rollbackErr := e.batch.truncate(batchStart)
+			e.finishSlot(s, fmt.Errorf("add speculative draft token %d: %w", i, errors.Join(err, rollbackErr)))
+			return
+		}
+	}
+
+	targetRange := speculation.TargetRange{
+		Start:   int32(batchStart),
+		Count:   int32(1 + len(generation.Candidates)),
+		BasePos: s.nPast,
+	}
+	if err := e.speculation.CommitGeneration(s.id, generation.Candidates, targetRange); err != nil {
+		rollbackErr := e.batch.truncate(batchStart)
+		e.finishSlot(s, errors.Join(err, rollbackErr))
+		return
+	}
+	e.diagnosticGeneration = append(e.diagnosticGeneration, BatchGenerationContribution{
+		SlotID: s.id,
+		Rows:   int(targetRange.Count),
+		Mode:   generation.Mode,
+	})
+	s.iBatch = -1
+}
+
+func (e *batchEngine) stageSingleToken(s *slot, mode string) {
+	idx, err := e.batch.addToken(s.sampled, s.nPast, s.seqIDs, extendedBatchOutputLogits)
+	if err != nil {
+		prefix := "add generation token"
+		if mode == "mrope-shared" {
+			prefix = "add M-RoPE generation token"
+		}
+		e.finishSlot(s, fmt.Errorf("%s: %w", prefix, err))
+		return
+	}
+	e.stagedGeneration = append(e.stagedGeneration, stagedSlotProgress{
+		slot: s, nextPast: s.nPast + 1, outputIndex: idx,
+	})
+	e.speculation.TargetRowsStaged(s.id, speculation.TargetRange{
+		Start:   idx,
+		Count:   1,
+		BasePos: s.nPast,
+	})
+	e.diagnosticGeneration = append(e.diagnosticGeneration, BatchGenerationContribution{
+		SlotID: s.id,
+		Rows:   1,
+		Mode:   mode,
+	})
+}
+
+func (e *batchEngine) stageTextPrefill(p *batchPrefill, trackIMCSchedule bool) {
+	iteration := e.batchIteration
+	generationRows := e.batch.len()
 	// Continue ordinary text prefill from one slot. The cursor remains on that
 	// owner across decode iterations until its prompt is complete, minimizing
 	// time-to-first-token for one request without delaying output rows from slots
@@ -472,6 +502,12 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 		}
 	}
 
+	p.text, p.next = stagedPrefill, selectorNext
+	p.logIMC, p.contributions = logIMC, generationContributions
+}
+
+func (e *batchEngine) stageMediaPrefill(p *batchPrefill) {
+	iteration := e.batchIteration
 	// Process at most one media contribution per iteration. The planner admits
 	// compatible causal text or embedding rows to the shared tray and leaves
 	// unsupported, unknown, non-causal, or capacity-constrained work on the
@@ -503,15 +539,10 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 		}
 	}
 
-	// Nothing to process.
-	if e.batch.len() == 0 {
-		e.batchAssembling = false
-		if mediaSlot != nil {
-			e.processIsolatedMediaSlot(mediaSlot, mediaIdx, buf)
-		}
-		return
-	}
+	p.isolated, p.mediaIdx, p.media = mediaSlot, mediaIdx, stagedMedia
+}
 
+func (e *batchEngine) decodeBatch(ctx context.Context, stagedMedia *stagedMediaContribution) (time.Time, error) {
 	// Publish the assembled tray before native decode so a slow decode remains
 	// visible to diagnostics clients while it is in progress.
 	e.publishDiagnostics(false)
@@ -536,16 +567,7 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 			}
 		}
 
-		// Fail all active slots with descriptive error.
-		overflowErr := fmt.Errorf("process-batch: %d tokens exceeds NBatch limit of %d", e.batch.len(), nBatch)
-		for _, s := range e.slots {
-			if s.active {
-				e.finishSlot(s, overflowErr)
-			}
-		}
-
-		e.batchAssembling = false
-		return
+		return time.Time{}, fmt.Errorf("process-batch: %d tokens exceeds NBatch limit of %d", e.batch.len(), nBatch)
 	}
 
 	// Lock to prevent concurrent decode with cache population.
@@ -591,16 +613,12 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 
 	if err != nil || ret != 0 {
 		e.logDecodeError(ctx, ret, err)
-
-		// Fail all active slots to prevent infinite retry loop.
-		decodeErr := decodeError(ret, err)
-		for _, s := range e.slots {
-			if s.active {
-				e.finishSlot(s, decodeErr)
-			}
-		}
-		return
+		return decodeStarted, decodeError(ret, err)
 	}
+	return decodeStarted, nil
+}
+
+func (e *batchEngine) commitBatch(ctx context.Context, p *batchPrefill, decodeStarted time.Time) {
 	// Submission succeeded. Output-free text may still be in flight; do not
 	// add a completion wait here. Released slots cannot be reused in this tray
 	// and must not receive pending progress after their state has been reset.
@@ -609,26 +627,20 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 			progress.commit()
 		}
 	}
-	if stagedPrefill.slot != nil && stagedPrefill.slot.active {
-		stagedPrefill.commit()
-		e.prefillNext = selectorNext
+	if p.text.slot != nil && p.text.slot.active {
+		p.text.commit()
+		e.prefillNext = p.next
 	}
-	if logIMC {
+	if p.logIMC {
 		e.model.log(ctx, "batch-engine", "status", "imc-generation-decoded",
-			"iteration", iteration,
-			"generation_contributions", generationContributions,
+			"iteration", e.batchIteration,
+			"generation_contributions", p.contributions,
 			"generation_rows", e.diagnosticGenerationRows, "tray_tokens", e.batch.len(),
 			"elapsed", fmtDur(time.Since(decodeStarted)))
 	}
-	if stagedMedia != nil && stagedMedia.slot.active {
-		stagedMedia.commit()
-		e.mediaNext = (mediaIdx + 1) % len(e.slots)
-	}
-
-	e.speculation.AfterTargetDecode(buf)
-
-	if mediaSlot != nil {
-		e.processIsolatedMediaSlot(mediaSlot, mediaIdx, buf)
+	if p.media != nil && p.media.slot.active {
+		p.media.commit()
+		e.mediaNext = (p.mediaIdx + 1) % len(e.slots)
 	}
 }
 
