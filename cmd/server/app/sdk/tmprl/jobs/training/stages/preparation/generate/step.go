@@ -199,10 +199,9 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		return nil
 	}
 	commitBatch := func(end int) error {
-		// Keep preview diversity when a passage supplies multiple examples:
-		// take one from each passage before taking second or third examples.
+		// Take one example from each passage before revisiting any passage.
 		if p.Input.Kind == preparation.PreparationPreview {
-			for round := range 3 {
+			for round := range target {
 				for _, decision := range state.GenerationDecisions {
 					if round < len(decision.Records) && len(state.Records) < target {
 						state.Records = append(state.Records, decision.Records[round])
@@ -441,7 +440,7 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		if err := tmprl.WriteJSON(input.Workspace, checkpoint.File, state); err != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, err
 		}
-		outcome, usage, err := Run(ctx, p.Completer, p.Input.Request, pending, previous, uint32(state.GenerationRound)*maxRequestAttempts+state.GenerationAttempts-1, feedback.String())
+		outcome, usage, err := Run(ctx, p.Completer, p.Input, pending, previous, uint32(state.GenerationRound)*maxRequestAttempts+state.GenerationAttempts-1, feedback.String())
 		if canceled := ctx.Err(); canceled != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, canceled
 		}
