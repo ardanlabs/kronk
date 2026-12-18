@@ -6,16 +6,12 @@ on:
     paths:
       - ".tla/**"
       - "sdk/pool/engine/**"
-      - "sdk/kronk/admission.go"
-      - "sdk/kronk/concurrency.go"
-      - "sdk/kronk/kronk.go"
-      - "sdk/kronk/model/model.go"
-      - "sdk/kronk/model/chat.go"
-      - "sdk/kronk/model/batchgen_*.go"
-      - "sdk/kronk/model/caching*.go"
-      - "sdk/kronk/model/imc_checkpoint.go"
+      - "sdk/kronk/*.go"
+      - "sdk/kronk/model/*.go"
       - "sdk/kronk/imc/**"
       - "sdk/storage/disk/**"
+      - "sdk/bucky/**"
+      - "sdk/malina/**"
       - ".github/workflows/tla.yml"
   pull_request:
     branches:
@@ -23,16 +19,12 @@ on:
     paths:
       - ".tla/**"
       - "sdk/pool/engine/**"
-      - "sdk/kronk/admission.go"
-      - "sdk/kronk/concurrency.go"
-      - "sdk/kronk/kronk.go"
-      - "sdk/kronk/model/model.go"
-      - "sdk/kronk/model/chat.go"
-      - "sdk/kronk/model/batchgen_*.go"
-      - "sdk/kronk/model/caching*.go"
-      - "sdk/kronk/model/imc_checkpoint.go"
+      - "sdk/kronk/*.go"
+      - "sdk/kronk/model/*.go"
       - "sdk/kronk/imc/**"
       - "sdk/storage/disk/**"
+      - "sdk/bucky/**"
+      - "sdk/malina/**"
       - ".github/workflows/tla.yml"
   workflow_dispatch:
 
@@ -51,15 +43,29 @@ permissions:
 # ships, and it downloads one checksum-pinned jar. It reads no secrets, no
 # models and no persistent cache, so fork PRs can run it as-is.
 #
-# Add the Go paths a new spec models to both `paths` lists above.
+# One job per spec directory, so the runs are parallel and a failure names the
+# spec. Add a new directory to the matrix and to RUNS in .tla/check.sh, and
+# the Go paths it models to both `paths` lists above.
 jobs:
   check:
-    name: Model check
+    name: Model check (${{ matrix.spec }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        spec:
+          - pool
+          - admission
+          - imc
+          - imcsystem
+          - batch
+          - batchseq
+          - bucky
+          - malina
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
 
       - name: Model check
-        run: bash .tla/check.sh
+        run: bash .tla/check.sh "${{ matrix.spec }}"

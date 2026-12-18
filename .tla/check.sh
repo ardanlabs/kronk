@@ -2,6 +2,7 @@
 # Parse and model-check every TLA+ spec in this directory.
 #
 #   .tla/check.sh            # all runs
+#   .tla/check.sh pool       # the runs of one spec directory
 #   .tla/check.sh PoolEngine # runs whose config name starts with PoolEngine
 #
 # Needs Java 11 or later. The TLA+ tools jar is downloaded once, at a pinned
@@ -24,6 +25,19 @@ RUNS=(
   "admission MCAdmission AdmissionLive.cfg"
   "imc MCIMCPublication IMCPublication.cfg"
   "imc MCIMCPublication IMCPublicationLive.cfg"
+  "imcsystem MCIMCSystemPool IMCSystemPool.cfg"
+  "imcsystem MCIMCSystemPool IMCSystemPoolLive.cfg"
+  "batch MCBatchEngine BatchEngine.cfg"
+  "batch MCBatchEngine BatchEngineLive.cfg"
+  "batch MCBatchEngine BatchEngineLiveQueue.cfg"
+  "batchseq MCBatchSeq BatchSeq.cfg"
+  "batchseq MCBatchSeq BatchSeqLive.cfg"
+  "bucky MCBucky Bucky.cfg"
+  "bucky MCBucky BuckyLive.cfg"
+  "bucky MCBuckyStream BuckyStream.cfg"
+  "bucky MCBuckyStream BuckyStreamLive.cfg"
+  "malina MCMalina Malina.cfg"
+  "malina MCMalina MalinaLive.cfg"
 )
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -64,7 +78,7 @@ failed=0
 ran=0
 for run in "${RUNS[@]}"; do
   read -r dir module cfg <<<"${run}"
-  if [[ -n "${filter}" && "${cfg}" != "${filter}"* ]]; then
+  if [[ -n "${filter}" && "${dir}" != "${filter}" && "${cfg}" != "${filter}"* ]]; then
     continue
   fi
   ran=$((ran + 1))
