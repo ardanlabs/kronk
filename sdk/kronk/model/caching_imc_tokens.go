@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 	"crypto/sha256"
-	"fmt"
 	"slices"
 	"time"
 
@@ -74,23 +73,12 @@ func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, sy
 		best = m.imcFindStoredSession(ctx, target, nil, matches)
 	}
 
-	// System is an immutable preload tier. Search it only when no Current
-	// working cache can serve the request, then reserve a separate destination
-	// session for the new Current state.
-	var systemCache *imcSystemCache
-	if best == nil {
-		systemCache = m.imcFindSystemCache(system)
-	}
-
 	matchKind := "rebuild"
 	matchReason := "no-complete-prefix"
 	reusable := 0
-	clearSeq := true
-	var selected *imcSession
-	if best != nil {
-		selected = best
+	selected := best
+	if selected != nil {
 		reusable = len(selected.cache.cachedTokens)
-		clearSeq = false
 		selected.reserved = true
 		if reusable == targetLen {
 			matchKind = "exact"
@@ -101,61 +89,27 @@ func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, sy
 		}
 		selected.lastUsed = time.Now()
 	} else {
-		selected = m.imcRebuildSession()
-		if selected == nil {
-			if systemCache != nil {
-				systemCache.activeRestores--
-			}
+		selected, result.err = m.imcReserveRebuild(ctx, messageCount(d))
+		if result.err != nil {
 			m.cacheMu.Unlock()
-			result.err = fmt.Errorf("imc: server busy processing other requests, try again shortly")
 			return result
 		}
-		selected.reserved = true
-		selected.replacing = true
-		m.cacheMu.Unlock()
-		resetErr := resetSessionForRequest(ctx, selected, messageCount(d))
-		m.cacheMu.Lock()
-		selected.replacing = false
-		resetSessionMetadata(selected)
-		m.imcNewStoredIdentity(selected)
-		selected.reserved = true
-		if resetErr != nil {
-			selected.reserved = false
-			if systemCache != nil {
-				systemCache.activeRestores--
-			}
-			m.cacheMu.Unlock()
-			result.err = fmt.Errorf("imc: reset session store: %w", resetErr)
-			return result
-		}
-		if systemCache != nil {
-			reusable = len(systemCache.cachedTokens)
-			clearSeq = false
+		result.imcSystemCache = m.imcFindSystemCache(system)
+		if result.imcSystemCache != nil {
+			reusable = len(system)
 			matchKind = "append"
 			matchReason = "system-cache-prefix"
 		}
 	}
 
 	result.cacheIdx = llama.Pos(reusable)
-	result.imcSession = selected
-	result.imcSessionID = selected.id
-	result.imcExpectedHash = selected.cache.cachedMsgsHash
-	result.imcExpectedCachedMsgs = selected.cache.cachedMsgCount
-	result.imcExpectedTokens = selected.cache.totalTokensCached
-	result.imcExpectedPosition = selected.cache.logicalPosition()
-	if fingerprintOK {
-		result.imcExpectedRenderHash = renderFingerprint
-	}
+	result.bindIMCSession(selected, matchKind, renderFingerprint)
 	result.imcTailTokens = actual[targetLen:]
 	result.imcNewCacheTokens = target[reusable:]
 	result.imcNewTotalCached = targetLen
 	result.imcNewCachedMsgCount = messageCount(d)
-	result.imcClearSeq = clearSeq
+	result.imcClearSeq = reusable == 0
 	result.imcNewCachedTokens = target
-	result.imcMatchKind = matchKind
-	result.imcReadOnlyReservation = matchKind == "exact"
-	result.imcPureHitSkipSnapshot = matchKind == "exact"
-	result.imcSystemCache = systemCache
 	if reusable == 0 && len(system) >= m.cfg.CacheMinTokens() {
 		result.imcSystemBoundaryTokens = len(system)
 	}

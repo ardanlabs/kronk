@@ -17,20 +17,19 @@ import (
 // extension. position advances only after both target and MTP draft state have
 // decoded successfully.
 type imcPreparation struct {
-	cacheIdx              llama.Pos
-	baseTokens            int
-	tokens                []llama.Token // Execution suffix, independent of the planner's fallback extension.
-	nextToken             int
-	position              int
-	sessionUpdateDisabled bool
-	media                 *imcMediaPreparation
+	cacheIdx   llama.Pos
+	baseTokens int
+	tokens     []llama.Token // Execution suffix, independent of the planner's fallback extension.
+	nextToken  int
+	position   int
+	media      *imcMediaPreparation
 }
 
 // queueIMCMediaPreparation leaves all target prefill to subsequent preparation
 // turns. Text-only media-anchor advances use the existing text continuation.
-func (e *batchEngine) queueIMCMediaPreparation(s *slot, cacheIdx llama.Pos, sessionUpdateDisabled bool) error {
+func (e *batchEngine) queueIMCMediaPreparation(s *slot, cacheIdx llama.Pos) error {
 	job := s.job
-	prep := imcPreparation{cacheIdx: cacheIdx, position: int(cacheIdx), sessionUpdateDisabled: sessionUpdateDisabled}
+	prep := imcPreparation{cacheIdx: cacheIdx, position: int(cacheIdx)}
 	s.imcPrep = &prep
 	if !job.imcMediaBuild && !job.imcMediaAppend {
 		prep.tokens = job.imcNewCacheTokens
@@ -235,7 +234,7 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 	sessionWasCommitted := false
 	if job.imcMediaAnchorAdvance {
 		job.imcNewLogicalPosition = prep.position
-	} else if !prep.sessionUpdateDisabled {
+	} else {
 		hasMedia := len(job.imcMediaKVCounts) > 0
 		e.model.imcCommitSession(job.ctx, job.imcSession, job.imcNewMsgsHash, job.imcNewTotalCached,
 			job.imcNewCachedMsgCount, job.imcNewCachedTokens, hasMedia, job.imcMediaKVCounts,
@@ -249,10 +248,8 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 	e.model.log(job.ctx, "start-slot", "status", "imc-cache-ready", "slot", s.id, "seq", s.seqID,
 		"total_cached", job.imcNewTotalCached, "resumable", true, "session_committed", sessionWasCommitted)
 
-	sessionUpdateDisabled := prep.sessionUpdateDisabled
-	position := prep.position
 	s.imcPrep = nil
-	e.finishStartSlot(s, job, llama.Pos(position), sessionUpdateDisabled, sessionWasCommitted, buf)
+	e.finishStartSlot(s, job, llama.Pos(prep.position), sessionWasCommitted, buf)
 }
 
 func (e *batchEngine) advanceIMCMediaPreparation(s *slot, selectorStart, selectedIndex int, preparationSlots []int, buf []byte) {
@@ -363,7 +360,7 @@ func (e *batchEngine) advanceIMCMediaPreparation(s *slot, selectorStart, selecte
 	s.imcPrep = nil
 	s.mediaPrefilling = false
 	e.imcPrepNext = imcPreparationNext(selectedIndex, len(e.slots), true)
-	e.finishStartSlot(s, job, llama.Pos(prep.position), prep.sessionUpdateDisabled, sessionWasCommitted, buf)
+	e.finishStartSlot(s, job, llama.Pos(prep.position), sessionWasCommitted, buf)
 }
 
 func imcPreparationNext(selected, slots int, complete bool) int {

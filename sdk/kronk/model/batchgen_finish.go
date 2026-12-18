@@ -107,10 +107,7 @@ func (e *batchEngine) releaseSlot(s *slot, err error, delivered bool, elapsed ti
 	}
 	e.model.decodeMu.Unlock()
 
-	if s.job.hasIMCReservation() {
-		e.model.imcReleaseReservation(s.job.imcSessionID)
-		s.job.imcReservationHeld = false
-	}
+	s.job.releaseIMCReservation(e.model)
 	s.job.releaseIMCSystemCache(e.model)
 	if s.prefillSpan != nil {
 		s.prefillSpan.End()
@@ -241,9 +238,8 @@ func (e *batchEngine) finishSlotCache(s *slot, inputMessages int) {
 		}
 		e.model.cacheMu.Unlock()
 	}
-	if s.job.hasIMCReservation() && !e.model.imcStorageEnabled() {
-		e.model.imcReleaseReservation(s.job.imcSessionID)
-		s.job.imcReservationHeld = false
+	if !e.model.imcStorageEnabled() {
+		s.job.releaseIMCReservation(e.model)
 	}
 }
 
@@ -700,10 +696,7 @@ func (e *batchEngine) failJob(job *chatJob, err error) {
 		metrics.ObserveChatRequestDuration(e.model.modelInfo.ID, class, time.Since(job.requestStart))
 	}
 
-	// Release the IMC reservation if this job reserved a session.
-	if job.hasIMCReservation() {
-		e.model.imcReleaseReservation(job.imcSessionID)
-	}
+	job.releaseIMCReservation(e.model)
 	job.releaseIMCSystemCache(e.model)
 
 	// Decrement activeStreams BEFORE close(job.ch). See finishSlot's

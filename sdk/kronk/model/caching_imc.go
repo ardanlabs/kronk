@@ -208,6 +208,28 @@ func resetSessionStores(ctx context.Context, s *imcSession) error {
 	return errors.Join(errs...)
 }
 
+// imcReserveRebuild enters and returns with cacheMu held. Hide the victim
+// from both writers and read-only restores while clearing its stores.
+func (m *Model) imcReserveRebuild(ctx context.Context, incomingMessages int) (*imcSession, error) {
+	s := m.imcRebuildSession()
+	if s == nil {
+		return nil, errors.New("imc: server busy processing other requests, try again shortly")
+	}
+	s.reserved = true
+	s.replacing = true
+	m.cacheMu.Unlock()
+	err := resetSessionForRequest(ctx, s, incomingMessages)
+	m.cacheMu.Lock()
+	s.replacing = false
+	resetSessionMetadata(s)
+	if err != nil {
+		return nil, fmt.Errorf("imc: reset session store: %w", err)
+	}
+	m.imcNewStoredIdentity(s)
+	s.reserved = true
+	return s, nil
+}
+
 // resetSessionForRequest is the only reset that may release oversized arrays.
 // The planner owns the reservation and has not yet cleared the outgoing prefix.
 func resetSessionForRequest(ctx context.Context, s *imcSession, incomingMessages int) error {
@@ -391,13 +413,15 @@ func (m *Model) imcCommitMediaAdvance(ctx context.Context, session *imcSession, 
 // RAM-only sessions become visible to planners immediately. Persistence-enabled
 // sessions retain the reservation through completion and Save so borrowed bytes
 // cannot change underneath storage. Call this only after the RAM checkpoint and
-// metadata have committed for the same prefix.
-func (m *Model) imcPublishSession(session *imcSession) {
+// metadata have committed for the same prefix. It returns whether the job
+// still owns the reservation.
+func (m *Model) imcPublishSession(session *imcSession) bool {
 	if session == nil {
-		return
+		return false
 	}
 
 	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
 	session.updatePrefixHash()
 	session.kvState.observe(session.cache.cachedMsgCount)
 	session.draftKVState.observe(session.cache.cachedMsgCount)
@@ -405,5 +429,5 @@ func (m *Model) imcPublishSession(session *imcSession) {
 	session.snapshotBytes = imcSnapshotBytes(session.kvState, session.draftKVState, session.pendingH) + session.rollbackBytes()
 	session.highWaterContext = max(session.highWaterContext, session.cache.totalTokensCached)
 	session.reserved = m.imcStorageEnabled()
-	m.cacheMu.Unlock()
+	return session.reserved
 }

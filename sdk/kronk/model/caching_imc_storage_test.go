@@ -166,8 +166,8 @@ func publishStorageTestSession(t *testing.T, m *Model, media bool) (*chatJob, D)
 		commitTestStore(t, s.draftKVState, 2)
 		s.pendingH = []float32{0.25, -0.5}
 	}
-	m.imcPublishSession(s)
-	job := chatJob{imcSession: s, imcSessionID: s.id, imcReservationHeld: true, imcUsageVersion: m.imcBeginRequestUsage(s),
+	held := m.imcPublishSession(s)
+	job := chatJob{imcSession: s, imcSessionID: s.id, imcReservationHeld: held, imcUsageVersion: m.imcBeginRequestUsage(s),
 		imcRequest: d.Clone(), d: d, params: Params{Temperature: 0.35}}
 	return &job, d
 }

@@ -461,8 +461,8 @@ func TestProcessIMCTokenPlanReservesExactMatch(t *testing.T) {
 	if result.imcMatchKind != "exact" {
 		t.Errorf("imcMatchKind = %q, want exact", result.imcMatchKind)
 	}
-	if !result.imcPureHitSkipSnapshot {
-		t.Error("imcPureHitSkipSnapshot = false, want true")
+	if !result.imcReadOnlyReservation || !result.imcExpectation.matches(session, true) {
+		t.Error("exact hit did not capture the reserved checkpoint")
 	}
 	if !session.reserved {
 		t.Error("session.reserved = false, want true")

@@ -2,7 +2,6 @@ package model
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"time"
 
@@ -117,25 +116,9 @@ func (m *Model) processIMCMediaPlans(ctx context.Context, d, stableD D, actual, 
 		}
 	}
 	if selected == nil {
-		selected = m.imcRebuildSession()
-		if selected == nil {
+		selected, result.err = m.imcReserveRebuild(ctx, messageCount(d))
+		if result.err != nil {
 			m.cacheMu.Unlock()
-			result.err = fmt.Errorf("imc: server busy processing other requests, try again shortly")
-			return result
-		}
-		selected.reserved = true
-		selected.replacing = true
-		m.cacheMu.Unlock()
-		resetErr := resetSessionForRequest(ctx, selected, messageCount(d))
-		m.cacheMu.Lock()
-		selected.replacing = false
-		resetSessionMetadata(selected)
-		m.imcNewStoredIdentity(selected)
-		selected.reserved = true
-		if resetErr != nil {
-			selected.reserved = false
-			m.cacheMu.Unlock()
-			result.err = fmt.Errorf("imc: reset session store: %w", resetErr)
 			return result
 		}
 		result.imcMediaBuild = true
@@ -154,19 +137,7 @@ func (m *Model) processIMCMediaPlans(ctx context.Context, d, stableD D, actual, 
 	if !result.imcMediaAnchorAdvance {
 		selected.lastUsed = time.Now()
 	}
-	result.imcSession = selected
-	result.imcSessionID = selected.id
-	result.imcMatchKind = matchKind
-	result.imcExpectedHash = selected.cache.cachedMsgsHash
-	result.imcExpectedCachedMsgs = selected.cache.cachedMsgCount
-	result.imcExpectedTokens = selected.cache.totalTokensCached
-	result.imcExpectedPosition = selected.cache.logicalPosition()
-	result.imcExpectedPromptPlan = selected.cache.promptPlan
-	if fingerprintOK {
-		result.imcExpectedRenderHash = renderFingerprint
-	}
-	result.imcReadOnlyReservation = matchKind == "exact"
-	result.imcPureHitSkipSnapshot = result.imcReadOnlyReservation
+	result.bindIMCSession(selected, matchKind, renderFingerprint)
 	m.cacheMu.Unlock()
 
 	if matchKind != "exact" {

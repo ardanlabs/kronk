@@ -58,20 +58,13 @@ type chatJob struct {
 	imcRestorePosition llama.Pos   // Planned fallback checkpoint boundary, independent of the slot's execution resume point.
 	reusedPromptTokens int         // Logical prompt-prefix tokens reused by this request.
 	imcSnapshotReused  bool        // True after a prior externalized target snapshot is restored successfully.
-	imcExpectedHash    string      // Expected cachedMsgsHash for stale detection at startSlot (a concurrent extend may have moved the session forward)
 
-	// Pure-hit snapshot-skip state mirrored from cacheResult.
-	imcExpectedCachedMsgs   int    // Expected cachedMsgCount at startSlot.
-	imcExpectedTokens       int    // Expected physical KV cells at startSlot.
-	imcExpectedPosition     int    // Expected next logical position at startSlot.
-	imcExpectedRenderHash   string // Expected cachedRenderInputHash at startSlot (carried forward on builds/extends so commit can refresh the session field).
-	imcExpectedPromptPlan   promptPlan
+	imcExpectation
 	imcReadOnlyReservation  bool // True when the session is reserved for restore/use without metadata or snapshot mutation.
 	imcMediaAnchorAdvance   bool // True when a prompt-plan extension after a media anchor should be atomically committed as a larger snapshot.
 	imcMediaAppend          bool // True when the media-anchor extension contains new image or audio chunks.
 	imcNewLogicalPosition   int  // Next logical position after a media-anchor advance.
 	imcReservationHeld      bool // True until this request publishes or releases its reservation.
-	imcPureHitSkipSnapshot  bool // True when startSlot may skip the post-restore snapshot.
 	imcSystemBoundaryTokens int  // Exact system-prefix boundary for publishing a missing immutable preload.
 	imcSystemCache          *imcSystemCache
 
@@ -94,6 +87,14 @@ type chatJob struct {
 
 func (j *chatJob) hasIMCReservation() bool {
 	return j != nil && j.imcSession != nil && j.imcReservationHeld
+}
+
+// A published session may already have another owner when this job finishes.
+func (j *chatJob) releaseIMCReservation(m *Model) {
+	if j.hasIMCReservation() {
+		j.imcReservationHeld = false
+		m.imcReleaseReservation(j.imcSessionID)
+	}
 }
 
 func (j *chatJob) releaseIMCSystemCache(m *Model) {
