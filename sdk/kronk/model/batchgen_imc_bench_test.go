@@ -2,6 +2,7 @@ package model_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,13 @@ func BenchmarkIMCSnapshot(b *testing.B) {
 	benchmarkIMCChat(b, true)
 }
 
-func benchmarkIMCChat(b *testing.B, measureSnapshot bool) {
+type imcBenchmark struct {
+	krn     *kronk.Kronk
+	capture time.Duration
+}
+
+func newIMCBenchmark(b *testing.B, measureSnapshot bool) *imcBenchmark {
+	b.Helper()
 	if testing.Short() {
 		b.Skip("model inference skipped in short mode")
 	}
@@ -41,8 +48,8 @@ func benchmarkIMCChat(b *testing.B, measureSnapshot bool) {
 
 	// This single-slot benchmark waits for each Chat to complete. The log
 	// interval includes synchronization, buffer preparation and target capture.
+	var bench imcBenchmark
 	var started time.Time
-	var capture time.Duration
 	log := func(_ context.Context, msg string, args ...any) {
 		if msg != "start-slot" || len(args) < 2 || args[0] != "status" {
 			return
@@ -51,7 +58,7 @@ func benchmarkIMCChat(b *testing.B, measureSnapshot bool) {
 		case "imc-snapshot-start":
 			started = time.Now()
 		case "imc-snapshot-done":
-			capture += time.Since(started)
+			bench.capture += time.Since(started)
 		}
 	}
 	opts := []model.Option{model.WithModelFiles(path.ModelFiles), model.WithContextWindow(8192),
@@ -70,22 +77,29 @@ func benchmarkIMCChat(b *testing.B, measureSnapshot bool) {
 			b.Errorf("unload: %v", err)
 		}
 	})
+	bench.krn = krn
+	return &bench
+}
+
+func (bench *imcBenchmark) chat(b *testing.B, request model.D) *model.Usage {
+	bench.capture = 0
+	resp, err := bench.krn.Chat(b.Context(), request)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if resp.Usage == nil || resp.Usage.CompletionTokens != 1 {
+		b.Fatalf("expected one generated token, got usage %+v", resp.Usage)
+	}
+	return resp.Usage
+}
+
+func benchmarkIMCChat(b *testing.B, measureSnapshot bool) {
+	bench := newIMCBenchmark(b, measureSnapshot)
 
 	user := model.TextMessage(model.RoleUser, strings.Repeat("The warehouse has five crates.\n", 512)+"How many crates?")
 	base := model.D{"messages": model.Messages(user), "max_tokens": 1, "temperature": 0.0, "seed": uint32(42), "enable_thinking": false}
 	for _, scenario := range []string{"ignore", "rebuild", "exact", "read-only", "append"} {
 		b.Run(scenario, func(b *testing.B) {
-			ctx := b.Context()
-			chat := func(request model.D) *model.Usage {
-				resp, err := krn.Chat(ctx, request)
-				if err != nil {
-					b.Fatal(err)
-				}
-				if resp.Usage == nil || resp.Usage.CompletionTokens != 1 {
-					b.Fatalf("expected one generated token, got usage %+v", resp.Usage)
-				}
-				return resp.Usage
-			}
 			request := base.Clone()
 			var setup func()
 			switch scenario {
@@ -98,23 +112,23 @@ func benchmarkIMCChat(b *testing.B, measureSnapshot bool) {
 				other["messages"] = model.Messages(model.TextMessage(model.RoleUser, "What is the capital of France?"))
 				ignore := other.Clone()
 				ignore["imc_ignore"] = true
-				setup = func() { chat(other); chat(ignore) }
+				setup = func() { bench.chat(b, other); bench.chat(b, ignore) }
 			case "read-only":
 				request["imc_readonly"] = true
 			case "append":
 				request["messages"] = model.Messages(user, model.TextMessage(model.RoleAssistant, "Five."),
 					model.TextMessage(model.RoleUser, "How many remain after removing one?"))
-				setup = func() { chat(base) }
+				setup = func() { bench.chat(b, base) }
 			}
-			chat(base)
-			prefix := krn.IMCSessions()[0].Context
+			bench.chat(b, base)
+			prefix := bench.krn.IMCSessions()[0].Context
 			if prefix == 0 {
 				b.Fatal("warmup did not publish a checkpoint")
 			}
 			if setup != nil {
 				setup()
 			}
-			chat(request)
+			bench.chat(b, request)
 
 			var prompt, reused int
 			var ttft float64
@@ -126,9 +140,8 @@ func benchmarkIMCChat(b *testing.B, measureSnapshot bool) {
 					setup()
 					b.StartTimer()
 				}
-				capture = 0
-				usage := chat(request)
-				snapshots += capture
+				usage := bench.chat(b, request)
+				snapshots += bench.capture
 				cached := usage.PromptTokensDetails.CachedTokens
 				switch scenario {
 				case "ignore", "rebuild":
@@ -158,5 +171,70 @@ func benchmarkIMCChat(b *testing.B, measureSnapshot bool) {
 			}
 			b.ReportMetric(ttft/float64(b.N), "ttft-ms/op")
 		})
+	}
+}
+
+// BenchmarkIMCReplay compares the same append after displacing the live slot
+// with either the latest checkpoint or its predecessor. Both paths publish
+// the final prefix. The intermediate capture is the cost of keeping it current.
+func BenchmarkIMCReplay(b *testing.B) {
+	bench := newIMCBenchmark(b, true)
+	displace := model.D{"messages": model.Messages(model.TextMessage(model.RoleUser, "Hello")), "max_tokens": 1, "imc_ignore": true, "enable_thinking": false}
+	for _, repeats := range []int{64, 512, 1024} {
+		user := model.TextMessage(model.RoleUser, strings.Repeat("The warehouse has five crates.\n", repeats)+"How many crates?")
+		base := model.D{"messages": model.Messages(user), "max_tokens": 1, "temperature": 0.0, "seed": uint32(42), "enable_thinking": false}
+		for _, tc := range []struct{ gap, suffix int }{
+			{0, 0}, {16, 0}, {48, 0}, {112, 0}, {240, 0}, {496, 0},
+			{0, 64}, {16, 64}, {48, 64}, {112, 64}, {240, 64}, {496, 64},
+		} {
+			b.Run(fmt.Sprintf("lines=%d/gapExtra=%d/suffixExtra=%d", repeats, tc.gap, tc.suffix), func(b *testing.B) {
+				middle := base.Clone()
+				messages := model.Messages(user, model.TextMessage(model.RoleAssistant, "Five."+strings.Repeat(" red", tc.gap)), model.TextMessage(model.RoleUser, "How many?"))
+				middle["messages"] = messages
+				next := base.Clone()
+				next["messages"] = model.Messages(messages, model.TextMessage(model.RoleAssistant, "Five."+strings.Repeat(" blue", tc.suffix)), model.TextMessage(model.RoleUser, "How many remain?"))
+
+				bench.chat(b, base)
+				old := bench.krn.IMCSessions()[0].Context
+				bench.chat(b, middle)
+				latest := bench.krn.IMCSessions()[0].Context
+				bench.chat(b, next)
+				final := bench.krn.IMCSessions()[0].Context
+				if old == 0 || latest <= old || final <= latest {
+					b.Fatal("expected three increasing checkpoints")
+				}
+
+				var current, replay, saved float64
+				order := [2]int{latest, old}
+				for b.Loop() {
+					for _, prefix := range order {
+						bench.chat(b, base)
+						if prefix == latest {
+							bench.chat(b, middle)
+							if bench.capture == 0 {
+								b.Fatal("missing intermediate capture")
+							}
+							saved += bench.capture.Seconds() * 1000
+						}
+						bench.chat(b, displace)
+						usage := bench.chat(b, next)
+						if got := usage.PromptTokensDetails.CachedTokens; got != prefix || bench.capture == 0 {
+							b.Fatalf("restored %d tokens, want %d with a fresh final checkpoint (capture %v)", got, prefix, bench.capture)
+						}
+						if prefix == latest {
+							current += usage.TimeToFirstTokenMS
+						} else {
+							replay += usage.TimeToFirstTokenMS
+						}
+					}
+					order[0], order[1] = order[1], order[0]
+				}
+				b.ReportMetric(float64(old), "prefix-tokens")
+				b.ReportMetric(float64(final-latest), "suffix-tokens")
+				b.ReportMetric(float64(latest-old), "replay-tokens")
+				b.ReportMetric(saved/float64(b.N), "snapshot-ms/op")
+				b.ReportMetric((replay-current)/float64(b.N), "extra-ttft-ms/op")
+			})
+		}
 	}
 }
