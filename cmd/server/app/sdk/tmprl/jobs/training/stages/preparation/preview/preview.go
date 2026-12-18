@@ -106,7 +106,7 @@ func Units(document providers.Document, goal preparation.Goal, count int) ([]pre
 // Preview's record limit is independent of its number of sampled passages.
 func sampleRecords(units []preparation.SourceUnit, records []training.Record, count int) []training.Record {
 	selected := make([]training.Record, 0, min(count, len(records)))
-	for round := range 3 {
+	for round := range count {
 		for _, unit := range units {
 			index := 0
 			for _, record := range records {

@@ -40,7 +40,7 @@ func TestRun(t *testing.T) {
 		{Reference: "ferry", Evidence: "Ferry schedule\nThe ferry leaves at noon and returns at dusk.", Targets: []string{"The ferry returns at dusk.", "The ferry leaves at noon."}},
 	}
 	valid := `{"decisions":[{"reason":"none","examples":[{"prompt":" When does the ferry leave? ","answer_quote":"The ferry leaves at noon.","target_id":0}],"evidence_id":2},{"reason":"none","examples":[{"prompt":"When does the harbor open?","answer_quote":"The harbor opens at dawn.","target_id":0}],"evidence_id":1}]}`
-	outcome, usage, err := generate.Run(t.Context(), completer{content: valid}, request, units, nil, 0, "")
+	outcome, usage, err := generate.Run(t.Context(), completer{content: valid}, preparation.PreparationInput{Request: request, Kind: preparation.PreparationFull}, units, nil, 0, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,19 +64,19 @@ func TestRun(t *testing.T) {
 		"target from other unit": strings.Replace(valid, `"evidence_id":2`, `"evidence_id":1`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if got, _, err := generate.Run(t.Context(), completer{content: response}, request, units, nil, 0, ""); err == nil || len(got.Decisions) != 0 {
+			if got, _, err := generate.Run(t.Context(), completer{content: response}, preparation.PreparationInput{Request: request, Kind: preparation.PreparationFull}, units, nil, 0, ""); err == nil || len(got.Decisions) != 0 {
 				t.Fatalf("accepted invalid response: %+v, %v", got, err)
 			}
 		})
 	}
-	if got, _, err := generate.Run(t.Context(), completer{content: valid}, request, units, records, 0, ""); err != nil || len(got.Decisions) != 2 || len(got.Decisions[0].Records) != 0 || len(got.Decisions[1].Records) != 0 || !got.Decisions[0].Complete || !got.Decisions[1].Complete || got.Decisions[0].Reason != "" || got.Decisions[1].Reason != "" {
+	if got, _, err := generate.Run(t.Context(), completer{content: valid}, preparation.PreparationInput{Request: request, Kind: preparation.PreparationFull}, units, records, 0, ""); err != nil || len(got.Decisions) != 2 || len(got.Decisions[0].Records) != 0 || len(got.Decisions[1].Records) != 0 || !got.Decisions[0].Complete || !got.Decisions[1].Complete || got.Decisions[0].Reason != "" || got.Decisions[1].Reason != "" {
 		t.Fatalf("exact retained examples must resolve without adding duplicates: %+v, %v", got, err)
 	}
-	if got, _, err := generate.Run(t.Context(), completer{content: strings.Replace(valid, "When does the ferry leave?", "Describe the ferry", 1)}, request, units, nil, 0, ""); err != nil || len(got.Decisions[0].Records) != 1 || len(got.Decisions[1].Records) != 0 || got.Decisions[1].Complete || !strings.Contains(got.Decisions[1].Reason, "question mark") {
+	if got, _, err := generate.Run(t.Context(), completer{content: strings.Replace(valid, "When does the ferry leave?", "Describe the ferry", 1)}, preparation.PreparationInput{Request: request, Kind: preparation.PreparationFull}, units, nil, 0, ""); err != nil || len(got.Decisions[0].Records) != 1 || len(got.Decisions[1].Records) != 0 || got.Decisions[1].Complete || !strings.Contains(got.Decisions[1].Reason, "question mark") {
 		t.Fatalf("invalid question discarded the valid peer: %+v, %v", got, err)
 	}
 	want := errors.New("provider unavailable")
-	if _, usage, err := generate.Run(t.Context(), completer{err: want}, request, units, nil, 0, ""); !errors.Is(err, want) || usage.PromptTokens != 12 {
+	if _, usage, err := generate.Run(t.Context(), completer{err: want}, preparation.PreparationInput{Request: request, Kind: preparation.PreparationFull}, units, nil, 0, ""); !errors.Is(err, want) || usage.PromptTokens != 12 {
 		t.Fatalf("provider failure/usage: %+v, %v", usage, err)
 	}
 }
@@ -88,7 +88,7 @@ func TestRunAbstentions(t *testing.T) {
 	}
 	request := preparation.PreparationRequest{Goal: preparation.GoalQuestionAnswer}
 	valid := `{"decisions":[{"evidence_id":1,"examples":[],"reason":"no_supported_example"},{"evidence_id":2,"examples":[{"prompt":"What activity develops skill?","answer_quote":"Skill develops when we produce, not consume.","target_id":0}],"reason":"none"}]}`
-	outcome, _, err := generate.Run(t.Context(), completer{content: valid}, request, units, nil, 0, "")
+	outcome, _, err := generate.Run(t.Context(), completer{content: valid}, preparation.PreparationInput{Request: request, Kind: preparation.PreparationFull}, units, nil, 0, "")
 	if err != nil || len(outcome.Decisions) != 2 {
 		t.Fatalf("mixed decisions: %+v, %v", outcome, err)
 	}
@@ -108,7 +108,7 @@ func TestRunAbstentions(t *testing.T) {
 		"unsupported coverage": strings.Replace(valid, `"no_supported_example"`, `"already_covered"`, 1),
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, _, err := generate.Run(t.Context(), completer{content: response}, request, units, nil, 0, "")
+			got, _, err := generate.Run(t.Context(), completer{content: response}, preparation.PreparationInput{Request: request, Kind: preparation.PreparationFull}, units, nil, 0, "")
 			if name == "invalid reason" {
 				if err != nil || len(got.Decisions) != 2 || got.Decisions[0].Complete || got.Decisions[0].Reason != "an empty passage result requires reason=no_supported_example; " || len(got.Decisions[0].Records) != 0 || !got.Decisions[1].Complete || len(got.Decisions[1].Records) != 1 {
 					t.Fatalf("source reason conflict discarded the valid peer or became an omission: %+v, %v", got, err)
@@ -148,7 +148,7 @@ func TestRunTargetIDSchema(t *testing.T) {
 				}
 				return providers.Completion{Content: `{"decisions":[{"evidence_id":1,"examples":[],"reason":"no_supported_example"}]}`}, nil
 			})
-			if _, _, err := generate.Run(t.Context(), model, preparation.PreparationRequest{Goal: test.goal}, []preparation.SourceUnit{unit}, nil, 0, ""); err != nil {
+			if _, _, err := generate.Run(t.Context(), model, preparation.PreparationInput{Request: preparation.PreparationRequest{Goal: test.goal}, Kind: preparation.PreparationFull}, []preparation.SourceUnit{unit}, nil, 0, ""); err != nil {
 				t.Fatal(err)
 			}
 			decision := schema["properties"].(map[string]any)["decisions"].(map[string]any)["items"].(map[string]any)
@@ -193,7 +193,7 @@ func TestRunExampleCountsAndExactSpans(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				out, _, err := generate.Run(t.Context(), completer{content: string(data)}, preparation.PreparationRequest{Goal: goal}, []preparation.SourceUnit{unit}, nil, 0, "")
+				out, _, err := generate.Run(t.Context(), completer{content: string(data)}, preparation.PreparationInput{Request: preparation.PreparationRequest{Goal: goal}, Kind: preparation.PreparationFull}, []preparation.SourceUnit{unit}, nil, 0, "")
 				if count == 4 {
 					if err == nil || len(out.Decisions) != 0 {
 						t.Fatalf("accepted four examples: %+v, %v", out, err)
@@ -223,7 +223,7 @@ func TestRunRejectsFabricatedOrRepeatedSpans(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, _, err := generate.Run(t.Context(), completer{content: string(data)}, preparation.PreparationRequest{Goal: preparation.GoalQuestionAnswer}, []preparation.SourceUnit{unit}, nil, 0, "")
+			out, _, err := generate.Run(t.Context(), completer{content: string(data)}, preparation.PreparationInput{Request: preparation.PreparationRequest{Goal: preparation.GoalQuestionAnswer}, Kind: preparation.PreparationFull}, []preparation.SourceUnit{unit}, nil, 0, "")
 			if err != nil || len(out.Decisions) != 1 || out.Decisions[0].Complete || len(out.Decisions[0].Records) != 1 || out.Decisions[0].Records[0].Target != "dawn" || out.Decisions[0].Reason == "" {
 				t.Fatalf("invalid answer lost valid peer or resolved passage: %+v, %v", out, err)
 			}
@@ -250,7 +250,7 @@ func TestRunIndexedTargets(t *testing.T) {
 					quote = unit.Targets[id-1]
 				}
 				response := fmt.Sprintf(`{"decisions":[{"evidence_id":1,"examples":[{"prompt":"Describe the boats","answer_quote":%q,"target_id":%d}],"reason":"none"}]}`, quote, targetID)
-				out, _, err := generate.Run(t.Context(), completer{content: response}, preparation.PreparationRequest{Goal: goal}, []preparation.SourceUnit{unit}, nil, 0, "")
+				out, _, err := generate.Run(t.Context(), completer{content: response}, preparation.PreparationInput{Request: preparation.PreparationRequest{Goal: goal}, Kind: preparation.PreparationFull}, []preparation.SourceUnit{unit}, nil, 0, "")
 				if err != nil || len(out.Decisions) != 1 {
 					t.Fatalf("indexed target: %+v, %v", out, err)
 				}
@@ -279,7 +279,7 @@ func TestRunSavedCandidateLimit(t *testing.T) {
 		`{"decisions":[{"evidence_id":1,"examples":[{"prompt":"What is the fourth time?","answer_quote":"midnight","target_id":0}],"reason":"none"}]}`,
 		`{"decisions":[{"evidence_id":1,"examples":[],"reason":"no_supported_example"}]}`,
 	} {
-		out, _, err := generate.Run(t.Context(), completer{content: response}, preparation.PreparationRequest{Goal: preparation.GoalQuestionAnswer}, []preparation.SourceUnit{unit}, saved, 1, "repair")
+		out, _, err := generate.Run(t.Context(), completer{content: response}, preparation.PreparationInput{Request: preparation.PreparationRequest{Goal: preparation.GoalQuestionAnswer}, Kind: preparation.PreparationFull}, []preparation.SourceUnit{unit}, saved, 1, "repair")
 		switch {
 		case strings.Contains(response, `"reason":"none"`) && strings.Contains(response, `"examples":[]`):
 			if err != nil || len(out.Decisions) != 1 || !out.Decisions[0].Complete || len(out.Decisions[0].Records) != 0 || out.Decisions[0].Reason != "" {

@@ -87,7 +87,14 @@ type Outcome struct {
 }
 
 // Run dispatches one completion. Its owning Step reserves and bounds attempts.
-func Run(ctx context.Context, completer preparation.ModelCompleter, request preparation.PreparationRequest, units []preparation.SourceUnit, previous []training.Record, attempt uint32, feedback string) (Outcome, providers.Completion, error) {
+func Run(ctx context.Context, completer preparation.ModelCompleter, input preparation.PreparationInput, units []preparation.SourceUnit, previous []training.Record, attempt uint32, feedback string) (Outcome, providers.Completion, error) {
+	request := input.Request
+	passageLimit, limitText := 3, "three"
+	if input.Kind == preparation.PreparationPreview && request.PreviewRecords > passageLimit {
+		passageLimit = request.PreviewRecords
+		limitText = strconv.Itoa(passageLimit)
+	}
+
 	var source strings.Builder
 	maximumTargetID := 0
 	evidenceIDs := make([]any, len(units))
@@ -141,7 +148,10 @@ func Run(ctx context.Context, completer preparation.ModelCompleter, request prep
 		answerRule = "Set target_id to a positive TARGET ID from that passage and answer_quote to an empty string."
 	}
 	selectionRule := "Select zero to three distinct facts per passage, not three paraphrases of one fact. Three is a maximum, never a quota. On repair, keep at most three total including saved examples from this passage. Do not repeat a saved prompt or answer from the same passage."
-	if request.MaxQuestions > 0 {
+	switch {
+	case passageLimit > 3:
+		selectionRule = fmt.Sprintf("The user requested %d preview examples. Generate up to %d distinct supported examples per passage. Prefer unused facts. Do not repeat saved prompts or invent facts to reach the requested count.", passageLimit, passageLimit)
+	case request.MaxQuestions > 0:
 		selectionRule = "Generate up to three NEW examples per passage on this request toward the requested record count. This is a per-response batch size, not a lifetime passage limit. Prefer unused facts. You may also ask a different standalone question about a supported fact with the same answer; preserve its meaning. Do not repeat a saved prompt."
 	}
 	prompt := fmt.Sprintf("Return exactly %d decisions, one for each evidence_id in %v, using each ID once. %s %s Every answer must answer its entire prompt using only local evidence. Picture OCR preserves words, not visual relationships; do not infer diagram meaning from label order. Use reason=none for examples. If a passage supports no useful example, return examples=[] and reason=no_supported_example; this is a reported model-selected omission, not proof of unusability. On repair, return only NEW candidates. If no new question can be made from a passage with saved examples, return examples=[] and reason=none; do not exclude that passage. Never invent facts or repair incomplete source quotations. Question-answer prompts end in ?. Goal: %s. Guidance: %s%s\nSOURCE:\n%s", len(units), evidenceIDs, selectionRule, answerRule, request.Goal, request.Instructions, excluded.String(), source.String())
@@ -177,8 +187,8 @@ func Run(ctx context.Context, completer preparation.ModelCompleter, request prep
 	used := make(map[int]bool, len(units))
 	order := make([]int, len(units))
 	for index, row := range response.Decisions {
-		if row.Examples == nil || len(*row.Examples) > 3 {
-			return reject("every decision requires an examples array with at most three items")
+		if row.Examples == nil || len(*row.Examples) > passageLimit {
+			return reject("every decision requires an examples array with at most " + limitText + " items")
 		}
 		if row.EvidenceID < 1 || row.EvidenceID > len(units) || used[row.EvidenceID] {
 			return reject("invalid or repeated evidence ID")
@@ -285,8 +295,8 @@ func Run(ctx context.Context, completer preparation.ModelCompleter, request prep
 					count++
 				}
 			}
-			if request.MaxQuestions == 0 && count >= 3 {
-				fail("a passage may have at most three examples including saved candidates")
+			if request.MaxQuestions == 0 && count >= passageLimit {
+				fail("a passage may have at most " + limitText + " examples including saved candidates")
 				continue
 			}
 			if err := training.ValidateRecords(append(records, r)); err != nil {
