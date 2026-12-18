@@ -25,11 +25,12 @@ func BenchmarkIMCSnapshot(b *testing.B) {
 }
 
 type imcBenchmark struct {
-	krn     *kronk.Kronk
-	capture time.Duration
+	krn      *kronk.Kronk
+	capture  time.Duration
+	deferred bool
 }
 
-func newIMCBenchmark(b *testing.B, measureSnapshot bool) *imcBenchmark {
+func newIMCBenchmark(b testing.TB, measureSnapshot bool) *imcBenchmark {
 	b.Helper()
 	if testing.Short() {
 		b.Skip("model inference skipped in short mode")
@@ -59,6 +60,8 @@ func newIMCBenchmark(b *testing.B, measureSnapshot bool) *imcBenchmark {
 			started = time.Now()
 		case "imc-snapshot-done":
 			bench.capture += time.Since(started)
+		case "imc-snapshot-deferred":
+			bench.deferred = true
 		}
 	}
 	opts := []model.Option{model.WithModelFiles(path.ModelFiles), model.WithContextWindow(8192),
@@ -81,8 +84,9 @@ func newIMCBenchmark(b *testing.B, measureSnapshot bool) *imcBenchmark {
 	return &bench
 }
 
-func (bench *imcBenchmark) chat(b *testing.B, request model.D) *model.Usage {
+func (bench *imcBenchmark) chat(b testing.TB, request model.D) *model.Usage {
 	bench.capture = 0
+	bench.deferred = false
 	resp, err := bench.krn.Chat(b.Context(), request)
 	if err != nil {
 		b.Fatal(err)
@@ -130,7 +134,7 @@ func benchmarkIMCChat(b *testing.B, measureSnapshot bool) {
 			}
 			bench.chat(b, request)
 
-			var prompt, reused int
+			var prompt, reused, deferred int
 			var ttft float64
 			var snapshots time.Duration
 			b.ReportAllocs()
@@ -142,6 +146,9 @@ func benchmarkIMCChat(b *testing.B, measureSnapshot bool) {
 				}
 				usage := bench.chat(b, request)
 				snapshots += bench.capture
+				if bench.deferred {
+					deferred++
+				}
 				cached := usage.PromptTokensDetails.CachedTokens
 				switch scenario {
 				case "ignore", "rebuild":
@@ -164,9 +171,10 @@ func benchmarkIMCChat(b *testing.B, measureSnapshot bool) {
 			b.ReportMetric(float64(prompt)/float64(b.N), "prompt-tokens/op")
 			b.ReportMetric(float64(reused)/float64(b.N), "cached-tokens/op")
 			if measureSnapshot {
-				if (scenario == "append" || scenario == "rebuild") && snapshots == 0 {
+				if (scenario == "rebuild" || scenario == "append" && deferred != b.N) && snapshots == 0 {
 					b.Fatal("no target snapshot observed")
 				}
+				b.ReportMetric(float64(deferred)/float64(b.N), "deferred/op")
 				b.ReportMetric(snapshots.Seconds()*1000/float64(b.N), "snapshot-ms/op")
 			}
 			b.ReportMetric(ttft/float64(b.N), "ttft-ms/op")
@@ -196,8 +204,11 @@ func BenchmarkIMCReplay(b *testing.B) {
 
 				bench.chat(b, base)
 				old := bench.krn.IMCSessions()[0].Context
+				// Force publication even when resident appends can defer it.
+				bench.chat(b, displace)
 				bench.chat(b, middle)
 				latest := bench.krn.IMCSessions()[0].Context
+				bench.chat(b, displace)
 				bench.chat(b, next)
 				final := bench.krn.IMCSessions()[0].Context
 				if old == 0 || latest <= old || final <= latest {
@@ -210,6 +221,7 @@ func BenchmarkIMCReplay(b *testing.B) {
 					for _, prefix := range order {
 						bench.chat(b, base)
 						if prefix == latest {
+							bench.chat(b, displace)
 							bench.chat(b, middle)
 							if bench.capture == 0 {
 								b.Fatal("missing intermediate capture")

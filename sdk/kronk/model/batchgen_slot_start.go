@@ -445,6 +445,7 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			// before any one request monopolizes the model context.
 			s.imcPrep = &imcPreparation{
 				cacheIdx: cacheIdx,
+				resident: residentReused,
 				tokens:   job.imcNewCachedTokens[cacheIdx:],
 				position: int(cacheIdx),
 			}

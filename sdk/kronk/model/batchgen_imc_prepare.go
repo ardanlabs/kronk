@@ -18,6 +18,7 @@ import (
 // decoded successfully.
 type imcPreparation struct {
 	cacheIdx   llama.Pos
+	resident   bool // Execution resumed from the verified live sequence.
 	baseTokens int
 	tokens     []llama.Token // Execution suffix, independent of the planner's fallback extension.
 	nextToken  int
@@ -184,7 +185,7 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 	chunk := prep.tokens[prep.nextToken:end]
 	e.publishDiagnostics(true)
 	started := time.Now()
-	// A resident at the stable boundary needs a snapshot but no decode.
+	// A resident at the stable boundary needs no decode.
 	var err error
 	if len(chunk) > 0 {
 		err = e.decodeTokensIntoCache(s, chunk, prep.position)
@@ -232,9 +233,19 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 	job.imcPhysicalCached = job.imcNewTotalCached
 
 	sessionWasCommitted := false
-	if job.imcMediaAnchorAdvance {
+	switch {
+	case job.imcMediaAnchorAdvance:
 		job.imcNewLogicalPosition = prep.position
-	} else {
+	case imcDeferredTokens > 0 && prep.resident && len(e.slots) == 1 &&
+		job.imcRestorePosition > 0 && job.imcSystemCache == nil &&
+		len(job.imcNewCacheTokens) <= imcDeferredTokens && e.canRewindResident() &&
+		!e.model.imcRollbackEligible() && !e.model.imcStorageEnabled():
+		// Release without committing metadata or bytes. If the live sequence
+		// disappears, the next request restores the last complete checkpoint.
+		job.releaseIMCReservation(e.model)
+		e.model.log(job.ctx, "start-slot", "status", "imc-snapshot-deferred",
+			"checkpoint", job.imcRestorePosition, "resident", prep.cacheIdx, "stable", prep.position)
+	default:
 		hasMedia := len(job.imcMediaKVCounts) > 0
 		e.model.imcCommitSession(job.ctx, job.imcSession, job.imcNewMsgsHash, job.imcNewTotalCached,
 			job.imcNewCachedMsgCount, job.imcNewCachedTokens, hasMedia, job.imcMediaKVCounts,

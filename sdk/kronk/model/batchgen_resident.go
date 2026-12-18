@@ -57,6 +57,13 @@ func (e *batchEngine) residentTextEligible(j *chatJob) bool {
 		(e.model.draft == nil || residentDraft)
 }
 
+func (e *batchEngine) canRewindResident() bool {
+	p := e.model.modelInfo.profile
+	return e.model.draft == nil && p.MemorySemantics.Equal(modelprofile.MemoryAttention) &&
+		p.Attention.RecurrentLayers == 0 && e.model.modelInfo.NSWA == 0 &&
+		p.Attention.SlidingWindow == 0 && p.Attention.SlidingWindowLayers == 0
+}
+
 // residentResumePosition ranks only usable token boundaries. Rewinding ordinary
 // full attention is safe; recurrent state, sliding windows, and sidecar hidden
 // state cannot be reconstructed from an arbitrary common token prefix.
@@ -72,13 +79,8 @@ func (e *batchEngine) residentResumePosition(s *slot, job *chatJob) (int, string
 	if position <= 0 || position < int(job.imcRestorePosition) {
 		return 0, "checkpoint-covers-more"
 	}
-	if position < len(r.tokens) {
-		p := e.model.modelInfo.profile
-		if e.model.draft != nil || !p.MemorySemantics.Equal(modelprofile.MemoryAttention) ||
-			p.Attention.RecurrentLayers != 0 || e.model.modelInfo.NSWA != 0 ||
-			p.Attention.SlidingWindow != 0 || p.Attention.SlidingWindowLayers != 0 {
-			return 0, "unsupported-rewind"
-		}
+	if position < len(r.tokens) && !e.canRewindResident() {
+		return 0, "unsupported-rewind"
 	}
 	return position, "prefix-match"
 }
