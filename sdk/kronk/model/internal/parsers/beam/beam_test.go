@@ -12,6 +12,48 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/gpt"
 )
 
+func TestAnalysisEndMarker(t *testing.T) {
+	for _, p := range []parsers.Parser{beam.Parser{}, gpt.Parser{}} {
+		t.Run(p.Name(), func(t *testing.T) {
+			sm := p.NewStateMachine()
+			ender := sm.(parsers.ReasoningEnder)
+			if got := ender.ReasoningPrefixes(); len(got) != 1 || got[0] != "assistant<|channel|>analysis<|message|>" {
+				t.Errorf("unexpected analysis prefixes: %q", got)
+			}
+			check := func(want string) {
+				t.Helper()
+				if got := ender.ReasoningEndMarker(); got != want {
+					t.Errorf("closer: got %q, want %q", got, want)
+				}
+			}
+			check("")
+			sm.Classify("<|channel|>analysis")
+			check("")
+			sm.Classify("<|message|>")
+			check("<|end|>")
+			if _, eog := sm.Classify("<|end|>"); eog {
+				t.Error("analysis closer ended generation")
+			}
+			check("")
+			sm.Classify("<|start|>assistant<|channel|>analysis<|message|>")
+			check("<|end|>")
+			sm.Reset()
+			check("")
+			for _, header := range []string{
+				"assistant to=functions.weather<|channel|>analysis",
+				"assistant<|channel|>analysis to=functions.weather",
+				"assistant to=weather<|channel|>analysis <|constrain|>xml",
+				"assistant to=browser<|channel|>analysis",
+				"assistant<|channel|>final",
+			} {
+				sm.Reset()
+				sm.Classify("<|start|>" + header + "<|message|>")
+				check("")
+			}
+		})
+	}
+}
+
 func TestSelection(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

@@ -28,6 +28,17 @@ type stateMachine struct {
 	seen    int
 }
 
+// ReasoningPrefixes lists assistant prefixes that open reasoning.
+func (*stateMachine) ReasoningPrefixes() []string { return []string{thinkOpen} }
+
+// ReasoningEndMarker excludes tool payloads, which retain the preceding channel.
+func (sm *stateMachine) ReasoningEndMarker() string {
+	if sm.channel == parsers.ChannelReasoning && !sm.inTool && !sm.toolDone {
+		return thinkClose
+	}
+	return ""
+}
+
 // Reset returns the state machine to its initial state.
 func (sm *stateMachine) Reset() {
 	sm.toolDone = false

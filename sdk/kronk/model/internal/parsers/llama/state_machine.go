@@ -25,6 +25,17 @@ type stateMachine struct {
 	queue         []parsers.Result
 }
 
+// ReasoningPrefixes lists assistant prefixes that open reasoning.
+func (*stateMachine) ReasoningPrefixes() []string { return []string{thinkOpen} }
+
+// ReasoningEndMarker returns the closer only while reasoning is open.
+func (sm *stateMachine) ReasoningEndMarker() string {
+	if sm.status == parsers.ChannelReasoning {
+		return thinkClose
+	}
+	return ""
+}
+
 // Reset returns the state machine to its initial state.
 func (sm *stateMachine) Reset() {
 	sm.status = parsers.ChannelAnswer

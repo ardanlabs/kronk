@@ -6,6 +6,8 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 )
 
+const thinkClose = "</think>"
+
 var openMarkers = []string{"<tool_call>", "<|tool_call>"}
 var closeMarkers = []string{"</tool_call>", "<tool_call|>"}
 
@@ -24,6 +26,17 @@ type stateMachine struct {
 	queue    []parsers.Result
 }
 
+// ReasoningPrefixes lists assistant prefixes that open reasoning.
+func (*stateMachine) ReasoningPrefixes() []string { return []string{"<think>"} }
+
+// ReasoningEndMarker returns the closer only while reasoning is open.
+func (sm *stateMachine) ReasoningEndMarker() string {
+	if sm.status == parsers.ChannelReasoning {
+		return thinkClose
+	}
+	return ""
+}
+
 func (sm *stateMachine) Reset() {
 	*sm = stateMachine{status: parsers.ChannelAnswer, specialMarkers: sm.specialMarkers}
 }
@@ -36,7 +49,7 @@ func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
 // framing for templates such as Ripple's and the shared reasoning spellings.
 func (sm *stateMachine) SetTokenVocabulary(isSpecial func(string) bool) {
 	sm.specialMarkers = make(map[string]bool)
-	for _, markers := range [][]string{openMarkers, closeMarkers, {"<think>", "</think>"}} {
+	for _, markers := range [][]string{openMarkers, closeMarkers, {"<think>", thinkClose}} {
 		for _, marker := range markers {
 			sm.specialMarkers[marker] = isSpecial(marker)
 		}
@@ -99,14 +112,14 @@ func (sm *stateMachine) classify(content string, tokenAware, special bool) (pars
 			sm.pending = ""
 			break
 		}
-		marker, partial = matchingMarker(sm.pending, []string{"<think>", "</think>"}, markerAt)
+		marker, partial = matchingMarker(sm.pending, []string{"<think>", thinkClose}, markerAt)
 		if marker == "<think>" {
 			sm.pending = sm.pending[len("<think>"):]
 			sm.status = parsers.ChannelReasoning
 			continue
 		}
-		if marker == "</think>" {
-			sm.pending = sm.pending[len("</think>"):]
+		if marker == thinkClose {
+			sm.pending = sm.pending[len(thinkClose):]
 			sm.status = parsers.ChannelAnswer
 			continue
 		}

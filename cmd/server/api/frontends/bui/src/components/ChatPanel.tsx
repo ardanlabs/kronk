@@ -832,6 +832,27 @@ export default function ChatPanel({
                     <option value="high">High</option>
                   </select>
                 </div>
+                <div className={`chat-setting ${isChangedFrom('maxReasoningTokens', sampling.maxReasoningTokens, modelBaseline) ? 'chat-setting-changed' : ''}`}>
+                  <FieldLabel htmlFor="chat-max-reasoning-tokens" tooltipKey="max_reasoning_tokens" after={isChangedFrom('maxReasoningTokens', sampling.maxReasoningTokens, modelBaseline) && (
+                      <span className="chat-setting-default" title={`Default: ${formatBaselineValue('maxReasoningTokens', modelBaseline)}`}>●</span>
+                    )}>
+                    Max Reasoning Tokens
+                  </FieldLabel>
+                  <input
+                    id="chat-max-reasoning-tokens"
+                    type="number"
+                    min={0}
+                    step={1}
+                    placeholder="Default"
+                    value={sampling.maxReasoningTokens ?? ''}
+                    onChange={(e) => {
+                      const { value, valueAsNumber } = e.currentTarget;
+                      if (value === '' || (Number.isSafeInteger(valueAsNumber) && valueAsNumber >= 0)) {
+                        setSampling({ maxReasoningTokens: value === '' ? null : valueAsNumber });
+                      }
+                    }}
+                  />
+                </div>
                 <div className={`chat-setting ${isChangedFrom('topLogprobs', sampling.topLogprobs, modelBaseline) ? 'chat-setting-changed' : ''}`}>
                   <label>
                     Top Logprobs

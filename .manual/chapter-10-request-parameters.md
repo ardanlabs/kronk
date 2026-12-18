@@ -75,6 +75,7 @@ recommendation or the baseline to apply. To request greedy generation, send
 | `repeat_penalty`                                             | Use `1.0`, disabling this penalty only.                                                                    |
 | `frequency_penalty`, `presence_penalty`, `adaptive_p_target` | Disable the corresponding control.                                                                         |
 | `max_tokens`, `max_completion_tokens`, `max_output_tokens`   | Use the resolved output limit on Chat Completions or Responses. Messages requires a positive `max_tokens`. |
+| `max_reasoning_tokens`                                       | Remove the model's reasoning budget for this request. The overall output limit still applies.             |
 | `seed`                                                       | Use zero as an explicit seed. This also works in model configuration.                                      |
 
 For example, if the model enables DRY, sending `"dry_multiplier": 0` restores
@@ -209,6 +210,28 @@ model's `max_tokens` default. If that default is not positive, Kronk uses the
 configured context window. The prompt and output share that window, and
 reasoning and tool-call tokens count toward the output limit. The visible
 answer can therefore be shorter than the requested maximum.
+
+#### Reasoning budget
+
+On Chat Completions and Responses, set `max_reasoning_tokens` to a positive
+integer to limit reasoning across all reasoning blocks in one response.
+At the limit, Kronk finishes any partial UTF-8 character, sends the model's
+reasoning end marker, and continues generating an answer or tool call. The
+marker counts toward the overall output limit. Leave room for both the marker
+and the answer. A budget does not turn thinking on or guarantee a final answer.
+
+Omit the field to inherit the model setting. The baseline is `0` (no separate
+limit). Send `"max_reasoning_tokens": 0` to remove a configured budget for one
+request. Kronk rejects negative values and positive budgets on models without
+a supported reasoning end marker.
+
+For example, under a model or variant in `model_config.yaml`, use:
+
+```yaml
+sampling-parameters:
+  max_reasoning_tokens: 2048
+  max_tokens: 16384
+```
 
 #### Stopping and delivery
 

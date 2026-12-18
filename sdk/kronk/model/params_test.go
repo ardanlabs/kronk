@@ -181,6 +181,31 @@ func TestParseParamsMaxCompletionTokens(t *testing.T) {
 	}
 }
 
+func TestParseParamsMaxReasoningTokens(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		limit int
+		doc   D
+		want  int
+	}{
+		{"unlimited by default", 0, D{}, 0},
+		{"inherits model limit", 2048, D{}, 2048},
+		{"zero removes model limit", 2048, D{"max_reasoning_tokens": json.Number("0")}, 0},
+		{"request replaces model limit", 2048, D{"max_reasoning_tokens": 128, "max_tokens": 256}, 128},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := Model{cfg: Config{DefaultParams: Params{MaxReasoningTokens: tt.limit}}, log: noopLog}
+			params, err := m.parseParams(t.Context(), tt.doc)
+			if err != nil {
+				t.Fatalf("parseParams: %v", err)
+			}
+			if got := params.MaxReasoningTokens; got != tt.want {
+				t.Errorf("MaxReasoningTokens: got %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestParseParamsTopP(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -444,6 +469,8 @@ func TestChatIntegerParams(t *testing.T) {
 		{"max_tokens", json.Number("9223372036854775808")},
 		{"max_tokens", float64(1 << 63)},
 		{"max_completion_tokens", math.Inf(1)},
+		{"max_reasoning_tokens", -1},
+		{"max_reasoning_tokens", json.Number("1.5")},
 		{"top_logprobs", float32(1.5)},
 		{"top_k", json.Number("4294967297")},
 		{"top_k", "4294967297"},

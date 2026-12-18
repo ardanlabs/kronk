@@ -8,13 +8,14 @@ import (
 
 const (
 	startMarker   = "<|start|>"
+	endMarker     = "<|end|>"
 	messageMarker = "<|message|>"
 	parameterOpen = "<rfl:parameter name=\""
 	parameterEnd  = "\n</rfl:parameter>"
 )
 
 var frameMarkers = []string{
-	startMarker, "<|end|>", "<|call|>", "<|return|>",
+	startMarker, endMarker, "<|call|>", "<|return|>",
 	"<|endoftext|>", "<|im_end|>", "<|fim_pad|>", "<|repo_name|>", "<|file_sep|>",
 }
 
@@ -27,6 +28,19 @@ type stateMachine struct {
 	channel  parsers.Channel
 	inHeader bool
 	output   []parsers.Result
+}
+
+// ReasoningPrefixes excludes assistant headers with tool recipients.
+func (*stateMachine) ReasoningPrefixes() []string {
+	return []string{"assistant<|channel|>analysis<|message|>"}
+}
+
+// ReasoningEndMarker ends only recipient-free analysis messages.
+func (sm *stateMachine) ReasoningEndMarker() string {
+	if sm.channel == parsers.ChannelReasoning {
+		return endMarker
+	}
+	return ""
 }
 
 // Reset restores the assistant prefix left open by Beam's generation prompt.
@@ -121,7 +135,7 @@ func (sm *stateMachine) consume(flush bool) bool {
 		sm.channel = parsers.ChannelNone
 		sm.header = ""
 		sm.inHeader = true
-		if marker != startMarker && marker != "<|end|>" {
+		if marker != startMarker && marker != endMarker {
 			if strings.TrimSpace(sm.input) != "" {
 				sm.output = append(sm.output, parsers.Result{Channel: parsers.ChannelTool, Content: sm.input})
 			}

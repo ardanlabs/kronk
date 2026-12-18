@@ -28,6 +28,12 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 		stateMachine.SetTools(tools)
 	}
 	s.primeReasoning(e.model.parser)
+	if job.params.MaxReasoningTokens > 0 {
+		if err := s.startReasoningBudget(e.model.parser, e.reasoningClosers); err != nil {
+			e.finishSlot(s, err)
+			return
+		}
+	}
 
 	// End the queue-wait span now that the job has been picked up.
 	var queueWait time.Duration

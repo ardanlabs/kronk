@@ -202,6 +202,10 @@ type Params struct {
 	// model's context window the default is 4096.
 	MaxTokens int `json:"max_tokens"`
 
+	// MaxReasoningTokens limits reasoning tokens across the entire response.
+	// Zero leaves reasoning unlimited within the overall generation limit.
+	MaxReasoningTokens int `json:"max_reasoning_tokens"`
+
 	// MinP is a dynamic sampling threshold that helps balance the coherence
 	// (quality) and diversity (creativity) of the generated text. Default is 0.0.
 	MinP float32 `json:"min_p"`
@@ -294,6 +298,7 @@ func (p Params) String() string {
 	fmt.Fprintf(&b, "include_usage[%v]\n", p.IncludeUsage)
 	fmt.Fprintf(&b, "logprobs[%v]\n", p.Logprobs)
 	fmt.Fprintf(&b, "max_tokens[%v]\n", p.MaxTokens)
+	fmt.Fprintf(&b, "max_reasoning_tokens[%v]\n", p.MaxReasoningTokens)
 	fmt.Fprintf(&b, "min_p[%v]\n", p.MinP)
 	fmt.Fprintf(&b, "presence_penalty[%v]\n", p.PresencePenalty)
 	fmt.Fprintf(&b, "reasoning_effort[%v]\n", p.ReasoningEffort)
@@ -358,6 +363,9 @@ func AddParams(params Params, d D) {
 	}
 	if params.MaxTokens != 0 {
 		d["max_tokens"] = params.MaxTokens
+	}
+	if params.MaxReasoningTokens != 0 {
+		d["max_reasoning_tokens"] = params.MaxReasoningTokens
 	}
 	if params.MinP != 0 {
 		d["min_p"] = params.MinP

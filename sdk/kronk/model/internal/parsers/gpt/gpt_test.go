@@ -15,6 +15,24 @@ type step struct {
 	eog     bool
 }
 
+func TestReasoningEndMarkerAfterPrefilledAssistant(t *testing.T) {
+	sm := Parser{}.NewStateMachine()
+	ender := sm.(parsers.ReasoningEnder)
+	sm.Classify(" to")
+	sm.Classify("=browser<|channel|>analysis<|message|>")
+	if got := ender.ReasoningEndMarker(); got != "" {
+		t.Errorf("recipient: got %q, want empty", got)
+	}
+	sm.Classify("<|end|><|channel|>analysis<|constrain|>json")
+	if got := ender.ReasoningEndMarker(); got != "" {
+		t.Errorf("constraint: got %q, want empty", got)
+	}
+	sm.Classify("<|message|>")
+	if got := ender.ReasoningEndMarker(); got != "<|end|>" {
+		t.Errorf("next analysis: got %q, want <|end|>", got)
+	}
+}
+
 func TestParser_TokenProvenance(t *testing.T) {
 	for _, tc := range []struct {
 		name, channel, payload string

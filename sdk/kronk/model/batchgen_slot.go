@@ -143,8 +143,9 @@ type slotRequest struct {
 
 	sampler        llama.Sampler   // Token sampler with temperature, top-p, etc.
 	grammarSampler *grammarSampler // Grammar-constrained sampler (separate from chain)
-	sampled        llama.Token     // Most recently sampled token
-	iBatch         int32           // Index of this slot's token within the batch
+	reasoning      *reasoningBudget
+	sampled        llama.Token // Most recently sampled token
+	iBatch         int32       // Index of this slot's token within the batch
 
 	// -------------------------------------------------------------------------
 	// Position & Token Counts

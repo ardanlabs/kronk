@@ -157,6 +157,14 @@ func Chat() []Question {
 			show:  always,
 		},
 		{
+			Key: "sampling-parameters.max_reasoning_tokens", Group: gSampling, Kind: kindInt, min: 0, generation: true,
+			Title: "Max reasoning tokens per answer?",
+			About: "Limits thinking across the whole answer. 0 means no separate reasoning limit.",
+			Tip:   "Set this below the total token limit to leave room for the final answer.",
+			Def:   text("0"),
+			show:  always,
+		},
+		{
 			Key: "sampling-parameters.repeat_penalty", Group: gSampling, Kind: kindFloat, min: 0, generation: true,
 			Title: "Repeat penalty?",
 			About: "Above 1 discourages repeating recent tokens; 1 turns it off.",

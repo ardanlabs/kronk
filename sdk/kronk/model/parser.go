@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/applog"
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 )
 
 // =============================================================================
@@ -42,21 +43,51 @@ func (s *slot) primeReasoning(parser Parser) {
 		return
 	}
 
+	if s.primeReasoningState(parser, s.stateMachine) {
+		s.reasonFlag = 1
+	}
+}
+
+// Some templates supply a complete opening frame after a tool result.
+// Only the current assistant prefix belongs to this generation.
+func (s *slot) primeReasoningState(parser Parser, state StateMachine) bool {
 	prompt := strings.TrimRight(s.job.prompt.text, " \t\r\n")
+	if s.job.params.MaxReasoningTokens > 0 {
+		ender, ok := state.(parsers.ReasoningEnder)
+		if !ok {
+			return false
+		}
+		for _, prefix := range ender.ReasoningPrefixes() {
+			if strings.HasSuffix(prompt, prefix) {
+				primeReasoningPrefix(state, prefix)
+				return true
+			}
+		}
+		return false
+	}
+
+	// Preserve the original priming behavior without a budget.
 	switch {
 	case strings.HasSuffix(prompt, "<think>"):
-		s.stateMachine.Classify("<think>")
+		state.Classify("<think>")
 	case strings.HasSuffix(prompt, "<|open|>think<|sep|>"):
-		s.stateMachine.Classify("<|open|>think<|sep|>")
+		state.Classify("<|open|>think<|sep|>")
 	case strings.HasSuffix(prompt, "<|channel>thought") && parser.Name() == "gemma":
-		// After a tool result Gemma can supply both the opener and the
-		// channel name. Feeding only the opener would swallow the first token.
-		s.stateMachine.Classify("<|channel>")
-		s.stateMachine.Classify("thought")
+		primeReasoningPrefix(state, "<|channel>thought")
 	default:
+		return false
+	}
+	return true
+}
+
+func primeReasoningPrefix(state StateMachine, prefix string) {
+	if prefix == "<|channel>thought" {
+		// Gemma consumes the channel name separately from the opener.
+		state.Classify("<|channel>")
+		state.Classify("thought")
 		return
 	}
-	s.reasonFlag = 1
+	state.Classify(strings.TrimPrefix(prefix, "assistant"))
 }
 
 func slotChannel(s *slot) Channel {

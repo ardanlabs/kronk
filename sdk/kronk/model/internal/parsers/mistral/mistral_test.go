@@ -1,11 +1,36 @@
 package mistral
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 )
+
+func TestReasoningEndMarker(t *testing.T) {
+	sm := Parser{}.NewStateMachine()
+	ender := sm.(parsers.ReasoningEnder)
+	if got := ender.ReasoningPrefixes(); !slices.Equal(got, []string{"<think>", "[THINK]"}) {
+		t.Errorf("prefixes: got %q, want [<think> [THINK]]", got)
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"<thi", ""}, {"nk>", "</think>"}, {"</think>", ""},
+		{"[THINK]", "[/THINK]"}, {"[/THINK]", ""},
+		{"[THINK]", "[/THINK]"}, {"[TOOL_CALLS]", ""},
+	} {
+		sm.Classify(tc.input)
+		if got := ender.ReasoningEndMarker(); got != tc.want {
+			t.Errorf("after %q: got %q, want %q", tc.input, got, tc.want)
+		}
+	}
+	sm.Reset()
+	sm.Classify("[THINK]")
+	sm.Reset()
+	if got := ender.ReasoningEndMarker(); got != "" {
+		t.Errorf("after reset: got %q, want empty", got)
+	}
+}
 
 type step struct {
 	token   string

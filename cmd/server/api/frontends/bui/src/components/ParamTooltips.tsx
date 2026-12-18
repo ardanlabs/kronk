@@ -40,6 +40,7 @@ export const PARAM_TOOLTIPS = {
 
   // Sampling – Generation limit
   max_tokens: 'Maximum number of tokens (word-pieces) to generate. Rule of thumb: 1 token ≈ 0.75 words in English. Output may stop earlier on end-of-sequence or when the context window is full. Higher values allow longer answers but take more time.',
+  max_reasoning_tokens: 'Limits reasoning across the response. At the limit, the model can continue with an answer or tool call. Leave blank to use the model default or enter 0 for no separate limit. Max Tokens still applies.',
 
   // Sampling – Reasoning
   enable_thinking: 'Enables reasoning/thinking mode in the prompt template (model-dependent). May improve accuracy on complex tasks but increases token usage and latency. Some models ignore this or keep reasoning internal.',

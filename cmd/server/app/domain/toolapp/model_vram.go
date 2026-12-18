@@ -89,48 +89,50 @@ type PerDeviceVRAM struct {
 
 // SamplingConfig represents sampling parameters for model inference.
 type SamplingConfig struct {
-	Temperature      float32 `json:"temperature"`
-	TopK             int32   `json:"top_k"`
-	TopP             float32 `json:"top_p"`
-	MinP             float32 `json:"min_p"`
-	MaxTokens        int     `json:"max_tokens"`
-	RepeatPenalty    float32 `json:"repeat_penalty"`
-	RepeatLastN      int32   `json:"repeat_last_n"`
-	DryMultiplier    float32 `json:"dry_multiplier"`
-	DryBase          float32 `json:"dry_base"`
-	DryAllowedLen    int32   `json:"dry_allowed_length"`
-	DryPenaltyLast   int32   `json:"dry_penalty_last_n"`
-	XtcProbability   float32 `json:"xtc_probability"`
-	XtcThreshold     float32 `json:"xtc_threshold"`
-	XtcMinKeep       uint32  `json:"xtc_min_keep"`
-	FrequencyPenalty float32 `json:"frequency_penalty"`
-	PresencePenalty  float32 `json:"presence_penalty"`
-	EnableThinking   string  `json:"enable_thinking"`
-	ReasoningEffort  string  `json:"reasoning_effort"`
-	Grammar          string  `json:"grammar"`
+	Temperature        float32 `json:"temperature"`
+	TopK               int32   `json:"top_k"`
+	TopP               float32 `json:"top_p"`
+	MinP               float32 `json:"min_p"`
+	MaxTokens          int     `json:"max_tokens"`
+	MaxReasoningTokens int     `json:"max_reasoning_tokens"`
+	RepeatPenalty      float32 `json:"repeat_penalty"`
+	RepeatLastN        int32   `json:"repeat_last_n"`
+	DryMultiplier      float32 `json:"dry_multiplier"`
+	DryBase            float32 `json:"dry_base"`
+	DryAllowedLen      int32   `json:"dry_allowed_length"`
+	DryPenaltyLast     int32   `json:"dry_penalty_last_n"`
+	XtcProbability     float32 `json:"xtc_probability"`
+	XtcThreshold       float32 `json:"xtc_threshold"`
+	XtcMinKeep         uint32  `json:"xtc_min_keep"`
+	FrequencyPenalty   float32 `json:"frequency_penalty"`
+	PresencePenalty    float32 `json:"presence_penalty"`
+	EnableThinking     string  `json:"enable_thinking"`
+	ReasoningEffort    string  `json:"reasoning_effort"`
+	Grammar            string  `json:"grammar"`
 }
 
 func toAppSamplingConfig(s models.SamplingConfig) SamplingConfig {
 	return SamplingConfig{
-		Temperature:      s.Temperature,
-		TopK:             s.TopK,
-		TopP:             s.TopP,
-		MinP:             s.MinP,
-		MaxTokens:        s.MaxTokens,
-		RepeatPenalty:    s.RepeatPenalty,
-		RepeatLastN:      s.RepeatLastN,
-		DryMultiplier:    s.DryMultiplier,
-		DryBase:          s.DryBase,
-		DryAllowedLen:    s.DryAllowedLen,
-		DryPenaltyLast:   s.DryPenaltyLast,
-		XtcProbability:   s.XtcProbability,
-		XtcThreshold:     s.XtcThreshold,
-		XtcMinKeep:       s.XtcMinKeep,
-		FrequencyPenalty: s.FrequencyPenalty,
-		PresencePenalty:  s.PresencePenalty,
-		EnableThinking:   s.EnableThinking,
-		ReasoningEffort:  s.ReasoningEffort,
-		Grammar:          s.Grammar,
+		Temperature:        s.Temperature,
+		TopK:               s.TopK,
+		TopP:               s.TopP,
+		MinP:               s.MinP,
+		MaxTokens:          s.MaxTokens,
+		MaxReasoningTokens: s.MaxReasoningTokens,
+		RepeatPenalty:      s.RepeatPenalty,
+		RepeatLastN:        s.RepeatLastN,
+		DryMultiplier:      s.DryMultiplier,
+		DryBase:            s.DryBase,
+		DryAllowedLen:      s.DryAllowedLen,
+		DryPenaltyLast:     s.DryPenaltyLast,
+		XtcProbability:     s.XtcProbability,
+		XtcThreshold:       s.XtcThreshold,
+		XtcMinKeep:         s.XtcMinKeep,
+		FrequencyPenalty:   s.FrequencyPenalty,
+		PresencePenalty:    s.PresencePenalty,
+		EnableThinking:     s.EnableThinking,
+		ReasoningEffort:    s.ReasoningEffort,
+		Grammar:            s.Grammar,
 	}
 }
 

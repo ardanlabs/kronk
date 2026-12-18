@@ -7,7 +7,9 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 )
 
-var harmonyMarkers = []string{"<|constrain|>", "<|message|>", "<|channel|>", "<|return|>", "<|start|>", "<|call|>", "<|end|>"}
+const endMarker = "<|end|>"
+
+var harmonyMarkers = []string{"<|constrain|>", "<|message|>", "<|channel|>", "<|return|>", "<|start|>", "<|call|>", endMarker}
 
 // stateMachine is a token-boundary-independent Harmony stream classifier.
 type stateMachine struct {
@@ -17,6 +19,7 @@ type stateMachine struct {
 	awaitingChannel   bool
 	awaitingConstrain bool
 	headerBuf         strings.Builder
+	hasRecipient      bool
 	channelBuf        strings.Builder
 	constraintBuf     strings.Builder
 	toolFuncName      string
@@ -26,6 +29,19 @@ type stateMachine struct {
 	results           []parsers.Result
 	toolCallDeltas    []parsers.ResponseToolCallDelta
 	startedCalls      []parsers.ResponseToolCallDelta
+}
+
+// ReasoningPrefixes excludes assistant headers with tool recipients.
+func (*stateMachine) ReasoningPrefixes() []string {
+	return []string{"assistant<|channel|>analysis<|message|>"}
+}
+
+// ReasoningEndMarker ends only recipient-free analysis messages.
+func (sm *stateMachine) ReasoningEndMarker() string {
+	if sm.collecting && sm.status == parsers.ChannelReasoning && !sm.hasRecipient {
+		return endMarker
+	}
+	return ""
 }
 
 // Reset returns the stateMachine to its initial state.
@@ -120,6 +136,11 @@ func (sm *stateMachine) consumeText(text string) {
 		return
 	}
 	if !sm.collecting {
+		// A prompt ending in assistant can leave just the recipient before
+		// the channel. It can arrive in pieces, without a start marker.
+		if trimASCIIWhitespace(text) != "" {
+			sm.hasRecipient = true
+		}
 		return
 	}
 	if sm.status == parsers.ChannelTool {
@@ -179,7 +200,8 @@ func (sm *stateMachine) consumeMarker(marker string) bool {
 			sm.collecting = false
 			sm.status = parsers.ChannelNone
 			return true
-		case "<|end|>":
+		case endMarker:
+			sm.hasRecipient = false
 			if sm.status == parsers.ChannelTool {
 				sm.toolCallBuf.WriteString(marker)
 				sm.queueToolCall()
@@ -188,6 +210,7 @@ func (sm *stateMachine) consumeMarker(marker string) bool {
 			sm.status = parsers.ChannelNone
 			return false
 		case "<|start|>", "<|channel|>":
+			sm.hasRecipient = false
 			if sm.status == parsers.ChannelTool {
 				sm.toolCallBuf.WriteString(marker)
 				sm.queueToolCall()
@@ -228,6 +251,8 @@ func (sm *stateMachine) finishHeader() {
 	header := trimASCIIWhitespace(sm.headerBuf.String())
 	sm.headerBuf.Reset()
 	sm.awaitingHeader = false
+	// Even recipients outside the functions namespace are not private thoughts.
+	sm.hasRecipient = strings.Contains(header, " to=")
 
 	role, recipient, ok := strings.Cut(header, " to=functions.")
 	if ok && role == "assistant" {

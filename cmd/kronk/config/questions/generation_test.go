@@ -11,7 +11,8 @@ func TestOnlyTextModelsGetGenerationQuestions(t *testing.T) {
 	generation := []string{
 		"template", "sampling-parameters.enable_thinking", "sampling-parameters.reasoning_effort", KeyTemplateVars,
 		"sampling-parameters.temperature", "sampling-parameters.top_p", "sampling-parameters.top_k", "sampling-parameters.min_p",
-		"sampling-parameters.max_tokens", "sampling-parameters.repeat_penalty", "sampling-parameters.frequency_penalty",
+		"sampling-parameters.max_tokens", "sampling-parameters.max_reasoning_tokens",
+		"sampling-parameters.repeat_penalty", "sampling-parameters.frequency_penalty",
 		"sampling-parameters.presence_penalty", "incremental-cache", "cache-min-tokens", "imc-session-capacity",
 		"speculation", "draft-model.ndraft", "prefill-batch-size-while-generating",
 	}
@@ -43,6 +44,20 @@ func TestOnlyTextModelsGetGenerationQuestions(t *testing.T) {
 		}
 		if !a.Applies(f, a.ByKey[key]) {
 			t.Errorf("chat model: %s not asked", key)
+		}
+	}
+}
+
+func TestMaxReasoningTokens(t *testing.T) {
+	q := NewAnswers(Chat()).ByKey["sampling-parameters.max_reasoning_tokens"]
+	for _, value := range []string{"0", "2048"} {
+		if err := q.Validate(value); err != nil {
+			t.Errorf("Validate(%q): got %v, want nil", value, err)
+		}
+	}
+	for _, value := range []string{"-1", "1.5"} {
+		if err := q.Validate(value); err == nil {
+			t.Errorf("Validate(%q): got nil, want error", value)
 		}
 	}
 }

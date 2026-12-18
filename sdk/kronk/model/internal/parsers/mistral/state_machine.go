@@ -11,6 +11,7 @@ import (
 // boundaries. Native tool output is retained verbatim until EOS.
 type stateMachine struct {
 	status      parsers.Channel
+	closer      string
 	pending     strings.Builder
 	toolCallBuf strings.Builder
 	inToolCall  bool
@@ -21,12 +22,29 @@ type stateMachine struct {
 	tokenAware     bool
 }
 
-var streamMarkers = []string{toolCallsMarker, "<think>", "</think>", "[THINK]", "[/THINK]"}
+const (
+	thinkClose   = "</think>"
+	bracketClose = "[/THINK]"
+)
+
+var streamMarkers = []string{toolCallsMarker, "<think>", thinkClose, "[THINK]", bracketClose}
+
+// ReasoningPrefixes lists both Mistral reasoning dialects.
+func (*stateMachine) ReasoningPrefixes() []string { return []string{"<think>", "[THINK]"} }
+
+// ReasoningEndMarker matches the most recent opener.
+func (sm *stateMachine) ReasoningEndMarker() string {
+	if sm.status == parsers.ChannelReasoning {
+		return sm.closer
+	}
+	return ""
+}
 
 // Reset returns the stateMachine to its initial state for reuse on a new
 // request.
 func (sm *stateMachine) Reset() {
 	sm.status = parsers.ChannelAnswer
+	sm.closer = ""
 	sm.pending.Reset()
 	sm.toolCallBuf.Reset()
 	sm.inToolCall = false
@@ -120,10 +138,15 @@ func (sm *stateMachine) emit(content string) {
 
 func (sm *stateMachine) setReasoning(marker string) {
 	switch marker {
-	case "<think>", "[THINK]":
+	case "<think>":
 		sm.status = parsers.ChannelReasoning
+		sm.closer = thinkClose
+	case "[THINK]":
+		sm.status = parsers.ChannelReasoning
+		sm.closer = bracketClose
 	default:
 		sm.status = parsers.ChannelAnswer
+		sm.closer = ""
 	}
 }
 

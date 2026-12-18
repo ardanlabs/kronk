@@ -10,6 +10,30 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 )
 
+func TestReasoningEndMarker(t *testing.T) {
+	sm := Parser{}.NewStateMachine()
+	ender := sm.(parsers.ReasoningEnder)
+	if got := ender.ReasoningPrefixes(); len(got) != 1 || got[0] != "<|channel>thought" {
+		t.Errorf("prefixes: got %q, want [<|channel>thought]", got)
+	}
+	for _, tc := range []struct{ input, want string }{
+		{"<|channel>", ""}, {"thought", "<channel|>"}, {"<channel|>", ""},
+		{"<|channel>", ""}, {"thought", "<channel|>"}, {"<|tool_call>", ""},
+	} {
+		sm.Classify(tc.input)
+		if got := ender.ReasoningEndMarker(); got != tc.want {
+			t.Errorf("after %q: got %q, want %q", tc.input, got, tc.want)
+		}
+	}
+	sm.Reset()
+	sm.Classify("<|channel>")
+	sm.Classify("thought")
+	sm.Reset()
+	if got := ender.ReasoningEndMarker(); got != "" {
+		t.Errorf("after reset: got %q, want empty", got)
+	}
+}
+
 type tokenPiece struct {
 	text    string
 	special bool

@@ -62,6 +62,13 @@ type TokenVocabularyStateMachine interface {
 	SetTokenVocabulary(isSpecial func(string) bool)
 }
 
+// ReasoningEnder identifies assistant prefixes that open reasoning and
+// selects the matching closer while a block is active.
+type ReasoningEnder interface {
+	ReasoningPrefixes() []string
+	ReasoningEndMarker() string
+}
+
 // VocabEOGConsumer optionally consumes native framing also classified as EOG.
 type VocabEOGConsumer interface {
 	ConsumeVocabEOG(content string)

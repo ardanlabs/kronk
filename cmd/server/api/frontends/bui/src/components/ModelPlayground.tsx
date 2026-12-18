@@ -90,6 +90,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
   const [topK, setTopK] = useState(40);
   const [minP, setMinP] = useState(0.0);
   const [maxTokens, setMaxTokens] = useState(4096);
+  const [maxReasoningTokens, setMaxReasoningTokens] = useState<number | null>(null);
   const [repeatPenalty, setRepeatPenalty] = useState(1.0);
   const [repeatLastN, setRepeatLastN] = useState(64);
   const [frequencyPenalty, setFrequencyPenalty] = useState(0.0);
@@ -455,6 +456,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
   // ── ChatPanel bridge for Basic Chat tab ─────────────────────────────
   const playgroundSampling = useMemo<SamplingParams>(() => ({
     maxTokens,
+    maxReasoningTokens,
     temperature,
     topP,
     topK,
@@ -477,12 +479,13 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
     topLogprobs: 0,
     grammar,
     systemPrompt,
-  }), [maxTokens, temperature, topP, topK, minP, presencePenalty, repeatPenalty, repeatLastN,
+  }), [maxTokens, maxReasoningTokens, temperature, topP, topK, minP, presencePenalty, repeatPenalty, repeatLastN,
     dryMultiplier, dryBase, dryAllowedLength, dryPenaltyLastN, xtcProbability, xtcThreshold,
     xtcMinKeep, frequencyPenalty, enableThinking, reasoningEffort, grammar, systemPrompt]);
 
   const setPlaygroundSampling = useCallback((partial: Partial<SamplingParams>) => {
     if (partial.maxTokens !== undefined) setMaxTokens(partial.maxTokens);
+    if (partial.maxReasoningTokens !== undefined) setMaxReasoningTokens(partial.maxReasoningTokens);
     if (partial.temperature !== undefined) setTemperature(partial.temperature);
     if (partial.topP !== undefined) setTopP(partial.topP);
     if (partial.topK !== undefined) setTopK(partial.topK);
@@ -520,6 +523,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
         top_k: sampling.topK,
         min_p: sampling.minP,
         max_tokens: sampling.maxTokens,
+        max_reasoning_tokens: sampling.maxReasoningTokens ?? undefined,
         repeat_penalty: sampling.repeatPenalty,
         repeat_last_n: sampling.repeatLastN,
         frequency_penalty: sampling.frequencyPenalty,

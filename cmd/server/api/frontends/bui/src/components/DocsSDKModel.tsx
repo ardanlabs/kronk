@@ -1043,6 +1043,10 @@ export default function DocsSDKModel() {
 	// model's context window the default is 4096.
 	MaxTokens int \`json:"max_tokens"\`
 
+	// MaxReasoningTokens limits reasoning tokens across the entire response.
+	// Zero leaves reasoning unlimited within the overall generation limit.
+	MaxReasoningTokens int \`json:"max_reasoning_tokens"\`
+
 	// MinP is a dynamic sampling threshold that helps balance the coherence
 	// (quality) and diversity (creativity) of the generated text. Default is 0.0.
 	MinP float32 \`json:"min_p"\`

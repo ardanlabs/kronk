@@ -8,6 +8,30 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 )
 
+func TestReasoningEndMarker(t *testing.T) {
+	sm := Parser{}.NewStateMachine()
+	ender := sm.(parsers.ReasoningEnder)
+	if got := ender.ReasoningPrefixes(); len(got) != 1 || got[0] != thinkOpen {
+		t.Errorf("prefixes: got %q, want [%s]", got, thinkOpen)
+	}
+	for _, tc := range []struct{ input, want string }{
+		{thinkOpen, thinkClose}, {closeToken, thinkClose}, {"think", thinkClose}, {sepToken, ""},
+		{thinkOpen, thinkClose}, {responseOpen, ""},
+		{thinkOpen, thinkClose}, {openToken, ""}, {"tools" + sepToken, ""},
+	} {
+		sm.Classify(tc.input)
+		if got := ender.ReasoningEndMarker(); got != tc.want {
+			t.Errorf("after %q: got %q, want %q", tc.input, got, tc.want)
+		}
+	}
+	sm.Reset()
+	sm.Classify(thinkOpen)
+	sm.Reset()
+	if got := ender.ReasoningEndMarker(); got != "" {
+		t.Errorf("after reset: got %q, want empty", got)
+	}
+}
+
 func TestNewClaimsKimiK3(t *testing.T) {
 	constructedTemplate := `{{- '<|open|>' + tag -}}{{- '<|sep|>' -}}
 {{- '<|close|>' + tag + '<|sep|>' -}}

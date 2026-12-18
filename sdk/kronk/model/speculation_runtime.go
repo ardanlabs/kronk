@@ -231,7 +231,7 @@ func (e *batchEngine) DistributionVerifyInput(slotID int, buf []byte, distributi
 		Greedy:        greedy,
 		Target: func(index int) speculation.DistributionTarget {
 			row := s.specBaseBatch + int32(index)
-			if s.grammarSampler != nil && s.reasonFlag == 0 {
+			if s.forcingReasoningEnd() || s.grammarActive() {
 				return speculation.DistributionTarget{Token: e.sampleSlotToken(s, row), SamplerAccepted: true}
 			}
 			logits, err := llama.GetLogitsIth(e.model.lctx, row, nVocab)
