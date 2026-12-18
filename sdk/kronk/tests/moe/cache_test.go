@@ -14,6 +14,7 @@ import (
 func Test_CacheIMC(t *testing.T) {
 	cfg := model.Config{
 		ModelFiles:          testlib.MPMoEVision.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: testlib.MaxReasoningTokens},
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(2048),
 		CacheTypeK:          model.GGMLTypeF16,
@@ -163,6 +164,7 @@ func Test_CacheIMC(t *testing.T) {
 func Test_CacheIMCMultiSlot(t *testing.T) {
 	cfg := model.Config{
 		ModelFiles:          testlib.MPMoEVision.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: testlib.MaxReasoningTokens},
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(2048),
 		CacheTypeK:          model.GGMLTypeF16,

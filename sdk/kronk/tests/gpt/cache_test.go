@@ -12,6 +12,7 @@ import (
 func testCacheIMCNonDeterministic(t *testing.T) {
 	cfg := model.Config{
 		ModelFiles:          testlib.MPGPTChat.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: testlib.MaxReasoningTokens},
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(512),
 		CacheTypeK:          model.GGMLTypeQ8_0,

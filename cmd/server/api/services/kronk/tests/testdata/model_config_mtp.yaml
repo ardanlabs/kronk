@@ -4,6 +4,8 @@ version: 2
 # never keep multiple copies of these large targets resident just for controls.
 models:
   unsloth/gemma-4-26B-A4B-it-UD-Q4_K_M/MTP1:
+    sampling-parameters: &reasoningBudget
+      max_reasoning_tokens: 2048
     context-window: 8192
     nseq-max: 1
     prefill-batch-size: 512
@@ -14,6 +16,7 @@ models:
     cache-min-tokens: 1
     speculation: mtp
   unsloth/gemma-4-26B-A4B-it-UD-Q4_K_M/MTP2:
+    sampling-parameters: *reasoningBudget
     context-window: 8192
     nseq-max: 2
     prefill-batch-size: 512
@@ -24,6 +27,7 @@ models:
     cache-min-tokens: 1
     speculation: mtp
   unsloth/gemma-4-26B-A4B-it-UD-Q4_K_M/MTPOff:
+    sampling-parameters: *reasoningBudget
     context-window: 8192
     nseq-max: 1
     prefill-batch-size: 512
@@ -34,6 +38,7 @@ models:
     cache-min-tokens: 1
     speculation: disabled
   unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL/MTP1:
+    sampling-parameters: *reasoningBudget
     context-window: 8192
     nseq-max: 1
     prefill-batch-size: 512
@@ -44,6 +49,7 @@ models:
     cache-min-tokens: 1
     speculation: mtp
   unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL/MTP2:
+    sampling-parameters: *reasoningBudget
     context-window: 8192
     nseq-max: 2
     prefill-batch-size: 512
@@ -54,6 +60,7 @@ models:
     cache-min-tokens: 1
     speculation: mtp
   unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL/MTPOff:
+    sampling-parameters: *reasoningBudget
     context-window: 8192
     nseq-max: 1
     prefill-batch-size: 512

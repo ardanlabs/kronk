@@ -252,6 +252,7 @@ func WithModel(t *testing.T, cfg model.Config, fn func(t *testing.T, krn *kronk.
 func InitChatTest(t *testing.T, mp models.Path, tooling bool) (*kronk.Kronk, model.D) {
 	krn, err := kronk.New(model.WithConfig(model.Config{
 		ModelFiles:          mp.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: MaxReasoningTokens},
 		PtrContextWindow:    new(32768),
 		PtrPrefillBatchSize: new(256),
 		CacheTypeK:          model.GGMLTypeF16,
@@ -306,9 +307,13 @@ func InitChatTest(t *testing.T, mp models.Path, tooling bool) (*kronk.Kronk, mod
 // =========================================================================
 // Config builders for each model type.
 
+// MaxReasoningTokens is the per-response budget for reasoning-capable fixtures.
+const MaxReasoningTokens = 2048
+
 func CfgThinkToolChat() model.Config {
 	return model.Config{
 		ModelFiles:          MPThinkToolChat.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: MaxReasoningTokens},
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(512),
 		CacheTypeK:          model.GGMLTypeQ8_0,
@@ -320,6 +325,7 @@ func CfgThinkToolChat() model.Config {
 func CfgGPTChat() model.Config {
 	return model.Config{
 		ModelFiles:          MPGPTChat.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: MaxReasoningTokens},
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(512),
 		CacheTypeK:          model.GGMLTypeQ8_0,
@@ -331,6 +337,7 @@ func CfgGPTChat() model.Config {
 func CfgSimpleVision() model.Config {
 	return model.Config{
 		ModelFiles:          MPSimpleVision.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: MaxReasoningTokens},
 		ProjFile:            MPSimpleVision.ProjFile,
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(2048),
@@ -342,6 +349,7 @@ func CfgSimpleVision() model.Config {
 func CfgSimpleVisionIMC() model.Config {
 	return model.Config{
 		ModelFiles:          MPSimpleVision.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: MaxReasoningTokens},
 		ProjFile:            MPSimpleVision.ProjFile,
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(2048),
@@ -355,6 +363,7 @@ func CfgSimpleVisionIMC() model.Config {
 func CfgMoEVisionIMC() model.Config {
 	return model.Config{
 		ModelFiles:          MPMoEVision.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: MaxReasoningTokens},
 		ProjFile:            MPMoEVision.ProjFile,
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(2048),
@@ -423,6 +432,7 @@ func CfgAudio() model.Config {
 func CfgMoEVision() model.Config {
 	return model.Config{
 		ModelFiles:          MPMoEVision.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: MaxReasoningTokens},
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(2048),
 		CacheTypeK:          model.GGMLTypeF16,
@@ -435,6 +445,7 @@ func CfgMoEVision() model.Config {
 func CfgHybridChat() model.Config {
 	return model.Config{
 		ModelFiles:          MPHybridVision.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: MaxReasoningTokens},
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(512),
 		CacheTypeK:          model.GGMLTypeF16,
@@ -468,6 +479,7 @@ func CfgLFMChat() model.Config {
 func CfgMTPChat() model.Config {
 	return model.Config{
 		ModelFiles:          MPMTP.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: MaxReasoningTokens},
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(512),
 		CacheTypeK:          model.GGMLTypeF16,
@@ -493,6 +505,7 @@ func CfgMTPChat() model.Config {
 func CfgMTPChatMultiSlot() model.Config {
 	return model.Config{
 		ModelFiles:          MPMTP.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: MaxReasoningTokens},
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(512),
 		CacheTypeK:          model.GGMLTypeF16,
@@ -511,6 +524,7 @@ func CfgMTPChatMultiSlot() model.Config {
 func CfgClassicDraftChat() model.Config {
 	return model.Config{
 		ModelFiles:          MPThinkToolChat.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: MaxReasoningTokens},
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(512),
 		CacheTypeK:          model.GGMLTypeQ8_0,
@@ -534,6 +548,7 @@ func CfgClassicDraftChat() model.Config {
 func CfgGemma4MTPChat() model.Config {
 	return model.Config{
 		ModelFiles:          MPMoEVision.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: MaxReasoningTokens},
 		DrafterFile:         MPMoEVision.MTPFile,
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(512),
@@ -550,6 +565,7 @@ func CfgGemma4MTPChat() model.Config {
 func CfgGemma4MTPChatMultiSlot() model.Config {
 	return model.Config{
 		ModelFiles:          MPMoEVision.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: MaxReasoningTokens},
 		DrafterFile:         MPMoEVision.MTPFile,
 		PtrContextWindow:    new(8192),
 		PtrPrefillBatchSize: new(512),
@@ -572,8 +588,9 @@ func CfgQwen4Chat(slots int) model.Config {
 		CacheTypeV:          model.GGMLTypeF16,
 		PtrNSeqMax:          new(slots),
 		DefaultParams: model.Params{
-			Thinking:        model.ThinkingDisabled,
-			ReasoningEffort: "off",
+			MaxReasoningTokens: MaxReasoningTokens,
+			Thinking:           model.ThinkingDisabled,
+			ReasoningEffort:    "off",
 		},
 	}
 }
@@ -601,8 +618,9 @@ func CfgInklingChat(mode model.SpeculationMode, slots int) model.Config {
 		CacheTypeV:          model.GGMLTypeF16,
 		PtrNSeqMax:          new(slots),
 		DefaultParams: model.Params{
-			Thinking:        model.ThinkingDisabled,
-			ReasoningEffort: model.ReasoningEffortNone,
+			MaxReasoningTokens: MaxReasoningTokens,
+			Thinking:           model.ThinkingDisabled,
+			ReasoningEffort:    model.ReasoningEffortNone,
 		},
 	}
 }
@@ -610,6 +628,7 @@ func CfgInklingChat(mode model.SpeculationMode, slots int) model.Config {
 func CfgHybridVisionIMC() model.Config {
 	return model.Config{
 		ModelFiles:          MPHybridVision.ModelFiles,
+		DefaultParams:       model.Params{MaxReasoningTokens: MaxReasoningTokens},
 		ProjFile:            MPHybridVision.ProjFile,
 		PtrContextWindow:    new(4096),
 		PtrPrefillBatchSize: new(512),

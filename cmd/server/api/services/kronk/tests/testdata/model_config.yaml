@@ -4,7 +4,7 @@ version: 2
 # logged on load; text-state tests also assert the loaded configuration.
 models:
   unsloth/Qwen3-1.7B-Q4_K_M:
-    sampling-parameters:
+    sampling-parameters: &reasoningBudget
       max_reasoning_tokens: 2048
     context-window: 8192
     nseq-max: 1
@@ -16,6 +16,7 @@ models:
     cache-min-tokens: 1
     speculation: disabled
   unsloth/Qwen3-1.7B-Q4_K_M/IMCOff:
+    sampling-parameters: *reasoningBudget
     context-window: 8192
     nseq-max: 1
     prefill-batch-size: 512
@@ -26,6 +27,7 @@ models:
     cache-min-tokens: 1
     speculation: disabled
   unsloth/Qwen3-1.7B-Q4_K_M/Transport2:
+    sampling-parameters: *reasoningBudget
     context-window: 8192
     nseq-max: 2
     prefill-batch-size: 512
@@ -38,6 +40,7 @@ models:
   unsloth/Qwen3.5-0.8B-Q8_0:
     sampling-parameters:
       enable_thinking: false
+      max_reasoning_tokens: 2048
     context-window: 8192
     nseq-max: 1
     prefill-batch-size: 512
@@ -48,6 +51,7 @@ models:
     cache-min-tokens: 1
     speculation: disabled
   unsloth/Qwen3.5-0.8B-Q8_0/Transport2:
+    sampling-parameters: *reasoningBudget
     context-window: 8192
     nseq-max: 2
     prefill-batch-size: 512
