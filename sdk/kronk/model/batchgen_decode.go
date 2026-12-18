@@ -18,15 +18,21 @@ func (b *extendedBatch) outputFreeText() bool {
 	return len(b.entries) > 0
 }
 
-// Batch.Add writes the native arrays in Go. Only plain prefill uses the
-// compatibility decoder, which converts the whole array in one native call.
-// Keep generation, draft handoff and mixed rows on the reusable BatchExt.
-func (e *batchEngine) decodeTextBatch() (int32, error) {
+// The batch loop owns these writable arrays across plain prefill and IMC
+// replay. Batch.Add fills them in Go without per-token native calls.
+func (e *batchEngine) resetTextBatch() error {
 	if e.textBatch.Token == nil {
 		e.textBatch = llama.BatchInit(int32(e.batch.capacity), 0, 1)
 	}
 	if err := e.textBatch.Clear(); err != nil {
-		return 0, fmt.Errorf("clear text batch: %w", err)
+		return fmt.Errorf("clear text batch: %w", err)
+	}
+	return nil
+}
+
+func (e *batchEngine) decodeTextBatch() (int32, error) {
+	if err := e.resetTextBatch(); err != nil {
+		return 0, err
 	}
 	for i := range e.batch.entries {
 		row := &e.batch.entries[i]
@@ -201,11 +207,6 @@ func stageMRoPEText(batch *extendedBatch, tokens []llama.Token, start llama.Pos,
 	}
 
 	return nil
-}
-
-func stageEmbeddingRows(batch *extendedBatch, embd []float32, nEmbd, nTokens int32, positions []llama.Pos, sequenceIDs []llama.SeqId, finalOutput extendedBatchOutput) error {
-	batch.clear()
-	return appendEmbeddingRows(batch, embd, nEmbd, nTokens, positions, sequenceIDs, finalOutput)
 }
 
 func appendEmbeddingRows(batch *extendedBatch, embd []float32, nEmbd, nTokens int32, positions []llama.Pos, sequenceIDs []llama.SeqId, finalOutput extendedBatchOutput) error {

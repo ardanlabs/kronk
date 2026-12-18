@@ -8,9 +8,7 @@ import (
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/imc"
-	"github.com/ardanlabs/kronk/sdk/kronk/observ/otel"
 	"github.com/hybridgroup/yzma/pkg/llama"
-	"go.opentelemetry.io/otel/attribute"
 )
 
 // IMCSessionDetail is a scalar snapshot of one allocated IMC cache entry.
@@ -163,69 +161,6 @@ func (m *Model) imcRecordCompletedHistory(session *imcSession, version uint64, h
 		return
 	}
 	session.completedHistory = history
-}
-
-// decodeTokensIntoCache decodes tokens into a cache sequence starting at startPos.
-// Unlike addTokensToCache, this does NOT clear the sequence first — the caller
-// is responsible for clearing if needed (e.g., rebuild from scratch).
-func (m *Model) decodeTokensIntoCache(ctx context.Context, tokens []llama.Token, seqID llama.SeqId, startPos int, afterDecode func(*extendedBatch) error) error {
-	ctx, decodeSpan := otel.AddSpan(ctx, "cache-decode",
-		attribute.Int("tokens", len(tokens)),
-	)
-	defer decodeSpan.End()
-
-	nBatch := int(m.ctxParams.NBatch)
-	nTokens := len(tokens)
-
-	if nBatch <= 0 {
-		nBatch = m.cfg.EffectiveNBatch()
-	}
-
-	m.log(ctx, "cache", "status", "decoding tokens into cache", "seq", seqID, "tokens", nTokens, "start_pos", startPos, "nbatch", nBatch)
-
-	m.decodeMu.Lock()
-	defer m.decodeMu.Unlock()
-
-	batch, err := newExtendedBatchCapacity(m.lctx, min(nBatch, nTokens))
-	if err != nil {
-		return fmt.Errorf("imc: create replay batch: %w", err)
-	}
-	defer batch.free()
-
-	seqIDs := []llama.SeqId{seqID}
-
-	for i := 0; i < nTokens; i += nBatch {
-		batch.clear()
-
-		end := min(i+nBatch, nTokens)
-
-		for j := i; j < end; j++ {
-			pos := llama.Pos(startPos + j)
-			if _, err := batch.addToken(tokens[j], pos, seqIDs, extendedBatchOutputNone); err != nil {
-				return fmt.Errorf("imc: add extension token at pos %d: %w", pos, err)
-			}
-		}
-
-		m.pendingDecode = true
-		ret, err := batch.process(llama.ProcessTypeDecode)
-		if err != nil || ret != 0 || m.draft != nil {
-			err = errors.Join(err, m.synchronizeDecode())
-		}
-		if err != nil || ret != 0 {
-			return fmt.Errorf("imc: failed to decode extension tokens at pos %d: %w", startPos+i, decodeError(ret, err))
-		}
-		if afterDecode != nil {
-			if err := afterDecode(batch); err != nil {
-				return err
-			}
-		}
-		// The engine may call this with just one chunk per iteration. Leave
-		// output-free text in flight across calls, not only within this loop.
-	}
-
-	m.log(ctx, "cache", "status", "finished (decoding tokens into cache)", "seq", seqID, "tokens", nTokens, "nbatch", nBatch)
-
-	return nil
 }
 
 func resetCurrentSessionMetadata(s *imcSession) {

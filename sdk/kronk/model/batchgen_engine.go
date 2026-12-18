@@ -64,8 +64,8 @@ type batchEngine struct {
 	stagedGeneration []stagedSlotProgress
 	textBatch        llama.Batch // Lazily allocated for output-free text prefill.
 
-	// Pre-allocated extended batch for isolated media work. Unsupported,
-	// unknown, non-causal, or capacity-constrained contributions use it.
+	// Isolated media and IMC replay with draft handoff share this batch.
+	// Neither stages rows in the shared generation batch.
 	mropeBatch *extendedBatch
 }
 

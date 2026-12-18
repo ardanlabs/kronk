@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/observ/metrics"
+	"github.com/ardanlabs/kronk/sdk/kronk/observ/otel"
 	"github.com/hybridgroup/yzma/pkg/llama"
 	"github.com/hybridgroup/yzma/pkg/mtmd"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // imcPreparation is the slot-owned continuation for an IMC build or
@@ -170,7 +172,7 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 		return
 	}
 
-	chunkSize := e.prefillChunkSize(s)
+	chunkSize := min(e.prefillChunkSize(s), e.batch.capacity)
 	boundary := job.imcSystemBoundaryTokens
 	end := imcPreparationChunkEnd(prep.nextToken, prep.position, len(prep.tokens),
 		chunkSize, boundary, job.imcNewTotalCached)
@@ -183,20 +185,10 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 	chunk := prep.tokens[prep.nextToken:end]
 	e.publishDiagnostics(true)
 	started := time.Now()
+	// A resident at the stable boundary needs a snapshot but no decode.
 	var err error
-	switch {
-	case len(chunk) == 0:
-		// The resident already ends at the new stable boundary. Publish its
-		// matching checkpoint without submitting an empty native batch.
-	case job.imcMediaAnchorAdvance && job.imcSessionUseMRoPE:
-		_, err = e.model.decodeTextMRoPEIntoCache(chunk, s.seqID, prep.position, func(batch *extendedBatch, nextPosition llama.Pos) error {
-			return e.afterDraftPrefill(s, batch, 0, nextPosition)
-		})
-	default:
-		err = e.model.decodeTokensIntoCache(job.ctx, chunk, s.seqID, prep.position, func(batch *extendedBatch) error {
-			nextPosition := batch.entries[batch.len()-1].positions[0] + 1
-			return e.afterDraftPrefill(s, batch, 0, nextPosition)
-		})
+	if len(chunk) > 0 {
+		err = e.decodeTokensIntoCache(s, chunk, prep.position)
 	}
 	if err != nil {
 		e.imcPrepNext = imcPreparationNext(selectedIndex, len(e.slots), true)
@@ -289,9 +281,7 @@ func (e *batchEngine) advanceIMCMediaPreparation(s *slot, selectorStart, selecte
 		"next_logical_position", p.position)
 	e.publishDiagnostics(true)
 	started := time.Now()
-	complete, err := e.model.advanceIMCMediaChunk(p, s.seqID, s.mtmdCtx, func(batch *extendedBatch, nextPosition llama.Pos) error {
-		return e.afterDraftPrefill(s, batch, 0, nextPosition)
-	})
+	complete, err := e.advanceIMCMediaChunk(p, s)
 	elapsed := time.Since(started)
 	metrics.AddPrefillTime(e.model.modelInfo.ID, "imc-decode", elapsed)
 	if errors.Is(err, errIMCMediaNativePrefix) {
@@ -412,4 +402,68 @@ func imcPreparationChunkEnd(nextToken, position, totalTokens, chunkSize, boundar
 	}
 
 	return end
+}
+
+// decodeTokensIntoCache submits one bounded preparation chunk. Admission runs
+// before shared rows are staged, so the engine can reuse its own batches.
+func (e *batchEngine) decodeTokensIntoCache(s *slot, tokens []llama.Token, start int) error {
+	ctx, span := otel.AddSpan(s.job.ctx, "cache-decode", attribute.Int("tokens", len(tokens)))
+	defer span.End()
+	m := e.model
+	m.log(ctx, "cache", "status", "decoding tokens into cache", "seq", s.seqID, "tokens", len(tokens), "start_pos", start, "nbatch", e.batch.capacity)
+
+	var err error
+	if m.draft != nil || (s.job.imcMediaAnchorAdvance && s.job.imcSessionUseMRoPE) {
+		err = e.decodeIMCExtendedText(s, tokens, start)
+	} else {
+		err = e.decodeIMCPlainText(s, tokens, start)
+	}
+	if err != nil {
+		return fmt.Errorf("imc: failed to decode extension tokens at pos %d: %w", start, err)
+	}
+	m.log(ctx, "cache", "status", "finished (decoding tokens into cache)", "seq", s.seqID, "tokens", len(tokens), "nbatch", e.batch.capacity)
+	return nil
+}
+
+func (e *batchEngine) decodeIMCPlainText(s *slot, tokens []llama.Token, start int) error {
+	if err := e.resetTextBatch(); err != nil {
+		return err
+	}
+	for i, token := range tokens {
+		if err := e.textBatch.Add(token, llama.Pos(start+i), s.seqIDs, false); err != nil {
+			return fmt.Errorf("add extension token at pos %d: %w", start+i, err)
+		}
+	}
+
+	// Output-free text may remain in flight until the next state boundary.
+	m := e.model
+	m.decodeMu.Lock()
+	defer m.decodeMu.Unlock()
+	m.pendingDecode = true
+	ret, err := llama.Decode(m.lctx, e.textBatch)
+	if err != nil || ret != 0 {
+		return decodeError(ret, errors.Join(err, m.synchronizeDecode()))
+	}
+	return nil
+}
+
+func (e *batchEngine) decodeIMCExtendedText(s *slot, tokens []llama.Token, start int) error {
+	if err := stageMRoPEText(e.mropeBatch, tokens, llama.Pos(start), s.seqIDs, extendedBatchOutputNone); err != nil {
+		return fmt.Errorf("stage IMC text: %w", err)
+	}
+	e.model.decodeMu.Lock()
+	defer e.model.decodeMu.Unlock()
+	return e.processIMCReplay(s, llama.Pos(start+len(tokens)))
+}
+
+// The caller holds decodeMu through the draft handoff. Another decode can
+// invalidate the target's borrowed hidden rows even when logits are disabled.
+func (e *batchEngine) processIMCReplay(s *slot, nextPosition llama.Pos) error {
+	e.model.pendingDecode = true
+	ret, err := e.mropeBatch.process(llama.ProcessTypeDecode)
+	err = errors.Join(err, e.model.synchronizeDecode())
+	if err != nil || ret != 0 {
+		return decodeError(ret, err)
+	}
+	return e.afterDraftPrefill(s, e.mropeBatch, 0, nextPosition)
 }
