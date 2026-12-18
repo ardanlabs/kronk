@@ -544,10 +544,11 @@ func TestResidentConversation(t *testing.T) {
 			}
 			var mu sync.Mutex
 			var hits, restores int
+			var systemPrefix bool
 			var started, finished map[string]any
 			var scheduled, prefilled map[string]any
 			log := func(_ context.Context, msg string, args ...any) {
-				if msg != "start-slot" && msg != "batch-engine" && msg != "request-lifecycle" {
+				if msg != "start-slot" && msg != "batch-engine" && msg != "request-lifecycle" && msg != "imc" {
 					return
 				}
 				fields := make(map[string]any)
@@ -558,6 +559,8 @@ func TestResidentConversation(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				switch fields["status"] {
+				case "plan-ready":
+					systemPrefix = fields["match_reason"] == "system-cache-prefix"
 				case "complete":
 					if fields["stage_name"] == "schedule-job" {
 						scheduled = fields
@@ -606,6 +609,7 @@ func TestResidentConversation(t *testing.T) {
 				}
 				mu.Lock()
 				hits, restores = 0, 0
+				systemPrefix = false
 				started, finished = nil, nil
 				scheduled, prefilled = nil, nil
 				mu.Unlock()
@@ -624,6 +628,7 @@ func TestResidentConversation(t *testing.T) {
 				}
 				mu.Lock()
 				gotHits, gotRestores := hits, restores
+				plannedSystemPrefix := systemPrefix
 				logs := []map[string]any{started, finished}
 				queue, prefill := scheduled, prefilled
 				mu.Unlock()
@@ -648,6 +653,8 @@ func TestResidentConversation(t *testing.T) {
 				switch {
 				case gotHits > 0:
 					source = "resident"
+				case gotRestores > 0 && plannedSystemPrefix:
+					source = "system"
 				case gotRestores > 0 || logs[1]["imc_match_kind"] == "read-only-hit":
 					source = "checkpoint"
 				}
