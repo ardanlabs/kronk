@@ -36,15 +36,21 @@ func TestIMCPreparationUsesPrefillBase(t *testing.T) {
 		cfg: adjustGenerationBatch(adjustConfig(NewConfig(WithNSeqMax(4), WithPrefillBatchSize(2048)), 0, false), 1+defMTPNDraft, true),
 	}}
 
-	if got := e.prefillChunkSize(nil); got != 2048 {
+	if got := e.prefillDecision(nil).limit; got != 2048 {
 		t.Errorf("IMC preparation chunk: got %d, want 2048", got)
 	}
 }
 
 func TestIMCPreparationChunkEndStopsAtCheckpoint(t *testing.T) {
-	got := imcPreparationChunkEnd(0, 1000, 5000, 2048, 2500, 6000)
-	if got != 1500 {
-		t.Fatalf("chunk end: got %d, want 1500", got)
+	d := prefillDecision{limit: 2048, reason: "configured"}
+	d.capAtCheckpoints(1000, 2500, 6000, 5488)
+	if d.limit != 1500 || d.reason != "system-boundary" {
+		t.Fatalf("first chunk: got %+v, want 1500 at system boundary", d)
+	}
+	d = prefillDecision{limit: 2048, reason: "configured"}
+	d.capAtCheckpoints(4500, 2500, 6000, 5488)
+	if d.limit != 988 || d.reason != "rollback-boundary" {
+		t.Fatalf("later chunk: got %+v, want 988 at rollback boundary", d)
 	}
 }
 

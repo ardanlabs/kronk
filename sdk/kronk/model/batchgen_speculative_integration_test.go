@@ -545,8 +545,9 @@ func TestResidentConversation(t *testing.T) {
 			var mu sync.Mutex
 			var hits, restores int
 			var started, finished map[string]any
+			var scheduled, prefilled map[string]any
 			log := func(_ context.Context, msg string, args ...any) {
-				if msg != "start-slot" && msg != "batch-engine" {
+				if msg != "start-slot" && msg != "batch-engine" && msg != "request-lifecycle" {
 					return
 				}
 				fields := make(map[string]any)
@@ -557,6 +558,12 @@ func TestResidentConversation(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				switch fields["status"] {
+				case "complete":
+					if fields["stage_name"] == "schedule-job" {
+						scheduled = fields
+					}
+				case "prefill-done":
+					prefilled = fields
 				case "slot-started":
 					started = fields
 				case "slot-finished":
@@ -600,6 +607,7 @@ func TestResidentConversation(t *testing.T) {
 				mu.Lock()
 				hits, restores = 0, 0
 				started, finished = nil, nil
+				scheduled, prefilled = nil, nil
 				mu.Unlock()
 				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 				resp, err := krn.Chat(ctx, model.D{"messages": requestMessages, "enable_thinking": false,
@@ -617,7 +625,24 @@ func TestResidentConversation(t *testing.T) {
 				mu.Lock()
 				gotHits, gotRestores := hits, restores
 				logs := []map[string]any{started, finished}
+				queue, prefill := scheduled, prefilled
 				mu.Unlock()
+				duration := func(event map[string]any, key string) time.Duration {
+					v, _ := event[key].(string)
+					d, err := time.ParseDuration(v)
+					if err != nil || d < 0 {
+						t.Fatalf("%s: invalid %s: %q", phase, key, v)
+					}
+					return d
+				}
+				wait := duration(queue, "queue_wait")
+				if duration(queue, "engine_pickup_wait")+duration(queue, "pending_slot_wait") != wait || queue["available_slots_at_pickup"] != 2 {
+					t.Errorf("%s: inconsistent scheduling for two idle slots: %v", phase, queue)
+				}
+				ttft := duration(prefill, "ttft")
+				if duration(prefill, "prepared_ttft") < wait+ttft || duration(prefill, "prefill_owner_wait") > ttft {
+					t.Errorf("%s: inconsistent prefill timing: %v, %v", phase, queue, prefill)
+				}
 				cached := resp.Usage.PromptTokensDetails.CachedTokens
 				source := "none"
 				switch {

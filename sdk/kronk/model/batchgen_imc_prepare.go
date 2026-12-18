@@ -171,16 +171,14 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 		return
 	}
 
-	chunkSize := min(e.prefillChunkSize(s), e.batch.capacity)
+	s.recordPrefillSelection()
+	decision := e.prefillDecision(s)
+	decision.capAt(e.batch.capacity, "batch-capacity")
 	boundary := job.imcSystemBoundaryTokens
-	end := imcPreparationChunkEnd(prep.nextToken, prep.position, len(prep.tokens),
-		chunkSize, boundary, job.imcNewTotalCached)
-
 	rollbackBoundary := e.model.imcRollbackBoundary(s)
-	if rollbackBoundary > prep.position {
-		end = min(end, prep.nextToken+rollbackBoundary-prep.position)
-	}
+	decision.capAtCheckpoints(prep.position, boundary, job.imcNewTotalCached, rollbackBoundary)
 
+	end := min(prep.nextToken+decision.limit, len(prep.tokens))
 	chunk := prep.tokens[prep.nextToken:end]
 	e.publishDiagnostics(true)
 	started := time.Now()
@@ -204,7 +202,10 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 	e.imcPrepNext = imcPreparationNext(selectedIndex, len(e.slots), prefillComplete)
 
 	e.model.log(job.ctx, "start-slot", "status", "imc-preparation-chunk",
-		"iteration", e.batchIteration, "slot", s.id, "seq", s.seqID,
+		"iteration", e.batchIteration, "slot", s.id, "seq", s.seqID, "id", job.id,
+		"configured_chunk_limit", decision.configured, "effective_chunk_limit", decision.limit,
+		"chunk_limit_reason", decision.reason, "available_slots", decision.available,
+		"generating_slots", decision.generating, "preparing_slots", decision.preparing,
 		"preparation_slots", fmt.Sprintf("%v", preparationSlots),
 		"selector_start", selectorStart, "selector_selected", selectedIndex, "selector_next", e.imcPrepNext,
 		"chunk_tokens", len(chunk),
@@ -399,16 +400,14 @@ func (e *batchEngine) clearFailedIMCPreparation(s *slot) error {
 	return err
 }
 
-func imcPreparationChunkEnd(nextToken, position, totalTokens, chunkSize, boundary, finalPosition int) int {
-	end := min(nextToken+chunkSize, totalTokens)
-
-	// Do not cross the System cache boundary in a chunk. The preload must
-	// describe exactly that target/draft position.
-	if boundary > position && boundary < finalPosition {
-		end = min(end, nextToken+boundary-position)
+// Both target and draft must reach the exact checkpoint position together.
+func (d *prefillDecision) capAtCheckpoints(position, system, final, rollback int) {
+	if system > position && system < final {
+		d.capAt(system-position, "system-boundary")
 	}
-
-	return end
+	if rollback > position {
+		d.capAt(rollback-position, "rollback-boundary")
+	}
 }
 
 // decodeTokensIntoCache submits one bounded preparation chunk. Admission runs

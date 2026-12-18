@@ -224,6 +224,24 @@ measure the wait from submitting a prepared request until it gets a slot.
 They exclude admission and prompt preparation. A low queue wait alone cannot
 rule out a busy model.
 
+Use the request `id` to compare these log events:
+
+- `schedule-job` (`status[complete]`): `engine_pickup_wait` measures time
+  until the engine receives the prepared request. `pending_slot_wait` covers
+  the rest of `queue_wait` through slot assignment. `available_slots_at_pickup`
+  counts free slots at pickup, before assigning pending requests.
+- `prefill-done`: `prepared_ttft` measures time from prepared submission to
+  the first generated token, including queue wait. `ttft` starts after slot
+  assignment. `prefill_owner_wait` is part of `ttft`: it sums the waits for
+  the first turn of IMC text preparation and ordinary text prefill when used.
+  These times exclude delivery to the client.
+- `imc-preparation-chunk` and `prefill-scheduled`: compare `configured_chunk_limit`
+  with `effective_chunk_limit`. `chunk_limit_reason` identifies the constraint:
+  `configured`, `while-generating`, `batch-capacity`, `system-boundary`, or
+  `rollback-boundary`. `chunk_tokens` can be smaller if fewer tokens remain.
+  `available_slots`, `generating_slots`, and `preparing_slots` describe the
+  workload when Kronk selected the chunk.
+
 | Symptom                                      | What to check first                                                                |
 | -------------------------------------------- | ---------------------------------------------------------------------------------- |
 | Admission timeouts during bursts             | Compare the burst size with the admission limit and how quickly requests finish.   |

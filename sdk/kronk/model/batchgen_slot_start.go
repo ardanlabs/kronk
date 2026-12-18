@@ -76,6 +76,10 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 		"status", "complete",
 		"id", job.id,
 		"slot", s.id,
+		"iteration", e.batchIteration,
+		"engine_pickup_wait", job.enginePickupWait.String(),
+		"pending_slot_wait", (queueWait - job.enginePickupWait).String(),
+		"available_slots_at_pickup", job.availableAtPickup,
 		"queue_wait", queueWait.String(),
 	)
 
@@ -456,9 +460,10 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 				tokens:   job.imcNewCachedTokens[cacheIdx:],
 				position: int(cacheIdx),
 			}
+			s.prefillReady = time.Now()
 			e.model.log(job.ctx, "start-slot", "status", "imc-preparation-queued",
-				"slot", s.id, "seq", s.seqID, "tokens", len(s.imcPrep.tokens),
-				"start_position", cacheIdx, "chunk_tokens", e.prefillChunkSize(s))
+				"slot", s.id, "seq", s.seqID, "id", job.id, "tokens", len(s.imcPrep.tokens),
+				"start_position", cacheIdx, "chunk_tokens", e.prefillDecision(s).limit)
 			return
 
 		case cacheIdx > 0:
@@ -985,6 +990,7 @@ func (e *batchEngine) startSlotText(s *slot, job *chatJob, cacheIdx llama.Pos) b
 
 	// Store tokens for chunked prefill.
 	s.prefillTokens = tokens
+	s.prefillReady = time.Now()
 	s.nPrefilled = 0
 
 	// processBatch selects the current prefill owner after all generation rows
@@ -1045,6 +1051,7 @@ func (e *batchEngine) startSlotTextMRoPE(s *slot, job *chatJob, cacheIdx llama.P
 	primeSampler(s.sampler, job.samplerPromptTokens, job.params)
 	s.useMRoPE = true
 	s.prefillTokens = tokens
+	s.prefillReady = time.Now()
 	return true
 }
 

@@ -1,5 +1,7 @@
 package model
 
+import "time"
+
 // hasActiveSlots returns true if any generation slot is currently processing.
 func (e *batchEngine) hasActiveSlots() bool {
 	for _, s := range e.slots {
@@ -68,7 +70,20 @@ func (e *batchEngine) releaseCanceledSlots() {
 	}
 }
 
+// Outside batch assembly, release markers belong to the previous iteration.
+func (e *batchEngine) slotAvailable(s *slot) bool {
+	return !s.active && s.delivery == nil && (!e.batchAssembling || !e.batchReleased[s.id])
+}
+
 func (e *batchEngine) enqueuePendingJob(job *chatJob) {
+	if !job.queuedAt.IsZero() {
+		job.enginePickupWait = time.Since(job.queuedAt)
+	}
+	for _, s := range e.slots {
+		if e.slotAvailable(s) {
+			job.availableAtPickup++
+		}
+	}
 	e.pendingJobs = append(e.pendingJobs, job)
 	e.model.log(job.ctx, "request-lifecycle",
 		"stage", 3,
@@ -116,7 +131,7 @@ assign:
 		var selected *slot
 		var bestPrefix int
 		for _, s := range e.slots {
-			if s.active || s.delivery != nil || e.batchReleased[s.id] {
+			if !e.slotAvailable(s) {
 				continue
 			}
 			prefix := e.matchResident(s, job).position

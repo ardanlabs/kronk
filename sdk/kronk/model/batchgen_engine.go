@@ -483,8 +483,11 @@ func (e *batchEngine) stageTextPrefill(p *batchPrefill, trackIMCSchedule bool) {
 	}
 	if s != nil && e.batch.len() < e.model.cfg.EffectiveNBatch() {
 		beforeSlot := e.batch.len()
+		s.recordPrefillSelection()
+		decision := e.prefillDecision(s)
+		decision.capAt(e.model.cfg.EffectiveNBatch()-beforeSlot, "batch-capacity")
 		var ok bool
-		stagedPrefill, ok = e.addPrefillChunk(s, e.prefillChunkSize(s))
+		stagedPrefill, ok = e.addPrefillChunk(s, decision.limit)
 		if !ok {
 			if s.job != nil {
 				e.finishSlot(s, e.slotCancelError(s))
@@ -500,7 +503,11 @@ func (e *batchEngine) stageTextPrefill(p *batchPrefill, trackIMCSchedule bool) {
 			if logPrefill {
 				e.model.log(s.job.ctx, "batch-engine", "status", "prefill-scheduled",
 					"iteration", iteration,
+					"id", s.job.id,
 					"slot", s.id,
+					"configured_chunk_limit", decision.configured, "effective_chunk_limit", decision.limit,
+					"chunk_limit_reason", decision.reason, "available_slots", decision.available,
+					"generating_slots", decision.generating, "preparing_slots", decision.preparing,
 					"prefill_slots", fmt.Sprint(e.prefillSlotIDs()),
 					"generation_contributions", generationContributions,
 					"chunk_tokens", e.batch.len()-beforeSlot,

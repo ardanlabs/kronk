@@ -147,15 +147,19 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 		s.startTime = time.Now() // Start TPS clock after prefill, when first output token is generated
 
 		// Record TTFT and end the prefill span.
-		var ttft time.Duration
+		var ttft, preparedTTFT time.Duration
 		if !s.prefillStart.IsZero() {
-			ttft = time.Since(s.prefillStart)
+			ttft = s.startTime.Sub(s.prefillStart)
+		}
+		if !s.job.queuedAt.IsZero() {
+			preparedTTFT = s.startTime.Sub(s.job.queuedAt)
 		}
 		s.ttft = ttft
 		metrics.AddPrefillTTFT(e.model.modelInfo.ID, ttft)
 
 		e.model.log(s.job.ctx, "batch-engine", "status", "prefill-done",
 			"slot", s.id, "seq", s.seqID, "id", s.job.id,
+			"prepared_ttft", preparedTTFT.String(), "prefill_owner_wait", s.prefillOwnerWait.String(),
 			"prompt_tokens", s.nPrompt, "ttft", ttft.String())
 
 		if s.prefillSpan != nil {

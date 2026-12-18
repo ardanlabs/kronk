@@ -20,13 +20,15 @@ type chatJob struct {
 	// -------------------------------------------------------------------------
 	// Request Identity
 
-	id            string              // Unique request ID for logging and responses
-	ctx           context.Context     // Request context for cancellation and tracing
-	ch            chan<- ChatResponse // Channel for streaming responses back to caller
-	pending       []ChatResponse      // Unsent remainder of one decode round, in emission order.
-	queueWaitSpan trace.Span          // Span covering time spent waiting in the queue
-	queuedAt      time.Time           // Time when the job was submitted to the queue
-	requestStart  time.Time           // Time when the request entered the SDK (for end-to-end TTFT)
+	id                string              // Unique request ID for logging and responses
+	ctx               context.Context     // Request context for cancellation and tracing
+	ch                chan<- ChatResponse // Channel for streaming responses back to caller
+	pending           []ChatResponse      // Unsent remainder of one decode round, in emission order.
+	queueWaitSpan     trace.Span          // Span covering time spent waiting in the queue
+	queuedAt          time.Time           // Time when the job was submitted to the queue
+	enginePickupWait  time.Duration       // From prepared submission to receipt by the batch loop.
+	availableAtPickup int                 // Assignable slots when the loop received this job.
+	requestStart      time.Time           // Time when the request entered the SDK (for end-to-end TTFT)
 
 	// -------------------------------------------------------------------------
 	// Request Content
@@ -244,11 +246,13 @@ type slotRequest struct {
 	// -------------------------------------------------------------------------
 	// Metrics
 
-	startTime    time.Time     // Start time for TPS calculation (set after prefill)
-	prefillStart time.Time     // Start time for TTFT calculation
-	prefillSpan  trace.Span    // Span covering the prefill phase
-	tokenGenSpan trace.Span    // Span covering the token generation phase
-	ttft         time.Duration // Time to first token (prefill duration)
+	startTime        time.Time     // Start time for TPS calculation (set after prefill)
+	prefillStart     time.Time     // Start time for TTFT calculation
+	prefillReady     time.Time     // Set when IMC text or ordinary text becomes eligible for selection.
+	prefillOwnerWait time.Duration // Combined wait for first selection in each text phase.
+	prefillSpan      trace.Span    // Span covering the prefill phase
+	tokenGenSpan     trace.Span    // Span covering the token generation phase
+	ttft             time.Duration // Time to first token (prefill duration)
 }
 
 func (s *slot) reset() {
