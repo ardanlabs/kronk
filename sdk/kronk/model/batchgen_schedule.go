@@ -73,11 +73,17 @@ func (e *batchEngine) fillSlots(buf []byte) {
 	}
 
 assign:
-	// Try to assign pending jobs to available slots.
+	// Once full, no slot can become available during this pass. Still check
+	// cancellation for every pending job.
+	var full bool
 	remaining := e.pendingJobs[:0]
 	for _, job := range e.pendingJobs {
 		if job.ctx.Err() != nil {
 			e.failJob(job, job.ctx.Err())
+			continue
+		}
+		if full {
+			remaining = append(remaining, job)
 			continue
 		}
 
@@ -95,6 +101,7 @@ assign:
 		}
 
 		if selected == nil {
+			full = true
 			remaining = append(remaining, job)
 			continue
 		}

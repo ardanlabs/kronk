@@ -7,7 +7,7 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
-func TestPlanBatchSeqItems(t *testing.T) {
+func TestScheduleBatchSeqSingleJob(t *testing.T) {
 	items := []batchSeqItem{
 		{index: 10, tokens: []llama.Token{1, 2}},
 		{index: 20, tokens: []llama.Token{3, 4, 5}},
@@ -32,9 +32,11 @@ func TestPlanBatchSeqItems(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := planBatchSeqItems(items, tt.start, tt.maxSequences, tt.maxTokens)
+			job := newBatchSeqJob(t.Context(), items, 1)
+			job.next = tt.start
+			got, _, err := scheduleBatchSeq([]*batchSeqJob{job}, tt.maxSequences, tt.maxTokens)
 			if err != nil {
-				t.Fatalf("planBatchSeqItems: unexpected error: %v", err)
+				t.Fatalf("scheduleBatchSeq: unexpected error: %v", err)
 			}
 			if len(got.entries) != tt.wantEntries {
 				t.Errorf("entries: got %d, want %d", len(got.entries), tt.wantEntries)
@@ -42,13 +44,10 @@ func TestPlanBatchSeqItems(t *testing.T) {
 			if got.nTokens != tt.wantTokens {
 				t.Errorf("nTokens: got %d, want %d", got.nTokens, tt.wantTokens)
 			}
-			if got.next != tt.wantNext {
-				t.Errorf("next: got %d, want %d", got.next, tt.wantNext)
+			if job.next != tt.wantNext {
+				t.Errorf("next: got %d, want %d", job.next, tt.wantNext)
 			}
 			for i, entry := range got.entries {
-				if entry.seqID != llama.SeqId(i) {
-					t.Errorf("entry[%d].seqID: got %d, want %d", i, entry.seqID, i)
-				}
 				if entry.itemOffset != tt.start+i {
 					t.Errorf("entry[%d].itemOffset: got %d, want %d", i, entry.itemOffset, tt.start+i)
 				}
@@ -57,26 +56,31 @@ func TestPlanBatchSeqItems(t *testing.T) {
 	}
 }
 
-func TestPlanBatchSeqItemsErrors(t *testing.T) {
+func TestScheduleBatchSeqErrors(t *testing.T) {
 	tests := []struct {
 		name         string
 		items        []batchSeqItem
-		start        int
 		maxSequences int
 		maxTokens    int
 	}{
-		{"negative start", nil, -1, 1, 1},
-		{"start past end", nil, 1, 1, 1},
-		{"no sequence capacity", nil, 0, 0, 1},
-		{"no token capacity", nil, 0, 1, 0},
-		{"empty item", []batchSeqItem{{index: 4}}, 0, 1, 1},
-		{"oversized item", []batchSeqItem{{index: 4, tokens: []llama.Token{1, 2}}}, 0, 1, 1},
+		{"no sequence capacity", nil, 0, 1},
+		{"no token capacity", nil, 1, 0},
+		{"empty item", []batchSeqItem{{index: 4}}, 1, 1},
+		{"oversized item", []batchSeqItem{{index: 4, tokens: []llama.Token{1, 2}}}, 1, 1},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := planBatchSeqItems(tt.items, tt.start, tt.maxSequences, tt.maxTokens); err == nil {
-				t.Fatal("planBatchSeqItems: expected error")
+			job := newBatchSeqJob(t.Context(), tt.items, 1)
+			got, _, err := scheduleBatchSeq([]*batchSeqJob{job}, tt.maxSequences, tt.maxTokens)
+			if tt.maxSequences == 0 || tt.maxTokens == 0 {
+				if err == nil {
+					t.Fatal("expected capacity error")
+				}
+				return
+			}
+			if err != nil || len(got.failed) != 1 || got.failed[0].job != job || got.failed[0].err == nil {
+				t.Fatalf("expected only the invalid job to fail: got %+v, %v", got, err)
 			}
 		})
 	}

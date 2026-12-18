@@ -1,7 +1,9 @@
 package model
 
 import (
+	"fmt"
 	"maps"
+	"strings"
 	"time"
 )
 
@@ -13,6 +15,23 @@ type BatchGenerationContribution struct {
 	SlotID int
 	Rows   int
 	Mode   string
+}
+
+func formatGenerationContributions(rows []BatchGenerationContribution) string {
+	if len(rows) == 0 {
+		return "[]"
+	}
+	var b strings.Builder
+	b.Grow(2 + len(rows)*len("slot=0,rows=1,mode=ordinary "))
+	b.WriteByte('[')
+	for i, row := range rows {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		fmt.Fprintf(&b, "slot=%d,rows=%d,mode=%s", row.SlotID, row.Rows, row.Mode)
+	}
+	b.WriteByte(']')
+	return b.String()
 }
 
 // BatchSlotSnapshot describes one generation slot at a batch-loop boundary.

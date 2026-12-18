@@ -1963,6 +1963,7 @@ func TestFlushStateMachine(t *testing.T) {
 				completionTokens: 3,
 				finishReason:     FinishReasonLength,
 			}
+			s.job.params.Stream = true
 			e := batchEngine{model: &Model{}}
 
 			e.flushStateMachine(&s, stateMachine.Flush())
@@ -2126,6 +2127,7 @@ func TestReconcileParserEOGRemainder(t *testing.T) {
 func TestRetainAndStreamResultUsesCleanedContentConsistently(t *testing.T) {
 	tests := []struct {
 		name           string
+		nonStreaming   bool
 		result         Result
 		reasonFlag     int
 		completionFlag int
@@ -2138,6 +2140,8 @@ func TestRetainAndStreamResultUsesCleanedContentConsistently(t *testing.T) {
 		{name: "reasoning transition CRLF", result: Result{Channel: ChannelReasoning, Content: "\n"}, reasonFlag: 1},
 		{name: "answer content", result: Result{Channel: ChannelAnswer, Content: "answer"}, completionFlag: 2, wantContent: "answer", wantDelta: true, wantLogprobs: 1},
 		{name: "reasoning content", result: Result{Channel: ChannelReasoning, Content: "thought"}, reasonFlag: 2, wantReasoning: "thought", wantDelta: true, wantLogprobs: 1},
+		{name: "non-streaming answer", nonStreaming: true, result: Result{Channel: ChannelAnswer, Content: "answer"}, completionFlag: 2, wantContent: "answer", wantLogprobs: 1},
+		{name: "non-streaming reasoning", nonStreaming: true, result: Result{Channel: ChannelReasoning, Content: "thought"}, reasonFlag: 2, wantReasoning: "thought", wantLogprobs: 1},
 	}
 
 	for _, tt := range tests {
@@ -2151,6 +2155,7 @@ func TestRetainAndStreamResultUsesCleanedContentConsistently(t *testing.T) {
 				currentLogprob: &logprob,
 				logprobsData:   []ContentLogprob{logprob},
 			}
+			s.job.params.Stream = !tt.nonStreaming
 			e := batchEngine{model: &Model{}}
 
 			if err := e.retainAndStreamResult(&s, tt.result, 1, &logprob, 0); err != nil {

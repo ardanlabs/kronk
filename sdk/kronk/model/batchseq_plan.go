@@ -12,60 +12,6 @@ type batchSeqItem struct {
 	tokens []llama.Token
 }
 
-type batchSeqEntry struct {
-	itemOffset int
-	itemIndex  int
-	seqID      llama.SeqId
-	tokens     []llama.Token
-}
-
-type batchSeqPlan struct {
-	entries []batchSeqEntry
-	nTokens int
-	next    int
-}
-
-func planBatchSeqItems(items []batchSeqItem, start, maxSequences, maxTokens int) (batchSeqPlan, error) {
-	if start < 0 || start > len(items) {
-		return batchSeqPlan{}, fmt.Errorf("plan-batchseq: start index %d outside item range %d", start, len(items))
-	}
-	if maxSequences <= 0 {
-		return batchSeqPlan{}, fmt.Errorf("plan-batchseq: sequence limit must be positive")
-	}
-	if maxTokens <= 0 {
-		return batchSeqPlan{}, fmt.Errorf("plan-batchseq: token limit must be positive")
-	}
-
-	plan := batchSeqPlan{
-		entries: make([]batchSeqEntry, 0, min(maxSequences, len(items)-start)),
-		next:    start,
-	}
-
-	for itemOffset := start; itemOffset < len(items) && len(plan.entries) < maxSequences; itemOffset++ {
-		item := items[itemOffset]
-		if len(item.tokens) == 0 {
-			return batchSeqPlan{}, fmt.Errorf("plan-batchseq: item[%d] has no tokens", item.index)
-		}
-		if len(item.tokens) > maxTokens {
-			return batchSeqPlan{}, fmt.Errorf("plan-batchseq: item[%d] has %d tokens but limit is %d", item.index, len(item.tokens), maxTokens)
-		}
-		if plan.nTokens+len(item.tokens) > maxTokens {
-			break
-		}
-
-		plan.entries = append(plan.entries, batchSeqEntry{
-			itemOffset: itemOffset,
-			itemIndex:  item.index,
-			seqID:      llama.SeqId(len(plan.entries)),
-			tokens:     item.tokens,
-		})
-		plan.nTokens += len(item.tokens)
-		plan.next = itemOffset + 1
-	}
-
-	return plan, nil
-}
-
 type batchSeqScheduledEntry struct {
 	job        *batchSeqJob
 	itemOffset int

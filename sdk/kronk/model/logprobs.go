@@ -2,39 +2,12 @@ package model
 
 import (
 	"cmp"
-	"container/heap"
 	"fmt"
 	"math"
 	"slices"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
-
-// tokenLogprob holds a token and its log probability for sorting.
-type tokenLogprob struct {
-	token   llama.Token
-	logprob float32
-}
-
-// minHeap implements a min-heap for tokenLogprob (smallest logprob at top).
-// We use a min-heap to efficiently track the top-k largest values.
-type minHeap []tokenLogprob
-
-func (h minHeap) Len() int           { return len(h) }
-func (h minHeap) Less(i, j int) bool { return h[i].logprob < h[j].logprob }
-func (h minHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
-
-func (h *minHeap) Push(x any) {
-	*h = append(*h, x.(tokenLogprob))
-}
-
-func (h *minHeap) Pop() any {
-	old := *h
-	n := len(old)
-	x := old[n-1]
-	*h = old[0 : n-1]
-	return x
-}
 
 // extractLogprobs retrieves logits from the context and converts them to log probabilities.
 // It returns the log probability for the sampled token and the top-k alternatives.
@@ -52,8 +25,8 @@ func extractLogprobs(lctx llama.Context, vocab llama.Vocab, suppressTokens []lla
 	}
 	maskSuppressTokenLogits(logits, suppressTokens)
 
-	// Convert logits to log probabilities using log-softmax.
-	logprobs := logSoftmax(logits)
+	// Normalization preserves rank. Only subtract it from the returned tokens.
+	normalizer := logSumExp(logits)
 
 	// Get the sampled token's text and logprob.
 	data, err := tokenPiece(vocab, sampledToken, buf)
@@ -61,17 +34,15 @@ func extractLogprobs(lctx llama.Context, vocab llama.Vocab, suppressTokens []lla
 		return nil, err
 	}
 	piece := string(data)
-	sampledLogprob := logprobs[sampledToken]
-
 	result := &ContentLogprob{
 		Token:   piece,
-		Logprob: sampledLogprob,
+		Logprob: logits[sampledToken] - normalizer,
 		Bytes:   []byte(piece),
 	}
 
 	// If topK requested, find the top-k tokens.
 	if topK > 0 {
-		result.TopLogprobs, err = getTopKLogprobs(vocab, logprobs, topK, buf)
+		result.TopLogprobs, err = getTopKLogprobs(vocab, logits, normalizer, topK, buf)
 		if err != nil {
 			return nil, err
 		}
@@ -80,14 +51,8 @@ func extractLogprobs(lctx llama.Context, vocab llama.Vocab, suppressTokens []lla
 	return result, nil
 }
 
-// logSoftmax converts raw logits to log probabilities.
-// log_softmax(x_i) = x_i - log(sum(exp(x_j)))
-// Uses the log-sum-exp trick for numerical stability.
-func logSoftmax(logits []float32) []float32 {
-	if len(logits) == 0 {
-		return nil
-	}
-
+// logSumExp computes the shared log-softmax normalizer for a nonempty row.
+func logSumExp(logits []float32) float32 {
 	// Find max for numerical stability.
 	maxLogit := logits[0]
 	for _, l := range logits[1:] {
@@ -101,15 +66,7 @@ func logSoftmax(logits []float32) []float32 {
 	for _, l := range logits {
 		sumExp += math.Exp(float64(l - maxLogit))
 	}
-	logSumExp := maxLogit + float32(math.Log(sumExp))
-
-	// Compute log probabilities.
-	result := make([]float32, len(logits))
-	for i, l := range logits {
-		result[i] = l - logSumExp
-	}
-
-	return result
+	return maxLogit + float32(math.Log(sumExp))
 }
 
 // filterHeapEntry holds an index and logit value for min-heap selection.
@@ -287,7 +244,6 @@ func selectTopLogits(logits []float32, count int, indices []int, fs *filterState
 			}
 		}
 	}
-	fs.heap = h
 
 	if cap(indices) < len(h) {
 		indices = make([]int, len(h))
@@ -340,55 +296,29 @@ func topPCutoff(logits []float32, indices []int, maxLogit float32, rawSum float6
 }
 
 // getTopKLogprobs returns the top-k tokens by log probability.
-// Uses a min-heap to efficiently find top-k without sorting the entire vocab.
-func getTopKLogprobs(vocab llama.Vocab, logprobs []float32, k int, buf []byte) ([]TopLogprob, error) {
-	if k <= 0 || len(logprobs) == 0 {
-		return nil, nil
-	}
-
-	if k > len(logprobs) {
-		k = len(logprobs)
-	}
-
-	// Use a min-heap of size k to track the k largest logprobs.
-	// When we see a value larger than the heap minimum, replace it.
-	h := make(minHeap, 0, k)
-	heap.Init(&h)
-
-	for i, lp := range logprobs {
+func getTopKLogprobs(vocab llama.Vocab, logits []float32, normalizer float32, k int, buf []byte) ([]TopLogprob, error) {
+	var candidates [DefMaxTopLogprobs]filterHeapEntry
+	var indices [DefMaxTopLogprobs]int
+	fs := filterState{heap: candidates[:0]}
+	top := selectTopLogits(logits, min(k, len(logits)), indices[:0], &fs)
+	result := make([]TopLogprob, 0, len(top))
+	for _, idx := range top {
+		lp := logits[idx] - normalizer
 		// Grammar and model suppression can leave fewer than k possible tokens.
 		if math.IsInf(float64(lp), 0) || math.IsNaN(float64(lp)) {
 			continue
 		}
-
-		if h.Len() < k {
-			heap.Push(&h, tokenLogprob{token: llama.Token(i), logprob: lp})
-			continue
-		}
-
-		if lp > h[0].logprob {
-			heap.Pop(&h)
-			heap.Push(&h, tokenLogprob{token: llama.Token(i), logprob: lp})
-		}
-	}
-
-	// Extract results in descending order (pop from min-heap gives ascending,
-	// so we fill the result array from the end).
-	result := make([]TopLogprob, h.Len())
-	for i := len(result) - 1; i >= 0; i-- {
-		item := heap.Pop(&h).(tokenLogprob)
-
-		data, err := tokenPiece(vocab, item.token, buf)
+		data, err := tokenPiece(vocab, llama.Token(idx), buf)
 		if err != nil {
 			return nil, err
 		}
 		piece := string(data)
 
-		result[i] = TopLogprob{
+		result = append(result, TopLogprob{
 			Token:   piece,
-			Logprob: item.logprob,
+			Logprob: lp,
 			Bytes:   []byte(piece),
-		}
+		})
 	}
 
 	return result, nil

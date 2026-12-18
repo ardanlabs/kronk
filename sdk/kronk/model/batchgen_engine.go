@@ -286,11 +286,6 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 	// Adding these before prefill keeps output responsive and lets prefill use
 	// only the tray capacity that remains.
 	batchRowsBeforeGeneration := e.batch.len()
-	trackPrefillSchedule := len(e.prefillSlotIDs()) > 0 || trackIMCSchedule
-	var generationContributions []string
-	if trackPrefillSchedule {
-		generationContributions = make([]string, 0, len(e.slots))
-	}
 	for _, s := range e.slots {
 		if !s.active || !s.prefillDone {
 			continue
@@ -316,10 +311,6 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 				SlotID: s.id,
 				Mode:   "deferred-nbatch",
 			})
-			if trackPrefillSchedule {
-				generationContributions = append(generationContributions,
-					fmt.Sprintf("slot=%d,rows=0,mode=deferred-nbatch", s.id))
-			}
 			continue
 		}
 
@@ -340,10 +331,6 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 				Count:   1,
 				BasePos: s.nPast,
 			})
-			if trackPrefillSchedule {
-				generationContributions = append(generationContributions,
-					fmt.Sprintf("slot=%d,rows=1,mode=mrope-shared", s.id))
-			}
 			e.diagnosticGeneration = append(e.diagnosticGeneration, BatchGenerationContribution{
 				SlotID: s.id,
 				Rows:   1,
@@ -386,10 +373,6 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 				e.finishSlot(s, errors.Join(err, rollbackErr))
 				continue
 			}
-			if trackPrefillSchedule {
-				generationContributions = append(generationContributions,
-					fmt.Sprintf("slot=%d,rows=%d,mode=%s", s.id, targetRange.Count, generation.Mode))
-			}
 			e.diagnosticGeneration = append(e.diagnosticGeneration, BatchGenerationContribution{
 				SlotID: s.id,
 				Rows:   int(targetRange.Count),
@@ -412,10 +395,6 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 			Count:   1,
 			BasePos: s.nPast,
 		})
-		if trackPrefillSchedule {
-			generationContributions = append(generationContributions,
-				fmt.Sprintf("slot=%d,rows=1,mode=ordinary", s.id))
-		}
 		e.diagnosticGeneration = append(e.diagnosticGeneration, BatchGenerationContribution{
 			SlotID: s.id,
 			Rows:   1,
@@ -431,18 +410,23 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 	// already generating. Completion advances ownership to the next active
 	// prefilling slot. Speculation implementations receive each range as one
 	// contiguous contribution.
-	prefillSlots := e.prefillSlotIDs()
 	selectorStart := e.prefillNext
 	s, idx := e.nextPrefillSlot()
+	logPrefill := s != nil && e.model.cfg.Log != nil
+	logIMC := trackIMCSchedule && e.diagnosticGenerationRows > 0 && e.model.cfg.Log != nil
+	var generationContributions string
+	if logPrefill || logIMC {
+		generationContributions = formatGenerationContributions(e.diagnosticGeneration)
+	}
 	var stagedPrefill stagedTextPrefill
 	selectorNext := selectorStart
 	e.diagnosticPrefillStart = selectorStart
-	if s != nil && e.batch.len() >= e.model.cfg.EffectiveNBatch() {
+	if logPrefill && e.batch.len() >= e.model.cfg.EffectiveNBatch() {
 		e.model.log(s.job.ctx, "batch-engine", "status", "prefill-deferred",
 			"iteration", iteration,
 			"slot", s.id,
-			"prefill_slots", fmt.Sprintf("%v", prefillSlots),
-			"generation_contributions", fmt.Sprintf("%v", generationContributions),
+			"prefill_slots", fmt.Sprint(e.prefillSlotIDs()),
+			"generation_contributions", generationContributions,
 			"selector_start", selectorStart,
 			"selector_selected", idx,
 			"selector_next", e.prefillNext,
@@ -467,22 +451,24 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 			} else {
 				selectorNext = idx
 			}
-			e.model.log(s.job.ctx, "batch-engine", "status", "prefill-scheduled",
-				"iteration", iteration,
-				"slot", s.id,
-				"prefill_slots", fmt.Sprintf("%v", prefillSlots),
-				"generation_contributions", fmt.Sprintf("%v", generationContributions),
-				"chunk_tokens", e.batch.len()-beforeSlot,
-				"prefill_remaining", len(s.prefillTokens)-stagedPrefill.nextPrefilled,
-				"prefill_complete", prefillComplete,
-				"selector_start", selectorStart,
-				"selector_selected", idx,
-				"selector_next", selectorNext,
-				"next_slot", selectorNext,
-				"generation_rows", generationRows,
-				"tray_tokens", e.batch.len(),
-				"nbatch", e.model.cfg.EffectiveNBatch(),
-				"nubatch", e.model.cfg.EffectiveNUBatch())
+			if logPrefill {
+				e.model.log(s.job.ctx, "batch-engine", "status", "prefill-scheduled",
+					"iteration", iteration,
+					"slot", s.id,
+					"prefill_slots", fmt.Sprint(e.prefillSlotIDs()),
+					"generation_contributions", generationContributions,
+					"chunk_tokens", e.batch.len()-beforeSlot,
+					"prefill_remaining", len(s.prefillTokens)-stagedPrefill.nextPrefilled,
+					"prefill_complete", prefillComplete,
+					"selector_start", selectorStart,
+					"selector_selected", idx,
+					"selector_next", selectorNext,
+					"next_slot", selectorNext,
+					"generation_rows", generationRows,
+					"tray_tokens", e.batch.len(),
+					"nbatch", e.model.cfg.EffectiveNBatch(),
+					"nubatch", e.model.cfg.EffectiveNUBatch())
+			}
 		}
 	}
 
@@ -627,10 +613,10 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 		stagedPrefill.commit()
 		e.prefillNext = selectorNext
 	}
-	if trackIMCSchedule && e.diagnosticGenerationRows > 0 {
+	if logIMC {
 		e.model.log(ctx, "batch-engine", "status", "imc-generation-decoded",
 			"iteration", iteration,
-			"generation_contributions", fmt.Sprintf("%v", generationContributions),
+			"generation_contributions", generationContributions,
 			"generation_rows", e.diagnosticGenerationRows, "tray_tokens", e.batch.len(),
 			"elapsed", fmtDur(time.Since(decodeStarted)))
 	}

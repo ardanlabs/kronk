@@ -447,6 +447,10 @@ func (e *batchEngine) retainAndStreamResult(s *slot, result Result, outputTokens
 		s.finalContent.WriteString(result.Content)
 	}
 
+	if !s.job.params.Stream {
+		return s.job.ctx.Err()
+	}
+
 	// Per OpenAI spec, usage is only sent in the final response, not deltas.
 	return e.model.sendDeltaResponse(s.job.ctx, s.job.ch, s.job.id, s.job.object, 0, result.Content, result.Channel, s.reasonTokens, outputTokens, logprob)
 }

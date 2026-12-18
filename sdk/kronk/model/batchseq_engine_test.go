@@ -18,25 +18,23 @@ func TestNewBatchSeqEngineRejectsInvalidContext(t *testing.T) {
 	}
 }
 
-func TestStageBatchSeqPlan(t *testing.T) {
+func TestStageBatchSeqEntries(t *testing.T) {
 	batch := extendedBatch{capacity: 4}
 	if _, err := batch.addToken(99, 99, []llama.SeqId{99}, extendedBatchOutputNone); err != nil {
 		t.Fatalf("seed batch: %v", err)
 	}
 
-	plan := batchSeqPlan{
-		entries: []batchSeqEntry{
-			{itemIndex: 10, seqID: 2, tokens: []llama.Token{11, 12, 13}},
-			{itemIndex: 20, seqID: 5, tokens: []llama.Token{21}},
-		},
+	entries := []batchSeqScheduledEntry{
+		{itemOffset: 2, item: batchSeqItem{index: 10, tokens: []llama.Token{11, 12, 13}}},
+		{itemOffset: 2, item: batchSeqItem{index: 20, tokens: []llama.Token{21}}},
 	}
-	if err := stageBatchSeqPlan(&batch, plan); err != nil {
+	if err := stageBatchSeqEntries(&batch, entries); err != nil {
 		t.Fatalf("stage batch sequence plan: %v", err)
 	}
 
 	wantTokens := []llama.Token{11, 12, 13, 21}
 	wantPositions := []llama.Pos{0, 1, 2, 0}
-	wantSequences := []llama.SeqId{2, 2, 2, 5}
+	wantSequences := []llama.SeqId{0, 0, 0, 1}
 	if len(batch.entries) != len(wantTokens) {
 		t.Fatalf("entry count: got %d, want %d", len(batch.entries), len(wantTokens))
 	}
@@ -57,7 +55,7 @@ func TestStageBatchSeqPlan(t *testing.T) {
 }
 
 func TestBatchSeqEngineRun(t *testing.T) {
-	e := newTestBatchSeqEngine(1, func(job *batchSeqJob) ([][]float32, bool, error) {
+	e := newTestBatchSeqEngine(1, func(batchSeqSchedule) ([][]float32, bool, error) {
 		return [][]float32{{1, 2}}, false, nil
 	})
 	e.start()
@@ -79,11 +77,11 @@ func TestBatchSeqEngineRun(t *testing.T) {
 
 func TestBatchSeqEngineCoalescesQueuedRequests(t *testing.T) {
 	var calls atomic.Int32
-	e := newTestBatchSeqEngine(2, func(job *batchSeqJob) ([][]float32, bool, error) {
+	e := newTestBatchSeqEngine(2, func(schedule batchSeqSchedule) ([][]float32, bool, error) {
 		calls.Add(1)
-		outputs := make([][]float32, len(job.items))
-		for i, item := range job.items {
-			outputs[i] = []float32{float32(item.index)}
+		outputs := make([][]float32, len(schedule.entries))
+		for i, entry := range schedule.entries {
+			outputs[i] = []float32{float32(entry.item.index)}
 		}
 		return outputs, false, nil
 	})
@@ -121,7 +119,7 @@ func TestBatchSeqEngineCoalescesQueuedRequests(t *testing.T) {
 func TestBatchSeqEngineCancellationDoesNotCorruptSharedBatch(t *testing.T) {
 	evaluating := make(chan struct{})
 	release := make(chan struct{})
-	e := newTestBatchSeqEngine(2, func(job *batchSeqJob) ([][]float32, bool, error) {
+	e := newTestBatchSeqEngine(2, func(batchSeqSchedule) ([][]float32, bool, error) {
 		close(evaluating)
 		<-release
 		return [][]float32{{10}, {20}}, false, nil
@@ -167,13 +165,13 @@ func TestBatchSeqEngineCancellationDoesNotCorruptSharedBatch(t *testing.T) {
 func TestBatchSeqEngineRoundRobinAcrossBatches(t *testing.T) {
 	var calls atomic.Int32
 	var batches [][]int
-	e := newTestBatchSeqEngine(2, func(job *batchSeqJob) ([][]float32, bool, error) {
+	e := newTestBatchSeqEngine(2, func(schedule batchSeqSchedule) ([][]float32, bool, error) {
 		calls.Add(1)
-		indexes := make([]int, len(job.items))
-		outputs := make([][]float32, len(job.items))
-		for i, item := range job.items {
-			indexes[i] = item.index
-			outputs[i] = []float32{float32(item.index)}
+		indexes := make([]int, len(schedule.entries))
+		outputs := make([][]float32, len(schedule.entries))
+		for i, entry := range schedule.entries {
+			indexes[i] = entry.item.index
+			outputs[i] = []float32{float32(entry.item.index)}
 		}
 		batches = append(batches, indexes)
 		return outputs, false, nil
@@ -221,11 +219,11 @@ func TestBatchSeqEngineRoundRobinAcrossBatches(t *testing.T) {
 
 func TestBatchSeqEngineSeparatesOutputWidths(t *testing.T) {
 	var widths []int
-	e := newTestBatchSeqEngine(2, func(job *batchSeqJob) ([][]float32, bool, error) {
-		widths = append(widths, job.outputWidth)
-		outputs := make([][]float32, len(job.items))
+	e := newTestBatchSeqEngine(2, func(schedule batchSeqSchedule) ([][]float32, bool, error) {
+		widths = append(widths, schedule.outputWidth)
+		outputs := make([][]float32, len(schedule.entries))
 		for i := range outputs {
-			outputs[i] = make([]float32, job.outputWidth)
+			outputs[i] = make([]float32, schedule.outputWidth)
 		}
 		return outputs, false, nil
 	})
@@ -264,7 +262,7 @@ func TestBatchSeqEngineCancellationDiscardsPartialOutputs(t *testing.T) {
 	releaseSecond := make(chan struct{})
 	var calls atomic.Int32
 
-	e := newTestBatchSeqEngine(2, func(job *batchSeqJob) ([][]float32, bool, error) {
+	e := newTestBatchSeqEngine(2, func(schedule batchSeqSchedule) ([][]float32, bool, error) {
 		switch calls.Add(1) {
 		case 1:
 			close(firstStarted)
@@ -274,9 +272,9 @@ func TestBatchSeqEngineCancellationDiscardsPartialOutputs(t *testing.T) {
 			<-releaseSecond
 		}
 
-		outputs := make([][]float32, len(job.items))
-		for i, item := range job.items {
-			outputs[i] = []float32{float32(item.index)}
+		outputs := make([][]float32, len(schedule.entries))
+		for i, entry := range schedule.entries {
+			outputs[i] = []float32{float32(entry.item.index)}
 		}
 		return outputs, false, nil
 	})
@@ -328,7 +326,7 @@ func TestBatchSeqEngineCancellationDiscardsPartialOutputs(t *testing.T) {
 
 func TestBatchSeqEngineFatalErrorReachesBacklog(t *testing.T) {
 	wantErr := errors.New("native failure")
-	e := newTestBatchSeqEngine(3, func(job *batchSeqJob) ([][]float32, bool, error) {
+	e := newTestBatchSeqEngine(3, func(batchSeqSchedule) ([][]float32, bool, error) {
 		return nil, true, wantErr
 	})
 	e.maxSeq = 2
@@ -387,7 +385,7 @@ func TestBatchSeqEngineCollectsQueueSnapshot(t *testing.T) {
 
 func TestBatchSeqEngineFatalError(t *testing.T) {
 	wantErr := errors.New("native failure")
-	e := newTestBatchSeqEngine(1, func(job *batchSeqJob) ([][]float32, bool, error) {
+	e := newTestBatchSeqEngine(1, func(batchSeqSchedule) ([][]float32, bool, error) {
 		return nil, true, wantErr
 	})
 	e.start()
@@ -410,7 +408,7 @@ func TestBatchSeqEngineShutdownDrainsQueue(t *testing.T) {
 	release := make(chan struct{})
 	var calls atomic.Int32
 
-	e := newTestBatchSeqEngine(2, func(job *batchSeqJob) ([][]float32, bool, error) {
+	e := newTestBatchSeqEngine(2, func(batchSeqSchedule) ([][]float32, bool, error) {
 		if calls.Add(1) == 1 {
 			close(started)
 			<-release
@@ -551,7 +549,7 @@ func TestBatchSeqEngineFullQueueCallerCancellation(t *testing.T) {
 func TestBatchSeqEngineShutdownReleasesBlockedSubmitter(t *testing.T) {
 	evaluating := make(chan struct{})
 	release := make(chan struct{})
-	e := newTestBatchSeqEngine(1, func(job *batchSeqJob) ([][]float32, bool, error) {
+	e := newTestBatchSeqEngine(1, func(batchSeqSchedule) ([][]float32, bool, error) {
 		close(evaluating)
 		<-release
 		return [][]float32{{1}}, false, nil
@@ -616,7 +614,7 @@ func TestBatchSeqEngineStopRejectsNextQueuedJob(t *testing.T) {
 	release := make(chan struct{})
 	var calls atomic.Int32
 
-	e := newTestBatchSeqEngine(2, func(job *batchSeqJob) ([][]float32, bool, error) {
+	e := newTestBatchSeqEngine(2, func(batchSeqSchedule) ([][]float32, bool, error) {
 		if calls.Add(1) == 1 {
 			close(started)
 			<-release

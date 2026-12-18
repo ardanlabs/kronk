@@ -9,7 +9,7 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
-func TestLogSoftmax(t *testing.T) {
+func TestLogSumExp(t *testing.T) {
 	tests := []struct {
 		name   string
 		logits []float32
@@ -34,74 +34,38 @@ func TestLogSoftmax(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := logSoftmax(tt.logits)
-
-			if len(result) != len(tt.logits) {
-				t.Errorf("logSoftmax() returned %d elements, want %d", len(result), len(tt.logits))
-				return
-			}
-
-			// Verify that exp(log_softmax) sums to 1.0
+			normalizer := logSumExp(tt.logits)
 			var sum float64
-			for _, lp := range result {
+			for _, logit := range tt.logits {
+				lp := logit - normalizer
 				sum += math.Exp(float64(lp))
-			}
-
-			if math.Abs(sum-1.0) > 1e-5 {
-				t.Errorf("exp(logSoftmax()) sum = %v, want 1.0", sum)
-			}
-
-			// Verify all log probabilities are <= 0
-			for i, lp := range result {
 				if lp > 0 {
-					t.Errorf("logSoftmax()[%d] = %v, want <= 0", i, lp)
+					t.Errorf("log probability: got %v, want <= 0", lp)
 				}
 			}
-
-			// Verify ordering is preserved (higher logit = higher log prob)
-			for i := 1; i < len(result); i++ {
-				if tt.logits[i] > tt.logits[i-1] && result[i] < result[i-1] {
-					t.Errorf("logSoftmax() ordering not preserved at index %d", i)
-				}
+			if math.IsNaN(sum) || math.Abs(sum-1) > 1e-5 {
+				t.Errorf("probability sum: got %v, want 1", sum)
 			}
 		})
 	}
 }
 
-func TestLogSoftmaxEmpty(t *testing.T) {
-	result := logSoftmax(nil)
-	if result != nil {
-		t.Errorf("logSoftmax(nil) = %v, want nil", result)
-	}
-
-	result = logSoftmax([]float32{})
-	if result != nil {
-		t.Errorf("logSoftmax([]) = %v, want nil", result)
-	}
-}
-
 func TestGetTopKLogprobs(t *testing.T) {
-	// Test with a simple case - we can't test the full function without
-	// a real vocab, but we can verify the sorting logic indirectly
-	// by checking logSoftmax ordering
-
-	logits := []float32{1.0, 5.0, 2.0, 4.0, 3.0}
-	logprobs := logSoftmax(logits)
-
-	// Find expected order (indices sorted by logprob descending)
-	// Original logits: [1.0, 5.0, 2.0, 4.0, 3.0]
-	// Expected order by value: index 1 (5.0), index 3 (4.0), index 4 (3.0), index 2 (2.0), index 0 (1.0)
-
-	// Verify the highest logprob corresponds to the highest logit
-	maxIdx := 0
-	for i, lp := range logprobs {
-		if lp > logprobs[maxIdx] {
-			maxIdx = i
+	logits := []float32{0, float32(math.Inf(-1)), float32(math.Log(3)), float32(math.Log(2))}
+	for _, k := range []int{2, 5} {
+		got, err := getTopKLogprobs(0, logits, logSumExp(logits), k, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-
-	if maxIdx != 1 {
-		t.Errorf("max logprob at index %d, want 1 (logit 5.0)", maxIdx)
+		want := []float64{3.0 / 6, 2.0 / 6, 1.0 / 6}
+		if len(got) != min(k, len(want)) {
+			t.Fatalf("top %d: got %d alternatives, want %d", k, len(got), min(k, len(want)))
+		}
+		for i, alt := range got {
+			if math.Abs(float64(alt.Logprob)-math.Log(want[i])) > 1e-6 {
+				t.Errorf("alternative %d: got %v, want %v", i, alt.Logprob, math.Log(want[i]))
+			}
+		}
 	}
 }
 
@@ -133,9 +97,8 @@ func TestMaskSuppressTokenLogits(t *testing.T) {
 		t.Errorf("unsuppressed maximum: got logits %v, want index 2", logits)
 	}
 
-	logprobs := logSoftmax(logits)
-	if !math.IsInf(float64(logprobs[0]), -1) {
-		t.Errorf("suppressed logprob: got %v, want -Inf", logprobs[0])
+	if lp := logits[0] - logSumExp(logits); !math.IsInf(float64(lp), -1) {
+		t.Errorf("suppressed logprob: got %v, want -Inf", lp)
 	}
 }
 

@@ -64,16 +64,21 @@ type stagedTextPrefill struct {
 	stagedSlotProgress
 	nextPrefilled int
 	complete      bool
-	duration      time.Duration
+	modelID       string
+	started       time.Time
 }
 
 func (p stagedTextPrefill) commit() {
 	p.stagedSlotProgress.commit()
 	p.slot.nPrefilled = p.nextPrefilled
+	// Include shared submission and any required synchronization. Output-free
+	// chunks can still be in flight; never force a wait just for timing.
+	duration := time.Since(p.started)
+	metrics.AddPrefillTime(p.modelID, "text", duration)
 	if p.complete {
 		p.slot.prefillTokens = nil
 		if p.slot.span.IsRecording() {
-			p.slot.span.SetAttributes(attribute.String("prefill-nonmedia", p.duration.String()))
+			p.slot.span.SetAttributes(attribute.String("prefill-nonmedia", duration.String()))
 		}
 	}
 }
@@ -137,15 +142,14 @@ func (e *batchEngine) addPrefillChunk(s *slot, chunkLimit int) (stagedTextPrefil
 		Count:   int32(chunkSize),
 		BasePos: basePos,
 	})
-	prefillDuration := time.Since(prefillStart)
-	metrics.AddPrefillTime(e.model.modelInfo.ID, "text", prefillDuration)
 
 	pending := stagedTextPrefill{
 		slot:          s,
 		nextPast:      basePos + llama.Pos(chunkSize),
 		outputIndex:   -1,
 		nextPrefilled: s.nPrefilled + chunkSize,
-		duration:      prefillDuration,
+		modelID:       e.model.modelInfo.ID,
+		started:       prefillStart,
 	}
 	pending.complete = pending.nextPrefilled == len(s.prefillTokens)
 	if pending.complete {
