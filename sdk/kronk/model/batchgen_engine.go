@@ -178,12 +178,12 @@ func (e *batchEngine) freeBatch() {
 
 // submit adds a job to the processing queue.
 func (e *batchEngine) submit(job *chatJob) error {
+	e.admissionMu.RLock()
+	defer e.admissionMu.RUnlock()
+
 	if e.stopped.Load() {
 		return fmt.Errorf("submit: engine shutting down")
 	}
-
-	e.admissionMu.RLock()
-	defer e.admissionMu.RUnlock()
 
 	select {
 	case e.requestQ <- job:
@@ -258,6 +258,8 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 	}
 
 	e.speculation.BeginBatch()
+
+	e.releaseCanceledSlots()
 
 	// A slot released after this point is quarantined until the next iteration
 	// so two requests can never contribute rows for the same stable seqID to

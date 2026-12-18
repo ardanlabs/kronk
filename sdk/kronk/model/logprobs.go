@@ -3,6 +3,7 @@ package model
 import (
 	"cmp"
 	"container/heap"
+	"fmt"
 	"math"
 	"slices"
 
@@ -46,14 +47,20 @@ func extractLogprobs(lctx llama.Context, vocab llama.Vocab, suppressTokens []lla
 	if err != nil {
 		return nil, err
 	}
+	if sampledToken < 0 || int(sampledToken) >= len(logits) {
+		return nil, fmt.Errorf("no logit for token %d at batch row %d (width %d)", sampledToken, iBatch, len(logits))
+	}
 	maskSuppressTokenLogits(logits, suppressTokens)
 
 	// Convert logits to log probabilities using log-softmax.
 	logprobs := logSoftmax(logits)
 
 	// Get the sampled token's text and logprob.
-	l := llama.TokenToPiece(vocab, sampledToken, buf, 0, true)
-	piece := string(buf[:l])
+	data, err := tokenPiece(vocab, sampledToken, buf)
+	if err != nil {
+		return nil, err
+	}
+	piece := string(data)
 	sampledLogprob := logprobs[sampledToken]
 
 	result := &ContentLogprob{
@@ -64,7 +71,10 @@ func extractLogprobs(lctx llama.Context, vocab llama.Vocab, suppressTokens []lla
 
 	// If topK requested, find the top-k tokens.
 	if topK > 0 {
-		result.TopLogprobs = getTopKLogprobs(vocab, logprobs, topK, buf)
+		result.TopLogprobs, err = getTopKLogprobs(vocab, logprobs, topK, buf)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	return result, nil
@@ -331,9 +341,9 @@ func topPCutoff(logits []float32, indices []int, maxLogit float32, rawSum float6
 
 // getTopKLogprobs returns the top-k tokens by log probability.
 // Uses a min-heap to efficiently find top-k without sorting the entire vocab.
-func getTopKLogprobs(vocab llama.Vocab, logprobs []float32, k int, buf []byte) []TopLogprob {
+func getTopKLogprobs(vocab llama.Vocab, logprobs []float32, k int, buf []byte) ([]TopLogprob, error) {
 	if k <= 0 || len(logprobs) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	if k > len(logprobs) {
@@ -368,8 +378,11 @@ func getTopKLogprobs(vocab llama.Vocab, logprobs []float32, k int, buf []byte) [
 	for i := len(result) - 1; i >= 0; i-- {
 		item := heap.Pop(&h).(tokenLogprob)
 
-		l := llama.TokenToPiece(vocab, item.token, buf, 0, true)
-		piece := string(buf[:l])
+		data, err := tokenPiece(vocab, item.token, buf)
+		if err != nil {
+			return nil, err
+		}
+		piece := string(data)
 
 		result[i] = TopLogprob{
 			Token:   piece,
@@ -378,5 +391,5 @@ func getTopKLogprobs(vocab llama.Vocab, logprobs []float32, k int, buf []byte) [
 		}
 	}
 
-	return result
+	return result, nil
 }

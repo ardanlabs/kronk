@@ -32,6 +32,20 @@ func (e *batchEngine) hasRunnableSlots() bool {
 	return false
 }
 
+// releaseCanceledSlots runs before assembly so a cancelled non-owner need not
+// wait for another slot's prefill to complete. resumeMediaSetup handles workers
+// still borrowing slot resources once they signal completion.
+func (e *batchEngine) releaseCanceledSlots() {
+	for _, s := range e.slots {
+		if !s.active || (s.mediaSetup != nil && !s.mediaSetup.ready) {
+			continue
+		}
+		if err := s.job.ctx.Err(); err != nil {
+			e.finishSlot(s, err)
+		}
+	}
+}
+
 // fillSlots assigns pending requests to available slots.
 //
 // Prefer the idle slot with the longest usable resident prefix. Startup checks
@@ -86,5 +100,6 @@ assign:
 		}
 		e.startSlot(selected, job, buf)
 	}
+	clear(e.pendingJobs[len(remaining):])
 	e.pendingJobs = remaining
 }

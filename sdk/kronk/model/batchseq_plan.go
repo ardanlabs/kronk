@@ -108,6 +108,7 @@ func scheduleBatchSeq(jobs []*batchSeqJob, maxSequences, maxTokens int) (batchSe
 
 	for len(pending) > 0 && len(schedule.entries) < maxSequences {
 		job := pending[0]
+		pending[0] = nil
 		pending = pending[1:]
 
 		if job.next >= len(job.items) {

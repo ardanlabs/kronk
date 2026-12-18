@@ -46,14 +46,26 @@ func (m *Model) Chat(ctx context.Context, d D) (ChatResponse, error) {
 		return ChatResponse{}, err
 	}
 
+	return collectChatResponse(ctx, ch)
+}
+
+func collectChatResponse(ctx context.Context, ch <-chan ChatResponse) (ChatResponse, error) {
 	var lastMsg ChatResponse
 	for msg := range ch {
 		lastMsg = msg
 	}
 
+	// Cancellation can close the channel without delivering an error choice.
+	if len(lastMsg.Choices) == 0 || lastMsg.Choices[0].FinishReason() == "" {
+		if err := ctx.Err(); err != nil {
+			return ChatResponse{}, err
+		}
+		return ChatResponse{}, errors.New("chat: response closed without a finish reason")
+	}
+
 	// If the response is an error, return the original internal error. Fall
 	// back to the message in Delta if the response does not contain one.
-	if len(lastMsg.Choices) > 0 && lastMsg.Choices[0].FinishReason() == FinishReasonError {
+	if lastMsg.Choices[0].FinishReason() == FinishReasonError {
 		if err := ctx.Err(); err != nil {
 			return lastMsg, err
 		}
@@ -72,10 +84,8 @@ func (m *Model) Chat(ctx context.Context, d D) (ChatResponse, error) {
 		lastMsg.Object = ObjectChatTextFinal
 	}
 
-	if len(lastMsg.Choices) > 0 {
-		lastMsg.Choices[0].Index = 0
-		lastMsg.Choices[0].Delta = nil
-	}
+	lastMsg.Choices[0].Index = 0
+	lastMsg.Choices[0].Delta = nil
 
 	return lastMsg, nil
 }

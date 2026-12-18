@@ -8,7 +8,47 @@ import (
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/applog"
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
+	"github.com/hybridgroup/yzma/pkg/llama"
+	"go.opentelemetry.io/otel/trace/noop"
 )
+
+func TestReleaseCanceledPrefillSlots(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	tracer := noop.NewTracerProvider().Tracer("test")
+	_, textSpan := tracer.Start(ctx, "text")
+	_, imcSpan := tracer.Start(ctx, "imc")
+	owner := slot{active: true, job: &chatJob{ctx: t.Context()}, prefillTokens: []llama.Token{1, 2}}
+	text := slot{id: 1, active: true, job: &chatJob{ctx: ctx, ch: make(chan ChatResponse, 1)}, span: textSpan, prefillTokens: []llama.Token{3}}
+	imc := slot{id: 2, active: true, job: &chatJob{ctx: ctx, ch: make(chan ChatResponse, 1)}, span: imcSpan, imcPrep: &imcPreparation{}}
+	worker := slot{id: 3, active: true, job: &chatJob{ctx: ctx}, mediaSetup: &mediaSetup{done: make(chan struct{})}}
+	e := batchEngine{model: &Model{log: applog.DiscardLogger}, slots: []*slot{&owner, &text, &imc, &worker}}
+	e.speculation = speculation.NewDisabled(&e)
+	e.model.activeStreams.Store(4)
+
+	e.releaseCanceledSlots()
+
+	if text.active || imc.active || text.job != nil || imc.job != nil {
+		t.Fatal("cancelled prefill slots still hold requests")
+	}
+	if !owner.active || !worker.active || e.model.activeStreams.Load() != 2 {
+		t.Fatal("expected only the live owner and outstanding media worker to remain active")
+	}
+}
+
+func TestFillSlotsClearsPendingTail(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	waiting := &chatJob{ctx: t.Context()}
+	jobs := []*chatJob{{ctx: ctx, ch: make(chan ChatResponse, 1)}, waiting, {ctx: ctx, ch: make(chan ChatResponse, 1)}}
+	e := batchEngine{model: &Model{log: applog.DiscardLogger}, pendingJobs: jobs, slots: []*slot{{active: true}}}
+	e.model.activeStreams.Store(4)
+	e.fillSlots(nil)
+	if len(e.pendingJobs) != 1 || e.pendingJobs[0] != waiting || jobs[1] != nil || jobs[2] != nil {
+		t.Fatalf("pending jobs: got %v, want only the waiting job and a cleared tail", jobs)
+	}
+}
 
 func TestBatchEngineStopRejectsBlockedSubmissionsAndDrainsAcceptedJobs(t *testing.T) {
 	const queueSize = 4

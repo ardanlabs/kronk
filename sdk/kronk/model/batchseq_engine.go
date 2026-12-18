@@ -400,6 +400,7 @@ func completeCanceledBatchSeqJobs(jobs []*batchSeqJob) []*batchSeqJob {
 		active = append(active, job)
 	}
 
+	clear(jobs[len(active):])
 	return active
 }
 
@@ -436,6 +437,7 @@ func removeBatchSeqJobs(jobs, remove []*batchSeqJob) []*batchSeqJob {
 		}
 	}
 
+	clear(jobs[len(remaining):])
 	return remaining
 }
 

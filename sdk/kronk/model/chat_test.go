@@ -16,6 +16,43 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
+func TestCollectChatResponseCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	delta := chatResponseDelta("id", ObjectChatText, "model", 0, "partial", false, nil)
+	final := chatResponseFinal("id", ObjectChatText, "model", 0, "complete", "", nil, nil, FinishReasonStop, true, Usage{})
+
+	for _, tc := range []struct {
+		name     string
+		messages []ChatResponse
+	}{
+		{"before first token", nil},
+		{"after delta", []ChatResponse{delta}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ch := make(chan ChatResponse, len(tc.messages))
+			for _, msg := range tc.messages {
+				ch <- msg
+			}
+			close(ch)
+			if _, err := collectChatResponse(ctx, ch); !errors.Is(err, context.Canceled) {
+				t.Fatalf("collect: got %v, want context cancellation", err)
+			}
+		})
+	}
+
+	ch := make(chan ChatResponse, 1)
+	ch <- final
+	close(ch)
+	got, err := collectChatResponse(ctx, ch)
+	if err != nil || len(got.Choices) != 1 || got.Choices[0].Message.Content != "complete" {
+		t.Fatalf("completed response: got %+v, %v, want success despite late cancellation", got, err)
+	}
+	if _, err := collectChatResponse(t.Context(), ch); err == nil {
+		t.Fatal("unexpected close without cancellation: got success, want error")
+	}
+}
+
 func TestChatResponseErrPreservesErrorIdentity(t *testing.T) {
 	wantErr := fmt.Errorf("context limit: %w", ErrInvalidRequest)
 	resp := ChatResponseErr("id", ObjectChatText, "model", 0, wantErr, Usage{})

@@ -277,7 +277,8 @@ func (e *batchEngine) CommitDistributionVerify(slotID int, buf []byte, result sp
 		bonusLogprob, err = extractLogprobs(e.model.lctx, e.model.vocab, e.model.suppressTokens, result.Bonus,
 			s.specBaseBatch+int32(result.Accepted), s.job.params.TopLogprobs, buf)
 		if err != nil {
-			e.model.log(s.job.ctx, "batch-engine", "status", "logprobs-error", "slot", s.id, "error", err.Error())
+			e.finishSlot(s, fmt.Errorf("extract bonus logprobs: %w", err))
+			return
 		}
 	}
 	s.specPendingAccepted = result.Accepted
@@ -357,7 +358,8 @@ func (e *batchEngine) CommitMatchVerify(slotID int, buf []byte, result speculati
 		bonusLogprob, err = extractLogprobs(e.model.lctx, e.model.vocab, e.model.suppressTokens, result.Bonus,
 			s.specBaseBatch+int32(result.Accepted), s.job.params.TopLogprobs, buf)
 		if err != nil {
-			e.model.log(s.job.ctx, "batch-engine", "status", "logprobs-error", "slot", s.id, "error", err.Error())
+			e.finishSlot(s, fmt.Errorf("extract bonus logprobs: %w", err))
+			return
 		}
 	}
 	s.specPendingAccepted = result.Accepted
