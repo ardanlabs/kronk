@@ -91,7 +91,7 @@ func TestExplicitProfileCellSelection(t *testing.T) {
 		count           int
 	}{
 		{"batch-text,batch-images", testCellIDs(t, "34,50,34"), 4},
-		{"all", testCellIDs(t, "34"), 8}, {"batch-text", "all", 64}, {"all", "all", 512},
+		{"all", testCellIDs(t, "34"), 9}, {"batch-text", "all", 64}, {"all", "all", 576},
 	} {
 		cfg, _, err := parseConfig([]string{"-profiles", tc.profiles, "-cells", tc.cells})
 		if err != nil {
@@ -102,6 +102,7 @@ func TestExplicitProfileCellSelection(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ profile, cell, scenario, model string }{
+		{"slow-consumer", "MoE/Hyb/Nslot/IMC+/MTP+/img-", "slow-consumer", "unsloth/mtp-Qwen3.6-35B-A3B-UD-Q8_K_XL/TOOLS-MTP-ON-IMC-ON"},
 		{"long-context", "Dense/Att/1slot/IMC-/MTP-/img-", "long-context", "unsloth/Qwen3-0.6B-Q8_0/TOOLS-MTP-OFF-IMC-OFF"},
 		{"batch-images", "MoE/Hyb/Nslot/IMC-/MTP-/img+", "batch", "unsloth/mtp-Qwen3.6-35B-A3B-UD-Q8_K_XL/TOOLS-MTP-OFF-IMC-OFF"},
 	} {
@@ -248,7 +249,7 @@ func TestCellIdentitiesAndRunnableFixtures(t *testing.T) {
 				wantSlots = probe.Config.MTPEmbeddedSlots
 			case "mtp-companion":
 				wantSlots = probe.Config.MTPCompanionSlots
-			case "batch-text", "batch-images":
+			case "batch-text", "batch-images", "slow-consumer":
 				wantSlots = probe.Config.BatchSlots
 			case "image-state", "image-prefill":
 				wantSlots = probe.Config.MediaSlots
@@ -396,6 +397,7 @@ func TestMakeMultilineCellSelection(t *testing.T) {
 		{"long-context", "long-context"}, {"image-prefill", "image-prefill"},
 		{"batch-text", "batch-text"}, {"batch-images", "batch-images"},
 		{"mtp-embedded", "mtp-embedded"}, {"mtp-companion", "mtp-companion"},
+		{"slow-consumer", "slow-consumer"},
 		{"images", "image-state,image-prefill"},
 	} {
 		cmd := exec.Command("make", "-n", "-f", ".make/tools.mk", "test-load-"+tc.target, "RELIABILITY_CELLS="+cells)

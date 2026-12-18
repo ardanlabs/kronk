@@ -415,18 +415,8 @@ func (m *Model) decodeEmbeddingsMRoPEIntoCache(embd []float32, nEmbd, nTokens in
 	sequenceIDs := []llama.SeqId{seqID}
 	for start := 0; start < int(nTokens); start += nBatch {
 		end := min(start+nBatch, int(nTokens))
-		batchN := end - start
-
-		// Build sub-batch position array by gathering from the full array.
-		// Extended-batch staging accepts the same four section-major planes.
-		subPosData := make([]llama.Pos, batchN*4)
-		for i := range batchN {
-			subPosData[i] = positions[start+i]
-			subPosData[i+batchN] = positions[start+i+int(nTokens)]
-			subPosData[i+batchN*2] = positions[start+i+int(nTokens)*2]
-			subPosData[i+batchN*3] = positions[start+i+int(nTokens)*3]
-		}
-		if err := stageEmbeddingRows(batch, embd[start*int(nEmbd):end*int(nEmbd)], nEmbd, int32(batchN), subPosData, sequenceIDs, extendedBatchOutputNone); err != nil {
+		batch.clear()
+		if err := appendEmbeddingRange(batch, embd, nEmbd, nTokens, positions, start, end, sequenceIDs, extendedBatchOutputNone); err != nil {
 			return 0, fmt.Errorf("imc media cache: stage M-RoPE embedding rows at row %d: %w", start, err)
 		}
 

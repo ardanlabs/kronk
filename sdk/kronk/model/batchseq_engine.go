@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -49,7 +50,7 @@ func (j *batchSeqJob) complete(outputs [][]float32, err error) {
 	})
 }
 
-type batchSeqEvaluateFunc func(job *batchSeqJob) (outputs [][]float32, fatal bool, err error)
+type batchSeqEvaluateFunc func(schedule batchSeqSchedule) (outputs [][]float32, fatal bool, err error)
 
 // batchSeqEngine serializes embedding and reranking sequence batches on
 // one llama context. It is intentionally separate from the generation batch
@@ -185,7 +186,7 @@ func newBatchSeqEngine(lctx llama.Context, mem llama.Memory, queueDepth int) (*b
 		doneCh:      make(chan struct{}),
 		accepting:   true,
 	}
-	e.evaluate = e.evaluateJob
+	e.evaluate = e.evaluateSchedule
 
 	return &e, nil
 }
@@ -322,10 +323,6 @@ func (e *batchSeqEngine) processLoop() {
 			continue
 		}
 
-		items := make([]batchSeqItem, len(schedule.entries))
-		for i, entry := range schedule.entries {
-			items[i] = entry.item
-		}
 		if e.stopped.Load() {
 			err := e.stoppedErr()
 			completeBatchSeqJobs(batchSeqScheduleJobs(schedule), err)
@@ -334,16 +331,15 @@ func (e *batchSeqEngine) processLoop() {
 			e.terminate(err)
 			return
 		}
-		batchJob := newBatchSeqJob(context.Background(), items, schedule.outputWidth)
 		for _, entry := range schedule.entries {
 			if !entry.job.started {
 				entry.job.started = true
 				metrics.ObserveBatchSeqQueueWait(e.modelID, e.operation, time.Since(entry.job.queuedAt))
 			}
 		}
-		outputs, fatal, err := e.evaluate(batchJob)
+		outputs, fatal, err := e.evaluate(schedule)
 		if err != nil {
-			metrics.ObserveBatchSeqBatch(e.modelID, e.operation, "error", len(items))
+			metrics.ObserveBatchSeqBatch(e.modelID, e.operation, "error", len(schedule.entries))
 			affected := batchSeqScheduleJobs(schedule)
 			completeBatchSeqJobs(affected, err)
 			active = removeBatchSeqJobs(active, affected)
@@ -355,14 +351,14 @@ func (e *batchSeqEngine) processLoop() {
 			continue
 		}
 		if len(outputs) != len(schedule.entries) {
-			metrics.ObserveBatchSeqBatch(e.modelID, e.operation, "error", len(items))
+			metrics.ObserveBatchSeqBatch(e.modelID, e.operation, "error", len(schedule.entries))
 			err := fmt.Errorf("batchseq-process: evaluator returned %d outputs for %d items", len(outputs), len(schedule.entries))
 			completeBatchSeqJobs(batchSeqScheduleJobs(schedule), err)
 			completeBatchSeqJobs(active, err)
 			e.terminate(err)
 			return
 		}
-		metrics.ObserveBatchSeqBatch(e.modelID, e.operation, "ok", len(items))
+		metrics.ObserveBatchSeqBatch(e.modelID, e.operation, "ok", len(schedule.entries))
 
 		for i, entry := range schedule.entries {
 			if entry.job.ctx.Err() == nil {
@@ -400,6 +396,7 @@ func completeCanceledBatchSeqJobs(jobs []*batchSeqJob) []*batchSeqJob {
 		active = append(active, job)
 	}
 
+	clear(jobs[len(active):])
 	return active
 }
 
@@ -436,72 +433,55 @@ func removeBatchSeqJobs(jobs, remove []*batchSeqJob) []*batchSeqJob {
 		}
 	}
 
+	clear(jobs[len(remaining):])
 	return remaining
 }
 
-func (e *batchSeqEngine) evaluateJob(job *batchSeqJob) ([][]float32, bool, error) {
-	defer e.graphAllocations.record(job.ctx, e.log, e.modelID, "target", e.lctx)
+// The schedule already fits one native batch. Its entry order assigns sequence
+// IDs; itemOffset is local to each request and can repeat across requests.
+func (e *batchSeqEngine) evaluateSchedule(schedule batchSeqSchedule) ([][]float32, bool, error) {
+	defer e.graphAllocations.record(context.Background(), e.log, e.modelID, "target", e.lctx)
 
-	outputs := make([][]float32, len(job.items))
-
-	for next := 0; next < len(job.items); {
-		if err := job.ctx.Err(); err != nil {
-			return nil, false, err
+	if e.mem != 0 {
+		if err := llama.MemoryClear(e.mem, true); err != nil {
+			return nil, true, fmt.Errorf("batchseq-evaluate: clear memory: %w", err)
 		}
+	}
+	if err := stageBatchSeqEntries(e.batch, schedule.entries); err != nil {
+		return nil, true, fmt.Errorf("batchseq-evaluate: stage batch: %w", err)
+	}
 
-		plan, err := planBatchSeqItems(job.items, next, e.maxSeq, e.maxTokens)
+	ret, err := e.batch.process(llama.ProcessTypeDecode)
+	if err != nil {
+		return nil, true, fmt.Errorf("batchseq-evaluate: process: %w", err)
+	}
+	if ret != 0 {
+		return nil, true, fmt.Errorf("batchseq-evaluate: process returned %d", ret)
+	}
+
+	outputs := make([][]float32, len(schedule.entries))
+	for i, entry := range schedule.entries {
+		raw, err := llama.GetEmbeddingsSeq(e.lctx, llama.SeqId(i), int32(schedule.outputWidth))
 		if err != nil {
-			return nil, false, err
+			return nil, true, fmt.Errorf("batchseq-evaluate: get output for item[%d]: %w", entry.item.index, err)
 		}
-		if len(plan.entries) == 0 {
-			return nil, false, fmt.Errorf("batchseq-evaluate: planner made no progress")
+		if len(raw) != schedule.outputWidth {
+			return nil, true, fmt.Errorf("batchseq-evaluate: item[%d] returned %d outputs, expected %d", entry.item.index, len(raw), schedule.outputWidth)
 		}
-
-		if e.mem != 0 {
-			if err := llama.MemoryClear(e.mem, true); err != nil {
-				return nil, true, fmt.Errorf("batchseq-evaluate: clear memory: %w", err)
-			}
-		}
-		if err := stageBatchSeqPlan(e.batch, plan); err != nil {
-			return nil, true, fmt.Errorf("batchseq-evaluate: stage batch: %w", err)
-		}
-
-		ret, err := e.batch.process(llama.ProcessTypeDecode)
-		if err != nil {
-			return nil, true, fmt.Errorf("batchseq-evaluate: process: %w", err)
-		}
-		if ret != 0 {
-			return nil, true, fmt.Errorf("batchseq-evaluate: process returned %d", ret)
-		}
-
-		for _, entry := range plan.entries {
-			raw, err := llama.GetEmbeddingsSeq(e.lctx, entry.seqID, int32(job.outputWidth))
-			if err != nil {
-				return nil, true, fmt.Errorf("batchseq-evaluate: get output for item[%d]: %w", entry.itemIndex, err)
-			}
-			if len(raw) != job.outputWidth {
-				return nil, true, fmt.Errorf("batchseq-evaluate: item[%d] returned %d outputs, expected %d", entry.itemIndex, len(raw), job.outputWidth)
-			}
-
-			output := make([]float32, len(raw))
-			copy(output, raw)
-			outputs[entry.itemOffset] = output
-		}
-
-		next = plan.next
+		outputs[i] = slices.Clone(raw)
 	}
 
 	return outputs, false, nil
 }
 
-func stageBatchSeqPlan(batch *extendedBatch, plan batchSeqPlan) error {
+func stageBatchSeqEntries(batch *extendedBatch, entries []batchSeqScheduledEntry) error {
 	batch.clear()
 
-	for _, entry := range plan.entries {
-		sequenceIDs := []llama.SeqId{entry.seqID}
-		for pos, token := range entry.tokens {
+	for i, entry := range entries {
+		sequenceIDs := []llama.SeqId{llama.SeqId(i)}
+		for pos, token := range entry.item.tokens {
 			if _, err := batch.addToken(token, llama.Pos(pos), sequenceIDs, extendedBatchOutputEmbeddings); err != nil {
-				return fmt.Errorf("add item[%d] token at position %d: %w", entry.itemIndex, pos, err)
+				return fmt.Errorf("add item[%d] token at position %d: %w", entry.item.index, pos, err)
 			}
 		}
 	}

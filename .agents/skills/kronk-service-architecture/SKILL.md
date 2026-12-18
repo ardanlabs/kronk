@@ -1,6 +1,6 @@
 ---
 name: kronk-service-architecture
-description: Kronk Go architecture rules. Ownership along the request flow (foundation/web and mid → app/domain/*app → sdk/pool → typed pools → sdk/{kronk,bucky,malina} handles → model engines → yzma/llama.cpp) and import direction, with encoding/json v1 for wire types, SDK sentinel errors mapped in errs.FromSDK, type-set enums (Parse/MustParse, *_types.go), cross-cutting concerns in mid/observ, the lifecycle invariants (admission permits, cancellation, slot/sequence isolation, IMC, MTP, pool reservations), and shallow-branching style (default-first assignment, naked switch). Use when writing, editing, or auditing Go under cmd/kronk, cmd/server, sdk, or examples, when adding an endpoint, SDK option, error, enum, metric, span, parser, or pool/engine behavior.
+description: Guides Kronk Go file organization, ownership, imports, HTTP contracts, SDK errors, enums, tracing, branching and inference lifecycles (admission, cancellation, slots, IMC, MTP, pool reservations). Use when organizing or splitting Go source and tests, writing, editing or auditing Go under cmd, sdk or examples, or adding endpoints, SDK options, errors, enums, metrics, spans, parsers or pool/engine behavior.
 ---
 
 # Kronk Service Architecture
@@ -31,6 +31,7 @@ sdk/tools/*   catalogs, downloads, libs, devices: shared by CLI and toolapp
 
 | Task                                                                                                              | Read                              |
 |-------------------------------------------------------------------------------------------------------------------|-----------------------------------|
+| Choosing where to add Go functionality or tests, creating files, splitting files or restructuring packages | [references/organization.md](references/organization.md) |
 | HTTP edge (SDK `*HTTP` pass-through vs typed endpoints), enums (`*_types.go`), options, SDK errors and their HTTP mapping | `<skill>/references/types.md`     |
 | Handles, pools, engines, streams, IMC, prompt plans, parsers, Responses normalization, speculative/MTP, tracing, Bucky | `<skill>/references/lifecycle.md` |
 | Conditional logic in any Go code: 1-3 branches, nested if/else, type assertions on `any`                          | `<skill>/references/branching.md` |
@@ -41,6 +42,7 @@ Use `use-modern-go` for syntax in all of them. Source-of-truth order is [Chapter
 
 Apply these to new and changed code. Existing code that predates a rule is not a finding by itself; follow the neighboring code when a rule and the codebase disagree, and say so.
 
+- **File organization.** Group code by what changes together. Prefer fewer than 750 physical lines. Before extending a file over 1,000 lines, look for independent responsibilities. Keep cohesive algorithms, state machines and resource lifecycles together at any size.
 - **Import direction.** `sdk/*` never imports `cmd/*`. `cmd/server/foundation/*` imports neither `cmd/server/app/*` nor `sdk/*`. A `<x>app` package never imports another `<y>app`. Allowed exceptions: the generated `authapp` gRPC/protobuf contract (imported by `toolapp`, `app/sdk/authclient`, `app/sdk/apitest`), and `cmd/kronk` importing `toolapp` request/response types for web mode. `examples/` imports only public SDK packages, never `cmd/*` or `internal/`.
 - **Change the owner, don't duplicate policy.** Inference, caching, scheduling, eviction, and resource policy live in `sdk/*`; transport concerns live in `foundation/web` and `mid`. A handler never touches native model state, pool eviction, or KV; the CLI never re-implements a `sdk/tools` manager.
 - **Who owns the HTTP shape.** OpenAI-compatible inference endpoints (`chatapp`, `respapp`, `embedapp`, `rerankapp`, `tokenapp`, `decisionapp`) hand the `ResponseWriter` to an SDK `*HTTP` method (`ChatStreamingHTTP`, `ResponseStreamingHTTP`, `EmbeddingsHTTP`, `RerankHTTP`, `TokenizeHTTP`, `DecisionHTTP`) that writes headers, SSE, and the `model.*Response` body; their wire shape is owned in `sdk/kronk`. The domain owns routing, access middleware, model lookup, and error mapping. Other endpoints (`msgsapp`, `toolapp`, `imageapp`, `audioapp`, …) own their request/response structs in the domain. See `references/types.md`.

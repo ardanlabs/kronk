@@ -839,9 +839,7 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 	// startSlotText even though job.object may be ObjectChatMedia.
 	//
 	// Special case: if the IMC media cache was built using M-RoPE positions,
-	// the suffix text must also use M-RoPE 4D positions to maintain consistent
-	// positional encoding. Route through startSlotTextMRoPE which decodes via
-	// the M-RoPE text helper instead of the shared batch.
+	// account for physical cells separately from the logical text position.
 	switch {
 	case job.object == ObjectChatMedia && len(job.media) > 0:
 		if !e.startSlotMedia(s, job, cacheIdx, buf) {
@@ -849,7 +847,7 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 		}
 
 	case e.slotNeedsMRoPE(s, job):
-		if !e.startSlotTextMRoPE(s, job, cacheIdx, buf) {
+		if !e.startSlotTextMRoPE(s, job, cacheIdx) {
 			return
 		}
 
@@ -862,7 +860,7 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 	// Calculate current KV usage for diagnostics.
 	var kvUsed llama.Pos
 	for _, slot := range e.slots {
-		if slot.active {
+		if slot.active || slot.delivery != nil {
 			if posMax, err := llama.MemorySeqPosMax(e.model.mem, slot.seqID); err == nil && posMax >= 0 {
 				kvUsed += posMax + 1
 			}
@@ -1020,12 +1018,9 @@ func (e *batchEngine) slotNeedsMRoPE(s *slot, job *chatJob) bool {
 	return job.imcSessionUseMRoPE
 }
 
-// startSlotTextMRoPE initializes a text-only slot that must use M-RoPE 4D
-// positioning. This is used when the IMC media cache was built with M-RoPE
-// positions (e.g., Qwen vision models) and the suffix text must use the same
-// positional encoding scheme. Decodes the suffix outside the shared batch,
-// then samples the first token. Returns true on success.
-func (e *batchEngine) startSlotTextMRoPE(s *slot, job *chatJob, cacheIdx llama.Pos, buf []byte) bool {
+// startSlotTextMRoPE queues the cached-media suffix like ordinary text.
+// llama.cpp expands each linear token position into the M-RoPE text planes.
+func (e *batchEngine) startSlotTextMRoPE(s *slot, job *chatJob, cacheIdx llama.Pos) bool {
 	addBOS := cacheIdx == 0 && e.model.addBOSToken
 	var tokens []llama.Token
 	if job.imcTokenPlan {
@@ -1053,20 +1048,15 @@ func (e *batchEngine) startSlotTextMRoPE(s *slot, job *chatJob, cacheIdx llama.P
 		return false
 	}
 
-	primeSampler(s.sampler, job.samplerPromptTokens, job.params)
-
-	s.useMRoPE = true
-
-	nBatch := e.model.cfg.EffectiveNBatch()
-	for start := 0; start < len(tokens); start += nBatch {
-		end := min(start+nBatch, len(tokens))
-		if err := e.decodeTextIsolated(s, tokens[start:end]); err != nil {
-			e.finishSlot(s, fmt.Errorf("decode cached-media suffix (M-RoPE) failed: %w", err))
-			return false
-		}
+	if len(tokens) == 0 {
+		e.finishSlot(s, errors.New("start-slot: empty cached-media suffix"))
+		return false
 	}
 
-	return e.sampleFirstToken(s, buf)
+	primeSampler(s.sampler, job.samplerPromptTokens, job.params)
+	s.useMRoPE = true
+	s.prefillTokens = tokens
+	return true
 }
 
 // startSlotMedia initializes a media (vision/audio) slot. Returns true on success.

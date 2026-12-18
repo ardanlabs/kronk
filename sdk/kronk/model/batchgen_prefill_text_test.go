@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/ardanlabs/kronk/sdk/applog"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	"github.com/hybridgroup/yzma/pkg/llama"
 	"go.opentelemetry.io/otel/trace"
@@ -124,6 +125,29 @@ func TestPrefillChunksWhilePeerGenerates(t *testing.T) {
 	}
 }
 
+func TestCachedMediaSuffixUsesLogicalPositions(t *testing.T) {
+	job := &chatJob{ctx: t.Context(), imcTokenPlan: true, imcPhysicalCached: 80, tailTokens: []llama.Token{11, 22, 33}, params: Params{MaxTokens: 50}}
+	s := &slot{active: true, job: job, seqIDs: []llama.SeqId{0}, nPast: 17}
+	e := batchEngine{model: &Model{cfg: Config{nBatch: 4, PtrContextWindow: new(100)}, log: applog.DiscardLogger}, batch: &extendedBatch{capacity: 4}, slots: []*slot{s}}
+	e.speculation = speculation.NewDisabled(&e)
+	if !e.startSlotTextMRoPE(s, job, 17) || !s.useMRoPE || s.nPrompt != 83 || s.nPast != 17 || s.prefillDone {
+		t.Fatalf("suffix admission: got prompt %d, past %d, done %t; want 83, 17, false", s.nPrompt, s.nPast, s.prefillDone)
+	}
+	chunk, ok := e.addPrefillChunk(s, 2)
+	if !ok || chunk.complete || chunk.nextPast != 19 || !e.batch.outputFreeText() || e.batch.entries[0].positions[0] != 17 {
+		t.Fatal("expected an output-free partial chunk starting at logical position 17")
+	}
+	chunk.commit()
+	e.batch.clear()
+	if _, err := e.batch.addToken(44, 9, []llama.SeqId{1}, extendedBatchOutputLogits); err != nil {
+		t.Fatal(err)
+	}
+	last, ok := e.addPrefillChunk(s, 2)
+	if !ok || !last.complete || last.nextPast != 20 || last.outputIndex != 1 || e.batch.entries[1].positions[0] != 19 || e.batch.entries[1].output != extendedBatchOutputLogits {
+		t.Fatal("expected resumed suffix logits after the peer row at logical position 19")
+	}
+}
+
 func TestAddPrefillChunkStagesOnlyFinalPromptLogits(t *testing.T) {
 	s := &slot{
 		id:            0,
@@ -174,7 +198,7 @@ func TestAddPrefillChunkStagesOnlyFinalPromptLogits(t *testing.T) {
 	if !ok {
 		t.Fatal("final addPrefillChunk returned false")
 	}
-	if !pending.complete || pending.outputIndex != 1 || pending.nextPast != 20 {
+	if e.batch.outputFreeText() || !pending.complete || pending.outputIndex != 1 || pending.nextPast != 20 {
 		t.Fatalf("mixed tray pending progress = complete %t, index %d, past %d; want true, 1, 20",
 			pending.complete, pending.outputIndex, pending.nextPast)
 	}

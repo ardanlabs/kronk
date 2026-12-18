@@ -114,9 +114,18 @@ drafting interaction selections when MTP is implicated.
 | **Embedded drafting** | Drafting stops, corrupts values/session identity or fails recovery; embedded MTP changes | `mtp-embedded`, many slots, MTP off/on × IMC off/on. Use one-slot variation for serial paths. | Appended-history reuse or every-slot generation overlap. |
 | **Companion drafting** | Own-KV/companion state, loading or recovery concerns; companion MTP changes | `mtp-companion`, same contrasts as embedded, on the companion target. | Equivalent results to the embedded fixture or classic full-drafter coverage. |
 | **Drafting + state/images** | Failure requires both speculation and reuse/cancellation or image input | MTP-on `text-state` / `image-state` additions below, alongside relevant off-mode package. For response stalls add MTP-on prefill. | Every backend's state interaction; Dense text-state mapping remains pending. |
-| **Admission/lifecycle** | Queued cancellation, admission timeout, leaked admission permit | Separate `example-lifecycle-load`; use only when those stages are implicated. | Cache/draft/image-state integrity; not part of the eight-profile selector. |
+| **Blocked reader** | A streaming client stops reading while another request needs to finish | `slow-consumer`, four-slot Hybrid MoE text, with the affected IMC/MTP modes. | Ordered drain, same-slot reuse or a guarantee that transport buffers will fill. |
+| **Admission/lifecycle** | Queued cancellation, admission timeout, leaked admission permit | Separate `example-lifecycle-load`; use only when those stages are implicated. | Cache/draft/image-state integrity; outside the reliability selector. |
 
 ## Commands
+
+For blocked delivery, use a direct connection to the tools server. Check the before/after peer snapshots in `summary.json`. If the reader never parks, coverage is incomplete even when recovery succeeds. For cached image suffix changes, use `image-state` with Hybrid MoE and IMC on, retaining the server log for each append. Use `image-prefill` separately to check concurrent generation.
+
+```sh copy Copy blocked reader probe
+make test-load-slow-consumer \
+  RELIABILITY_OUT=".tools/reliability/output/slow-$(date +%Y%m%d-%H%M%S)" \
+  RELIABILITY_CELLS='MoE/Hyb/Nslot/IMC+/MTP+/img-'
+```
 
 Run from the repository root on the authorized test machine, against a dedicated
 server built from the intended revision with the shared aliases and required

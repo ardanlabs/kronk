@@ -8,6 +8,29 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
+func TestShortEmbeddingRangeOwnsRowsAndUsesFullPlaneStride(t *testing.T) {
+	batch := extendedBatch{capacity: 3}
+	values := []float32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+	positions := []llama.Pos{0, 1, 2, 3, 4, 10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 30, 31, 32, 33, 34}
+	if err := appendEmbeddingRange(&batch, values, 2, 5, positions, 3, 5, []llama.SeqId{2}, extendedBatchOutputLogits); err != nil {
+		t.Fatal(err)
+	}
+	clear(values)
+	clear(positions)
+	if batch.len() != 2 || batch.outputFreeText() {
+		t.Fatal("expected two embedding rows on the extended path")
+	}
+	for i, row := range batch.entries {
+		p := llama.Pos(i + 3)
+		if row.positions != [4]llama.Pos{p, p + 10, p + 20, p + 30} || cap(row.embedding) != 2 || !slices.Equal(row.embedding, []float32{float32(6 + 2*i), float32(7 + 2*i)}) {
+			t.Errorf("row %d: got positions %v, embedding %v (cap %d)", i, row.positions, row.embedding, cap(row.embedding))
+		}
+	}
+	if batch.entries[0].output != extendedBatchOutputNone || batch.entries[1].output != extendedBatchOutputLogits {
+		t.Error("expected logits only on the last row")
+	}
+}
+
 // TestFillMRoPETextPositions verifies generation-batch M-RoPE positions.
 func TestFillMRoPETextPositions(t *testing.T) {
 	positions := make([]llama.Pos, 12)

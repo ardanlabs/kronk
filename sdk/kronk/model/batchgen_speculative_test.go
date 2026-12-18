@@ -15,9 +15,19 @@ import (
 )
 
 func TestSlotResetClearsPerRequestLifecycleState(t *testing.T) {
+	resident := &residentSequence{}
+	logprobs := []*ContentLogprob{{}}
 	s := slot{
-		startTime:    time.Now(),
-		specSnapshot: []byte{1},
+		id: 3, seqID: 3, seqIDs: []llama.SeqId{3},
+		resident:            resident,
+		draftCachedTokens:   []llama.Token{7, 8},
+		active:              true,
+		job:                 &chatJob{},
+		stopUTF8Logprobs:    logprobs,
+		specPendingFinalize: true,
+		useMRoPE:            true,
+		startTime:           time.Now(),
+		specSnapshot:        []byte{1},
 		mtp: mtpengine.SlotState{
 			PendingHidden: []float32{1},
 			DraftHidden:   []float32{2},
@@ -29,8 +39,18 @@ func TestSlotResetClearsPerRequestLifecycleState(t *testing.T) {
 		},
 	}
 
+	s.finalContent.WriteString("previous request")
 	s.reset()
 
+	if s.id != 3 || s.seqID != 3 || !slices.Equal(s.seqIDs, []llama.SeqId{3}) || s.resident != resident || !slices.Equal(s.draftCachedTokens, []llama.Token{7, 8}) {
+		t.Error("reset discarded slot identity or resident sequence state")
+	}
+	if s.active || s.job != nil || s.iBatch != -1 || s.specPendingFinalize || s.useMRoPE || s.finalContent.Len() != 0 {
+		t.Error("reset retained request state")
+	}
+	if len(s.stopUTF8Logprobs) != 0 || logprobs[0] != nil || cap(s.specSnapshot) == 0 || cap(s.mtp.PendingHidden) == 0 {
+		t.Error("reset should retain scratch capacity without retaining logprob pointers")
+	}
 	if !s.startTime.IsZero() {
 		t.Errorf("startTime = %v, want zero time", s.startTime)
 	}

@@ -353,6 +353,10 @@ func (art *artifacts) collectServerEvidence() serverEvidence {
 			}
 			evidence.BatchLifecycle[traceID] = append(evidence.BatchLifecycle[traceID], event)
 		}
+		if event["msg"] == "start-slot" && event["status"] == "tokenized-mrope-suffix" {
+			tokens, _ := event["suffix_tokens"].(float64)
+			evidence.ImageExecutions = append(evidence.ImageExecutions, imageExecutionEvidence{TraceID: traceID, Tokens: int(tokens), Execution: "mrope-suffix"})
+		}
 		// encoding-image is emitted only by processIsolatedMediaChunk on the isolated
 		// path; shared image encoding emits encoding-shared instead.
 		if event["msg"] == "prefill-media" && event["status"] == "encoding-image" {
@@ -465,7 +469,7 @@ func highValueEvent(event map[string]any) bool {
 	case "batch-engine":
 		return status == "slot-started" || status == "slot-finished" || strings.Contains(status, "error") || status == "job-failed"
 	case "start-slot":
-		return strings.HasPrefix(status, "imc-") && status != "imc-preparation-chunk"
+		return status == "tokenized-mrope-suffix" || strings.HasPrefix(status, "imc-") && status != "imc-preparation-chunk"
 	case "speculative":
 		return status == "target-rollback" || status == "draft-kv-cleared" || strings.Contains(status, "failed") || strings.Contains(status, "error") || strings.HasPrefix(status, "mtp-disabled") || status == "mtp-resume"
 	case "cache":

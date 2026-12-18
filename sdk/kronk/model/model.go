@@ -1566,7 +1566,8 @@ func (m *Model) isUnnecessaryCRLF(reasonFlag int, completionFlag int, content st
 	return false
 }
 
-func (m *Model) sendDeltaResponse(ctx context.Context, ch chan<- ChatResponse, id string, object string, choiceIndex int, content string, channel Channel, reasoningTokens int, outputTokens int, logprob *ContentLogprob) error {
+func (m *Model) sendDeltaResponse(job *chatJob, content string, channel Channel, reasoningTokens int, outputTokens int, logprob *ContentLogprob) error {
+	ctx, id, object := job.ctx, job.id, job.object
 	if outputTokens%500 == 0 {
 		m.log(ctx, "chat-completion",
 			"status", "delta",
@@ -1580,38 +1581,15 @@ func (m *Model) sendDeltaResponse(ctx context.Context, ch chan<- ChatResponse, i
 		)
 	}
 
-	select {
-	case <-ctx.Done():
-		select {
-		case ch <- ChatResponseErr(id, object, m.responseModelID(), choiceIndex, ctx.Err(), Usage{}):
-		default:
-		}
-
-		return ctx.Err()
-
-	case ch <- chatResponseDelta(id, object, m.responseModelID(), choiceIndex, content, channel == ChannelReasoning, logprob):
-	}
-
-	return nil
+	return job.send(chatResponseDelta(id, object, m.responseModelID(), 0, content, channel == ChannelReasoning, logprob))
 }
 
-func (m *Model) sendToolCallDeltaResponse(ctx context.Context, ch chan<- ChatResponse, id string, object string, choiceIndex int, delta ResponseToolCallDelta) error {
-	select {
-	case <-ctx.Done():
-		select {
-		case ch <- ChatResponseErr(id, object, m.responseModelID(), choiceIndex, ctx.Err(), Usage{}):
-		default:
-		}
-
-		return ctx.Err()
-
-	case ch <- chatResponseToolCallDelta(id, object, m.responseModelID(), choiceIndex, delta):
-	}
-
-	return nil
+func (m *Model) sendToolCallDeltaResponse(job *chatJob, delta ResponseToolCallDelta) error {
+	return job.send(chatResponseToolCallDelta(job.id, job.object, m.responseModelID(), 0, delta))
 }
 
-func (m *Model) sendFinalResponse(ctx context.Context, ch chan<- ChatResponse, id string, object string, choiceIndex int, finalContent *strings.Builder, finalReasoning *strings.Builder, respToolCalls []ResponseToolCall, terminalToolCallDeltas []ResponseToolCallDelta, logprobsData []ContentLogprob, finishReason string, stopSource string, finalChannel Channel, bufferedToolBytes int, streaming bool, includeUsage bool, usage Usage) error {
+func (m *Model) sendFinalResponse(job *chatJob, finalContent *strings.Builder, finalReasoning *strings.Builder, respToolCalls []ResponseToolCall, terminalToolCallDeltas []ResponseToolCallDelta, logprobsData []ContentLogprob, finishReason string, stopSource string, finalChannel Channel, bufferedToolBytes int, streaming bool, includeUsage bool, usage Usage) error {
+	ctx, id, object := job.ctx, job.id, job.object
 	effectiveFinishReason := finishReason
 	if effectiveFinishReason == "" {
 		effectiveFinishReason = FinishReasonStop
@@ -1669,12 +1647,12 @@ func (m *Model) sendFinalResponse(ctx context.Context, ch chan<- ChatResponse, i
 		finalLogprobs = nil
 	}
 	for _, delta := range terminalToolCallDeltas {
-		if err := m.sendToolCallDeltaResponse(ctx, ch, id, object, choiceIndex, delta); err != nil {
+		if err := m.sendToolCallDeltaResponse(job, delta); err != nil {
 			return err
 		}
 	}
 
-	finalResp := chatResponseFinal(id, object, m.responseModelID(), choiceIndex,
+	finalResp := chatResponseFinal(id, object, m.responseModelID(), 0,
 		finalContent.String(),
 		finalReasoning.String(),
 		respToolCalls,
@@ -1683,23 +1661,13 @@ func (m *Model) sendFinalResponse(ctx context.Context, ch chan<- ChatResponse, i
 		includeUsage && !streaming,
 		usage)
 
-	select {
-	case <-ctx.Done():
-		select {
-		case ch <- ChatResponseErr(id, object, m.responseModelID(), choiceIndex, ctx.Err(), usage):
-		default:
-		}
-		return ctx.Err()
-
-	case ch <- finalResp:
+	if err := job.send(finalResp); err != nil {
+		return err
 	}
 
 	if streaming && includeUsage {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-
-		case ch <- chatResponseUsage(finalResp, usage):
+		if err := job.send(chatResponseUsage(finalResp, usage)); err != nil {
+			return err
 		}
 	}
 
@@ -1714,15 +1682,15 @@ func (m *Model) sendFinalResponse(ctx context.Context, ch chan<- ChatResponse, i
 	return nil
 }
 
-func (m *Model) sendErrorResponse(ctx context.Context, ch chan<- ChatResponse, id string, object string, choiceIndex int, err error, usage Usage) {
-	m.log(ctx, "chat-completion", "status", "ERROR", "msg", err, "id", id, "object", object)
-
-	select {
-	case <-ctx.Done():
-
-	case ch <- ChatResponseErr(id, object, m.responseModelID(), choiceIndex,
-		err,
-		usage):
+func (m *Model) sendErrorResponse(job *chatJob, err error, usage Usage) {
+	m.log(job.ctx, "chat-completion", "status", "ERROR", "msg", err, "id", job.id, "object", job.object)
+	resp := ChatResponseErr(job.id, job.object, m.responseModelID(), 0, err, usage)
+	if job.send(resp) != nil {
+		// A canceled caller may still be draining the stream.
+		select {
+		case job.ch <- resp:
+		default:
+		}
 	}
 }
 

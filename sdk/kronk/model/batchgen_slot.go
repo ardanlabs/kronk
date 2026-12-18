@@ -23,6 +23,7 @@ type chatJob struct {
 	id            string              // Unique request ID for logging and responses
 	ctx           context.Context     // Request context for cancellation and tracing
 	ch            chan<- ChatResponse // Channel for streaming responses back to caller
+	pending       []ChatResponse      // Unsent remainder of one decode round, in emission order.
 	queueWaitSpan trace.Span          // Span covering time spent waiting in the queue
 	queuedAt      time.Time           // Time when the job was submitted to the queue
 	requestStart  time.Time           // Time when the request entered the SDK (for end-to-end TTFT)
@@ -109,17 +110,32 @@ func (j *chatJob) releaseIMCSystemCache(m *Model) {
 // process one chat request at a time, with multiple slots enabling concurrent
 // request handling within a single model context.
 type slot struct {
-
-	// -------------------------------------------------------------------------
-	// Identity & Lifecycle
-
 	id           int           // Slot index within the batch engine
 	seqID        llama.SeqId   // KV cache sequence ID for this slot
 	seqIDs       []llama.SeqId // Pre-allocated slice for batch.Add calls
-	job          *chatJob      // Current request being processed
-	active       bool          // True when slot is processing a request
-	span         trace.Span    // OpenTelemetry span for request tracing
-	stateMachine StateMachine  // Per-slot state machine; created from m.parser.NewStateMachine()
+	stateMachine StateMachine
+
+	// Native sequence ownership survives request reset.
+	resident          *residentSequence
+	draftCachedTokens []llama.Token
+
+	// Per-slot scratch retains capacity without sharing rows between slots.
+	utf8Buf          []byte
+	stopUTF8Logprobs []*ContentLogprob
+	draftTokensBuf   []llama.Token
+	draftCandDistBuf [][]llama.DraftCandidate
+	specSnapshot     []byte              // Hybrid rollback restores the recurrent state before replaying accepted rows.
+	mtp              mtpengine.SlotState // Reset retains hidden-state buffers.
+
+	slotRequest
+}
+
+// slotRequest is discarded as a unit after native resources are released.
+type slotRequest struct {
+	job      *chatJob // Current request being processed
+	active   bool     // Eligible for engine work. A parked slot still owns its job and sequence.
+	delivery *slotDelivery
+	span     trace.Span // OpenTelemetry span for request tracing
 
 	// -------------------------------------------------------------------------
 	// Sampling
@@ -132,13 +148,12 @@ type slot struct {
 	// -------------------------------------------------------------------------
 	// Position & Token Counts
 
-	nPast              llama.Pos         // Current position in KV cache
-	nPrompt            int               // Total prompt tokens (cached + new)
-	reusedPromptTokens int               // Logical prompt-prefix tokens reused by this request
-	reasonTokens       int               // Tokens in reasoning/thinking section
-	completionTokens   int               // Tokens in completion section
-	decodedTokens      []llama.Token     // Accepted decoded text history; excludes sampled-but-undecoded output.
-	resident           *residentSequence // Completed native sequence, owned independently of the request.
+	nPast              llama.Pos     // Current position in KV cache
+	nPrompt            int           // Total prompt tokens (cached + new)
+	reusedPromptTokens int           // Logical prompt-prefix tokens reused by this request
+	reasonTokens       int           // Tokens in reasoning/thinking section
+	completionTokens   int           // Tokens in completion section
+	decodedTokens      []llama.Token // Accepted decoded text history; excludes sampled-but-undecoded output.
 
 	// -------------------------------------------------------------------------
 	// Text Prefill (text-only requests)
@@ -166,20 +181,18 @@ type slot struct {
 	// -------------------------------------------------------------------------
 	// Response Accumulation
 
-	reasonFlag       int             // State: in reasoning section
-	completionFlag   int             // State: in completion section
-	toolFlag         int             // State: in tool call section
-	suppressTools    bool            // Request explicitly set tool_choice to none
-	finalContent     strings.Builder // Accumulated completion text
-	finalReasoning   strings.Builder // Accumulated reasoning text
-	finalTooling     strings.Builder // Accumulated tool call JSON
-	rawOutput        strings.Builder // Decoded model output retained for insecure logging
-	respToolCalls    []ResponseToolCall
-	finishReason     string
-	stopSource       string
-	utf8Buf          []byte // Buffered bytes from partial multi-byte UTF-8 codepoints
-	stopGate         *stopGate
-	stopUTF8Logprobs []*ContentLogprob
+	reasonFlag     int             // State: in reasoning section
+	completionFlag int             // State: in completion section
+	toolFlag       int             // State: in tool call section
+	suppressTools  bool            // Request explicitly set tool_choice to none
+	finalContent   strings.Builder // Accumulated completion text
+	finalReasoning strings.Builder // Accumulated reasoning text
+	finalTooling   strings.Builder // Accumulated tool call JSON
+	rawOutput      strings.Builder // Decoded model output retained for insecure logging
+	respToolCalls  []ResponseToolCall
+	finishReason   string
+	stopSource     string
+	stopGate       *stopGate
 
 	// -------------------------------------------------------------------------
 	// Logprobs
@@ -206,32 +219,8 @@ type slot struct {
 	samplingSeeds       samplingSeeds     // Derived native and Go RNG seeds for this request
 	specRNG             *rand.Rand        // Request-local RNG for speculative acceptance and manual sampling
 
-	// Per-slot owned buffers for speculative decoding. Avoids shared buffer
-	// corruption when multiple slots generate draft tokens in the same
-	// processBatch iteration.
-	draftTokensBuf    []llama.Token // Owned copy of generated draft tokens
-	draftCachedTokens []llama.Token // Prompt tokens in this slot's draft KV cache (persists across requests)
-	classic           classicengine.SlotState
-
-	// MTP owns its request-local hidden-state, synchronization, and disable
-	// state. The engine stores it without duplicating those fields in slot.
-	mtp mtpengine.SlotState
-
-	// specSnapshot holds a snapshot of the target context's per-sequence
-	// state taken right before a speculative batch is decoded. It is
-	// required for HYBRID target models (transformer + recurrent layers):
-	// MemorySeqRm can trim the transformer KV but cannot rewind the
-	// per-sequence recurrent state, so a partial-rejection round would
-	// leave the recurrent layer advanced past the accepted boundary
-	// and the next llama_decode fails with -1. The snapshot lets
-	// classic finalization restores the pre-spec state and re-decodes
-	// only the accepted prefix.
-	//
-	// Allocated lazy-grow / never-shrink. The buffer is sized via
-	// llama.StateSeqGetSize before each snapshot — the required size
-	// scales with current KV occupancy. Length is reset to the actual
-	// snapshot bytes; cap is retained across requests.
-	specSnapshot []byte
+	classic      classicengine.SlotState
+	draftSampler llama.Sampler
 
 	// Pending-finalize fields populated by speculative verification and
 	// consumed by finalization. The split exists because finalization may
@@ -252,10 +241,6 @@ type slot struct {
 	specPendingLogprobReady    bool
 	specPendingLogprob         *ContentLogprob
 
-	// Sparse candidate-based speculative decoding fields.
-	draftSampler     llama.Sampler            // Per-slot sampler for draft model (non-greedy)
-	draftCandDistBuf [][]llama.DraftCandidate // Pre-allocated backing for classic draft distributions
-
 	// -------------------------------------------------------------------------
 	// Metrics
 
@@ -267,90 +252,14 @@ type slot struct {
 }
 
 func (s *slot) reset() {
-	// Note: seqID is NOT reset - it's assigned once during slot creation
-	// and remains stable for the lifetime of the slot.
-
-	s.job = nil
-	s.nPast = 0
-	s.nPrompt = 0
-	s.reusedPromptTokens = 0
-	s.reasonTokens = 0
-	s.completionTokens = 0
-	s.decodedTokens = nil
-	s.reasonFlag = 0
-	s.completionFlag = 0
-	s.toolFlag = 0
-	s.suppressTools = false
-	s.finalContent.Reset()
-	s.finalReasoning.Reset()
-	s.finalTooling.Reset()
-	s.rawOutput.Reset()
-	s.respToolCalls = nil
-	s.finishReason = ""
-	s.stopSource = ""
-	s.utf8Buf = s.utf8Buf[:0]
-	s.stopGate = nil
-	s.stopUTF8Logprobs = s.stopUTF8Logprobs[:0]
-	s.span = nil
-	s.iBatch = -1
-	s.sampled = 0
-	s.active = false
-	s.prefillDone = false
-	s.prefillTokens = nil
-	s.nPrefilled = 0
-	s.imcPrep = nil
-	s.imcRestoring = false
-	s.logprobsData = nil
-	s.currentLogprob = nil
-	s.draftNPast = 0
-	s.draftPrefillNeeded = false
-	s.draftPromptTokens = nil
-	s.specDraftTokens = nil
-	s.specBasePast = 0
-	s.specBaseBatch = 0
-	s.specDraftedTotal = 0
-	s.specAcceptedTotal = 0
-	s.specCoveredTotal = 0
-	s.specTargetRollbacks = nil
-	s.draftResumeSource = ""
-	s.processingSpecToken = false
-	s.specFinishPending = false
+	s.slotRequest = slotRequest{iBatch: -1}
 	s.classic.Reset()
-	s.samplingSeeds = samplingSeeds{}
-	s.specRNG = nil
-	s.specPendingFinalize = false
-	s.specPendingAccepted = 0
-	s.specPendingBonusToken = 0
-	s.specPendingOriginalSampled = 0
-	s.specPendingSamplerAccepted = false
-	s.specPendingLogprobReady = false
-	s.specPendingLogprob = nil
+	s.mtp.Reset()
+	s.utf8Buf = s.utf8Buf[:0]
+	clear(s.stopUTF8Logprobs)
+	s.stopUTF8Logprobs = s.stopUTF8Logprobs[:0]
 	s.specSnapshot = s.specSnapshot[:0]
 	s.draftTokensBuf = s.draftTokensBuf[:0]
-	// Note: draftCachedTokens persists across requests for incremental draft KV reuse.
-
-	s.mtp.Reset()
-	if s.draftSampler != 0 {
-		llama.SamplerFree(s.draftSampler)
-		s.draftSampler = 0
-	}
-	s.grammarSampler = nil
-	s.startTime = time.Time{}
-	s.prefillStart = time.Time{}
-	s.prefillSpan = nil
-	s.tokenGenSpan = nil
-	s.ttft = 0
-
-	// MTMD fields.
-	s.mediaSetup = nil
-	s.inputChunks = 0
-	s.chunkIdx = 0
-	s.chunkTokIdx = 0
-	s.mediaPrefilling = false
-	s.mediaPrefillDone = false
-	s.bitmaps = nil
-	s.useMRoPE = false
-	s.useNonCausal = false
 
 	if s.stateMachine != nil {
 		s.stateMachine.Reset()

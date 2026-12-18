@@ -206,6 +206,10 @@ test-load-batch: ## Run batch reliability probes
 test-load-batch-text: ## Run text batch reliability probes
 	$(call run_reliability,batch,-batch-profile text)
 
+test-load-slow-consumer: ## Check peer progress while a streaming client stops reading
+	$(if $(strip $(RELIABILITY_CELLS)),,$(error Set RELIABILITY_CELLS for slow-consumer))
+	$(call run_reliability,slow-consumer,)
+
 # Batch with image history, subject changes, and replays; no output-equality check.
 test-load-batch-images: ## Run image batch reliability probes
 	$(call run_reliability,batch,-batch-profile images)

@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/observ/metrics"
@@ -9,6 +10,20 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 	"go.opentelemetry.io/otel/attribute"
 )
+
+// tokenPiece returns bytes borrowed until the next use of buf. llama.cpp
+// reports the required buffer size as a negative length when it doesn't fit.
+func tokenPiece(vocab llama.Vocab, token llama.Token, buf []byte) ([]byte, error) {
+	n := llama.TokenToPiece(vocab, token, buf, 0, true)
+	if n < 0 && n != math.MinInt32 && int(-n) > len(buf) {
+		buf = make([]byte, -n)
+		n = llama.TokenToPiece(vocab, token, buf, 0, true)
+	}
+	if n < 0 || int(n) > len(buf) {
+		return nil, fmt.Errorf("token %d: invalid piece length %d for buffer size %d", token, n, len(buf))
+	}
+	return buf[:n], nil
+}
 
 // processSlotToken samples and processes a generated token for a slot.
 func (e *batchEngine) processSlotToken(s *slot, buf []byte) {
@@ -50,7 +65,8 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 			var err error
 			logprob, err = extractLogprobs(e.model.lctx, e.model.vocab, e.model.suppressTokens, token, iBatch, s.job.params.TopLogprobs, buf)
 			if err != nil {
-				e.model.log(s.job.ctx, "batch-engine", "status", "logprobs-error", "slot", s.id, "error", err.Error())
+				e.finishSlot(s, fmt.Errorf("extract logprobs: %w", err))
+				return
 			}
 		}
 		if logprob != nil {
@@ -73,8 +89,12 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 	// Check for end of generation.
 	if llama.VocabIsEOG(e.model.vocab, token) {
 		if consumer, ok := s.stateMachine.(VocabEOGConsumer); ok {
-			l := llama.TokenToPiece(e.model.vocab, token, buf, 0, true)
-			consumer.ConsumeVocabEOG(string(buf[:l]))
+			data, err := tokenPiece(e.model.vocab, token, buf)
+			if err != nil {
+				e.finishSlot(s, err)
+				return
+			}
+			consumer.ConsumeVocabEOG(string(data))
 		}
 		s.stopSource = "vocab-eog"
 		e.finishSlot(s, nil)
@@ -86,7 +106,11 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 	}
 
 	// Convert token to text, buffering partial UTF-8 codepoints.
-	l := llama.TokenToPiece(e.model.vocab, token, buf, 0, true)
+	data, err := tokenPiece(e.model.vocab, token, buf)
+	if err != nil {
+		e.finishSlot(s, err)
+		return
+	}
 
 	// Only opt-in parsers need the native classification. A piece assembled
 	// with bytes from an earlier token is text, not one complete special token.
@@ -96,10 +120,10 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 		special = attr&(llama.TokenAttrControl|llama.TokenAttrUserDef) != 0
 	}
 
-	s.utf8Buf = append(s.utf8Buf, buf[:l]...)
+	s.utf8Buf = append(s.utf8Buf, data...)
 
 	complete, remainder := extractCompleteUTF8(s.utf8Buf)
-	special = special && len(complete) == int(l)
+	special = special && len(complete) == len(data)
 
 	// Convert to string BEFORE mutating the buffer. The complete slice
 	// shares the same backing array as s.utf8Buf, so we must copy via
@@ -304,7 +328,7 @@ func (e *batchEngine) processDecodedPiece(s *slot, piece stopPiece, logprobIndex
 		deltas := streamer.ToolCallDeltas()
 		if s.job.params.Stream {
 			for _, delta := range deltas {
-				if err := e.model.sendToolCallDeltaResponse(s.job.ctx, s.job.ch, s.job.id, s.job.object, 0, delta); err != nil {
+				if err := e.model.sendToolCallDeltaResponse(s.job, delta); err != nil {
 					return decodedPieceOutcome{err: err}
 				}
 			}
@@ -423,8 +447,12 @@ func (e *batchEngine) retainAndStreamResult(s *slot, result Result, outputTokens
 		s.finalContent.WriteString(result.Content)
 	}
 
+	if !s.job.params.Stream {
+		return s.job.ctx.Err()
+	}
+
 	// Per OpenAI spec, usage is only sent in the final response, not deltas.
-	return e.model.sendDeltaResponse(s.job.ctx, s.job.ch, s.job.id, s.job.object, 0, result.Content, result.Channel, s.reasonTokens, outputTokens, logprob)
+	return e.model.sendDeltaResponse(s.job, result.Content, result.Channel, s.reasonTokens, outputTokens, logprob)
 }
 
 func updateSlotChannel(s *slot, channel Channel) {

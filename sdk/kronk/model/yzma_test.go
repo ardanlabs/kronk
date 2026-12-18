@@ -42,6 +42,19 @@ func TestYzmaTokenizeNUL(t *testing.T) {
 	if prefix := llama.Tokenize(vocab, "left", false, true); slices.Equal(tokens, prefix) {
 		t.Fatalf("tokenize embedded NUL: got prefix tokens %v; bytes after NUL had no effect", tokens)
 	}
+
+	// Force a retry for pieces longer than a single byte.
+	var decoded []byte
+	for _, token := range tokens {
+		piece, err := tokenPiece(vocab, token, make([]byte, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded = append(decoded, piece...)
+	}
+	if string(decoded) != "left\x00right" {
+		t.Fatalf("decoded pieces: got %q, want embedded NUL preserved", decoded)
+	}
 }
 
 func TestYzmaStateSeqCompatID(t *testing.T) {

@@ -8,7 +8,7 @@ import (
 )
 
 // Problems lists the combinations of answers the SDK refuses when it loads
-// the model (validate-config in sdk/kronk/model/config.go). Each question is
+// the model (validateConfig in sdk/kronk/model/config_setup.go). Each question is
 // valid alone; these come from two answers together. The review shows them
 // and doesn't save until they are fixed.
 func Problems(mc models.ModelConfig) []string {

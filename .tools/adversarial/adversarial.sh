@@ -884,10 +884,10 @@ g_admin() {
 # =============================================================================
 # smoke: params -- the parameter-validation surface.
 #
-# sdk/kronk/model/params.go accepts the sampler set plus max_tokens /
+# sdk/kronk/model/params_parse.go accepts the sampler set plus max_tokens /
 # max_completion_tokens / response_format / json_schema / grammar / logprobs /
 # top_logprobs / seed / stream / stream_options / return_prompt /
-# reasoning_effort / enable_thinking, plus 'stop' (params.go parseStop, enforced
+# reasoning_effort / enable_thinking, plus 'stop' (chat_request.go parseStop, enforced
 # by stop_gate.go: at most four non-empty sequences). Notably ABSENT: 'n'.
 #
 # Invariant: a parameter is honored or rejected, never silently ignored behind a

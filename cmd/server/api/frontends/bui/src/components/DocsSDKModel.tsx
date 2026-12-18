@@ -3163,7 +3163,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>{`var (`}</code>
               </pre>
-              <p className="doc-description">// LazyModeAuto enables lazy reading for eligible tensors larger than 4 GiB // when all selected devices support mmap. LazyModeAuto = newLazyMode("auto") // LazyModeOff reads eligible tensors up front like ordinary weights. LazyModeOff = newLazyMode("off") // LazyModeOn requests lazy reading regardless of eligible tensor size. LazyModeOn = newLazyMode("on")</p>
+              <p className="doc-description">// KVCachePartitioned reserves a context-window-sized partition per slot. KVCachePartitioned = newKVCacheMode("partitioned") // KVCacheShared shares aggregate capacity while Kronk limits each request. KVCacheShared = newKVCacheMode("shared")</p>
             </div>
 
             <div className="doc-section" id="var-variable">
@@ -3171,7 +3171,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>{`var (`}</code>
               </pre>
-              <p className="doc-description">// KVCachePartitioned reserves a context-window-sized partition per slot. KVCachePartitioned = newKVCacheMode("partitioned") // KVCacheShared shares aggregate capacity while Kronk limits each request. KVCacheShared = newKVCacheMode("shared")</p>
+              <p className="doc-description">// LazyModeAuto enables lazy reading for eligible tensors larger than 4 GiB // when all selected devices support mmap. LazyModeAuto = newLazyMode("auto") // LazyModeOff reads eligible tensors up front like ordinary weights. LazyModeOff = newLazyMode("off") // LazyModeOn requests lazy reading regardless of eligible tensor size. LazyModeOn = newLazyMode("on")</p>
             </div>
 
             <div className="doc-section" id="var-variable">

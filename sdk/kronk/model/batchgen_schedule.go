@@ -3,17 +3,24 @@ package model
 // hasActiveSlots returns true if any generation slot is currently processing.
 func (e *batchEngine) hasActiveSlots() bool {
 	for _, s := range e.slots {
-		if s.active {
+		if s.active || s.delivery != nil {
 			return true
 		}
 	}
 	return false
 }
 
-// hasRunnableSlots lets the engine sleep when all admitted requests are still
-// doing CPU preparation. Workers wake the engine when their results are ready.
+// Workers wake the engine when media preparation or stream delivery finishes.
 func (e *batchEngine) hasRunnableSlots() bool {
 	for _, s := range e.slots {
+		if s.delivery != nil {
+			select {
+			case <-s.delivery.done:
+				return true
+			default:
+				continue
+			}
+		}
 		if !s.active {
 			if len(e.pendingJobs) > 0 {
 				return true
@@ -29,7 +36,47 @@ func (e *batchEngine) hasRunnableSlots() bool {
 		default:
 		}
 	}
+	for _, job := range e.pendingJobs {
+		if job.ctx.Err() != nil {
+			return true
+		}
+	}
 	return false
+}
+
+// releaseCanceledSlots runs before assembly so a cancelled non-owner need not
+// wait for another slot's prefill to complete. resumeMediaSetup handles workers
+// still borrowing slot resources once they signal completion.
+func (e *batchEngine) releaseCanceledSlots() {
+	for _, s := range e.slots {
+		if s.delivery != nil {
+			select {
+			case <-s.delivery.done:
+				e.resumeDelivery(s)
+			default:
+				continue
+			}
+		}
+		if !s.active || (s.mediaSetup != nil && !s.mediaSetup.ready) {
+			continue
+		}
+		if err := s.job.ctx.Err(); err != nil {
+			e.finishSlot(s, err)
+		} else if len(s.job.pending) > 0 {
+			e.parkDelivery(s, nil)
+		}
+	}
+}
+
+func (e *batchEngine) enqueuePendingJob(job *chatJob) {
+	e.pendingJobs = append(e.pendingJobs, job)
+	e.model.log(job.ctx, "request-lifecycle",
+		"stage", 3,
+		"stage_name", "schedule-job",
+		"status", "queued",
+		"id", job.id,
+		"pending_jobs", len(e.pendingJobs),
+	)
 }
 
 // fillSlots assigns pending requests to available slots.
@@ -45,32 +92,31 @@ func (e *batchEngine) fillSlots(buf []byte) {
 	for {
 		select {
 		case job := <-e.requestQ:
-			e.pendingJobs = append(e.pendingJobs, job)
-			e.model.log(job.ctx, "request-lifecycle",
-				"stage", 3,
-				"stage_name", "schedule-job",
-				"status", "queued",
-				"id", job.id,
-				"pending_jobs", len(e.pendingJobs),
-			)
+			e.enqueuePendingJob(job)
 		default:
 			goto assign
 		}
 	}
 
 assign:
-	// Try to assign pending jobs to available slots.
+	// Once full, no slot can become available during this pass. Still check
+	// cancellation for every pending job.
+	var full bool
 	remaining := e.pendingJobs[:0]
 	for _, job := range e.pendingJobs {
 		if job.ctx.Err() != nil {
 			e.failJob(job, job.ctx.Err())
 			continue
 		}
+		if full {
+			remaining = append(remaining, job)
+			continue
+		}
 
 		var selected *slot
 		var bestPrefix int
 		for _, s := range e.slots {
-			if s.active || e.batchReleased[s.id] {
+			if s.active || s.delivery != nil || e.batchReleased[s.id] {
 				continue
 			}
 			prefix, _ := e.residentResumePosition(s, job)
@@ -81,10 +127,12 @@ assign:
 		}
 
 		if selected == nil {
+			full = true
 			remaining = append(remaining, job)
 			continue
 		}
 		e.startSlot(selected, job, buf)
 	}
+	clear(e.pendingJobs[len(remaining):])
 	e.pendingJobs = remaining
 }
