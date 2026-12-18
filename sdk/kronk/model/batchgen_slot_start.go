@@ -27,39 +27,7 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 		tools, _ := job.d["tools"].([]D)
 		stateMachine.SetTools(tools)
 	}
-
-	// If the rendered prompt ends with a reasoning opener followed by any
-	// trailing whitespace, the template has already opened a reasoning block.
-	// Prime the parser and slot so generated tokens are correctly classified
-	// until the corresponding closer. Setting reasonFlag ensures grammar
-	// sampling is skipped during the thinking phase.
-	//
-	// Templates differ in their opener and trailing whitespace: Kimi uses
-	// <|open|>think<|sep|>, while templates using <think> may add whitespace.
-	// Qwen emits exactly "<think>\n", Nemotron emits "<think>\n\n", and
-	// some custom templates may emit "<think>" with no newline. Accept
-	// any of these by trimming trailing ASCII whitespace before checking.
-	//
-	// Skip reasoning mode when grammar is specified — grammar constrains
-	// the output format, so free-form thinking is counterproductive and
-	// would consume max_tokens before producing any constrained content.
-	trimmedPrompt := strings.TrimRight(job.prompt.text, " \t\r\n")
-	if (strings.HasSuffix(trimmedPrompt, "<think>") ||
-		strings.HasSuffix(trimmedPrompt, "<|open|>think<|sep|>")) && job.params.Grammar == "" {
-		// Drive the state machine into reasoning mode by feeding the same
-		// marker the model would have emitted. Parsers that recognize
-		// <think> (fallback, qwen, mistral, glm) flip to ChannelReasoning;
-		// Kimi recognizes its <|open|>think<|sep|> marker. Parsers that don't
-		// (gemma, gpt) treat the marker as content — but
-		// those parsers do not produce a "<think>\n" suffix in the
-		// prompt, so this branch never runs for them.
-		marker := "<think>"
-		if strings.HasSuffix(trimmedPrompt, "<|open|>think<|sep|>") {
-			marker = "<|open|>think<|sep|>"
-		}
-		s.stateMachine.Classify(marker)
-		s.reasonFlag = 1
-	}
+	s.primeReasoning(e.model.parser)
 
 	// End the queue-wait span now that the job has been picked up.
 	var queueWait time.Duration

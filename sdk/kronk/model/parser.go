@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"strings"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/applog"
 )
@@ -32,6 +33,30 @@ import (
 
 func channelName(channel Channel) string {
 	return channel.String()
+}
+
+// Prime the parser for reasoning opened by the template, without counting
+// prompt markers as output. A grammar constrains the first generated token.
+func (s *slot) primeReasoning(parser Parser) {
+	if s.job.params.Grammar != "" {
+		return
+	}
+
+	prompt := strings.TrimRight(s.job.prompt.text, " \t\r\n")
+	switch {
+	case strings.HasSuffix(prompt, "<think>"):
+		s.stateMachine.Classify("<think>")
+	case strings.HasSuffix(prompt, "<|open|>think<|sep|>"):
+		s.stateMachine.Classify("<|open|>think<|sep|>")
+	case strings.HasSuffix(prompt, "<|channel>thought") && parser.Name() == "gemma":
+		// After a tool result Gemma can supply both the opener and the
+		// channel name. Feeding only the opener would swallow the first token.
+		s.stateMachine.Classify("<|channel>")
+		s.stateMachine.Classify("thought")
+	default:
+		return
+	}
+	s.reasonFlag = 1
 }
 
 func slotChannel(s *slot) Channel {
