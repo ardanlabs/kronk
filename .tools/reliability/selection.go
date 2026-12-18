@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-var profileOrder = []string{"text-state", "image-state", "long-context", "image-prefill", "batch-text", "batch-images", "mtp-embedded", "mtp-companion"}
+var profileOrder = []string{"text-state", "image-state", "long-context", "image-prefill", "batch-text", "batch-images", "mtp-embedded", "mtp-companion", "slow-consumer"}
 
 // Row is the coverage.csv line number (including its header). The axis order
 // matches that table; fixture selection does not depend on its prose/statuses.
@@ -145,8 +145,9 @@ func executionPlan(cfg config) []probeSelection {
 
 func selectProbe(cfg config, cell coverageCell, profile string) probeSelection {
 	p := probeSelection{Profile: profile, Cell: cell.id(), Status: "coverage gap", Reason: "no matching fixture/workload"}
-	text := profile == "mtp-embedded" || profile == "mtp-companion" || profile == "text-state" || profile == "long-context" || profile == "batch-text"
-	if text != (cell.Media == "No") || (strings.HasPrefix(profile, "batch-") || profile == "image-prefill") && cell.Slots == "1" || (profile == "text-state" || profile == "long-context") && cell.Slots != "1" {
+	text := profile == "mtp-embedded" || profile == "mtp-companion" || profile == "text-state" || profile == "long-context" || profile == "batch-text" || profile == "slow-consumer"
+	multi := strings.HasPrefix(profile, "batch-") || profile == "image-prefill" || profile == "slow-consumer"
+	if text != (cell.Media == "No") || multi && cell.Slots == "1" || (profile == "text-state" || profile == "long-context") && cell.Slots != "1" {
 		p.Status, p.Reason = "not apply", "workload does not exercise this input/slot path"
 		return p
 	}
@@ -217,6 +218,12 @@ func selectProbe(cfg config, cell coverageCell, profile string) probeSelection {
 		p.Scenario = "text-state"
 		if profile == "long-context" {
 			p.Scenario = "long-context"
+		}
+	case "slow-consumer":
+		if cell.State == "Hybrid" && cell.Type == "MoE" {
+			base = embedded
+			cfg.BatchModel = base + suffix
+			p.Scenario = profile
 		}
 	case "batch-text", "batch-images":
 		if cell.State == "Hybrid" && cell.Type == "MoE" {

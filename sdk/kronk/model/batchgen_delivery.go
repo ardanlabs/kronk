@@ -1,6 +1,9 @@
 package model
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // send keeps the normal path synchronous and allocation-free beyond the
 // response itself. Once a send stalls, queue the rest of this round behind
@@ -32,6 +35,9 @@ func (e *batchEngine) parkDelivery(s *slot, finish func(error)) {
 	d := &slotDelivery{done: make(chan struct{}), finish: finish}
 	s.delivery = d
 	s.active = false
+	// The engine may sleep after this batch. Publish the parked phase at
+	// the next snapshot boundary even within the normal throttle interval.
+	e.diagnosticLastPublished = time.Time{}
 	ctx, ch, pending := s.job.ctx, s.job.ch, s.job.pending
 	s.job.pending = nil
 	go func() {

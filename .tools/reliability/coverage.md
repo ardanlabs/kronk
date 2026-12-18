@@ -42,7 +42,7 @@ valid when changing CSV order or columns. Invocation uses explicit identities,
 not numbers. Single-GPU coverage is the current scope. Multi-GPU rows are
 deferred, and physical GPU placement is not independently proven by these tools.
 Classic full-draft speculation is excluded. Lifecycle remains separate from
-the eight reliability profiles; SDK tests run independently.
+the nine reliability profiles; SDK tests run independently.
 
 ## Selecting a profile × configuration
 
@@ -70,7 +70,7 @@ make test-load-all RELIABILITY_PROFILES=batch-text \
 
 The presentation and `all` profile order is text-state, image-state,
 long-context, image-prefill, batch-text, batch-images, mtp-embedded,
-mtp-companion, followed by the separate lifecycle tool in the CSV.
+mtp-companion, slow-consumer, followed by the separate lifecycle tool in the CSV.
 Explicit profile lists retain the user's chosen execution order.
 The combined image Make target is `test-load-images`.
 Make fixture overrides use `RELIABILITY_TEXT_STATE_MODEL` and
@@ -123,6 +123,10 @@ regression verdicts; those need comparable baselines and criteria.
 | `batch-images` | Same eight-conversation batch history/load/isolation and scheduling contract, plus image subjects, later subject switch, initial/switch request replays, current-subject correctness and rejection of stale/foreign subjects. IMC-on replay/append reuse remains required. | No whole-description equality: differing correct prose is allowed. No cancellation or forced same-slot recovery. Image history load does not replace prefill responsiveness or prove absence of duplicated decoding. |
 | `mtp-embedded` / `mtp-companion` | Embedded-head or companion fixture; three request waves on the same loaded model, supplied-value correctness, own session key and no foreign key, normal stop, selected drafting mode, then fresh-marker recovery. One/many-slot fixtures are distinct. | No appended-history cache-hit requirement, images, target-only output equivalence or proof that all physical slots generated concurrently. No inherent minimum rejection count or acceptance rate. |
 | `example-lifecycle-load` | Separate command: three cycles by default with unique traces; one execution slot and two admission permits. Requires actual generated content before active cancellation; independently checks queued-cancel/timeout permit reuse while the holder stays active, then same-slot recovery. Full PASS requires ordered structured stage evidence; missing evidence is INCOMPLETE. | Bounded repetition, not a soak test. Fixed text fixture; no IMC/MTP matrix or cache/draft/media integrity assertions. Admission recovery does not establish inference-state integrity. |
+
+`slow-consumer` uses the four-slot Qwen3.6 fixture on `MoE/Hyb/Nslot/IMC±/MTP±/img-` (qualification pending). The client stops reading after the first content event. A second request must return its exact marker while the original request stays in `delivery` on the same slot with the same generated-token count across advancing scheduler snapshots. The reader disconnects, all slots must return to idle, and a fresh marker must succeed. The probe allows two minutes for pressure and peer completion, with a 16K output cap. Socket buffering can prevent pressure. Missing evidence makes coverage incomplete. This probe does not check ordered drain or same-slot recovery.
+
+For explicit MoE Hybrid `image-state` selections with IMC on, each appended image request needs a matching `tokenized-mrope-suffix` server event with a positive suffix length. Cache usage alone cannot establish this path. The event identifies suffix setup; the SDK test separately checks resumption across batches.
 
 Three cycles/waves are a bounded pressure budget, not a proven stability
 threshold. Whole-run repetitions default to one and reload models; cycles/waves

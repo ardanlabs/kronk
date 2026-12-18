@@ -382,6 +382,23 @@ func annotateMTPServerEvidence(summary *runSummary) {
 func annotateMediaExecutionEvidence(summary *runSummary) {
 	for index := range summary.Scenarios {
 		scenario := &summary.Scenarios[index]
+		if strings.HasPrefix(scenario.Cell, "MoE/Hyb/") && scenario.ExpectedModes["imc"] == "on" {
+			cycles, _ := scenario.Details["correctness_cycles"].([]mediaCorrectnessResult)
+			if single, ok := scenario.Details["correctness"].(mediaCorrectnessResult); ok {
+				cycles = []mediaCorrectnessResult{single}
+			}
+			for i, cycle := range cycles {
+				coverage := pathCoverage{Path: fmt.Sprintf("cached image append M-RoPE suffix cycle %d", i+1), Status: "not exercised", Note: "no suffix evidence for appended image request"}
+				for _, event := range summary.ServerEvidence.ImageExecutions {
+					if event.Execution == "mrope-suffix" && event.TraceID != "" && event.TraceID == cycle.AppendedImage.TraceID && event.Tokens > 0 {
+						coverage.Status = "exercised"
+						coverage.Note = fmt.Sprintf("%d suffix tokens", event.Tokens)
+						break
+					}
+				}
+				scenario.Coverage = append(scenario.Coverage, coverage)
+			}
+		}
 		prefill, ok := scenario.Details["concurrent_prefill"].(mediaPrefillResult)
 		if !ok || (!prefill.RequireIsolatedPrefill && prefill.ExpectedExecution == "") {
 			continue
@@ -434,6 +451,8 @@ func runScenario(rc *runContext, name string) scenarioResult {
 		return runLongContext(rc)
 	case "batch", "batch/text", "batch/images":
 		return runBatch(rc)
+	case "slow-consumer":
+		return runSlowConsumer(rc)
 	case "images":
 		return runMedia(rc)
 	default:

@@ -232,6 +232,29 @@ func (rc *runContext) engine(model string) (*engineDiagnostic, error) {
 	return nil, nil
 }
 
+func (rc runContext) waitForIdle(model string, slots int) error {
+	ctx, cancel := context.WithTimeout(rc.Context, min(rc.cfg.Timeout, 15*time.Second))
+	defer cancel()
+	rc.Context = ctx
+	for {
+		engine, err := rc.engine(model)
+		if err != nil {
+			return err
+		}
+		if engine == nil || len(engine.Slots) != slots {
+			return fmt.Errorf("expected scheduler diagnostics for %d slots", slots)
+		}
+		idle := true
+		for _, slot := range engine.Slots {
+			idle = idle && slot.Phase == "idle"
+		}
+		if idle {
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func appendFailure(failures *[]string, format string, args ...any) {
 	*failures = append(*failures, fmt.Sprintf(format, args...))
 }

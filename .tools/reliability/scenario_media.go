@@ -215,26 +215,10 @@ func runMediaCorrectness(rc *runContext, model, imageURL string) mediaCorrectnes
 		appendFailure(&result.Failures, "image cancellation: expected disconnect after content, got %v", err)
 	}
 	// Wait for release rather than letting another slot mask a stuck cancellation.
-	deadline := time.Now().Add(min(rc.cfg.Timeout, 15*time.Second))
-	for {
-		engine, pollErr := rc.engine(model)
-		if pollErr != nil || engine == nil {
-			appendFailure(&result.Failures, "post-cancellation scheduler unavailable: %v", pollErr)
-			break
-		}
-		idle := len(engine.Slots) > 0
-		for _, slot := range engine.Slots {
-			idle = idle && slot.Phase == "idle"
-		}
-		if idle {
-			result.CancellationSlotsReleased = true
-			break
-		}
-		if time.Now().After(deadline) {
-			result.Failures = append(result.Failures, "image cancellation did not release all slots within timeout")
-			break
-		}
-		time.Sleep(mediaPollInterval)
+	if err := rc.waitForIdle(model, rc.cfg.MediaSlots); err != nil {
+		appendFailure(&result.Failures, "image cancellation did not release all slots: %v", err)
+	} else {
+		result.CancellationSlotsReleased = true
 	}
 
 	recoveryPrefix := "MEDIA-RECOVERY-" + runID

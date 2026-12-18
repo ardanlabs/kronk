@@ -18,12 +18,17 @@ func TestSlowReaderYieldsToPeerAndResumesInOrder(t *testing.T) {
 		peer := &slot{id: 1, active: true, job: &chatJob{ctx: t.Context()}, prefillTokens: []llama.Token{4, 5}, seqIDs: []llama.SeqId{1}}
 		e := batchEngine{model: &Model{cfg: Config{nBatch: 2}}, batch: &extendedBatch{capacity: 2}, slots: []*slot{s, peer}, wakeCh: make(chan struct{}, 1)}
 		e.speculation = speculation.NewDisabled(&e)
+		e.publishDiagnostics(true)
 		for _, id := range []string{"first", "second", "third"} {
 			if err := s.job.send(ChatResponse{ID: id}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		e.releaseCanceledSlots()
+		e.publishDiagnostics(false)
+		if got := e.diagnostics.Load().Slots[0].Phase; got != "delivery" {
+			t.Fatalf("parked phase: got %q, want delivery", got)
+		}
 		if s.active || s.delivery == nil || !e.hasRunnableSlots() {
 			t.Fatal("blocked slot should leave its peer runnable")
 		}

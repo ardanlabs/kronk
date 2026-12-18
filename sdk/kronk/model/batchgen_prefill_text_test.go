@@ -137,6 +137,15 @@ func TestCachedMediaSuffixUsesLogicalPositions(t *testing.T) {
 	if !ok || chunk.complete || chunk.nextPast != 19 || !e.batch.outputFreeText() || e.batch.entries[0].positions[0] != 17 {
 		t.Fatal("expected an output-free partial chunk starting at logical position 17")
 	}
+	chunk.commit()
+	e.batch.clear()
+	if _, err := e.batch.addToken(44, 9, []llama.SeqId{1}, extendedBatchOutputLogits); err != nil {
+		t.Fatal(err)
+	}
+	last, ok := e.addPrefillChunk(s, 2)
+	if !ok || !last.complete || last.nextPast != 20 || last.outputIndex != 1 || e.batch.entries[1].positions[0] != 19 || e.batch.entries[1].output != extendedBatchOutputLogits {
+		t.Fatal("expected resumed suffix logits after the peer row at logical position 19")
+	}
 }
 
 func TestAddPrefillChunkStagesOnlyFinalPromptLogits(t *testing.T) {

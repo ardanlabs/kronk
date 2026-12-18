@@ -306,7 +306,7 @@ func (cfg config) selectedModels() []string {
 			ids = append(ids, cfg.HybridModel)
 		case "long-context":
 			ids = append(ids, cfg.LongContextModel)
-		case "batch":
+		case "batch", "slow-consumer":
 			ids = append(ids, cfg.BatchModel)
 		case "images":
 			ids = append(ids, cfg.MediaModel)
