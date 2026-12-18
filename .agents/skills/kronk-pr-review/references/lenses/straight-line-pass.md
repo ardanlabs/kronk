@@ -13,7 +13,8 @@ Don't propose behavior or public-contract changes, merging unrelated concerns, d
 1. **Control flow.** Nested conditionals → guard clauses; branch chains the diff adds or rewrites → the idiom file's preferred form (Go: default-first assignment or a naked switch, `kronk-service-architecture` `references/branching.md`; G1, and an existing `else if` chain is never a finding); tangled success/error paths; deeply nested templates in infrastructure code.
 2. **Noise.** Temp variables that hide intent, wrappers with no domain value, comments narrating the code, names that force reading the implementation. (Duplication belongs to Clone Hunter.)
 3. **Dead code.** `lens=straight-line-pass` rows in `checks/` (Go `deadcode`) and dead-code lints in the linter logs. Report what the diff added or left unreachable (G2) — including unused variables, outputs, values keys, templates, or tasks — and at full depth what is already dead; a public function of a library may be API — say so instead of calling it dead.
-4. **Preservation.** For each suggestion, say why observable behavior is unchanged.
+4. **Go file organization (G1 advisory only).** Apply [the architecture guidance](../../../kronk-service-architecture/references/organization.md) to in-scope placement decisions. Flag unrelated behavior or tests added to a file, catch-all helpers, or a split that forces readers to trace one algorithm across files. Name the change a reader would make and the smallest move that would help. Never report line count alone or an existing layout a focused fix leaves unchanged.
+5. **Preservation.** For each suggestion, say why observable behavior is unchanged.
 
 ## Gates
 
