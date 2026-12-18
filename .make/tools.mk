@@ -280,3 +280,11 @@ test-adversarial: ## Run adversarial probes and print the triage prompt
 	echo; \
 	cat .tools/adversarial/adversarial-triage.md; \
 	exit $$status
+
+# ==============================================================================
+
+# Model-check the TLA+ specs in .tla/ with TLC. Needs Java; the tools jar is
+# downloaded once at a pinned release. Pass a config name prefix to run one:
+#   make tla-check ARGS=PoolEngineLive
+tla-check: ## Model-check the TLA+ specs in .tla/
+	@.tla/check.sh $(ARGS)

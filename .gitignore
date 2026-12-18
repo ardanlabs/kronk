@@ -85,3 +85,6 @@ dist
 .agents/skills/florin-*
 .claude/agents/florin-*
 .florin
+
+# TLC counterexample traces
+.tla/**/*_TTrace_*

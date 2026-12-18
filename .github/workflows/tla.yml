@@ -1,0 +1,45 @@
+name: TLA+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".tla/**"
+      - "sdk/pool/engine/**"
+      - ".github/workflows/tla.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".tla/**"
+      - "sdk/pool/engine/**"
+      - ".github/workflows/tla.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Model-checks the specs in .tla/ with TLC. A spec is a hand-written model of
+# the Go code, so this job proves the design in the spec, not the code: it
+# runs when either side changes so a reviewer is reminded to keep them in step.
+#
+# Hosted runner on purpose. The job needs only Java, which ubuntu-latest
+# ships, and it downloads one checksum-pinned jar. It reads no secrets, no
+# models and no persistent cache, so fork PRs can run it as-is.
+#
+# Add the Go paths a new spec models to both `paths` lists above.
+jobs:
+  check:
+    name: Model check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - name: Model check
+        run: bash .tla/check.sh
