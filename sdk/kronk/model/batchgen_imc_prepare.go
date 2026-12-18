@@ -100,8 +100,7 @@ func (s *slot) resetIMCMediaReuse() {
 	s.imcPrep.position = 0
 	s.nPast = 0
 	s.reusedPromptTokens = 0
-	s.job.reusedPromptTokens = 0
-	s.job.imcSnapshotReused = false
+	s.imcReuseSource = ""
 	s.job.imcPhysicalCached = 0
 	s.job.imcMatchKind = "rebuild"
 }

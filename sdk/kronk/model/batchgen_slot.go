@@ -56,8 +56,6 @@ type chatJob struct {
 	imcSessionID       int         // Session-pool index (== imcSession.id); used by imcReleaseReservation lookup and log correlation. Not related to execution slot identity.
 	imcCacheHit        bool        // True when this request uses the IMC build/restore path.
 	imcRestorePosition llama.Pos   // Planned fallback checkpoint boundary, independent of the slot's execution resume point.
-	reusedPromptTokens int         // Logical prompt-prefix tokens reused by this request.
-	imcSnapshotReused  bool        // True after a prior externalized target snapshot is restored successfully.
 
 	imcExpectation
 	imcReadOnlyReservation  bool // True when the session is reserved for restore/use without metadata or snapshot mutation.
@@ -152,6 +150,7 @@ type slotRequest struct {
 	nPast              llama.Pos     // Current position in KV cache
 	nPrompt            int           // Total prompt tokens (cached + new)
 	reusedPromptTokens int           // Logical prompt-prefix tokens reused by this request
+	imcReuseSource     string        // resident, checkpoint or system after successful reuse
 	reasonTokens       int           // Tokens in reasoning/thinking section
 	completionTokens   int           // Tokens in completion section
 	decodedTokens      []llama.Token // Accepted decoded text history; excludes sampled-but-undecoded output.

@@ -81,7 +81,7 @@ func (b Backend) Load(ctx context.Context, log applog.Logger, req LoadRequest) (
 		return nil, err
 	}
 	r.embeddingSize = nEmbd
-	params := ownKVContextParams(llama.ContextDefaultParams(), req.TargetParams)
+	params := ownKVContextParams(llama.ContextDefaultParams(), req.TargetParams, req.TargetContext)
 	if b.sharedKV {
 		params = sharedContextParams(llama.ContextDefaultParams(), req.TargetParams, req.TargetContext)
 	}

@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.5](#v1335)
+  - [IMC Cache Hit Logs](#v1335-imc-cache-hit-logs)
   - [Chat Integer Parameters](#v1335-chat-integer-parameters)
   - [Decision Request Errors](#v1335-decision-request-errors)
   - [Model Index Results](#v1335-model-index-results)
@@ -86,6 +87,12 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.5
+
+### v1.33.5: IMC Cache Hit Logs
+
+The `batch-engine` log field `imc_cache_hit` now includes resident sequence
+reuse. If your dashboard counts snapshot restores, filter `slot-finished`
+events by `imc_reuse_source` equal to `checkpoint` or `system` instead.
 
 ### v1.33.5: Chat Integer Parameters
 

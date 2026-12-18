@@ -64,34 +64,67 @@ func (e *batchEngine) canRewindResident() bool {
 		p.Attention.SlidingWindow == 0 && p.Attention.SlidingWindowLayers == 0
 }
 
-// residentResumePosition ranks only usable token boundaries. Rewinding ordinary
+// residentMatch keeps the prompt overlap separate from the boundary the
+// backend can use. A miss can still have a long matching prefix.
+type residentMatch struct {
+	position     int
+	reason       string
+	tokens       int
+	commonPrefix int
+	candidate    int
+}
+
+// matchResident ranks only usable token boundaries. Rewinding ordinary
 // full attention is safe; recurrent state, sliding windows, and sidecar hidden
 // state cannot be reconstructed from an arbitrary common token prefix.
-func (e *batchEngine) residentResumePosition(s *slot, job *chatJob) (int, string) {
+func (e *batchEngine) matchResident(s *slot, job *chatJob) residentMatch {
 	if s.resident == nil {
-		return 0, "empty"
+		return residentMatch{reason: "empty"}
 	}
 	if !e.residentTextEligible(job) {
-		return 0, "ineligible"
+		return residentMatch{reason: "ineligible"}
 	}
-	r := s.resident
-	position := min(commonTokenPrefixLen(r.tokens, job.imcNewCachedTokens), len(job.samplerPromptTokens)-1)
-	if position <= 0 || position < int(job.imcRestorePosition) {
-		return 0, "checkpoint-covers-more"
+
+	// The stable cache target is a prefix of the full prompt. Keep the raw
+	// match even when the stable boundary or final logits token limits reuse.
+	m := residentMatch{tokens: len(s.resident.tokens)}
+	m.commonPrefix = commonTokenPrefixLen(s.resident.tokens, job.samplerPromptTokens)
+	m.candidate = min(m.commonPrefix, len(job.imcNewCachedTokens), max(0, len(job.samplerPromptTokens)-1))
+	switch {
+	case m.candidate == 0 || m.candidate < int(job.imcRestorePosition):
+		m.reason = "checkpoint-covers-more"
+	case m.candidate < m.tokens && !e.canRewindResident():
+		m.reason = "unsupported-rewind"
+	default:
+		m.position = m.candidate
+		m.reason = "prefix-match"
 	}
-	if position < len(r.tokens) && !e.canRewindResident() {
-		return 0, "unsupported-rewind"
+	return m
+}
+
+func (e *batchEngine) logResidentMiss(s *slot, match residentMatch, reason, source string) {
+	job := s.job
+	args := []any{"status", "imc-resident-miss", "execution_source", source,
+		"slot", s.id, "seq", s.seqID, "reason", reason, "fallback_position", job.imcRestorePosition}
+
+	// Media positions are not comparable to text sampler token counts.
+	if e.residentTextEligible(job) {
+		fallback := int(job.imcRestorePosition)
+		args = append(args, "resident_tokens", match.tokens, "common_prefix_tokens", match.commonPrefix,
+			"required_rewind_tokens", match.tokens-match.candidate,
+			"additional_prefill_tokens", max(0, match.candidate-fallback),
+			"input_tokens_to_decode", len(job.samplerPromptTokens)-fallback)
 	}
-	return position, "prefix-match"
+	e.model.log(job.ctx, "start-slot", args...)
 }
 
 // resumeResidentSequence validates and consumes a slot-owned continuation. The
 // caller has drained pending decode and holds decodeMu. A failed validation
 // leaves cleanup to the ordinary checkpoint path; no checkpoint is read here.
-func (e *batchEngine) resumeResidentSequence(s *slot, job *chatJob) (int, string, error) {
-	position, reason := e.residentResumePosition(s, job)
+func (e *batchEngine) resumeResidentSequence(s *slot, match residentMatch) (int, string, error) {
+	position := match.position
 	if position == 0 {
-		return 0, reason, nil
+		return 0, match.reason, nil
 	}
 	r := s.resident
 	end := llama.Pos(len(r.tokens))
@@ -126,7 +159,7 @@ func (e *batchEngine) resumeResidentSequence(s *slot, job *chatJob) (int, string
 		s.draftResumeSource = "resident-sequence"
 	}
 	s.resident = nil
-	job.reusedPromptTokens = position
+	s.imcReuseSource = "resident"
 	s.reusedPromptTokens = position
 	return position, "prefix-match", nil
 }

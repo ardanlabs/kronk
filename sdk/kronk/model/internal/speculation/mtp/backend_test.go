@@ -81,7 +81,11 @@ func TestEmbeddedMTPContextParamsCapsOutputs(t *testing.T) {
 		YarnOrigCtx:        32_768,
 	}
 
-	got := ownKVContextParams(llama.ContextParams{NRsSeq: 7}, target)
+	const parent llama.Context = 42
+	got := ownKVContextParams(llama.ContextParams{NRsSeq: 7}, target, parent)
+	if got.CtxOther != parent {
+		t.Errorf("draft compute parent = %v, want %v", got.CtxOther, parent)
+	}
 	if got.CtxType != llama.ContextTypeMTP {
 		t.Errorf("CtxType = %d, want %d", got.CtxType, llama.ContextTypeMTP)
 	}

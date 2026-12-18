@@ -12,6 +12,8 @@ import (
 )
 
 // graphAllocationLog tracks one native context's lifetime reallocation totals.
+// Same/changed compare graph sizes, not allocated bytes. Without shared compute
+// buffers a scheduler reservation can count even when no buffer grows.
 // Its owner samples at serialized inference boundaries, never per token or via
 // a scrape callback. PerfContext does not lock or synchronize; these host-side
 // counters require no additional GPU synchronization.

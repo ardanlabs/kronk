@@ -544,8 +544,9 @@ func TestResidentConversation(t *testing.T) {
 			}
 			var mu sync.Mutex
 			var hits, restores int
+			var started, finished map[string]any
 			log := func(_ context.Context, msg string, args ...any) {
-				if msg != "start-slot" {
+				if msg != "start-slot" && msg != "batch-engine" {
 					return
 				}
 				fields := make(map[string]any)
@@ -556,6 +557,10 @@ func TestResidentConversation(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				switch fields["status"] {
+				case "slot-started":
+					started = fields
+				case "slot-finished":
+					finished = fields
 				case "imc-resident-hit":
 					hits++
 					t.Logf("resident: %v", fields)
@@ -594,6 +599,7 @@ func TestResidentConversation(t *testing.T) {
 				}
 				mu.Lock()
 				hits, restores = 0, 0
+				started, finished = nil, nil
 				mu.Unlock()
 				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 				resp, err := krn.Chat(ctx, model.D{"messages": requestMessages, "enable_thinking": false,
@@ -610,7 +616,21 @@ func TestResidentConversation(t *testing.T) {
 				}
 				mu.Lock()
 				gotHits, gotRestores := hits, restores
+				logs := []map[string]any{started, finished}
 				mu.Unlock()
+				cached := resp.Usage.PromptTokensDetails.CachedTokens
+				source := "none"
+				switch {
+				case gotHits > 0:
+					source = "resident"
+				case gotRestores > 0 || logs[1]["imc_match_kind"] == "read-only-hit":
+					source = "checkpoint"
+				}
+				for _, fields := range logs {
+					if fields["imc_cache_hit"] != (source != "none") || fields["imc_reuse_source"] != source || fields["imc_actual_reused_tokens"] != cached {
+						t.Errorf("%s: want %s reuse of %d tokens, got %v", phase, source, cached, fields)
+					}
+				}
 				if phase == "append" && (gotHits != 1 || gotRestores != 0) {
 					t.Errorf("append execution: got %d resident hits and %d restores, want 1 and 0", gotHits, gotRestores)
 				}

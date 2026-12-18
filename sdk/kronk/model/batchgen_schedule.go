@@ -119,7 +119,7 @@ assign:
 			if s.active || s.delivery != nil || e.batchReleased[s.id] {
 				continue
 			}
-			prefix, _ := e.residentResumePosition(s, job)
+			prefix := e.matchResident(s, job).position
 			if selected == nil || prefix > bestPrefix ||
 				(prefix == 0 && bestPrefix == 0 && selected.resident != nil && s.resident == nil) {
 				selected, bestPrefix = s, prefix

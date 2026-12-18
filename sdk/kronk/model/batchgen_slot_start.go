@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,7 +22,6 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 	s.job = job
 	s.stopGate = newStopGate(job.params.Stop)
 	job.imcUsageVersion = e.model.imcBeginRequestUsage(job.imcSession)
-	s.reusedPromptTokens = job.reusedPromptTokens
 	s.suppressTools = job.d["tool_choice"] == "none"
 	if stateMachine, ok := s.stateMachine.(ToolAwareStateMachine); ok {
 		tools, _ := job.d["tools"].([]D)
@@ -207,9 +207,8 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 		}
 		if cacheIdx > 0 {
 			job.imcCacheHit = true
-			job.imcSnapshotReused = true
 			job.imcPhysicalCached = int(cacheIdx)
-			job.reusedPromptTokens = int(cacheIdx)
+			s.imcReuseSource = "checkpoint"
 			s.reusedPromptTokens = int(cacheIdx)
 			job.tailTokens = job.samplerPromptTokens[cacheIdx:]
 			job.imcMatchKind = "read-only-hit"
@@ -292,7 +291,8 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			return
 		}
 		e.model.decodeMu.Lock()
-		residentPosition, residentReason, residentErr := e.resumeResidentSequence(s, job)
+		match := e.matchResident(s, job)
+		residentPosition, residentReason, residentErr := e.resumeResidentSequence(s, match)
 		residentReused := residentPosition > 0 && residentErr == nil
 		if !residentReused && residentErr == nil && s.resident != nil {
 			residentErr = e.clearResidentSequence(s)
@@ -302,6 +302,13 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			e.finishSlot(s, residentErr)
 			return
 		}
+		fallbackSource := "checkpoint"
+		switch {
+		case job.imcClearSeq || cacheIdx == 0:
+			fallbackSource = "none"
+		case job.imcSystemCache != nil:
+			fallbackSource = "system"
+		}
 		if residentReused {
 			cacheIdx = llama.Pos(residentPosition)
 			e.model.log(job.ctx, "start-slot", "status", "imc-resident-hit", "execution_source", "resident",
@@ -310,8 +317,7 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 				"fallback_position", job.imcRestorePosition, "stable_position", job.imcNewTotalCached,
 				"target_restore_calls", 0, "draft_restore_calls", 0, "target_restore_bytes_avoided", restoreLength)
 		} else if job.imcTokenPlan {
-			e.model.log(job.ctx, "start-slot", "status", "imc-resident-miss", "execution_source", "checkpoint",
-				"slot", s.id, "seq", s.seqID, "reason", residentReason, "fallback_position", cacheIdx)
+			e.logResidentMiss(s, match, residentReason, fallbackSource)
 		}
 
 		var kvState []byte
@@ -354,7 +360,8 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 				e.finishSlot(s, errors.Join(fmt.Errorf("start-slot: imc restore for seq %d read %d bytes, expected %d", s.seqID, nRead, expectedBytes), clearErr, invalidateErr))
 				return
 			}
-			job.imcSnapshotReused = true
+			s.reusedPromptTokens = int(cacheIdx)
+			s.imcReuseSource = fallbackSource
 
 			e.model.log(job.ctx, "start-slot", "status", "imc-restore-done",
 				"slot", s.id, "seq", s.seqID, "next_logical_position", cacheIdx,
@@ -849,7 +856,8 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 	}
 
 	e.model.log(job.ctx, "batch-engine", "status", "slot-started", "slot", s.id, "seq", s.seqID, "id", job.id,
-		"total_prompt", s.nPrompt, "imc_active", job.imcCacheHit, "imc_cache_hit", job.imcSnapshotReused,
+		"total_prompt", s.nPrompt, "imc_active", job.imcCacheHit, "imc_cache_hit", s.reusedPromptTokens > 0,
+		"imc_reuse_source", cmp.Or(s.imcReuseSource, "none"), "imc_actual_reused_tokens", s.reusedPromptTokens,
 		"imc_cache_entry", job.imcSessionID, "kv_logical_positions", kvUsed)
 }
 

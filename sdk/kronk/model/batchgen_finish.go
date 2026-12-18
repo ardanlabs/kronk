@@ -123,6 +123,8 @@ func (e *batchEngine) releaseSlot(s *slot, err error, delivered bool, elapsed ti
 	}
 
 	outputTokens := s.reasonTokens + s.completionTokens
+	reusedTokens := s.reusedPromptTokens
+	reuseSource := cmp.Or(s.imcReuseSource, "none")
 	draftTokens := s.specDraftedTotal
 	draftAcceptedTokens := s.specAcceptedTotal
 	draftCoveredTokens := s.specCoveredTotal
@@ -157,12 +159,13 @@ func (e *batchEngine) releaseSlot(s *slot, err error, delivered bool, elapsed ti
 		}(),
 		"imc_cache_entry", job.imcSessionID,
 		"imc_active", job.imcCacheHit,
-		"imc_cache_hit", job.imcSnapshotReused,
+		"imc_cache_hit", reusedTokens > 0,
+		"imc_reuse_source", reuseSource,
 		"imc_match_kind", job.imcMatchKind,
 		"imc_input_messages", inputMessages,
 		"imc_input_tokens", nPrompt,
 		"imc_stable_input_tokens", len(job.imcNewCachedTokens),
-		"imc_actual_reused_tokens", job.reusedPromptTokens,
+		"imc_actual_reused_tokens", reusedTokens,
 		"imc_system_boundary_tokens", job.imcSystemBoundaryTokens,
 		"imc_tail_tokens", len(job.tailTokens),
 		"elapsed", elapsed.String(),
@@ -716,7 +719,7 @@ func (e *batchEngine) failJob(job *chatJob, err error) {
 	)
 	e.model.log(job.ctx, "batch-engine", "status", "job-failed", "id", job.id,
 		"imc_cache_entry", job.imcSessionID, "imc_active", job.imcCacheHit,
-		"imc_cache_hit", job.imcSnapshotReused,
+		"imc_cache_hit", false, "imc_reuse_source", "none", "imc_actual_reused_tokens", 0,
 		"err", err, "active_streams", remaining)
 
 	e.model.sendErrorResponse(job, err, Usage{})
