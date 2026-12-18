@@ -650,6 +650,33 @@ capabilities the job actually uses. Keep custom labels aligned with actionlint.
 Review the event trust boundary before routing work to self-hosted runners.
 Unreviewed code must not gain access to persistent caches or trusted credentials.
 
+##### Runner bridge MTU
+
+Leave `RUNNER_NETWORK_MTU` unset to reuse existing bridges and let Docker
+choose the MTU for new ones. On a fleet with a smaller uplink, set it to the
+uplink MTU in bytes (decimal 1280–65535, no leading zeros). For example, add
+`RUNNER_NETWORK_MTU=1280` to the fleet's `start-runners.sh` environment for a
+1280-byte uplink. This applies to each runner's outer `<name>-net` bridge,
+including `DOCKER=none` and direct `supervise-runner.sh` calls with `--exec`.
+It changes neither the host interface nor the inner Docker daemon.
+
+With the setting present, startup refuses existing networks without a matching
+explicit bridge MTU. `--recreate` replaces containers, not networks. Before
+changing the fleet, check each runner with the new scripts, for example:
+
+```shell
+name=kronk-linux-wsl2-1
+RUNNER_NETWORK_MTU=1280 ./zarf/docker/runner/supervise-runner.sh "$name" --check-network
+```
+
+For each conflicting bridge, drain the runner, stop its supervisor and verify
+`docker network inspect -f '{{len .Containers}}' "$name-net"` prints `0`.
+Only then run `docker network rm "$name-net"`. Restart with the new setting
+after all conflicts are resolved. Verify `docker network inspect -f
+'{{index .Options "com.docker.network.driver.mtu"}}' "$name-net"` reports `1280`.
+To roll back, repeat the drain, stop, attachment check and removal, then restart
+with the previous setting. Unsetting the variable alone leaves the bridge intact.
+
 ##### Runner caches
 
 `zarf/docker/runner` owns runner setup, isolation, proxy and cache policy.

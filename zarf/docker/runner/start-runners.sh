@@ -41,6 +41,11 @@
 #               rootless gives each job its own unprivileged Docker daemon in
 #               a sidecar; privileged trades that for a --privileged one with
 #               fewer limits. See DOCKER IN JOBS in supervise-runner.sh.
+#   RUNNER_NETWORK_MTU  outer bridge MTU in bytes (1280-65535, decimal).
+#               Unset keeps Docker's defaults and reuses existing networks.
+#               Set only on fleets that need it, e.g. 1280 on a 1280 uplink.
+#               Drain and stop a runner before replacing its <name>-net;
+#               --recreate does not replace bridges. See manual §20.10.1.
 #   DIND_IMAGE  the sidecar's image  (default docker:29-dind-rootless, or
 #               docker:29-dind with DOCKER=privileged)
 #   DIND_MIRROR a Docker Hub pull-through cache for the sidecar daemons,
@@ -434,6 +439,14 @@ if [[ "$GPU" == on ]]; then
         echo "could not resolve video/render GIDs on this host" >&2
         exit 1
     fi
+fi
+
+# Check the whole fleet before --recreate can stop even the first supervisor.
+if [[ -n "${RUNNER_NETWORK_MTU+set}" ]]; then
+    export RUNNER_NETWORK_MTU
+    for (( i = 1; i <= COUNT; i++ )); do
+        "$here/supervise-runner.sh" "${PREFIX}-${i}" --check-network
+    done
 fi
 
 # Every cache is per-runner unless GO_CACHE_SCOPE shares the Go caches across

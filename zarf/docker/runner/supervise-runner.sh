@@ -19,6 +19,8 @@
 #
 # With MEMORY_SCOPE=slice it also needs SLICE, a slice install-slices.sh wrote
 # (docker would create a missing one with no limits).
+# RUNNER_NETWORK_MTU applies to the outer bridge, including with --exec and
+# DOCKER=none. It does not configure the host or the job's Docker daemon.
 #
 # WHY A LOOP AND NOT --restart=always
 #
@@ -146,6 +148,42 @@ set -euo pipefail
 
 NAME="${1:?the runner name is required}"
 shift
+net="${NAME}-net"
+
+if [[ -n "${RUNNER_NETWORK_MTU+set}" || "${1:-}" == --check-network ]]; then
+    if ! [[ "${RUNNER_NETWORK_MTU-}" =~ ^[1-9][0-9]{3,4}$ ]] ||
+        (( RUNNER_NETWORK_MTU < 1280 || RUNNER_NETWORK_MTU > 65535 )); then
+        echo "RUNNER_NETWORK_MTU must be a decimal integer from 1280 to 65535 without leading zeros" >&2
+        exit 1
+    fi
+fi
+
+# A bridge per runner isolates jobs from each other's ports. With an explicit
+# MTU, distinguish a missing network from a failed inspection. Docker does not
+# report an effective MTU for a bridge created without the driver option.
+ensure_mtu_bridge() {
+    local networks actual
+    networks="$(docker network ls --format '{{.Name}}')" || return 1
+    if ! grep -Fxq -- "$net" <<<"$networks"; then
+        if [[ "$1" == create ]]; then
+            docker network create --opt "com.docker.network.driver.mtu=$RUNNER_NETWORK_MTU" "$net" >/dev/null || return 1
+        fi
+        return 0
+    fi
+
+    actual="$(docker network inspect -f '{{.Driver}}:{{index .Options "com.docker.network.driver.mtu"}}' "$net")" || return 1
+    if [[ "$actual" != "bridge:$RUNNER_NETWORK_MTU" ]]; then
+        echo "$net has driver:MTU '$actual' (blank MTU is unspecified), want bridge:$RUNNER_NETWORK_MTU" >&2
+        echo "Drain $NAME, stop its supervisor and verify no attachments before 'docker network rm $net', then restart." >&2
+        return 1
+    fi
+}
+
+# Read-only preflight for start-runners.sh, before it replaces any runners.
+if [[ "${1:-}" == --check-network ]]; then
+    ensure_mtu_bridge check
+    exit 0
+fi
 
 EXEC=false
 case "${1:-}" in
@@ -230,7 +268,6 @@ if [[ "$GPU" == on ]]; then
 fi
 
 dind="${NAME}-dind"
-net="${NAME}-net"
 net_args=(--network "$net")
 if [[ "$DOCKER" != none ]]; then
     net_args=(--network "container:$dind"
@@ -307,13 +344,6 @@ pause() {
     wait "$!"
 }
 
-# A bridge of its own per runner: docker isolates user-defined bridges from
-# each other, so one runner's job cannot reach another's ports.
-ensure_network() {
-    docker network inspect "$net" >/dev/null 2>&1 ||
-        docker network create "$net" >/dev/null
-}
-
 # DIND_STORAGE=runner: whatever the previous job left in the kept daemon goes
 # before this one starts, except the build cache. Containers with a restart
 # policy come back with the daemon, so they are removed here too.
@@ -348,14 +378,16 @@ reset_daemon() {
     ' >/dev/null
 }
 
+# Bash 3.2 with nounset needs the ${args[@]+"${args[@]}"} guard for empty
+# argument arrays here and in run_runner.
 # A fresh daemon takes a few seconds, and a job must not see it half-started.
 start_dind() {
     docker run -d --rm \
         --name "$dind" \
         --network "$net" \
-        "${dind_mem_args[@]}" \
+        ${dind_mem_args[@]+"${dind_mem_args[@]}"} \
         "${dind_args[@]}" \
-        "${dind_config_args[@]}" \
+        ${dind_config_args[@]+"${dind_config_args[@]}"} \
         -v "${NAME}-work:/_work" \
         "$DIND_IMAGE" \
         dockerd "${daemon_args[@]}" >/dev/null || return 1
@@ -377,8 +409,18 @@ start_dind() {
 
 # Starts whatever the job needs beside the runner; false if it could not.
 prepare() {
-    cleanup
-    ensure_network || return 1
+    if [[ -n "${RUNNER_NETWORK_MTU+set}" ]]; then
+        # Let the loop retry Docker failures. --exec must exit before cleanup.
+        if ! ensure_mtu_bridge create; then
+            [[ "$EXEC" == true ]] && exit 1
+            return 1
+        fi
+        cleanup
+    else
+        cleanup
+        docker network inspect "$net" >/dev/null 2>&1 ||
+            docker network create "$net" >/dev/null || return 1
+    fi
     if [[ "$DOCKER" != none ]] && ! start_dind; then
         # A kept data root can be what stops the daemon (a job SIGKILLed
         # mid-write); the retry starts cold instead of failing forever.
@@ -426,8 +468,8 @@ run_runner() {
     fi
     docker run --rm \
         --name "$NAME" \
-        "${mem_args[@]}" \
-        "${gpu_args[@]}" \
+        ${mem_args[@]+"${mem_args[@]}"} \
+        ${gpu_args[@]+"${gpu_args[@]}"} \
         "${net_args[@]}" \
         --security-opt seccomp=unconfined \
         -v "${NAME}-kronk:/root/.kronk" \
@@ -435,7 +477,7 @@ run_runner() {
         -v "${GOCACHE_VOLUME:-${NAME}-gocache}:/root/.cache/go-build" \
         -v "${NAME}-toolcache:/opt/hostedtoolcache" \
         -v "${NAME}-diag:/actions-runner/_diag" \
-        "${go_args[@]}" \
+        ${go_args[@]+"${go_args[@]}"} \
         -e RUNNER_ALLOW_RUNASROOT=1 \
         --entrypoint "$entrypoint" \
         "$IMAGE" "$@" &
