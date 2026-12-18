@@ -68,6 +68,17 @@ func (e *batchEngine) releaseCanceledSlots() {
 	}
 }
 
+func (e *batchEngine) enqueuePendingJob(job *chatJob) {
+	e.pendingJobs = append(e.pendingJobs, job)
+	e.model.log(job.ctx, "request-lifecycle",
+		"stage", 3,
+		"stage_name", "schedule-job",
+		"status", "queued",
+		"id", job.id,
+		"pending_jobs", len(e.pendingJobs),
+	)
+}
+
 // fillSlots assigns pending requests to available slots.
 //
 // Prefer the idle slot with the longest usable resident prefix. Startup checks
@@ -81,14 +92,7 @@ func (e *batchEngine) fillSlots(buf []byte) {
 	for {
 		select {
 		case job := <-e.requestQ:
-			e.pendingJobs = append(e.pendingJobs, job)
-			e.model.log(job.ctx, "request-lifecycle",
-				"stage", 3,
-				"stage_name", "schedule-job",
-				"status", "queued",
-				"id", job.id,
-				"pending_jobs", len(e.pendingJobs),
-			)
+			e.enqueuePendingJob(job)
 		default:
 			goto assign
 		}

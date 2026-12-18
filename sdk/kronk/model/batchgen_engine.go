@@ -242,7 +242,7 @@ func (e *batchEngine) processLoop(ctx context.Context) {
 		select {
 		case <-e.shutdownCh:
 		case job := <-e.requestQ:
-			e.pendingJobs = append(e.pendingJobs, job)
+			e.enqueuePendingJob(job)
 		case <-e.wakeCh:
 		}
 		for _, stop := range stops {
