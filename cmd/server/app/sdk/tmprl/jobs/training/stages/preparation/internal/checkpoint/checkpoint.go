@@ -200,15 +200,24 @@ func Load(ctx context.Context, input preparation.StepContext, initialize bool) (
 				return State{}, false, fmt.Errorf("pending generation decision has the wrong source reference")
 			}
 			count := len(decision.Records)
+			approved := 0
 			facts := make(map[string]bool)
-			for _, r := range state.Records {
+			for j, r := range state.Records {
 				if r.Evidence == unit.Evidence {
 					count++
+					if j < state.ReviewedCount && r.UserApproved {
+						approved++
+					}
 					facts[r.FactID] = true
 				}
 			}
-			if p.Input.Request.MaxQuestions == 0 && count > 3 {
-				return State{}, false, fmt.Errorf("a passage has more than three staged examples")
+			// Unlimited generation can retain an approved preview above its usual limit.
+			passageLimit := max(3, approved)
+			if p.Input.Kind == preparation.PreparationPreview {
+				passageLimit = max(3, p.Input.Request.PreviewRecords)
+			}
+			if p.Input.Request.MaxQuestions == 0 && count > passageLimit {
+				return State{}, false, fmt.Errorf("a passage has more than %d staged examples", passageLimit)
 			}
 			if decision.Complete && (count == 0 && decision.Reason != "model abstained: no_supported_example" || count > 0 && decision.Reason != "") {
 				return State{}, false, fmt.Errorf("completed passage has an inconsistent omission reason")

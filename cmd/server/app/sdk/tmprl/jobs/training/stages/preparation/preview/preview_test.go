@@ -597,6 +597,64 @@ func TestPreviewDocumentContextIsolation(t *testing.T) {
 	}
 }
 
+func TestSinglePassagePreviewResume(t *testing.T) {
+	for _, count := range []int{4, 5} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			input := inputFor(t, count, []string{strings.Join(passages, " ")})
+			input.Preparation.Completer = completer(func(ctx context.Context, request providers.CompletionRequest) (providers.Completion, error) {
+				if request.EnableThinking {
+					return responses(count, "unused")(ctx, request)
+				}
+				var examples []map[string]any
+				for i, quote := range passages[:count] {
+					examples = append(examples, map[string]any{"prompt": fmt.Sprintf("What is schedule %d?", i), "answer_quote": quote, "target_id": 0})
+				}
+				data, err := json.Marshal(map[string]any{"decisions": []any{map[string]any{"evidence_id": 1, "examples": examples, "reason": "none"}}})
+				return providers.Completion{Content: string(data)}, err
+			})
+
+			got, err := (preview.Step{}).Execute(t.Context(), input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := got.Artifacts.Preview
+			if result == nil || len(result.Preview) != count {
+				t.Fatalf("expected %d examples from one passage, got %+v", count, result)
+			}
+			payload, err := json.Marshal(preparation.Review{Records: result.Preview})
+			if err != nil {
+				t.Fatal(err)
+			}
+			review, err := preview.ValidateReview(input.Preparation.Input.Request, result, payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			input.Review, input.ReviewID, input.Artifacts = &review, "accepted-preview", got.Artifacts
+			if _, err := (extract.Step{}).Execute(t.Context(), input); err != nil {
+				t.Fatal(err)
+			}
+
+			// Interrupt the first full-generation request with the approved records saved.
+			input.Preparation.Completer = completer(func(context.Context, providers.CompletionRequest) (providers.Completion, error) {
+				return providers.Completion{}, context.Canceled
+			})
+			if _, err := (generate.Step{}).Execute(t.Context(), input); !errors.Is(err, context.Canceled) {
+				t.Fatalf("expected interruption, got %v", err)
+			}
+			input.Preparation.Completer = completer(func(context.Context, providers.CompletionRequest) (providers.Completion, error) {
+				return providers.Completion{Content: `{"decisions":[{"evidence_id":1,"examples":[],"reason":"none"}]}`}, nil
+			})
+			if _, err := (generate.Step{}).Execute(t.Context(), input); err != nil {
+				t.Fatal(err)
+			}
+			state, _, err := checkpoint.Load(t.Context(), input, false)
+			if err != nil || !state.Generated || !reflect.DeepEqual(state.Records, review.Records) {
+				t.Fatalf("resume changed approved records: %+v, %v", state.Records, err)
+			}
+		})
+	}
+}
+
 func TestPreviewMultiExampleBoundedDiverseReplay(t *testing.T) {
 	for _, limit := range []int{1, 2, 3, 4, 5} {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
