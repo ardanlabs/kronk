@@ -138,7 +138,8 @@ func (e *batchEngine) recordOrdinaryDecoded(s *slot) {
 	}
 	switch {
 	case !s.prefillDone && s.nPast == llama.Pos(len(s.job.samplerPromptTokens)):
-		s.decodedTokens = slices.Clone(s.job.samplerPromptTokens)
+		// The first generated token detaches history from the immutable prompt.
+		s.decodedTokens = slices.Clip(s.job.samplerPromptTokens)
 	case len(s.decodedTokens) > 0 && s.nPast == llama.Pos(len(s.decodedTokens)+1):
 		s.decodedTokens = append(s.decodedTokens, s.sampled)
 	default:

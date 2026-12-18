@@ -352,46 +352,48 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 	cachingEnabled := !params.IMCIgnore && m.cfg.IncrementalCache() &&
 		(object == ObjectChatText || (object == ObjectChatMedia && m.projFile != "" && !params.IMCReadOnly))
 
-	// IMC uses complete-conversation token planning. Render from two
-	// independent top-level maps because the Jinja path injects request
-	// defaults. Nested request data belongs to this request and remains
-	// read-only, so recursive clones are unnecessary.
+	// Each distinct render needs its own top-level map because Jinja injects
+	// request defaults. Nested request data remains read-only.
 	if cachingEnabled {
 		actualD := maps.Clone(d)
-		stableD := maps.Clone(d)
-		stableD["add_generation_prompt"] = false
-
 		actualPrompt, actualMedia, err := m.createPrompt(ctx, actualD)
 		if err != nil {
 			return renderedPrompt{}, nil, cache, fmt.Errorf("chat-streaming: render complete actual prompt: %w", err)
 		}
-		stablePrompt, stableMedia, err := m.createPrompt(ctx, stableD)
-		if err != nil {
-			return renderedPrompt{}, nil, cache, fmt.Errorf("chat-streaming: render complete stable prompt: %w", err)
+		stableD, stablePrompt, stableMedia := actualD, actualPrompt, actualMedia
+		if d["add_generation_prompt"] != false {
+			stableD = maps.Clone(d)
+			stableD["add_generation_prompt"] = false
+			stablePrompt, stableMedia, err = m.createPrompt(ctx, stableD)
+			if err != nil {
+				return renderedPrompt{}, nil, cache, fmt.Errorf("chat-streaming: render complete stable prompt: %w", err)
+			}
 		}
 
-		if params.IMCReadOnly {
+		if object == ObjectChatMedia {
+			system := m.imcSystemTokens(ctx, stableD)
+			cache = m.processIMCMediaTokenPlan(ctx, d, stableD, actualPrompt, stablePrompt, actualMedia, stableMedia, system, requestStart)
+		} else {
 			actual := llama.Tokenize(m.vocab, actualPrompt.text, m.addBOSToken, true)
-			stable := llama.Tokenize(m.vocab, stablePrompt.text, m.addBOSToken, true)
-			cache.modifiedD = d
-			if len(actualMedia) == 0 && len(stableMedia) == 0 && len(actual) > 0 && tokensHavePrefix(actual, stable) {
+			stable := actual
+			if stablePrompt.text != actualPrompt.text {
+				stable = llama.Tokenize(m.vocab, stablePrompt.text, m.addBOSToken, true)
+			}
+			if params.IMCReadOnly {
+				cache.modifiedD = d
+				if len(actualMedia) != 0 || len(stableMedia) != 0 || len(actual) == 0 || !tokensHavePrefix(actual, stable) {
+					return actualPrompt, actualMedia, cache, nil
+				}
 				cache.imcReadTarget = min(len(stable), len(actual)-1)
-				cache.imcExpectedRenderHash, _ = m.imcRenderFingerprint(d, dMessages(d))
+				if cache.imcReadTarget >= m.cfg.CacheMinTokens() {
+					cache.imcExpectedRenderHash, _ = m.imcRenderFingerprint(d, dMessages(d))
+				}
 				cache.imcTokenPlan = true
 				cache.imcSamplerPromptTokens = actual
 				cache.imcTailTokens = actual
+				return actualPrompt, actualMedia, cache, nil
 			}
-			return actualPrompt, actualMedia, cache, nil
-		}
-
-		systemTokens := m.imcSystemTokens(ctx, stableD)
-		if object == ObjectChatMedia {
-			cache = m.processIMCMediaTokenPlan(ctx, d, stableD, actualPrompt, stablePrompt, actualMedia, stableMedia, systemTokens, requestStart)
-		} else {
-			actualTokens := llama.Tokenize(m.vocab, actualPrompt.text, m.addBOSToken, true)
-			stableTokens := llama.Tokenize(m.vocab, stablePrompt.text, m.addBOSToken, true)
-
-			cache = m.processIMCTokenPlan(ctx, d, actualTokens, stableTokens, systemTokens, requestStart)
+			cache = m.processIMCTokenPlan(ctx, d, actual, stable, m.imcSystemTokens(ctx, stableD), requestStart)
 		}
 		if cache.err != nil {
 			return renderedPrompt{}, nil, cache, cache.err

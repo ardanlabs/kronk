@@ -505,12 +505,16 @@ func TestProcessIMCTokenPlanPreservesCompletePrompt(t *testing.T) {
 			publishTestIMCPrefixes(&m)
 			sessions[0].cache.cachedRenderInputHash, _ = m.imcRenderFingerprint(d, dMessages(d))
 
-			result := m.processIMCTokenPlan(context.Background(), d, tt.actual, tt.stable, nil, time.Now())
+			result := m.processIMCTokenPlan(t.Context(), d, slices.Clone(tt.actual), tt.stable, nil, time.Now())
 			if result.imcMatchKind != tt.wantMatch {
 				t.Errorf("imcMatchKind = %q, want %q", result.imcMatchKind, tt.wantMatch)
 			}
-			if !slices.Equal(result.imcSamplerPromptTokens, tt.actual) {
-				t.Errorf("imcSamplerPromptTokens = %v, want complete prompt %v", result.imcSamplerPromptTokens, tt.actual)
+			// Extending either view must leave the sampler's generation tail intact.
+			for _, view := range [][]llama.Token{result.imcNewCachedTokens, result.imcNewCacheTokens} {
+				extended := append(view, -1)
+				if !slices.Equal(result.imcSamplerPromptTokens, tt.actual) {
+					t.Fatalf("extending to %v changed prompt to %v", extended, result.imcSamplerPromptTokens)
+				}
 			}
 			if len(result.imcTailTokens) == 0 || result.imcTailTokens[len(result.imcTailTokens)-1] != tt.actual[len(tt.actual)-1] {
 				t.Errorf("inference tail = %v, want non-empty tail ending in final prompt token", result.imcTailTokens)

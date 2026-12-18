@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"slices"
 	"time"
@@ -31,53 +32,39 @@ func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, sy
 	// logits and captures pendingH for shared-KV Gemma MTP without changing the
 	// rendered prompt.
 	targetLen := min(len(stable), len(actual)-1)
-	target := slices.Clone(actual[:targetLen])
-	tail := slices.Clone(actual[targetLen:])
-	if len(system) >= targetLen || !tokensHavePrefix(target, system) {
-		m.log(ctx, "imc", "status", "system-cache-skipped", "reason", "render-not-prefix-compatible")
-		system = nil
-	}
-	renderFingerprint, fingerprintOK := m.imcRenderFingerprint(d, dMessages(d))
+	// The tokenizer transfers ownership of actual. Share immutable views and
+	// cap each one so appending cannot overwrite another part of the prompt.
+	actual = slices.Clip(actual)
 	result.imcTokenPlan = true
-	result.imcSamplerPromptTokens = slices.Clone(actual)
-	result.imcTailTokens = tail
+	result.imcSamplerPromptTokens = actual
+	result.imcTailTokens = actual
 
 	if targetLen < m.cfg.CacheMinTokens() || len(m.imcSessions) == 0 {
-		result.imcTailTokens = slices.Clone(actual)
 		m.log(ctx, "imc", "status", "plan-ready", "cache_mode", "token-v2", "session_format", "token-v2",
 			"match_kind", "rebuild", "reusable_tokens", 0, "extension_tokens", 0, "tail_tokens", len(actual),
 			"actual_tokens", len(actual), "stable_tokens", targetLen, "reason", "below-cache-minimum")
 		return result
 	}
 
-	m.cacheMu.Lock()
-	hashes := m.imcCandidateHashes(target, nil, false)
-
+	target := actual[:targetLen:targetLen]
+	renderFingerprint, fingerprintOK := m.imcRenderFingerprint(d, dMessages(d))
 	matches := func(session *imcSession) bool {
 		return imcTextPrefixMatches(session, target, renderFingerprint, fingerprintOK)
 	}
 
-	var best *imcSession
-	var bestLen int
-	for _, session := range m.imcSessions {
-		if session.reserved {
-			continue
-		}
-		if session.matchesPrefixHash(hashes) && matches(session) {
-			if len(session.cache.cachedTokens) > bestLen {
-				best = session
-				bestLen = len(session.cache.cachedTokens)
-			}
-		}
+	if len(system) >= targetLen || !tokensHavePrefix(target, system) {
+		m.log(ctx, "imc", "status", "system-cache-skipped", "reason", "render-not-prefix-compatible")
+		system = nil
 	}
 
+	m.cacheMu.Lock()
+	best := m.imcFindTextSession(target, false, matches)
 	if best == nil {
 		for _, session := range m.imcSessions {
 			if !session.reserved && m.imcRollbackMatch(session, target) > 0 {
 				// Resolve the source again on the batch loop, just like an
 				// explicit read-only request. Even a later miss stays read-only.
 				result.imcReadTarget = targetLen
-				result.imcTailTokens = slices.Clone(actual)
 				result.imcMatchKind = "rollback"
 				result.imcExpectedRenderHash = renderFingerprint
 				m.cacheMu.Unlock()
@@ -98,22 +85,19 @@ func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, sy
 	matchKind := "rebuild"
 	matchReason := "no-complete-prefix"
 	reusable := 0
-	extension := target
 	clearSeq := true
 	var selected *imcSession
 	if best != nil {
 		selected = best
 		reusable = len(selected.cache.cachedTokens)
-		extension = slices.Clone(target[reusable:])
 		clearSeq = false
-		if len(extension) == 0 {
+		selected.reserved = true
+		if reusable == targetLen {
 			matchKind = "exact"
 			matchReason = "complete-prefix-equal"
-			selected.reserved = true
 		} else {
 			matchKind = "append"
 			matchReason = "complete-prefix-append"
-			selected.reserved = true
 		}
 		selected.lastUsed = time.Now()
 	} else {
@@ -146,7 +130,6 @@ func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, sy
 		}
 		if systemCache != nil {
 			reusable = len(systemCache.cachedTokens)
-			extension = slices.Clone(target[reusable:])
 			clearSeq = false
 			matchKind = "append"
 			matchReason = "system-cache-prefix"
@@ -163,30 +146,63 @@ func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, sy
 	if fingerprintOK {
 		result.imcExpectedRenderHash = renderFingerprint
 	}
-	result.imcNewCacheTokens = extension
+	result.imcTailTokens = actual[targetLen:]
+	result.imcNewCacheTokens = target[reusable:]
 	result.imcNewTotalCached = targetLen
 	result.imcNewCachedMsgCount = messageCount(d)
-	result.imcNewMsgsHash = documentMessagesHash(d)
 	result.imcClearSeq = clearSeq
 	result.imcNewCachedTokens = target
 	result.imcMatchKind = matchKind
 	result.imcReadOnlyReservation = matchKind == "exact"
 	result.imcPureHitSkipSnapshot = matchKind == "exact"
 	result.imcSystemCache = systemCache
-	if systemCache == nil && len(system) >= m.cfg.CacheMinTokens() && reusable == 0 && len(system) < targetLen && tokensHavePrefix(target, system) {
+	if reusable == 0 && len(system) >= m.cfg.CacheMinTokens() {
 		result.imcSystemBoundaryTokens = len(system)
 	}
 	m.cacheMu.Unlock()
+
+	if matchKind != "exact" {
+		result.imcNewMsgsHash = documentMessagesHash(d)
+	}
 
 	m.log(ctx, "imc", "status", "plan-ready", "cache_mode", "token-v2", "session_format", "token-v2",
 		"imc_cache_entry", selected.id, "match_kind", matchKind, "match_reason", matchReason, "reusable_tokens", reusable,
 		"system_boundary_tokens", result.imcSystemBoundaryTokens,
 		"full_input_snapshot_tokens", targetLen, "full_input_snapshot_messages", messageCount(d),
-		"extension_tokens", len(extension), "tail_tokens", len(tail), "actual_tokens", len(actual),
+		"extension_tokens", len(result.imcNewCacheTokens), "tail_tokens", len(result.imcTailTokens), "actual_tokens", len(actual),
 		"stable_tokens", targetLen, "logical_units", targetLen, "text_tokens", targetLen, "kv_positions", targetLen,
 		"request_age", fmtDur(time.Since(requestStart)))
 
 	return result
+}
+
+// Direct comparison beats hashing even for late misses in small text pools.
+// Larger pools use hashes only to reject candidates before full verification.
+const imcDirectScanLimit = 8
+
+// imcFindTextSession runs under cacheMu. A zero prefixLen hides unpublished
+// metadata, including from readers allowed to borrow a reserved checkpoint.
+func (m *Model) imcFindTextSession(target []llama.Token, readOnly bool, matches func(*imcSession) bool) *imcSession {
+	var hashes map[int][sha256.Size]byte
+	if len(m.imcSessions) > imcDirectScanLimit {
+		hashes = m.imcCandidateHashes(target, nil, readOnly)
+	}
+	var best *imcSession
+	for _, s := range m.imcSessions {
+		if s.replacing || (s.reserved && !readOnly) || s.prefixLen <= 0 || s.prefixLen > len(target) {
+			continue
+		}
+		if best != nil && s.prefixLen <= best.prefixLen {
+			continue
+		}
+		if hashes != nil && !s.matchesPrefixHash(hashes) {
+			continue
+		}
+		if s.prefixLen == len(s.cache.cachedTokens) && matches(s) {
+			best = s
+		}
+	}
+	return best
 }
 
 // borrowIMCTextCheckpoint is called only by the batch loop. Its guard excludes
@@ -198,15 +214,9 @@ func (m *Model) borrowIMCTextCheckpoint(target []llama.Token, fingerprint string
 	}
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
-	hashes := m.imcCandidateHashes(target, nil, true)
-	var best *imcSession
-	for _, session := range m.imcSessions {
-		if !session.replacing && session.matchesPrefixHash(hashes) &&
-			imcTextPrefixMatches(session, target, fingerprint, fingerprint != "") &&
-			(best == nil || session.prefixLen > best.prefixLen) {
-			best = session
-		}
-	}
+	best := m.imcFindTextSession(target, true, func(session *imcSession) bool {
+		return imcTextPrefixMatches(session, target, fingerprint, fingerprint != "")
+	})
 	if best != nil {
 		best.restoring = true
 	}

@@ -35,7 +35,6 @@ func (m *Model) processIMCMediaPlans(ctx context.Context, d, stableD D, actual, 
 		imcTailTokens:        slices.Clone(defaultTail),
 		imcPromptPlan:        stable,
 		imcNewCachedMsgCount: messageCount(d),
-		imcNewMsgsHash:       documentMessagesHash(d),
 		imcMediaCacheD:       stableD}
 	if len(system) >= len(stable.units) || !stable.hasTextPrefix(system) {
 		m.log(ctx, "imc", "status", "system-cache-skipped", "reason", "render-not-prefix-compatible")
@@ -169,6 +168,10 @@ func (m *Model) processIMCMediaPlans(ctx context.Context, d, stableD D, actual, 
 	result.imcReadOnlyReservation = matchKind == "exact"
 	result.imcPureHitSkipSnapshot = result.imcReadOnlyReservation
 	m.cacheMu.Unlock()
+
+	if matchKind != "exact" {
+		result.imcNewMsgsHash = documentMessagesHash(d)
+	}
 
 	extensionText := len(result.imcNewCacheTokens)
 	extensionMedia := 0
