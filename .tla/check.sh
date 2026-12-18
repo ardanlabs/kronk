@@ -7,16 +7,23 @@
 # Needs Java 11 or later. The TLA+ tools jar is downloaded once, at a pinned
 # release, and verified against a pinned checksum. Set TLA_TOOLS_DIR to choose
 # where it is kept.
+#
+# Pin a numbered release. The v1.8.0 tag is a rolling pre-release whose jar is
+# replaced on every upstream build, so its checksum does not stay valid.
 set -euo pipefail
 
-TLA_VERSION="v1.8.0"
-TLA_SHA256="b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7"
+TLA_VERSION="v1.7.4"
+TLA_SHA256="936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88"
 TLA_URL="https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar"
 
 # One line per run: directory, module given to TLC, config file.
 RUNS=(
   "pool MCPoolEngine PoolEngine.cfg"
   "pool MCPoolEngine PoolEngineLive.cfg"
+  "admission MCAdmission Admission.cfg"
+  "admission MCAdmission AdmissionLive.cfg"
+  "imc MCIMCPublication IMCPublication.cfg"
+  "imc MCIMCPublication IMCPublicationLive.cfg"
 )
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

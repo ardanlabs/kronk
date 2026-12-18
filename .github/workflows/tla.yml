@@ -6,6 +6,16 @@ on:
     paths:
       - ".tla/**"
       - "sdk/pool/engine/**"
+      - "sdk/kronk/admission.go"
+      - "sdk/kronk/concurrency.go"
+      - "sdk/kronk/kronk.go"
+      - "sdk/kronk/model/model.go"
+      - "sdk/kronk/model/chat.go"
+      - "sdk/kronk/model/batchgen_*.go"
+      - "sdk/kronk/model/caching*.go"
+      - "sdk/kronk/model/imc_checkpoint.go"
+      - "sdk/kronk/imc/**"
+      - "sdk/storage/disk/**"
       - ".github/workflows/tla.yml"
   pull_request:
     branches:
@@ -13,6 +23,16 @@ on:
     paths:
       - ".tla/**"
       - "sdk/pool/engine/**"
+      - "sdk/kronk/admission.go"
+      - "sdk/kronk/concurrency.go"
+      - "sdk/kronk/kronk.go"
+      - "sdk/kronk/model/model.go"
+      - "sdk/kronk/model/chat.go"
+      - "sdk/kronk/model/batchgen_*.go"
+      - "sdk/kronk/model/caching*.go"
+      - "sdk/kronk/model/imc_checkpoint.go"
+      - "sdk/kronk/imc/**"
+      - "sdk/storage/disk/**"
       - ".github/workflows/tla.yml"
   workflow_dispatch:
 
