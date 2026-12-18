@@ -13,6 +13,9 @@ func (e *batchEngine) drainSlots() {
 
 	activeCount := 0
 	for _, s := range e.slots {
+		if s.delivery != nil {
+			e.resumeDelivery(s)
+		}
 		if s.active {
 			activeCount++
 			if s.mediaSetup != nil {

@@ -142,7 +142,7 @@ func (e *batchEngine) slotSnapshot(now time.Time, s *slot) BatchSlotSnapshot {
 		}
 	}
 
-	if !s.active {
+	if !s.active && s.delivery == nil {
 		return snapshot
 	}
 
@@ -153,6 +153,9 @@ func (e *batchEngine) slotSnapshot(now time.Time, s *slot) BatchSlotSnapshot {
 	}
 
 	switch {
+	case s.delivery != nil:
+		snapshot.Phase = "delivery"
+
 	case s.mediaSetup != nil && !s.mediaSetup.ready:
 		snapshot.Phase = "media-prepare"
 

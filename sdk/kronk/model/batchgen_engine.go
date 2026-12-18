@@ -62,6 +62,7 @@ type batchEngine struct {
 	// Reused across iterations; ordinary progress is applied only after a
 	// successful submission, before speculative synchronization and sampling.
 	stagedGeneration []stagedSlotProgress
+	textBatch        llama.Batch // Lazily allocated for output-free text prefill.
 
 	// Pre-allocated extended batch for isolated media work. Unsupported,
 	// unknown, non-causal, or capacity-constrained contributions use it.
@@ -172,6 +173,12 @@ func (e *batchEngine) cleanupSamplers() {
 
 // freeBatch frees the batch buffer. Called from Model.Unload.
 func (e *batchEngine) freeBatch() {
+	if e.textBatch.Token != nil {
+		if err := llama.BatchFree(e.textBatch); err != nil {
+			e.model.log(context.Background(), "batch-engine", "status", "free-text-batch", "err", err)
+		}
+		e.textBatch = llama.Batch{}
+	}
 	_ = e.batch.free()
 	_ = e.mropeBatch.free()
 }
@@ -187,10 +194,7 @@ func (e *batchEngine) submit(job *chatJob) error {
 
 	select {
 	case e.requestQ <- job:
-		select {
-		case e.wakeCh <- struct{}{}:
-		default:
-		}
+		e.wake()
 		return nil
 
 	case <-e.admissionCh:
@@ -198,6 +202,13 @@ func (e *batchEngine) submit(job *chatJob) error {
 
 	case <-job.ctx.Done():
 		return job.ctx.Err()
+	}
+}
+
+func (e *batchEngine) wake() {
+	select {
+	case e.wakeCh <- struct{}{}:
+	default:
 	}
 }
 
@@ -222,15 +233,20 @@ func (e *batchEngine) processLoop(ctx context.Context) {
 			continue
 		}
 
+		// If every slot is parked, queued cancellations must still release
+		// their stream and IMC reservation without waiting for a reader.
+		var stops []func() bool
+		for _, job := range e.pendingJobs {
+			stops = append(stops, context.AfterFunc(job.ctx, e.wake))
+		}
 		select {
 		case <-e.shutdownCh:
-			e.drainSlots()
-			return
-
 		case job := <-e.requestQ:
 			e.pendingJobs = append(e.pendingJobs, job)
-
 		case <-e.wakeCh:
+		}
+		for _, stop := range stops {
+			stop()
 		}
 	}
 }
@@ -576,13 +592,7 @@ func (e *batchEngine) decodeBatch(ctx context.Context, stagedMedia *stagedMediaC
 	// Only ordinary, output-free text can remain in flight. A loaded projector
 	// does not consume target outputs; draft contexts can consume them even
 	// when no logits were requested.
-	deferCompletion := e.model.draft == nil
-	for _, entry := range e.batch.entries {
-		if !entry.hasToken || len(entry.embedding) != 0 || entry.positionCount != 1 || entry.output != extendedBatchOutputNone {
-			deferCompletion = false
-			break
-		}
-	}
+	deferCompletion := e.model.draft == nil && e.batch.outputFreeText()
 	for _, released := range e.batchReleased {
 		if released {
 			deferCompletion = false
@@ -590,7 +600,13 @@ func (e *batchEngine) decodeBatch(ctx context.Context, stagedMedia *stagedMediaC
 		}
 	}
 	e.model.pendingDecode = true
-	ret, err := e.batch.process(llama.ProcessTypeDecode)
+	var ret int32
+	var err error
+	if deferCompletion {
+		ret, err = e.decodeTextBatch()
+	} else {
+		ret, err = e.batch.process(llama.ProcessTypeDecode)
+	}
 	// A failed decode may also leave earlier submissions or partial work in
 	// flight. Complete it before diagnostics and sequence cleanup.
 	if err != nil || ret != 0 || !deferCompletion {

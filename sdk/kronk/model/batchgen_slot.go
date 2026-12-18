@@ -23,6 +23,7 @@ type chatJob struct {
 	id            string              // Unique request ID for logging and responses
 	ctx           context.Context     // Request context for cancellation and tracing
 	ch            chan<- ChatResponse // Channel for streaming responses back to caller
+	pending       []ChatResponse      // Unsent remainder of one decode round, in emission order.
 	queueWaitSpan trace.Span          // Span covering time spent waiting in the queue
 	queuedAt      time.Time           // Time when the job was submitted to the queue
 	requestStart  time.Time           // Time when the request entered the SDK (for end-to-end TTFT)
@@ -131,9 +132,10 @@ type slot struct {
 
 // slotRequest is discarded as a unit after native resources are released.
 type slotRequest struct {
-	job    *chatJob   // Current request being processed
-	active bool       // True when slot is processing a request
-	span   trace.Span // OpenTelemetry span for request tracing
+	job      *chatJob // Current request being processed
+	active   bool     // Eligible for engine work. A parked slot still owns its job and sequence.
+	delivery *slotDelivery
+	span     trace.Span // OpenTelemetry span for request tracing
 
 	// -------------------------------------------------------------------------
 	// Sampling

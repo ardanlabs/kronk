@@ -328,7 +328,7 @@ func (e *batchEngine) processDecodedPiece(s *slot, piece stopPiece, logprobIndex
 		deltas := streamer.ToolCallDeltas()
 		if s.job.params.Stream {
 			for _, delta := range deltas {
-				if err := e.model.sendToolCallDeltaResponse(s.job.ctx, s.job.ch, s.job.id, s.job.object, 0, delta); err != nil {
+				if err := e.model.sendToolCallDeltaResponse(s.job, delta); err != nil {
 					return decodedPieceOutcome{err: err}
 				}
 			}
@@ -452,7 +452,7 @@ func (e *batchEngine) retainAndStreamResult(s *slot, result Result, outputTokens
 	}
 
 	// Per OpenAI spec, usage is only sent in the final response, not deltas.
-	return e.model.sendDeltaResponse(s.job.ctx, s.job.ch, s.job.id, s.job.object, 0, result.Content, result.Channel, s.reasonTokens, outputTokens, logprob)
+	return e.model.sendDeltaResponse(s.job, result.Content, result.Channel, s.reasonTokens, outputTokens, logprob)
 }
 
 func updateSlotChannel(s *slot, channel Channel) {

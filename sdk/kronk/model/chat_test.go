@@ -1388,13 +1388,14 @@ func TestLengthTerminatedToolOutputResponse(t *testing.T) {
 	ctx := t.Context()
 	ch := make(chan ChatResponse, 3)
 	m := Model{log: applog.DiscardLogger}
-	if err := m.sendDeltaResponse(ctx, ch, "id", ObjectChatText, 0, answer, ChannelAnswer, 0, 1, nil); err != nil {
+	job := &chatJob{ctx: ctx, ch: ch, id: "id", object: ObjectChatText}
+	if err := m.sendDeltaResponse(job, answer, ChannelAnswer, 0, 1, nil); err != nil {
 		t.Fatalf("send answer delta: %v", err)
 	}
-	if err := m.sendDeltaResponse(ctx, ch, "id", ObjectChatText, 0, deltaContent, ChannelAnswer, 0, 256, nil); err != nil {
+	if err := m.sendDeltaResponse(job, deltaContent, ChannelAnswer, 0, 256, nil); err != nil {
 		t.Fatalf("send retained tool delta: %v", err)
 	}
-	if err := m.sendFinalResponse(ctx, ch, "id", ObjectChatText, 0, &content, &strings.Builder{}, toolCalls, nil, nil, FinishReasonLength, "max-tokens", ChannelAnswer, len(tooling), true, false, Usage{CompletionTokens: 256}); err != nil {
+	if err := m.sendFinalResponse(job, &content, &strings.Builder{}, toolCalls, nil, nil, FinishReasonLength, "max-tokens", ChannelAnswer, len(tooling), true, false, Usage{CompletionTokens: 256}); err != nil {
 		t.Fatalf("sendFinalResponse() error = %v, want nil", err)
 	}
 
@@ -1438,7 +1439,8 @@ func TestSendFinalResponseReturnsCancellation(t *testing.T) {
 
 	m := Model{log: applog.DiscardLogger}
 	ch := make(chan ChatResponse)
-	err := m.sendFinalResponse(ctx, ch, "id", ObjectChatText, 0, &strings.Builder{}, &strings.Builder{}, nil, nil, nil, FinishReasonStop, "request-cancel", ChannelAnswer, 0, false, false, Usage{})
+	job := &chatJob{ctx: ctx, ch: ch, id: "id", object: ObjectChatText}
+	err := m.sendFinalResponse(job, &strings.Builder{}, &strings.Builder{}, nil, nil, nil, FinishReasonStop, "request-cancel", ChannelAnswer, 0, false, false, Usage{})
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("sendFinalResponse() error = %v, want %v", err, context.Canceled)
 	}

@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
@@ -155,6 +156,13 @@ func (b *extendedBatch) addEmbedding(embedding []float32, embdWidth int, positio
 }
 
 func (b *extendedBatch) addEntry(entry extendedBatchEntry, sequenceIDs []llama.SeqId) (int32, error) {
+	entry.embedding = slices.Clone(entry.embedding)
+	return b.addOwnedEntry(entry, sequenceIDs)
+}
+
+// addOwnedEntry takes ownership of the embedding, including rows backed by a
+// single batch-owned copy of a projector output.
+func (b *extendedBatch) addOwnedEntry(entry extendedBatchEntry, sequenceIDs []llama.SeqId) (int32, error) {
 	if b == nil {
 		return -1, fmt.Errorf("add extended batch entry: invalid batch")
 	}
@@ -178,7 +186,6 @@ func (b *extendedBatch) addEntry(entry extendedBatchEntry, sequenceIDs []llama.S
 		return -1, fmt.Errorf("add extended batch entry: entry has no token or embedding")
 	}
 
-	entry.embedding = append([]float32(nil), entry.embedding...)
 	entry.sequenceID = sequenceIDs[0]
 	entry.extraSequenceIDs = append([]llama.SeqId(nil), sequenceIDs[1:]...)
 

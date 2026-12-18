@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,27 +40,43 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 		elapsed = time.Since(s.startTime)
 	}
 	inputMessages := messageCount(s.job.d)
-	var delivered bool
-	defer func() { e.releaseSlot(s, err, delivered, elapsed, inputMessages) }()
-
 	e.finishSlotCache(s, inputMessages)
-	usage := e.slotUsage(s, elapsed)
+	result, err := e.finishSlotOutput(s, e.slotUsage(s, elapsed), err)
+	if len(s.job.pending) > 0 {
+		if !e.stopped.Load() && s.job.ctx.Err() == nil {
+			e.parkDelivery(s, func(sendErr error) {
+				e.completeSlot(s, result, errors.Join(err, sendErr), elapsed, inputMessages)
+			})
+			return
+		}
+		err = cmp.Or(err, s.job.ctx.Err(), errors.New("deliver response: engine shutting down"))
+	}
+	e.completeSlot(s, result, err, elapsed, inputMessages)
+}
+
+func (e *batchEngine) finishSlotOutput(s *slot, usage Usage, err error) (slotResult, error) {
 	if err != nil {
 		s.recordSlotUsage(usage)
 		e.sendSlotError(s, err, usage, "active-slot")
-		return
+		return slotResult{}, err
 	}
 	if err = e.flushSlotOutput(s, &usage); err != nil {
-		return
+		return slotResult{}, err
 	}
 	tools, err := e.finishSlotTools(s)
 	s.recordSlotUsage(usage)
 	if err != nil {
 		e.sendSlotError(s, err, usage, "tool-call-parse")
-		return
+		return slotResult{}, err
 	}
-	err = e.deliverSlot(s, usage, tools)
-	delivered = err == nil
+	return e.deliverSlot(s, usage, tools)
+}
+
+func (e *batchEngine) completeSlot(s *slot, result slotResult, err error, elapsed time.Duration, inputMessages int) {
+	if result.terminal {
+		e.recordDelivery(s, result, err)
+	}
+	e.releaseSlot(s, err, result.terminal && err == nil, elapsed, inputMessages)
 }
 
 func (e *batchEngine) releaseSlot(s *slot, err error, delivered bool, elapsed time.Duration, inputMessages int) {
@@ -293,7 +310,7 @@ func (e *batchEngine) sendSlotError(s *slot, err error, usage Usage, class strin
 		metrics.ObserveChatRequestDuration(e.model.modelInfo.ID, class, time.Since(s.job.requestStart))
 	}
 
-	e.model.sendErrorResponse(ctx, s.job.ch, s.job.id, s.job.object, 0, err, usage)
+	e.model.sendErrorResponse(s.job, err, usage)
 }
 
 func (e *batchEngine) flushSlotOutput(s *slot, usage *Usage) error {
@@ -446,7 +463,14 @@ func (e *batchEngine) finishSlotTools(s *slot) (terminalTools, error) {
 	}, nil
 }
 
-func (e *batchEngine) deliverSlot(s *slot, usage Usage, tools terminalTools) error {
+type slotResult struct {
+	terminal       bool
+	usage          Usage
+	history        D
+	storageRequest json.RawMessage
+}
+
+func (e *batchEngine) deliverSlot(s *slot, usage Usage, tools terminalTools) (slotResult, error) {
 	ctx := s.job.ctx
 	outputTokens := usage.CompletionTokens
 	if s.stopSource == "" {
@@ -455,7 +479,7 @@ func (e *batchEngine) deliverSlot(s *slot, usage Usage, tools terminalTools) err
 
 	var deliveryErr error
 	if s.job.params.Stream && tools.content != "" {
-		deliveryErr = e.model.sendDeltaResponse(ctx, s.job.ch, s.job.id, s.job.object, 0, tools.content, ChannelAnswer, s.reasonTokens, outputTokens, nil)
+		deliveryErr = e.model.sendDeltaResponse(s.job, tools.content, ChannelAnswer, s.reasonTokens, outputTokens, nil)
 	}
 
 	var terminalToolCallDeltas []ResponseToolCallDelta
@@ -488,10 +512,14 @@ func (e *batchEngine) deliverSlot(s *slot, usage Usage, tools terminalTools) err
 	}
 
 	if deliveryErr == nil {
-		deliveryErr = e.model.sendFinalResponse(ctx, s.job.ch, s.job.id, s.job.object, 0,
+		deliveryErr = e.model.sendFinalResponse(s.job,
 			&s.finalContent, &s.finalReasoning, s.respToolCalls, terminalToolCallDeltas, s.logprobsData, s.finishReason, s.stopSource, finalChannel, tools.bufferedBytes, s.job.params.Stream, !s.job.params.Stream || s.job.params.IncludeUsage, usage)
 	}
 
+	return slotResult{terminal: true, usage: usage, history: history, storageRequest: storageRequest}, deliveryErr
+}
+
+func (e *batchEngine) recordDelivery(s *slot, result slotResult, deliveryErr error) {
 	if deliveryErr != nil {
 		status := "error"
 		class := "terminal-delivery"
@@ -506,14 +534,15 @@ func (e *batchEngine) deliverSlot(s *slot, usage Usage, tools terminalTools) err
 		if !s.job.requestStart.IsZero() {
 			metrics.ObserveChatRequestDuration(e.model.modelInfo.ID, class, time.Since(s.job.requestStart))
 		}
-		return deliveryErr
+		return
 	}
 
-	e.model.imcRecordCompletedHistory(s.job.imcSession, s.job.imcUsageVersion, history)
-	e.model.imcSaveCompleted(ctx, s.job, storageRequest, s.finalContent.String())
+	e.model.imcRecordCompletedHistory(s.job.imcSession, s.job.imcUsageVersion, result.history)
+	e.model.imcSaveCompleted(s.job.ctx, s.job, result.storageRequest, s.finalContent.String())
 
+	usage := result.usage
 	s.span.SetAttributes(attribute.String("request_status", "ok"))
-	metrics.AddChatCompletionsUsage(e.model.modelInfo.ID, s.nPrompt, s.reasonTokens, s.completionTokens, outputTokens, usage.TotalTokens, usage.TokensPerSecond)
+	metrics.AddChatCompletionsUsage(e.model.modelInfo.ID, s.nPrompt, s.reasonTokens, s.completionTokens, usage.CompletionTokens, usage.TotalTokens, usage.TokensPerSecond)
 	metrics.AddChatRequest(e.model.modelInfo.ID, "ok")
 	if !s.job.requestStart.IsZero() {
 		// Publish first-token latency only after the response succeeds. The
@@ -523,7 +552,6 @@ func (e *batchEngine) deliverSlot(s *slot, usage Usage, tools terminalTools) err
 		}
 		metrics.ObserveChatRequestDuration(e.model.modelInfo.ID, "", time.Since(s.job.requestStart))
 	}
-	return nil
 }
 
 const lengthTerminatedToolMessage = "Response truncated before completion."
@@ -698,7 +726,7 @@ func (e *batchEngine) failJob(job *chatJob, err error) {
 		"imc_cache_hit", job.imcSnapshotReused,
 		"err", err, "active_streams", remaining)
 
-	e.model.sendErrorResponse(job.ctx, job.ch, job.id, job.object, 0, err, Usage{})
+	e.model.sendErrorResponse(job, err, Usage{})
 	close(job.ch)
 }
 

@@ -2,9 +2,40 @@ package model
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
+
+func (b *extendedBatch) outputFreeText() bool {
+	for i := range b.entries {
+		row := &b.entries[i]
+		if !row.hasToken || len(row.embedding) != 0 || row.positionCount != 1 || row.output != extendedBatchOutputNone ||
+			len(row.extraSequenceIDs) != 0 || row.poolSpan != 0 || row.attentionScope != 0 {
+			return false
+		}
+	}
+	return len(b.entries) > 0
+}
+
+// Batch.Add writes the native arrays in Go. Only plain prefill uses the
+// compatibility decoder, which converts the whole array in one native call.
+// Keep generation, draft handoff and mixed rows on the reusable BatchExt.
+func (e *batchEngine) decodeTextBatch() (int32, error) {
+	if e.textBatch.Token == nil {
+		e.textBatch = llama.BatchInit(int32(e.batch.capacity), 0, 1)
+	}
+	if err := e.textBatch.Clear(); err != nil {
+		return 0, fmt.Errorf("clear text batch: %w", err)
+	}
+	for i := range e.batch.entries {
+		row := &e.batch.entries[i]
+		if err := e.textBatch.Add(row.token, row.positions[0], []llama.SeqId{row.sequenceID}, false); err != nil {
+			return 0, fmt.Errorf("stage text batch row %d: %w", i, err)
+		}
+	}
+	return llama.Decode(e.batch.ctx, e.textBatch)
+}
 
 // synchronizeDecode completes submitted target work. The caller holds decodeMu.
 func (m *Model) synchronizeDecode() error {
@@ -118,18 +149,12 @@ func (e *batchEngine) decodeMediaEmbeddings(s *slot, embd []float32, nEmbd, nTok
 
 	for start := 0; start < n; start += nBatch {
 		end := min(start+nBatch, n)
-		batchN := end - start
-		// Positions are section-major: gather each plane, not a contiguous
-		// slice spanning rows from different planes.
-		subPositions := make([]llama.Pos, batchN*positionCount)
-		for plane := range positionCount {
-			copy(subPositions[plane*batchN:(plane+1)*batchN], positions[plane*n+start:plane*n+end])
-		}
 		output := extendedBatchOutputNone
 		if end == n {
 			output = extendedBatchOutputLogits
 		}
-		if err := stageEmbeddingRows(batch, embd[start*int(nEmbd):end*int(nEmbd)], nEmbd, int32(batchN), subPositions, s.seqIDs, output); err != nil {
+		batch.clear()
+		if err := appendEmbeddingRange(batch, embd, nEmbd, nTokens, positions, start, end, s.seqIDs, output); err != nil {
 			return fmt.Errorf("stage media embeddings at row %d: %w", start, err)
 		}
 
@@ -184,7 +209,12 @@ func stageEmbeddingRows(batch *extendedBatch, embd []float32, nEmbd, nTokens int
 }
 
 func appendEmbeddingRows(batch *extendedBatch, embd []float32, nEmbd, nTokens int32, positions []llama.Pos, sequenceIDs []llama.SeqId, finalOutput extendedBatchOutput) error {
-	if nEmbd <= 0 || nTokens <= 0 || len(embd) != int(nEmbd*nTokens) {
+	return appendEmbeddingRange(batch, embd, nEmbd, nTokens, positions, 0, int(nTokens), sequenceIDs, finalOutput)
+}
+
+func appendEmbeddingRange(batch *extendedBatch, embd []float32, nEmbd, nTokens int32, positions []llama.Pos, first, end int, sequenceIDs []llama.SeqId, finalOutput extendedBatchOutput) error {
+	width, rows := int(nEmbd), int(nTokens)
+	if width <= 0 || rows <= 0 || len(embd) != width*rows {
 		return fmt.Errorf("embedding values: got %d, want %d rows of %d", len(embd), nTokens, nEmbd)
 	}
 	if len(positions)%int(nTokens) != 0 {
@@ -196,20 +226,28 @@ func appendEmbeddingRows(batch *extendedBatch, embd []float32, nEmbd, nTokens in
 		return fmt.Errorf("embedding positions: got %d planes, want 1 to 4", positionCount)
 	}
 
-	for i := range nTokens {
-		start := int(i * nEmbd)
-		row := embd[start : start+int(nEmbd)]
+	if batch == nil || first < 0 || first >= end || end > rows || end-first > batch.capacity-batch.len() {
+		return fmt.Errorf("embedding range [%d,%d) outside %d rows or available batch capacity", first, end, rows)
+	}
 
-		var rowPositions [4]llama.Pos
+	// Projector memory is borrowed. Copy only this chunk, but index each
+	// position plane with the original stride, including the last short chunk.
+	owned := slices.Clone(embd[first*width : end*width])
+	for i := first; i < end; i++ {
+		start := (i - first) * width
+		entry := extendedBatchEntry{
+			embedding:     owned[start : start+width : start+width],
+			embdWidth:     width,
+			positionCount: positionCount,
+			output:        extendedBatchOutputNone,
+		}
 		for plane := range positionCount {
-			rowPositions[plane] = positions[int(i)+plane*int(nTokens)]
+			entry.positions[plane] = positions[i+plane*rows]
 		}
-
-		output := extendedBatchOutputNone
-		if i == nTokens-1 {
-			output = finalOutput
+		if i == end-1 {
+			entry.output = finalOutput
 		}
-		if _, err := batch.addEmbedding(row, int(nEmbd), rowPositions[:positionCount], sequenceIDs, output); err != nil {
+		if _, err := batch.addOwnedEntry(entry, sequenceIDs); err != nil {
 			return fmt.Errorf("add embedding row %d: %w", i, err)
 		}
 	}

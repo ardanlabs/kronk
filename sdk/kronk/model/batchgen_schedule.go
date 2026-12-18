@@ -3,17 +3,24 @@ package model
 // hasActiveSlots returns true if any generation slot is currently processing.
 func (e *batchEngine) hasActiveSlots() bool {
 	for _, s := range e.slots {
-		if s.active {
+		if s.active || s.delivery != nil {
 			return true
 		}
 	}
 	return false
 }
 
-// hasRunnableSlots lets the engine sleep when all admitted requests are still
-// doing CPU preparation. Workers wake the engine when their results are ready.
+// Workers wake the engine when media preparation or stream delivery finishes.
 func (e *batchEngine) hasRunnableSlots() bool {
 	for _, s := range e.slots {
+		if s.delivery != nil {
+			select {
+			case <-s.delivery.done:
+				return true
+			default:
+				continue
+			}
+		}
 		if !s.active {
 			if len(e.pendingJobs) > 0 {
 				return true
@@ -29,6 +36,11 @@ func (e *batchEngine) hasRunnableSlots() bool {
 		default:
 		}
 	}
+	for _, job := range e.pendingJobs {
+		if job.ctx.Err() != nil {
+			return true
+		}
+	}
 	return false
 }
 
@@ -37,11 +49,21 @@ func (e *batchEngine) hasRunnableSlots() bool {
 // still borrowing slot resources once they signal completion.
 func (e *batchEngine) releaseCanceledSlots() {
 	for _, s := range e.slots {
+		if s.delivery != nil {
+			select {
+			case <-s.delivery.done:
+				e.resumeDelivery(s)
+			default:
+				continue
+			}
+		}
 		if !s.active || (s.mediaSetup != nil && !s.mediaSetup.ready) {
 			continue
 		}
 		if err := s.job.ctx.Err(); err != nil {
 			e.finishSlot(s, err)
+		} else if len(s.job.pending) > 0 {
+			e.parkDelivery(s, nil)
 		}
 	}
 }
@@ -90,7 +112,7 @@ assign:
 		var selected *slot
 		var bestPrefix int
 		for _, s := range e.slots {
-			if s.active || e.batchReleased[s.id] {
+			if s.active || s.delivery != nil || e.batchReleased[s.id] {
 				continue
 			}
 			prefix, _ := e.residentResumePosition(s, job)

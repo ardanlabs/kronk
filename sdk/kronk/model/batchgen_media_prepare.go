@@ -36,10 +36,7 @@ func (e *batchEngine) queueMediaSetup(s *slot) {
 			e.model.log(ctx, "media-setup", "status", "complete", "seq", seqID,
 				"elapsed", fmtDur(time.Since(started)), "err", setup.err)
 			close(setup.done)
-			select {
-			case e.wakeCh <- struct{}{}:
-			default:
-			}
+			e.wake()
 		}()
 
 		if job.imcMediaBuild || job.imcMediaAppend {
