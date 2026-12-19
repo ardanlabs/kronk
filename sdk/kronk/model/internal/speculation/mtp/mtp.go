@@ -11,9 +11,7 @@ import (
 
 // Controller implements MTP speculative-decoding lifecycle orchestration.
 type Controller struct {
-	host   Host
-	depths []depthHistory
-	active int
+	host Host
 }
 
 // Host exposes target-engine lifecycle and one-step llama operations to MTP.
@@ -48,18 +46,15 @@ type Host interface {
 
 // New constructs an MTP speculation controller.
 func New(host Host) *Controller {
-	return &Controller{host: host, depths: make([]depthHistory, host.SlotCount())}
+	return &Controller{host: host}
 }
 
 func (*Controller) Mode() speculation.Mode                  { return speculation.ModeMTP }
 func (*Controller) Enabled() bool                           { return true }
 func (*Controller) DeferFinish(retainingSequence bool) bool { return retainingSequence }
 
-// StartRequest resets acceptance history even when reusing a cached prefix.
-func (c *Controller) StartRequest(slot int) error {
-	c.depths[slot] = depthHistory{}
-	return nil
-}
+// StartRequest retains MTP's cached native prefix; the host resets slot state.
+func (*Controller) StartRequest(int) error { return nil }
 
 // DisableReason reports the selected slot's request-local fallback status.
 func (c *Controller) DisableReason(slot int) string { return c.host.MTPDisableReason(slot) }
@@ -93,14 +88,7 @@ func (c *Controller) BeginBatch() {
 	}
 }
 
-func (c *Controller) Prepare() {
-	c.active = 0
-	for slot := range c.host.SlotCount() {
-		if c.host.SlotActive(slot) {
-			c.active++
-		}
-	}
-}
+func (*Controller) Prepare() {}
 
 func (c *Controller) PlanGeneration(slot int) (speculation.Generation, error) {
 	if !c.host.CanSpeculate(slot) {
@@ -110,7 +98,6 @@ func (c *Controller) PlanGeneration(slot int) (speculation.Generation, error) {
 	if err != nil {
 		return speculation.Generation{}, err
 	}
-	input.Count = c.depths[slot].limit(input.Count, c.active)
 	result, err := Generate(input)
 	if err != nil {
 		return speculation.Generation{}, fmt.Errorf("generating MTP draft tokens: %w", err)
@@ -157,7 +144,6 @@ func (c *Controller) AfterTargetDecode(buf []byte) {
 			continue
 		}
 		result := Verify(c.host.MatchVerifyInput(slot, buf))
-		c.depths[slot].observe(result)
 		c.host.CommitMatchVerify(slot, buf, result)
 		if result.Accepted < result.Drafted && c.host.HasTargetSnapshot(slot) {
 			allowDevice = false
