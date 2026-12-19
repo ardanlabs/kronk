@@ -268,8 +268,14 @@ limits, and batch capacity can reduce the actual count further.
 
 Classic drafting adapts within a request. When acceptance drops, Kronk can
 reduce the count or temporarily stop drafting. It periodically tries again
-and starts each new request with independent acceptance history. MTP,
-DSpark, and DFlash2 do not automatically tune the ceiling based on acceptance.
+and starts each new request with independent acceptance history.
+
+MTP starts each request at the available `ndraft` ceiling, even when reusing
+an IMC session. Repeated early rejections shorten later rounds, down to one
+proposal when the budget allows. MTP periodically tries the full available
+count and lengthens rounds as acceptance improves. With multiple active
+slots, MTP requires stronger acceptance to justify longer rounds. DSpark
+and DFlash2 do not adjust the count based on acceptance.
 
 Try different values on representative tasks. A count that works well for
 source code may perform poorly for prose or structured output. Keep the

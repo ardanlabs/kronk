@@ -51,7 +51,6 @@ func TestMTPFinishWaitsForPeerVerification(t *testing.T) {
 			defer cancel()
 			e := batchEngine{model: &Model{log: applog.DiscardLogger}}
 			h := mtpFinishHost{batchEngine: &e}
-			e.speculation = mtp.New(&h)
 			for i := range 2 {
 				s := &slot{id: i, seqID: llama.SeqId(i), active: true, specDraftTokens: []llama.Token{42}}
 				s.job = &chatJob{ctx: t.Context(), ch: make(chan ChatResponse, 4)}
@@ -59,6 +58,7 @@ func TestMTPFinishWaitsForPeerVerification(t *testing.T) {
 				s.mtp.PendingHidden = []float32{11}
 				e.slots = append(e.slots, s)
 			}
+			e.speculation = mtp.New(&h)
 			first := e.slots[0]
 			switch mode {
 			case "ordinary":
