@@ -82,6 +82,27 @@ If two requests arrive together, one may process a prompt that the other is
 still preparing. Sending requests concurrently does not guarantee that they
 will share the work.
 
+#### Reusing reasoning when a tool call changes
+
+Suppose an agent keeps the assistant's reasoning but replaces an unfinished
+tool call with empty arguments and an error result. Kronk can resume near
+the end of the reasoning instead of processing it all again. This also works
+when the client reformats a completed tool call. The formatted tokens must
+match from the start of the prompt through the recovery point. Omitting the
+reasoning or summarizing earlier messages can break that match.
+
+Recovery is automatic for eligible text-only IMC requests on Metal with the
+`qwen4exp` GGUF architecture and either embedded Multi-Token Prediction (MTP)
+or speculative decoding disabled. The request must provide tools and allow
+tool calls. Neither `imc_readonly: true` nor `imc_ignore: true` allows recovery.
+
+After at least 512 reasoning tokens, Kronk can save a recovery point near
+the end of reasoning, slightly before `max_reasoning_tokens` if the model
+approaches that limit. Kronk keeps the point only after a tool call or a
+length stop. If the entire live sequence still matches, Kronk prefers to
+continue it directly. Otherwise, it uses the recovery point only when it
+can reuse more tokens than the ordinary cache would allow.
+
 ### 5.3 System Prompts and Conversation Branches
 
 Kronk can reuse a **system prompt** across conversations that have different
@@ -230,6 +251,10 @@ length, and how many entries have been used. System entries, earlier
 checkpoints, and some [MTP configurations](https://www.kronkai.com/manual#chapter-6-speculative-decoding-and-mtp)
 can require additional RAM.
 
+Each slot can hold one reasoning recovery point in up to 96 MiB of additional
+host RAM. This point lasts only while the slot holds the matching live
+sequence. It does not occupy a session entry or survive a restart.
+
 Memory use grows as conversations grow. A shorter replacement conversation
 or a long idle period does not guarantee that memory use will fall. Kronk
 can reuse allocated memory, and the operating system may not report an
@@ -331,9 +356,15 @@ total to 4350. Do not add the cached tokens a second time.
 In the `batch-engine` logs, `imc_active` can be true even on a cold build.
 Check `slot-finished` for the result: `imc_cache_hit` is true when
 `imc_actual_reused_tokens` is positive. `imc_reuse_source` tells you whether
-Kronk continued a live sequence (`resident`), restored a conversation
-checkpoint (`checkpoint`) or a system prompt (`system`), or reused nothing
-(`none`).
+Kronk continued a live sequence (`resident`), resumed from a reasoning
+recovery point (`resident-recovery`), restored a conversation checkpoint
+(`checkpoint`) or a system prompt (`system`), or reused nothing (`none`).
+
+`resident-recovery-captured` records a save, not a cache hit. Look for
+`imc-resident-recovery-hit` on the follow-up. Subtract `fallback_position`
+from `reused_input_tokens` to see how many extra tokens Kronk reused.
+`resident-recovery-skipped` means the save failed. `resident-recovery-failed`
+means Kronk could not restore the point and must fall back to ordinary IMC.
 
 For text requests eligible for resident reuse, `imc-resident-miss` reports
 how many of the slot's `resident_tokens` match the start of the new prompt

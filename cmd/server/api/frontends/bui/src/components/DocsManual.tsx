@@ -1677,6 +1677,10 @@ prefill-batch-size-while-generating: 512`}</code></pre>
             <li><strong>Bypass:</strong> Kronk processes the prompt without using or updating IMC.</li>
           </ul>
           <p>A match requires compatible history that is available when the request runs. If two requests arrive together, one may process a prompt that the other is still preparing. Sending requests concurrently does not guarantee that they will share the work.</p>
+          <h4 id="reusing-reasoning-when-a-tool-call-changes">Reusing reasoning when a tool call changes</h4>
+          <p>Suppose an agent keeps the assistant's reasoning but replaces an unfinished tool call with empty arguments and an error result. Kronk can resume near the end of the reasoning instead of processing it all again. This also works when the client reformats a completed tool call. The formatted tokens must match from the start of the prompt through the recovery point. Omitting the reasoning or summarizing earlier messages can break that match.</p>
+          <p>Recovery is automatic for eligible text-only IMC requests on Metal with the <code>qwen4exp</code> GGUF architecture and either embedded Multi-Token Prediction (MTP) or speculative decoding disabled. The request must provide tools and allow tool calls. Neither <code>imc_readonly: true</code> nor <code>imc_ignore: true</code> allows recovery.</p>
+          <p>After at least 512 reasoning tokens, Kronk can save a recovery point near the end of reasoning, slightly before <code>max_reasoning_tokens</code> if the model approaches that limit. Kronk keeps the point only after a tool call or a length stop. If the entire live sequence still matches, Kronk prefers to continue it directly. Otherwise, it uses the recovery point only when it can reuse more tokens than the ordinary cache would allow.</p>
           <h3 id="53-system-prompts-and-conversation-branches">5.3 System Prompts and Conversation Branches</h3>
           <p>Kronk can reuse a <strong>system prompt</strong> across conversations that have different user messages. For example, two agents can share the same long coding instructions while working on different files. When the conversation history no longer matches, Kronk may still skip processing those instructions.</p>
           <p>The formatted system prompt must meet <code>cache-min-tokens</code> and match the beginning of the conversation prompt. A template that formats system instructions differently when user messages are present can prevent this reuse. The System cache covers system instructions only. It does not grow to include the first user message or a document supplied in that message.</p>
@@ -1816,6 +1820,7 @@ prefill-batch-size-while-generating: 512`}</code></pre>
           </table>
           <p>These are maximum counts. When the cache fills, a new conversation can replace the least recently used available entry. If clients often return to conversations that have already been replaced, increase <code>imc-session-capacity</code> rather than increasing <code>nseq-max</code> just to keep more history. <a href="https://www.kronkai.com/manual#chapter-4-batch-processing">Chapter 4</a> covers admission, waiting, and execution limits.</p>
           <p>Session capacity limits the number of entries, not their size in bytes. Budget host RAM for the longest conversations you expect to keep available together. Memory use depends on the model, cache precision, conversation length, and how many entries have been used. System entries, earlier checkpoints, and some <a href="https://www.kronkai.com/manual#chapter-6-speculative-decoding-and-mtp">MTP configurations</a> can require additional RAM.</p>
+          <p>Each slot can hold one reasoning recovery point in up to 96 MiB of additional host RAM. This point lasts only while the slot holds the matching live sequence. It does not occupy a session entry or survive a restart.</p>
           <p>Memory use grows as conversations grow. A shorter replacement conversation or a long idle period does not guarantee that memory use will fall. Kronk can reuse allocated memory, and the operating system may not report an immediate decrease even after Kronk releases it.</p>
           <h3 id="57-configuration-and-persistence">5.7 Configuration and Persistence</h3>
           <p>Configure IMC under the requested model ID in <code>~/.kronk/models/model_config.yaml</code>. Restart the server after changing the file.</p>
@@ -1880,7 +1885,8 @@ models:
   }
 }`}</code></pre>
           <p>Kronk reused 3800 of 4200 prompt tokens, leaving 400 uncached. All 4200 prompt tokens count toward context usage. The 150 output tokens bring the total to 4350. Do not add the cached tokens a second time.</p>
-          <p>In the <code>batch-engine</code> logs, <code>imc_active</code> can be true even on a cold build. Check <code>slot-finished</code> for the result: <code>imc_cache_hit</code> is true when <code>imc_actual_reused_tokens</code> is positive. <code>imc_reuse_source</code> tells you whether Kronk continued a live sequence (<code>resident</code>), restored a conversation checkpoint (<code>checkpoint</code>) or a system prompt (<code>system</code>), or reused nothing (<code>none</code>).</p>
+          <p>In the <code>batch-engine</code> logs, <code>imc_active</code> can be true even on a cold build. Check <code>slot-finished</code> for the result: <code>imc_cache_hit</code> is true when <code>imc_actual_reused_tokens</code> is positive. <code>imc_reuse_source</code> tells you whether Kronk continued a live sequence (<code>resident</code>), resumed from a reasoning recovery point (<code>resident-recovery</code>), restored a conversation checkpoint (<code>checkpoint</code>) or a system prompt (<code>system</code>), or reused nothing (<code>none</code>).</p>
+          <p><code>resident-recovery-captured</code> records a save, not a cache hit. Look for <code>imc-resident-recovery-hit</code> on the follow-up. Subtract <code>fallback_position</code> from <code>reused_input_tokens</code> to see how many extra tokens Kronk reused. <code>resident-recovery-skipped</code> means the save failed. <code>resident-recovery-failed</code> means Kronk could not restore the point and must fall back to ordinary IMC.</p>
           <p>For text requests eligible for resident reuse, <code>imc-resident-miss</code> reports how many of the slot's <code>resident_tokens</code> match the start of the new prompt (<code>common_prefix_tokens</code>). <code>required_rewind_tokens</code> counts how many resident tokens Kronk would have to discard to reach a usable boundary. This can include matching tokens beyond the stable prefix.</p>
           <p><code>fallback_position</code> is where prefill starts instead. <code>input_tokens_to_decode</code> counts all remaining prompt tokens. <code>additional_prefill_tokens</code> counts only the extra work compared with resuming at the matching stable boundary. For example, a one-token rewind with 10,000 extra prefill tokens means a small rewind could save substantial work if the model supported it.</p>
           <p>To check reuse, send a long text prompt, wait for the response, then send the full conversation with the response and a follow-up question. Compare the cached token count and <code>usage.time_to_first_token_ms</code> with the same follow-up sent using <code>imc_ignore: true</code>. Keep the model, prompt, and load comparable. For streaming Chat Completions, request usage with <code>stream_options.include_usage: true</code>.</p>
@@ -9705,6 +9711,10 @@ SDK or domain response writer             → one response or terminal stream`}<
                 <td>An idle slot can continue verified live state instead of restoring a less useful checkpoint. It does not own the session, sampler or request.</td>
               </tr>
               <tr>
+                <td>Reasoning recovery point</td>
+                <td>One partial checkpoint depends on the slot's live attention KV. Only a successfully delivered tool call or length stop transfers it from the request to the resident.</td>
+              </tr>
+              <tr>
                 <td>System prefix</td>
                 <td>The model retains immutable, independently rendered system prefixes in RAM. Readers restore into independent working state.</td>
               </tr>
@@ -9720,6 +9730,8 @@ SDK or domain response writer             → one response or terminal stream`}<
           </table>
           <p><strong>Publication and borrowing.</strong> Keep a checkpoint hidden while metadata and bytes disagree. A restore borrows committed bytes read-only until the restore finishes. Exclude reset, import and replacement during that borrow. Do not retain a slice across preparation, commit, reset or close. Keep cache ownership and native decode synchronization separate. A read-only fork restores into its own sequence and never becomes a writer, even if its source disappears.</p>
           <p>The stable boundary precedes the generation tail. Prime repetition penalties and DRY from the complete logical prompt after restoring KV. Only rewind a resident suffix when the runtime can recover the earlier state. Recurrent, sliding-window and speculative state need a verified continuation boundary. Never derive a shorter native checkpoint by slicing serialized bytes.</p>
+          <p><strong>Resident recovery.</strong> Treat the reasoning closer as a capture hint. Near a forced close, request capture early enough to allow for a verification round and a client trimming the last token. Wait until all slots finish verification. Require accepted token history and native positions to agree. Pair the target partial state with independent MTP draft state and a copy of the hidden row at that position. Count all three against the 96 MiB per-slot limit.</p>
+          <p>Prefer direct continuation. For recovery, require an exact prefix through the saved position, stay within the stable input, leave the final logits token to decode and improve on the planned fallback. Under <code>decodeMu</code>, restore partial state over the matching live KV, remove the suffix and verify the final target and draft positions. Discard the point with the resident. Never replace the session's rollback point with a slot's recovery point.</p>
           <p><strong>Failure contracts differ by path.</strong></p>
           <table className="flags-table">
             <thead>
@@ -9734,7 +9746,11 @@ SDK or domain response writer             → one response or terminal stream`}<
                 <td>Treat as retryable contention. Leave the newer publication intact.</td>
               </tr>
               <tr>
-                <td>Empty or partially restored target snapshot</td>
+                <td>Failed resident recovery</td>
+                <td>Clear the slot's target and independent draft sequences before trying the original fallback. If cleanup fails, fail the request.</td>
+              </tr>
+              <tr>
+                <td>Empty or partially restored session target snapshot</td>
                 <td>Fail the request and invalidate the unusable state.</td>
               </tr>
               <tr>
