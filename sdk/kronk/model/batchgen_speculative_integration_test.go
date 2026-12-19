@@ -45,7 +45,24 @@ func TestMTPIMCRollbackForks(t *testing.T) {
 				}
 				var mu sync.Mutex
 				var restored int
+				var seedLog []string
 				log := func(_ context.Context, msg string, args ...any) {
+					if msg == "request-lifecycle" {
+						var seed, source any
+						for i := 0; i+1 < len(args); i += 2 {
+							switch args[i] {
+							case "seed":
+								seed = args[i+1]
+							case "seed_source":
+								source = args[i+1]
+							}
+						}
+						if source != nil {
+							mu.Lock()
+							seedLog = append(seedLog, fmt.Sprintf("%v:%v", source, seed))
+							mu.Unlock()
+						}
+					}
 					if msg != "imc" {
 						return
 					}
@@ -106,9 +123,24 @@ func TestMTPIMCRollbackForks(t *testing.T) {
 				parent := krn.IMCSessions()
 				for _, readonly := range []bool{false, true} {
 					d := request("south")
+					delete(d, "seed")
 					d["imc_readonly"] = readonly
 					run(fmt.Sprintf("fork-readonly=%t", readonly), d, "MAGENTA-731", true)
 				}
+				override := request("south")
+				override["imc_readonly"] = true
+				override["seed"] = 0
+				run("fork-override", override, "MAGENTA-731", true)
+				full := request("north")
+				delete(full, "seed")
+				full["imc_readonly"] = true
+				run("full-after-override", full, "COBALT-294", true)
+				mu.Lock()
+				wantSeeds := []string{"provided:73", "session:73", "session:73", "provided:0", "session:73"}
+				if !reflect.DeepEqual(seedLog, wantSeeds) {
+					t.Errorf("got seeds %v, want %v", seedLog, wantSeeds)
+				}
+				mu.Unlock()
 				cold := request("south")
 				cold["imc_ignore"] = true
 				run("cold-control", cold, "MAGENTA-731", false)
@@ -132,8 +164,8 @@ func TestMTPIMCRollbackForks(t *testing.T) {
 				mu.Lock()
 				count := restored
 				mu.Unlock()
-				if count != 4 {
-					t.Errorf("got %d rollback restores, want 4", count)
+				if count != 5 {
+					t.Errorf("got %d rollback restores, want 5", count)
 				}
 				run("parent-after-forks", request("north"), "COBALT-294", true)
 				appendRequest := request("north")

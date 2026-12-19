@@ -83,6 +83,7 @@ func TestMTPController(t *testing.T) {
 	controller := mtp.New(&host)
 
 	controller.BeginBatch()
+	controller.Prepare()
 	generation, err := controller.PlanGeneration(1)
 	if err != nil {
 		t.Fatalf("PlanGeneration() error = %v, want nil", err)
@@ -95,10 +96,36 @@ func TestMTPController(t *testing.T) {
 	controller.AfterTargetDecode(nil)
 
 	wantEvents := []string{
-		"reset:0", "reset:1", "generate:1", "commit:1", "track:1", "track:0", "sync:0", "ordinary:0", "verify:1", "sync:1", "finalize:1",
+		"reset:0", "reset:1", "generate:1", "commit:1", "track:1", "track:0", "sync:0", "ordinary:0", "verify:1", "allow-device:1", "sync:1", "finalize:1",
 	}
 	if !slices.Equal(host.events, wantEvents) {
 		t.Errorf("events = %v, want %v", host.events, wantEvents)
+	}
+}
+
+func TestMTPBatchCaptureBeforeReplay(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		snapshot bool
+		last     llama.Token
+		want     string
+	}{
+		{"native rejection", false, 9, "allow-device"},
+		{"unused snapshot", true, 0, "allow-device"},
+		{"peer snapshot replay", true, 9, "copy"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			host := fakeHost{
+				active: []bool{true, true}, hasRound: []bool{true, true}, pending: []bool{true, true},
+				candidates: map[int][]llama.Token{0: {0, 0}, 1: {0, tt.last}},
+				snapshot:   map[int]bool{1: tt.snapshot},
+			}
+			mtp.New(&host).AfterTargetDecode(nil)
+			want := []string{"verify:0", "verify:1", tt.want + ":0", tt.want + ":1", "sync:0", "sync:1", "finalize:0", "finalize:1"}
+			if !slices.Equal(host.events, want) {
+				t.Errorf("events: got %v, want %v", host.events, want)
+			}
+		})
 	}
 }
 
@@ -120,21 +147,44 @@ func TestMTPControllerDisablesSpeculationAfterOrdinarySyncError(t *testing.T) {
 	}
 }
 
+func TestMTPSyncCleanupFailure(t *testing.T) {
+	for _, phase := range []string{"ordinary", "finalize"} {
+		t.Run(phase, func(t *testing.T) {
+			syncErr, cleanupErr := errors.New("sync"), errors.New("cleanup")
+			host := fakeHost{
+				active: []bool{true}, hasRound: []bool{phase == "finalize"}, pending: []bool{phase == "finalize"},
+				syncErr: map[int]error{0: syncErr}, disableErr: cleanupErr,
+			}
+			mtp.New(&host).AfterTargetDecode(nil)
+			if !errors.Is(host.failure, syncErr) || !errors.Is(host.failure, cleanupErr) {
+				t.Fatalf("failure: got %v, want both sync and cleanup errors", host.failure)
+			}
+			if host.disablePhase != phase || host.disableCause != syncErr || host.events[len(host.events)-1] != "fail:0" {
+				t.Errorf("fallback: got %s %v %v, want %s sync and terminal failure", host.disablePhase, host.disableCause, host.events, phase)
+			}
+		})
+	}
+}
+
 func TestMTPControllerDiscardsDraftWhenDecodeDisablesMTP(t *testing.T) {
 	host := fakeHost{
-		active:             []bool{true},
-		canSpeculate:       []bool{true},
-		candidates:         map[int][]llama.Token{0: {21}},
-		disableDuringDraft: map[int]bool{0: true},
+		active:       []bool{true},
+		canSpeculate: []bool{true},
+		candidates:   map[int][]llama.Token{0: {21}},
+		draftErr:     errors.New("draft decode"),
 	}
 	controller := mtp.New(&host)
 
+	controller.Prepare()
 	generation, err := controller.PlanGeneration(0)
 	if err != nil {
 		t.Fatalf("PlanGeneration() error = %v, want nil", err)
 	}
 	if len(generation.Candidates) != 0 || generation.Mode != "" {
 		t.Errorf("generation = %+v, want ordinary fallback", generation)
+	}
+	if !errors.Is(host.disableCause, host.draftErr) {
+		t.Errorf("disable cause: got %v, want %v", host.disableCause, host.draftErr)
 	}
 	if len(host.mtpCommits) != 0 {
 		t.Errorf("MTP commits = %v, want none", host.mtpCommits)
@@ -244,7 +294,8 @@ func TestMTPPrefillFallback(t *testing.T) {
 				delete(host.syncErr, 0)
 				host.prefillInput = map[int]mtp.SyncInput{0: {
 					RowCount: 1, HiddenRows: []float32{11, 13}, EmbeddingSize: 2, ChunkSize: 1,
-					DecodeOwnChunk: func(int, int, []float32) error { return syncErr },
+					StageMirror:  func(int, int, mtp.ShiftedRows, bool) error { return nil },
+					DecodeMirror: func() error { return syncErr },
 				}}
 			}
 			if tt.cleanupFails {
@@ -277,20 +328,24 @@ func TestMTPPrefillFallback(t *testing.T) {
 }
 
 type fakeHost struct {
-	active             []bool
-	needsPrefill       []bool
-	canSpeculate       []bool
-	hasRound           []bool
-	pending            []bool
-	candidates         map[int][]llama.Token
-	disableDuringDraft map[int]bool
-	prefillErr         map[int]error
-	prefillInput       map[int]mtp.SyncInput
-	syncErr            map[int]error
-	disabled           map[int]string
-	disableErr         error
-	mtpCommits         []int
-	events             []string
+	active       []bool
+	needsPrefill []bool
+	canSpeculate []bool
+	hasRound     []bool
+	pending      []bool
+	snapshot     map[int]bool
+	candidates   map[int][]llama.Token
+	draftErr     error
+	prefillErr   map[int]error
+	prefillInput map[int]mtp.SyncInput
+	syncErr      map[int]error
+	disabled     map[int]string
+	disableErr   error
+	disablePhase string
+	disableCause error
+	failure      error
+	mtpCommits   []int
+	events       []string
 }
 
 func (fh *fakeHost) SlotCount() int                      { return len(fh.active) }
@@ -320,24 +375,29 @@ func (fh *fakeHost) ClassicGenerationInput(slot int) (classic.GenerationInput, e
 
 func (*fakeHost) CommitClassicDraft(int, classic.GenerationResult) {}
 
-func (fh *fakeHost) MTPDraftInput(slot int) (mtp.DraftInput, error) {
+func (fh *fakeHost) MTPDraftInput(slot int) (mtp.DraftInput, bool) {
+	if len(fh.candidates[slot]) == 0 {
+		return mtp.DraftInput{}, true
+	}
 	fh.event("generate", slot)
-	candidates := fh.candidates[slot]
-	return mtp.DraftInput{
-		Token:  1,
-		Hidden: []float32{1},
-		Count:  len(candidates),
-		IsEOG:  func(llama.Token) bool { return false },
-		DecodeStep: func(_ llama.Token, _ llama.Pos, _ []float32) (llama.Token, []float32, bool, error) {
-			if fh.disableDuringDraft[slot] {
-				fh.canSpeculate[slot] = false
-				return 0, nil, false, nil
-			}
-			next := candidates[0]
-			candidates = candidates[1:]
-			return next, []float32{1}, true, nil
+	return mtp.DraftInput{Hidden: []float32{1}, Count: len(fh.candidates[slot]), SeqIDs: []llama.SeqId{llama.SeqId(slot)}}, true
+}
+
+func (fh *fakeHost) MTPDraftBatch() mtp.DraftBatch {
+	var slots []llama.SeqId
+	depth := -1
+	return mtp.DraftBatch{
+		TargetSpace: 8,
+		Clear:       func() error { slots = slots[:0]; depth++; return nil },
+		Add: func(_ llama.Token, _ llama.Pos, ids []llama.SeqId, _ []float32) error {
+			slots = append(slots, ids[0])
+			return nil
 		},
-	}, nil
+		Decode:     func() error { return fh.draftErr },
+		Sample:     func(row int32) llama.Token { return fh.candidates[int(slots[row])][depth] },
+		IsEOG:      func(llama.Token) bool { return false },
+		NextHidden: func(int32) []float32 { return []float32{1} },
+	}
 }
 
 func (fh *fakeHost) CommitMTPDraft(slot int, _ mtp.DraftResult) {
@@ -393,9 +453,15 @@ func (*fakeHost) DSparkGenerationInput(int) dspark.GenerationInput {
 	return dspark.GenerationInput{}
 }
 
-func (fh *fakeHost) MatchVerifyInput(slot int, buf []byte) speculation.MatchInput {
-	input, _ := fh.MTPVerifyInput(slot, buf)
-	return input
+func (fh *fakeHost) HasTargetSnapshot(slot int) bool { return fh.snapshot[slot] }
+
+func (fh *fakeHost) CaptureMTPRows(slot int, allowDevice bool) error {
+	name := "copy"
+	if allowDevice {
+		name = "allow-device"
+	}
+	fh.event(name, slot)
+	return nil
 }
 
 func (fh *fakeHost) MTPDisableReason(slot int) string {
@@ -409,12 +475,12 @@ func (fh *fakeHost) MTPPrefillInput(slot int, _ speculation.Prefill) (mtp.SyncIn
 	return fh.prefillInput[slot], fh.syncErr[slot]
 }
 
-func (fh *fakeHost) MTPVerifyInput(slot int, _ []byte) (mtp.VerifyInput, error) {
-	return mtp.VerifyInput{
+func (fh *fakeHost) MatchVerifyInput(slot int, _ []byte) speculation.MatchInput {
+	return speculation.MatchInput{
 		Candidates: fh.candidates[slot],
 		Sample:     func(int) llama.Token { return 0 },
 		Accept:     func(int, llama.Token) bool { return true },
-	}, nil
+	}
 }
 
 func (fh *fakeHost) CommitMatchVerify(slot int, _ []byte, _ mtp.VerifyResult) {
@@ -427,8 +493,9 @@ func (fh *fakeHost) SpeculativeFinalizePlan(int) (mtp.FinalizePlan, bool) {
 
 func (fh *fakeHost) RollbackSpeculativeTarget(int, mtp.FinalizePlan) (bool, error) { return false, nil }
 func (fh *fakeHost) RollbackMTPDraft(int, mtp.FinalizePlan) error                  { return nil }
-func (fh *fakeHost) DisableMTP(slot int, reason string, _ int) error {
+func (fh *fakeHost) DisableMTP(slot int, reason, phase string, _ int, cause error) error {
 	fh.event("disable", slot)
+	fh.disablePhase, fh.disableCause = phase, cause
 	if fh.disabled == nil {
 		fh.disabled = make(map[int]string)
 	}
@@ -439,7 +506,8 @@ func (fh *fakeHost) CompleteSpeculativeFinalize(slot int, _ []byte, _ mtp.Finali
 	fh.event("finalize", slot)
 }
 
-func (fh *fakeHost) Fail(slot int, _ error) {
+func (fh *fakeHost) Fail(slot int, err error) {
+	fh.failure = err
 	fh.event("fail", slot)
 }
 

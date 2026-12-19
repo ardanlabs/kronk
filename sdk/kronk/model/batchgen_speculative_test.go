@@ -30,7 +30,7 @@ func TestSlotResetClearsPerRequestLifecycleState(t *testing.T) {
 		specSnapshot:        []byte{1},
 		mtp: mtpengine.SlotState{
 			PendingHidden: []float32{1},
-			DraftHidden:   []float32{2},
+			VerifyHidden:  []float32{2},
 		},
 		reusedPromptTokens: 42,
 		classic: classicengine.SlotState{
@@ -60,8 +60,8 @@ func TestSlotResetClearsPerRequestLifecycleState(t *testing.T) {
 	if len(s.mtp.PendingHidden) != 0 {
 		t.Errorf("len(pendingH) = %d, want 0", len(s.mtp.PendingHidden))
 	}
-	if len(s.mtp.DraftHidden) != 0 {
-		t.Errorf("len(mtpDraftH) = %d, want 0", len(s.mtp.DraftHidden))
+	if len(s.mtp.VerifyHidden) != 0 {
+		t.Errorf("len(verifyHidden) = %d, want 0", len(s.mtp.VerifyHidden))
 	}
 	if s.reusedPromptTokens != 0 {
 		t.Errorf("reusedPromptTokens = %d, want 0", s.reusedPromptTokens)

@@ -14,30 +14,41 @@ type SyncInput struct {
 	RowCount      int
 	HiddenRows    []float32
 	PendingHidden []float32
-	HiddenScratch []float32
 	NextPosition  llama.Pos
 	EmbeddingSize int
 	ChunkSize     int
 	SharedKV      bool
-	Device        *DeviceSync
-	// DecodeOwnChunk replays the host's rows in [start,end) with shifted
-	// hidden states. Shared-KV handoff never invokes this callback.
-	DecodeOwnChunk func(start, end int, hiddenRows []float32) error
+	// ReadDeviceLastRow selects device replay. Only the final target row
+	// needs to survive in host memory for continuation and checkpoints.
+	ReadDeviceLastRow func(out []float32) error
+	// StageMirror appends [start,end) with sequence-local shifted states.
+	// The first contribution clears the native batch before appending.
+	StageMirror  func(start, end int, hidden ShiftedRows, first bool) error
+	DecodeMirror func() error
 }
 
-// DeviceSync borrows the target's last-decode rows for own-KV replay. It must
-// be consumed before another target decode. Only the final row is copied to
-// host memory, where pending state survives cache snapshots and target rollback.
-type DeviceSync struct {
-	DecodeChunk func(start, end int) error
-	ReadLastRow func(out []float32) error
+// ShiftedRows borrows the pending row and, for host replay, dense target rows.
+type ShiftedRows struct {
+	pending []float32
+	rows    []float32
+}
+
+// At returns the read-only hidden input for a token indexed across all chunks.
+func (s ShiftedRows) At(i int) []float32 {
+	if i == 0 {
+		return s.pending
+	}
+	width := len(s.pending)
+	return s.rows[(i-1)*width : i*width]
 }
 
 // SyncResult contains MTP state after target synchronization.
 type SyncResult struct {
-	PendingHidden []float32
-	Position      llama.Pos
-	Active        bool
+	PendingHidden      []float32
+	Position           llama.Pos
+	Active             bool
+	BatchedMirrorRows  int
+	MirrorDecodesSaved int
 }
 
 // Synchronize advances the MTP view after target decoding.
@@ -46,58 +57,55 @@ func Synchronize(input SyncInput) (SyncResult, error) {
 	if nRows == 0 {
 		return SyncResult{}, nil
 	}
-	if nRows < 0 || input.EmbeddingSize <= 0 || (input.Device == nil && len(input.HiddenRows) != nRows*input.EmbeddingSize) {
-		return SyncResult{}, fmt.Errorf("synchronizing MTP: got %d hidden values for %d rows with embedding size %d", len(input.HiddenRows), nRows, input.EmbeddingSize)
+	hidden, err := input.shiftedRows()
+	if err != nil {
+		return SyncResult{}, err
 	}
-
 	if !input.SharedKV {
-		if input.ChunkSize <= 0 {
-			return SyncResult{}, fmt.Errorf("synchronizing MTP: invalid chunk size %d", input.ChunkSize)
-		}
-		scratch := input.HiddenScratch
-		need := min(input.ChunkSize, nRows) * input.EmbeddingSize
-		if input.Device == nil && cap(scratch) < need {
-			scratch = make([]float32, need)
-		}
-
 		for start := 0; start < nRows; start += input.ChunkSize {
 			end := min(start+input.ChunkSize, nRows)
-			if input.Device != nil {
-				if err := input.Device.DecodeChunk(start, end); err != nil {
-					return SyncResult{}, err
-				}
-				continue
+			if err := input.StageMirror(start, end, hidden, true); err != nil {
+				return SyncResult{}, err
 			}
-			hidden := scratch[:(end-start)*input.EmbeddingSize]
-			for i := start; i < end; i++ {
-				dst := hidden[(i-start)*input.EmbeddingSize : (i-start+1)*input.EmbeddingSize]
-				switch {
-				case i == 0 && len(input.PendingHidden) == input.EmbeddingSize:
-					copy(dst, input.PendingHidden)
-				case i == 0:
-					clear(dst)
-				default:
-					copy(dst, input.HiddenRows[(i-1)*input.EmbeddingSize:i*input.EmbeddingSize])
-				}
-			}
-			if err := input.DecodeOwnChunk(start, end, hidden); err != nil {
+			if err := input.DecodeMirror(); err != nil {
 				return SyncResult{}, err
 			}
 		}
+	}
+	return input.continuation(hidden.pending)
+}
+
+func (input SyncInput) shiftedRows() (ShiftedRows, error) {
+	nRows := input.RowCount
+	// Shared-KV verification supplies just the pending row. Prefill may
+	// instead supply the complete dense view of the target contribution.
+	compact := input.SharedKV && len(input.HiddenRows) == input.EmbeddingSize
+	if nRows < 0 || input.EmbeddingSize <= 0 || (input.ReadDeviceLastRow == nil && !compact && len(input.HiddenRows) != nRows*input.EmbeddingSize) {
+		return ShiftedRows{}, fmt.Errorf("synchronizing MTP: got %d hidden values for %d rows with embedding size %d", len(input.HiddenRows), nRows, input.EmbeddingSize)
+	}
+	if !input.SharedKV && input.ChunkSize <= 0 {
+		return ShiftedRows{}, fmt.Errorf("synchronizing MTP: invalid chunk size %d", input.ChunkSize)
 	}
 
 	pending := input.PendingHidden
 	if cap(pending) < input.EmbeddingSize {
 		pending = make([]float32, input.EmbeddingSize)
-	} else {
+	} else if len(pending) != input.EmbeddingSize {
+		// A reset slot retains capacity but has no preceding target row.
 		pending = pending[:input.EmbeddingSize]
+		clear(pending)
 	}
-	if input.Device != nil {
-		if err := input.Device.ReadLastRow(pending); err != nil {
+
+	return ShiftedRows{pending: pending, rows: input.HiddenRows}, nil
+}
+
+func (input SyncInput) continuation(pending []float32) (SyncResult, error) {
+	if input.ReadDeviceLastRow != nil {
+		if err := input.ReadDeviceLastRow(pending); err != nil {
 			return SyncResult{}, err
 		}
 	} else {
-		copy(pending, input.HiddenRows[(nRows-1)*input.EmbeddingSize:])
+		copy(pending, input.HiddenRows[len(input.HiddenRows)-input.EmbeddingSize:])
 	}
 
 	return SyncResult{PendingHidden: pending, Position: input.NextPosition, Active: true}, nil

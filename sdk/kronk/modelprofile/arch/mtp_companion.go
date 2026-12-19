@@ -12,9 +12,9 @@ type SharedKVCompanion struct{}
 // Name returns the adapter's diagnostic name.
 func (SharedKVCompanion) Name() string { return "shared-kv-mtp-companion" }
 
-// Claims reports whether the architecture is an assistant artifact.
+// Claims reports whether the architecture is the supported Gemma 4 assistant.
 func (SharedKVCompanion) Claims(architecture string) bool {
-	return strings.Contains(strings.ToLower(architecture), "assistant")
+	return strings.EqualFold(architecture, "gemma4-assistant")
 }
 
 // Apply identifies an assistant with a declared shared-KV MTP head.
@@ -44,7 +44,9 @@ func (OwnKVCompanion) Claims(architecture string) bool {
 
 // Apply identifies the own-KV runtime contract for a declared MTP head.
 func (OwnKVCompanion) Apply(_ Metadata, profile *modelprofile.Profile) error {
-	profile.Speculation.OwnKVCompanion = profile.Speculation.NextNPredictLayers > 0
+	// The Qwen and Nemotron MTP graphs assert exactly one NextN block.
+	// Each draft step reuses that block, regardless of the requested depth.
+	profile.Speculation.OwnKVCompanion = profile.Speculation.NextNPredictLayers == 1
 	if !profile.Speculation.OwnKVCompanion {
 		return nil
 	}

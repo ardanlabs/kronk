@@ -72,7 +72,7 @@ func (e *batchEngine) releaseCanceledSlots() {
 
 // Outside batch assembly, release markers belong to the previous iteration.
 func (e *batchEngine) slotAvailable(s *slot) bool {
-	return !s.active && s.delivery == nil && (!e.batchAssembling || !e.batchReleased[s.id])
+	return !s.active && !s.finishPending && s.delivery == nil && (!e.batchAssembling || !e.batchReleased[s.id])
 }
 
 func (e *batchEngine) enqueuePendingJob(job *chatJob) {

@@ -22,12 +22,24 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 	}
 	// A successful stop inside verification must still reconcile rejected
 	// target rows and synchronize the accepted sidecar prefix. Keep the slot
-	// alive until the controller's finalization pass; errors clear immediately.
+	// alive until the controller's finalization pass.
 	if err == nil && s.job.ctx.Err() == nil && s.processingSpecToken &&
 		len(s.specDraftTokens) > 0 && e.speculation.DeferFinish(e.tracksResidentText(s)) {
 		s.specFinishPending = true
 		return
 	}
+	// Stop sampling immediately, but leave the sequence intact while peers
+	// still borrow logits and hidden rows from this target decode.
+	if e.consumingMTP {
+		s.active = false
+		s.finishPending = true
+		s.finishErr = err
+		return
+	}
+	e.finishSlotNow(s, err)
+}
+
+func (e *batchEngine) finishSlotNow(s *slot, err error) {
 	// Cancellation can arrive between output-free prefill submissions. Finish
 	// their GPU work before clearing the sequence or freeing slot resources.
 	err = errors.Join(err, e.model.waitForPendingDecode())
@@ -129,6 +141,11 @@ func (e *batchEngine) releaseSlot(s *slot, err error, delivered bool, elapsed ti
 	draftAcceptedTokens := s.specAcceptedTotal
 	draftCoveredTokens := s.specCoveredTotal
 	targetRollbacks := s.specTargetRollbacks
+	mirrorDecodesSkipped := s.mtp.MirrorDecodesSkipped
+	batchedTokens := s.mtp.BatchedTokens
+	decodesSaved := s.mtp.DecodesSaved
+	batchedMirrorRows := s.mtp.BatchedMirrorRows
+	mirrorDecodesSaved := s.mtp.MirrorDecodesSaved
 	disableReason := e.speculation.DisableReason(s.id)
 
 	s.span.End()
@@ -200,6 +217,11 @@ func (e *batchEngine) releaseSlot(s *slot, err error, delivered bool, elapsed ti
 			"draft_resume_source", draftResumeSource,
 			"draft_target_rollbacks", targetRollbacks,
 		)
+		if e.model.draft.mtp() {
+			args = append(args, "mtp_mirror_decodes_skipped", mirrorDecodesSkipped,
+				"mtp_batched_draft_tokens", batchedTokens, "mtp_draft_decodes_saved", decodesSaved,
+				"mtp_batched_mirror_rows", batchedMirrorRows, "mtp_mirror_decodes_saved", mirrorDecodesSaved)
+		}
 		if disableReason != "" {
 			args = append(args, "draft_disable_reason", disableReason)
 		}

@@ -8,22 +8,14 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
-// PrepareDraft replaces the one-step batch with a token and its hidden state.
-func (r *Resources) PrepareDraft(token llama.Token, position llama.Pos, seqIDs []llama.SeqId, hidden []float32) error {
-	mode := "mtp"
-	if r.mirrorCapacity == 0 {
-		mode = "mtp shared"
-	}
-	if err := llama.BatchExtClear(r.DraftBatch); err != nil {
-		return fmt.Errorf("%s draft: clearing batch: %w", mode, err)
-	}
-	if err := addBatchEntry(r.DraftBatch, token, position, seqIDs, hidden, r.embeddingSize); err != nil {
-		return fmt.Errorf("%s draft: add token at pos %d: %w", mode, position, err)
-	}
-	return nil
+// ClearDraft starts a new depth without invalidating the previous outputs.
+func (r *Resources) ClearDraft() error {
+	return llama.BatchExtClear(r.DraftBatch)
 }
 
-func addBatchEntry(batch llama.BatchExt, token llama.Token, position llama.Pos, seqIDs []llama.SeqId, hidden []float32, nEmbd int) error {
+// AddDraft copies a sequence's token and hidden state into the next batch.
+func (r *Resources) AddDraft(token llama.Token, position llama.Pos, seqIDs []llama.SeqId, hidden []float32) error {
+	batch := r.DraftBatch
 	if len(seqIDs) == 0 {
 		return errors.New("adding MTP batch entry: no sequence ID")
 	}
@@ -36,7 +28,7 @@ func addBatchEntry(batch llama.BatchExt, token llama.Token, position llama.Pos, 
 			return fmt.Errorf("adding sequence %d: %w", seqID, err)
 		}
 	}
-	if err := llama.BatchExtSetEmbdState(batch, idx, hidden, nEmbd); err != nil {
+	if err := llama.BatchExtSetEmbdState(batch, idx, hidden, r.embeddingSize); err != nil {
 		return fmt.Errorf("setting MTP state embedding: %w", err)
 	}
 	if err := llama.BatchExtSetPos(batch, idx, position); err != nil {
@@ -48,28 +40,32 @@ func addBatchEntry(batch llama.BatchExt, token llama.Token, position llama.Pos, 
 	return nil
 }
 
-// DecodeDraft executes and synchronizes one prepared draft step. The host owns
-// decode-code translation and request-local fallback before sampling any output.
+// DecodeDraft submits one prepared step. On success the caller must call
+// SampleDraft before reusing the batch or changing draft state.
 func (r *Resources) DecodeDraft() (int32, error) {
-	return r.decode(r.DraftBatch)
-}
-
-// SampleDraft reads the completed step's token and borrowed hidden output.
-func (r *Resources) SampleDraft() (llama.Token, []float32) {
-	return llama.SamplerSample(r.Sampler, r.Context, -1), yzmaspec.GetEmbeddingsNextNIth(r.Context, 0, r.embeddingSize)
-}
-
-// DecodeMirror executes a chunk rendered by the model's media-aware adapter.
-func (r *Resources) DecodeMirror() (int32, error) {
-	return r.decode(r.MirrorBatch)
-}
-
-func (r *Resources) decode(batch llama.BatchExt) (int32, error) {
-	ret, err := llama.Process(r.Context, llama.ProcessTypeDecode, batch)
-	if err == nil && ret == 0 {
-		llama.Synchronize(r.Context)
+	ret, err := llama.Process(r.Context, llama.ProcessTypeDecode, r.DraftBatch)
+	if ret != 0 || err != nil {
+		// Failed submissions have no sampler read to fence sequence cleanup.
+		err = errors.Join(err, llama.Synchronize(r.Context))
 	}
 	return ret, err
+}
+
+// SampleDraft uses the stateless suppression and greedy chain for one batch row.
+func (r *Resources) SampleDraft(row int32) llama.Token {
+	return llama.SamplerSample(r.Sampler, r.Context, row)
+}
+
+// NextHidden borrows a draft row until AddDraft copies it into the native batch.
+func (r *Resources) NextHidden(row int32) []float32 {
+	return yzmaspec.GetEmbeddingsNextNIth(r.Context, row, r.embeddingSize)
+}
+
+// DecodeMirror waits for the chunk to finish because no output read fences
+// the mirror before batch reuse or sequence cleanup.
+func (r *Resources) DecodeMirror() (int32, error) {
+	ret, err := llama.Process(r.Context, llama.ProcessTypeDecode, r.MirrorBatch)
+	return ret, errors.Join(err, llama.Synchronize(r.Context))
 }
 
 // DeviceRows reports whether the target-to-draft device link is active.
@@ -101,31 +97,24 @@ func (r *Resources) CopyTargetHidden(total, start, count int, out []float32) (bo
 	return true, nil
 }
 
-// PreparePendingRow seeds the sequence's reserved device row for shifted replay.
-func (r *Resources) PreparePendingRow(seqID llama.SeqId, hidden []float32) (int32, error) {
-	row := int32(llama.NBatch(r.target)) + int32(seqID)
-	pending := r.MirrorHidden[:r.embeddingSize]
-	clear(pending)
-	if len(hidden) == r.embeddingSize {
-		copy(pending, hidden)
-	}
-	if !yzmaspec.SetEmbeddingsNextNRows(r.target, int64(row), r.embeddingSize, pending) {
-		return 0, errors.New("MTP device replay: writing pending hidden row")
-	}
-	return row, nil
-}
-
 // SetMirrorState attaches shifted MTP state without changing rendered token,
-// projected input embeddings, positions, or sequence aliases. A nil hidden row
-// selects the device row supplied by the host's target-batch mapping.
-func (r *Resources) SetMirrorState(index int32, hidden []float32, deviceRow int32) error {
-	if hidden == nil {
+// projected input embeddings, positions, or sequence aliases. Only the first
+// token of the entire contribution uses the sequence's reserved device row.
+func (r *Resources) SetMirrorState(index int32, hidden ShiftedRows, i int, seqID llama.SeqId, deviceRowStart int) error {
+	if len(hidden.rows) == 0 {
+		deviceRow := int32(deviceRowStart + i - 1)
+		if i == 0 {
+			deviceRow = int32(llama.NBatch(r.target)) + int32(seqID)
+			if !yzmaspec.SetEmbeddingsNextNRows(r.target, int64(deviceRow), r.embeddingSize, hidden.pending) {
+				return errors.New("MTP device replay: writing pending hidden row")
+			}
+		}
 		if !yzmaspec.BatchExtSetEmbdStateRow(r.MirrorBatch, index, deviceRow) {
 			return fmt.Errorf("setting MTP mirror device row %d", deviceRow)
 		}
 		return nil
 	}
-	if err := llama.BatchExtSetEmbdState(r.MirrorBatch, index, hidden, r.embeddingSize); err != nil {
+	if err := llama.BatchExtSetEmbdState(r.MirrorBatch, index, hidden.At(i), r.embeddingSize); err != nil {
 		return fmt.Errorf("setting MTP mirror state: %w", err)
 	}
 	return nil

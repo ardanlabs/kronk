@@ -29,25 +29,44 @@ func (e LayerCountError) Error() string {
 // surface as Go's default slice format ("[a b c]") which the
 // ParseInt64OrArrayAvg helper understands.
 func ParseMetadata(data []byte) (map[string]string, error) {
+	metadata, _, err := ParseMetadataWithTokenTable(data)
+	return metadata, err
+}
+
+// ParseMetadataWithTokenTable also returns the encoded tokenizer.ggml.tokens
+// entry, or nil without a nonempty string array. The entry borrows data and
+// preserves token boundaries that are lost in the stringified metadata.
+func ParseMetadataWithTokenTable(data []byte) (map[string]string, []byte, error) {
 	reader := bytes.NewReader(data)
 
 	header, err := readHeader(reader)
 	if err != nil {
-		return nil, fmt.Errorf("parse-metadata: %w", err)
+		return nil, nil, fmt.Errorf("parse-metadata: %w", err)
 	}
 
 	// Do not size this map from the untrusted metadata count. Let it grow only
 	// for entries that are actually present in the supplied bytes.
 	metadata := make(map[string]string)
+	var tokens []byte
 	for i := uint64(0); i < header.MetadataKvCount; i++ {
+		start := len(data) - reader.Len()
 		key, value, err := readMetadataKV(reader)
 		if err != nil {
-			return nil, fmt.Errorf("parse-metadata: read metadata entry %d: %w", i, err)
+			return nil, nil, fmt.Errorf("parse-metadata: read metadata entry %d: %w", i, err)
+		}
+		if key == "tokenizer.ggml.tokens" {
+			tokens = nil
+			// GGUF arrays have a single element type.
+			if table, ok := value.([]any); ok && len(table) > 0 {
+				if _, ok := table[0].(string); ok {
+					tokens = data[start : len(data)-reader.Len()]
+				}
+			}
 		}
 		metadata[key] = fmt.Sprintf("%v", value)
 	}
 
-	return metadata, nil
+	return metadata, tokens, nil
 }
 
 // readHeader reads the fixed-size GGUF header and validates the magic.

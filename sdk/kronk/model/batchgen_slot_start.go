@@ -90,11 +90,19 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 		}
 	}
 
-	// Resolve one concrete master seed for every request. A matched IMC
-	// session retains its seed across conversation turns; a new or reused
-	// session gets a fresh seed when the caller does not provide one.
-	_, seedProvided := job.d["seed"]
-	seeds, specRNG, seedSource, err := e.model.resolveRequestSamplingSeeds(job.params.Seed, seedProvided, job.imcSession)
+	// Read-only text jobs have no reserved session. Restore first so both
+	// samplers inherit the seed of the checkpoint actually used by this job.
+	if job.imcReadTarget > 0 {
+		job.params.IMCReadOnly = true
+		pos, err := e.restoreReadOnlyIMC(s, job)
+		if err != nil {
+			e.finishSlot(s, err)
+			return
+		}
+		job.imcPhysicalCached = int(pos)
+	}
+
+	seeds, specRNG, seedSource, err := e.model.resolveRequestSamplingSeeds(job)
 	if err != nil {
 		e.finishSlot(s, fmt.Errorf("start-slot: %w", err))
 		return
@@ -173,19 +181,9 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 
 	switch {
 	case job.imcReadTarget > 0:
-		// Explicit read-only and automatic rollback forks share the same
-		// nonpublishing execution path, including misses at slot startup.
-		job.params.IMCReadOnly = true
-
-		var err error
-		cacheIdx, err = e.restoreReadOnlyIMC(s, job)
-		if err != nil {
-			e.finishSlot(s, err)
-			return
-		}
+		cacheIdx = llama.Pos(job.imcPhysicalCached)
 		if cacheIdx > 0 {
 			job.imcCacheHit = true
-			job.imcPhysicalCached = int(cacheIdx)
 			s.imcReuseSource = "checkpoint"
 			s.reusedPromptTokens = int(cacheIdx)
 			job.tailTokens = job.samplerPromptTokens[cacheIdx:]
@@ -579,6 +577,7 @@ func (e *batchEngine) restoreReadOnlyIMC(s *slot, job *chatJob) (llama.Pos, erro
 			"imc_cache_entry", source.id, "slot", s.id, "position", pos)
 	}
 	job.imcSessionID = source.id
+	job.imcReadSeed = e.model.imcSamplingSeed(source)
 	return pos, nil
 }
 

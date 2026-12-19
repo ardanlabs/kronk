@@ -32,19 +32,30 @@ func resolveSamplingSeeds(seed *uint32) (samplingSeeds, *rand.Rand, error) {
 	return resolveSamplingSeedsFrom(seed, cryptorand.Reader)
 }
 
-func (m *Model) resolveRequestSamplingSeeds(seed *uint32, seedProvided bool, session *imcSession) (samplingSeeds, *rand.Rand, string, error) {
-	seedSource := "provided"
-	if !seedProvided {
-		seedSource = "configured"
+func (m *Model) imcSamplingSeed(session *imcSession) *uint32 {
+	m.cacheMu.Lock()
+	defer m.cacheMu.Unlock()
+	if !session.hasSamplingSeed {
+		return nil
 	}
-	if !seedProvided && session != nil {
-		m.cacheMu.Lock()
-		if session.hasSamplingSeed {
-			value := session.samplingSeed
-			seed = &value
-			seedSource = "session"
-		}
-		m.cacheMu.Unlock()
+	return new(session.samplingSeed)
+}
+
+func (m *Model) resolveRequestSamplingSeeds(job *chatJob) (samplingSeeds, *rand.Rand, string, error) {
+	seed := job.params.Seed
+	_, provided := job.d["seed"]
+	session := job.imcSession
+	retained := job.imcReadSeed
+	if !provided && session != nil {
+		retained = m.imcSamplingSeed(session)
+	}
+	seedSource := "configured"
+	switch {
+	case provided:
+		seedSource = "provided"
+	case retained != nil:
+		seed = retained
+		seedSource = "session"
 	}
 
 	seeds, rng, err := resolveSamplingSeeds(seed)

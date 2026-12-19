@@ -101,6 +101,10 @@ weights. Neither an MTP filename nor a larger `ndraft` supplies missing
 weights. If the library lacks MTP support, `auto` can run the target alone;
 `speculation: mtp` fails to load it.
 
+`ndraft` limits proposed tokens per round. Supported Qwen and Nemotron
+models reuse one MTP block for every proposal, so `ndraft: 3` does not
+require three blocks. A Gemma4 assistant runs all its layers for each proposal.
+
 | Target                                     | What to look for                                                                                                    |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
 | Qwen3.5 and Qwen3.6                        | A GGUF that retains the supported embedded MTP head.                                                                |

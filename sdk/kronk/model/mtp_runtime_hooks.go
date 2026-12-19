@@ -1,7 +1,6 @@
 package model
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
@@ -35,6 +34,60 @@ func (e *batchEngine) MTPPrefillInput(slotID int, prefill speculation.Prefill) (
 	return e.mtpSyncInput(s, batch.entries[start:end], hidden, prefill.NextPosition, start)
 }
 
+func (e *batchEngine) TrackTargetRange(slotID int, targetRange speculation.TargetRange) {
+	s := e.slots[slotID]
+	s.mtp.TrackTargetRange(targetRange)
+}
+
+func (e *batchEngine) ResetTargetRange(slotID int) {
+	s := e.slots[slotID]
+	s.mtp.ClearTargetRange()
+}
+
+func (e *batchEngine) MTPSyncInput(slotID int, effectiveCount int) (mtpengine.SyncInput, error) {
+	s := e.slots[slotID]
+	if !s.mtp.HasTargetRows || s.mtp.Disabled {
+		return mtpengine.SyncInput{}, nil
+	}
+
+	resources := mtpResources(e.model.draft)
+	count := int(s.mtp.TargetRange.Count)
+	if effectiveCount > 0 {
+		count = effectiveCount
+	}
+	start := int(s.mtp.TargetRange.Start)
+	totalRows := e.batch.len()
+	if start < 0 || count <= 0 || start+count > totalRows {
+		return mtpengine.SyncInput{}, fmt.Errorf("target rows unavailable for range [%d..%d)", start, start+count)
+	}
+	var hiddenRows []float32
+	switch {
+	case effectiveCount > 0:
+		hiddenRows = s.mtp.VerifyHidden
+	case !resources.DeviceRows():
+		nEmbd := resources.EmbeddingSize()
+		hidden := resources.TargetHidden(totalRows)
+		if hidden == nil {
+			return mtpengine.SyncInput{}, fmt.Errorf("target pre-norm rows unavailable for range [%d..%d)", start, start+count)
+		}
+		hiddenRows = hidden[start*nEmbd : (start+count)*nEmbd]
+	}
+	return e.mtpSyncInput(s, e.batch.entries[start:start+count], hiddenRows, s.mtp.TargetRange.BasePos+llama.Pos(count), start)
+}
+
+func (e *batchEngine) CommitMTPSync(slotID int, result mtpengine.SyncResult) {
+	if !result.Active {
+		return
+	}
+	s := e.slots[slotID]
+	s.mtp.PendingHidden = result.PendingHidden
+	s.draftNPast = result.Position
+	s.mtp.BatchedMirrorRows += result.BatchedMirrorRows
+	s.mtp.MirrorDecodesSaved += result.MirrorDecodesSaved
+	s.mtp.VerifyHidden = s.mtp.VerifyHidden[:0]
+	s.mtp.ClearTargetRange()
+}
+
 // mtpSyncInput is the common live-prefill/verification and cache-replay handoff.
 // It borrows existing batch entries rather than rebuilding token-only rows.
 // The caller must capture target hidden states before another target decode,
@@ -47,7 +100,6 @@ func (e *batchEngine) mtpSyncInput(s *slot, rows []extendedBatchEntry, hiddenRow
 		RowCount:      len(rows),
 		HiddenRows:    hiddenRows,
 		PendingHidden: s.mtp.PendingHidden,
-		HiddenScratch: resources.MirrorHidden,
 		NextPosition:  nextPosition,
 		EmbeddingSize: nEmbd,
 		ChunkSize:     resources.MirrorCapacity(),
@@ -59,23 +111,22 @@ func (e *batchEngine) mtpSyncInput(s *slot, rows []extendedBatchEntry, hiddenRow
 		return input, nil
 	}
 
-	device := resources.DeviceRows() && hiddenRows == nil
-	var pendingRow int32
+	device := resources.DeviceRows() && len(hiddenRows) == 0
 	if device {
-		var err error
-		pendingRow, err = resources.PreparePendingRow(s.seqID, s.mtp.PendingHidden)
-		if err != nil {
-			return input, err
+		input.ReadDeviceLastRow = func(out []float32) error {
+			return resources.ReadLastRow(deviceRowStart+len(rows)-1, out)
 		}
 	}
 
-	input.DecodeOwnChunk = func(start, end int, shiftedHidden []float32) error {
+	input.StageMirror = func(start, end int, shiftedHidden mtpengine.ShiftedRows, first bool) error {
 		if len(s.seqIDs) == 0 {
 			return errors.New("MTP replay: no sequence ID")
 		}
 		mirror := extendedBatch{native: resources.MirrorBatch}
-		if err := llama.BatchExtClear(mirror.native); err != nil {
-			return fmt.Errorf("clearing MTP mirror batch: %w", err)
+		if first {
+			if err := llama.BatchExtClear(mirror.native); err != nil {
+				return fmt.Errorf("clearing MTP mirror batch: %w", err)
+			}
 		}
 		for i, row := range rows[start:end] {
 			// Projected input embeddings and MTP hidden states are separate
@@ -90,38 +141,20 @@ func (e *batchEngine) mtpSyncInput(s *slot, rows []extendedBatchEntry, hiddenRow
 			if err != nil {
 				return fmt.Errorf("adding MTP mirror row: %w", err)
 			}
-			if device {
-				stateRow := int32(deviceRowStart + start + i - 1)
-				if start+i == 0 {
-					stateRow = pendingRow
-				}
-				if err := resources.SetMirrorState(idx, nil, stateRow); err != nil {
-					return err
-				}
-			} else {
-				hidden := shiftedHidden[i*nEmbd : (i+1)*nEmbd]
-				if err := resources.SetMirrorState(idx, hidden, 0); err != nil {
-					return err
-				}
+			if err := resources.SetMirrorState(idx, shiftedHidden, start+i, s.seqID, deviceRowStart); err != nil {
+				return err
 			}
 		}
+		return nil
+	}
+	input.DecodeMirror = func() error {
 		ret, err := resources.DecodeMirror()
 		if err != nil || ret != 0 {
 			e.model.log(s.job.ctx, "speculative", "status", "mtp-mirror-decode-error",
 				"slot", s.id, "seq", s.seqID, "ret", ret, "err", err)
-			return decodeError(ret, err)
+			return fmt.Errorf("decoding MTP mirror batch: %w", decodeError(ret, err))
 		}
 		return nil
-	}
-	if device {
-		input.Device = &mtpengine.DeviceSync{
-			DecodeChunk: func(start, end int) error {
-				return input.DecodeOwnChunk(start, end, nil)
-			},
-			ReadLastRow: func(out []float32) error {
-				return resources.ReadLastRow(deviceRowStart+len(rows)-1, out)
-			},
-		}
 	}
 	return input, nil
 }
@@ -143,84 +176,106 @@ func (e *batchEngine) resetMTPMediaPrefix(s *slot) error {
 	return nil
 }
 
-func (e *batchEngine) mtpDraftInput(s *slot) (mtpengine.DraftInput, error) {
-	draft := e.model.draft.core()
-	resources := mtpResources(e.model.draft)
-	nEmbd := resources.EmbeddingSize()
-	nDraft := e.maxDraftForSlot(s, draft.nDraft)
-	if nDraft == 0 || len(s.mtp.PendingHidden) != nEmbd {
-		return mtpengine.DraftInput{}, nil
+// MTPDraftInput reports whether generation needs a target row. Ordinary slots
+// still reserve their base token even if they have no draft budget.
+func (e *batchEngine) MTPDraftInput(slotID int) (mtpengine.DraftInput, bool) {
+	s := e.slots[slotID]
+	if !s.prefillDone || s.job.ctx.Err() != nil || int(s.nPast) >= e.model.cfg.ContextWindow() {
+		return mtpengine.DraftInput{}, false
 	}
-
-	shared := mtpUsesSharedKV(e.model.draft)
-	mode := "mtp"
-	if shared {
-		mode = "mtp shared"
+	if !e.CanSpeculate(slotID) || len(s.mtp.PendingHidden) != mtpResources(e.model.draft).EmbeddingSize() {
+		return mtpengine.DraftInput{}, true
 	}
 	return mtpengine.DraftInput{
-		Token:         s.sampled,
-		Position:      s.draftNPast,
-		Hidden:        s.mtp.PendingHidden,
-		Count:         nDraft,
+		Token:      s.sampled,
+		Position:   s.draftNPast,
+		Hidden:     s.mtp.PendingHidden,
+		SeqIDs:     s.seqIDs,
+		Count:      e.maxDraftForSlot(s, e.model.draft.core().nDraft),
+		Candidates: s.draftTokensBuf,
+		Done:       s.job.ctx.Done(),
+	}, true
+}
+
+// MTPDraftBatch exposes the remaining target space and the draft context.
+func (e *batchEngine) MTPDraftBatch() mtpengine.DraftBatch {
+	resources := mtpResources(e.model.draft)
+	return mtpengine.DraftBatch{
+		TargetSpace:   e.model.cfg.EffectiveNBatch() - e.batch.len(),
 		FixedPosition: mtpUsesFixedDraftPosition(e.model.draft),
-		Candidates:    s.draftTokensBuf,
-		HiddenScratch: s.mtp.DraftHidden,
+		Clear:         resources.ClearDraft,
+		Add:           resources.AddDraft,
+		Sample:        resources.SampleDraft,
+		NextHidden:    resources.NextHidden,
 		IsEOG: func(token llama.Token) bool {
 			return llama.VocabIsEOG(e.model.vocab, token)
 		},
-		DecodeStep: func(token llama.Token, position llama.Pos, hidden []float32) (llama.Token, []float32, bool, error) {
-			if err := resources.PrepareDraft(token, position, s.seqIDs, hidden); err != nil {
-				return 0, nil, false, err
-			}
-
+		Decode: func() error {
 			ret, err := resources.DecodeDraft()
 			if err != nil || ret != 0 {
-				e.model.log(s.job.ctx, "speculative", "status", "mtp-draft-decode-error",
-					"slot", s.id, "seq", s.seqID, "mode", mode, "position", position, "token", token, "ret", ret, "err", err)
-				if disableErr := e.disableMTPForRequestSpec(s.job.ctx, s, "draft-decode-error", 0); disableErr != nil {
-					return 0, nil, false, fmt.Errorf("%s draft decode at pos %d: %w", mode, position, errors.Join(decodeError(ret, err), disableErr))
-				}
-				return 0, nil, false, nil
+				return fmt.Errorf("MTP draft decode (ret %d): %w", ret, decodeError(ret, err))
 			}
-			nextToken, nextHidden := resources.SampleDraft()
-			return nextToken, nextHidden, true, nil
+			return nil
 		},
-	}, nil
+	}
 }
 
-func (e *batchEngine) captureVerifyPreNorm(s *slot, count int) error {
-	if count <= 0 {
-		s.mtp.VerifyHidden = s.mtp.VerifyHidden[:0]
+func (e *batchEngine) CommitMTPDraft(slotID int, result mtpengine.DraftResult) {
+	s := e.slots[slotID]
+	s.draftTokensBuf = result.Candidates
+	s.draftNPast = result.Position
+	s.mtp.BatchedBase = result.BatchedTokens > 0
+	s.mtp.BatchedTokens += result.BatchedTokens
+	s.mtp.DecodesSaved += result.DecodesSaved
+	s.specDraftedTotal += len(result.Candidates)
+}
+
+// HasTargetSnapshot reports whether rejecting a proposal requires target replay.
+func (e *batchEngine) HasTargetSnapshot(slotID int) bool {
+	return len(e.slots[slotID].specSnapshot) > 0
+}
+
+// CaptureMTPRows binds the verified prefix to the current batch's dense rows.
+func (e *batchEngine) CaptureMTPRows(slotID int, allowDevice bool) error {
+	s := e.slots[slotID]
+	if !s.mtp.HasTargetRows || s.mtp.Disabled {
 		return nil
 	}
+	return s.mtp.CaptureVerifyRows(mtpResources(e.model.draft), e.batch.len(), s.specPendingAccepted, mtpUsesSharedKV(e.model.draft), allowDevice)
+}
 
-	resources := mtpResources(e.model.draft)
-	nEmbd := resources.EmbeddingSize()
-	totalRows := e.batch.len()
-	start := int(s.mtp.TargetRange.Start)
-	if start < 0 || start+count > totalRows {
-		s.mtp.VerifyHidden = s.mtp.VerifyHidden[:0]
-		return fmt.Errorf("verify-prenorm-capture: slot range [%d..%d) out of target batch (size %d)", start, start+count, totalRows)
+func (e *batchEngine) RollbackMTPDraft(slotID int, plan mtpengine.FinalizePlan) error {
+	s := e.slots[slotID]
+	// A failed verification capture already cleared the entire draft sequence.
+	if s.mtp.Disabled {
+		return nil
 	}
-
-	need := count * nEmbd
-	if cap(s.mtp.VerifyHidden) < need {
-		s.mtp.VerifyHidden = make([]float32, need)
-	} else {
-		s.mtp.VerifyHidden = s.mtp.VerifyHidden[:need]
+	ext, ownDraftKV := e.model.draft.(draftKVExternalizer)
+	if !ownDraftKV {
+		return nil
 	}
-	copied, err := resources.CopyTargetHidden(totalRows, start, count, s.mtp.VerifyHidden)
+	past, err := s.mtp.RollbackDraft(plan, s.draftNPast, func(from, to llama.Pos) error {
+		removed, err := llama.MemorySeqRm(ext.core().mem, s.seqID, from, to)
+		if err != nil {
+			return fmt.Errorf("removing MTP draft positions: %w", err)
+		}
+		if !removed {
+			return fmt.Errorf("removing MTP draft positions for seq %d", s.seqID)
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if !copied {
-		s.mtp.VerifyHidden = s.mtp.VerifyHidden[:0]
-		return fmt.Errorf("verify-prenorm-capture: target pre-norm buffer is nil (SetEmbeddingsNextN may not be enabled)")
-	}
+	s.draftNPast = past
 	return nil
 }
 
-func (e *batchEngine) disableMTPForRequestSpec(ctx context.Context, s *slot, reason string, accepted int) error {
+// DisableMTP discards independent draft state before target-only continuation.
+func (e *batchEngine) DisableMTP(slotID int, reason, phase string, accepted int, cause error) error {
+	s := e.slots[slotID]
+	e.model.log(s.job.ctx, "speculative", "status", "mtp-disabled-"+reason, "slot", s.id, "seq", s.seqID,
+		"phase", phase, "accepted", accepted, "err", cause)
 	if _, ownDraftKV := e.model.draft.(draftKVExternalizer); ownDraftKV {
 		draft := e.model.draft.core()
 		removed, err := llama.MemorySeqRm(draft.mem, s.seqID, -1, -1)
@@ -236,6 +291,5 @@ func (e *batchEngine) disableMTPForRequestSpec(ctx context.Context, s *slot, rea
 		s.draftCachedTokens = s.draftCachedTokens[:0]
 	}
 	s.mtp.Disable(reason)
-	e.model.log(ctx, "speculative", "status", "mtp-disabled-"+reason, "slot", s.id, "accepted", accepted)
 	return nil
 }

@@ -7,6 +7,24 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
+func TestSharedVerifyCheckpoint(t *testing.T) {
+	rows := []float32{31, 32}
+	input := SyncInput{RowCount: 3, HiddenRows: rows, EmbeddingSize: 2, NextPosition: 17, SharedKV: true}
+	result, err := Synchronize(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(rows)
+	if !result.Active || result.Position != 17 || !slices.Equal(result.PendingHidden, []float32{31, 32}) {
+		t.Errorf("shared verification: got %+v, want pending [31 32] at position 17", result)
+	}
+	input.SharedKV = false
+	input.ChunkSize = 3
+	if _, err := Synchronize(input); err == nil {
+		t.Error("independent KV accepted a single hidden row for three tokens")
+	}
+}
+
 func TestSynchronize(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -37,28 +55,30 @@ func TestSynchronize(t *testing.T) {
 				EmbeddingSize: 2,
 				ChunkSize:     2,
 				SharedKV:      tt.sharedKV,
-				DecodeOwnChunk: func(start, end int, hiddenRows []float32) error {
+				DecodeMirror:  func() error { return nil },
+				StageMirror: func(start, end int, hidden ShiftedRows, first bool) error {
+					if !first {
+						t.Fatal("independent chunks must start a fresh batch")
+					}
 					if tt.sharedKV {
 						t.Fatal("shared KV must not replay rows")
 					}
-					copy(mirrored[start*2:end*2], hiddenRows)
+					for i := start; i < end; i++ {
+						copy(mirrored[i*2:], hidden.At(i))
+					}
 					return nil
 				},
 			}
 			if tt.device {
 				input.HiddenRows = nil
-				input.Device = &DeviceSync{
-					DecodeChunk: func(start, end int) error {
-						// Represent the native, already-shifted row view without
-						// supplying a bulk host HiddenRows buffer to Synchronize.
-						deviceView := []float32{5, 6, 10, 11, 20, 21}
-						copy(mirrored[start*2:end*2], deviceView[start*2:end*2])
-						return nil
-					},
-					ReadLastRow: func(out []float32) error {
-						copy(out, []float32{30, 31})
-						return nil
-					},
+				input.StageMirror = func(start, end int, hidden ShiftedRows, _ bool) error {
+					deviceView := []float32{hidden.pending[0], hidden.pending[1], 10, 11, 20, 21}
+					copy(mirrored[start*2:end*2], deviceView[start*2:end*2])
+					return nil
+				}
+				input.ReadDeviceLastRow = func(out []float32) error {
+					copy(out, []float32{30, 31})
+					return nil
 				}
 			}
 			result, err := Synchronize(input)
@@ -75,5 +95,29 @@ func TestSynchronize(t *testing.T) {
 				t.Errorf("Position = %d, want %d", result.Position, tt.nextPosition)
 			}
 		})
+	}
+}
+
+func TestSynchronizeResetSlot(t *testing.T) {
+	stale := []float32{91, 92}
+	rows := []float32{11, 12, 21, 22}
+	result, err := Synchronize(SyncInput{
+		RowCount: 2, EmbeddingSize: 2, ChunkSize: 1,
+		PendingHidden: stale[:0], HiddenRows: rows,
+		DecodeMirror: func() error { return nil },
+		StageMirror: func(start, end int, hidden ShiftedRows, _ bool) error {
+			want := [][]float32{{0, 0}, {11, 12}}
+			if got := hidden.At(start); !slices.Equal(got, want[start]) {
+				t.Errorf("row %d: got %v, want %v", start, got, want[start])
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(rows)
+	if !slices.Equal(result.PendingHidden, []float32{21, 22}) {
+		t.Errorf("pending: got %v, want [21 22]", result.PendingHidden)
 	}
 }

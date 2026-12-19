@@ -20,8 +20,6 @@ type Resources struct {
 	SuppressTokens []llama.Token
 	DraftBatch     llama.BatchExt
 	MirrorBatch    llama.BatchExt
-	DraftHidden    []float32
-	MirrorHidden   []float32
 	target         llama.Context
 	stateSource    llama.Context
 	ownsModel      bool
@@ -37,13 +35,11 @@ func (r *Resources) initBatches() error {
 	if err != nil {
 		return fmt.Errorf("initializing MTP draft batch: %w", err)
 	}
-	r.DraftHidden = make([]float32, r.embeddingSize)
 	if r.mirrorCapacity > 0 {
 		r.MirrorBatch, err = llama.BatchExtInit(r.Context)
 		if err != nil {
 			return fmt.Errorf("initializing MTP mirror batch: %w", err)
 		}
-		r.MirrorHidden = make([]float32, r.mirrorCapacity*r.embeddingSize)
 	}
 	return nil
 }

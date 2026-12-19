@@ -133,9 +133,11 @@ Kronk selects the seed in this order:
 3. The model's `sampling-parameters.seed`.
 4. A newly generated random seed.
 
-A participating session retains the selected seed across turns. An explicit
-request seed replaces its previous seed. Resetting or reassigning the session
-clears the retained value. Without a match, the configured seed still applies.
+A writable session retains the selected seed across turns. An explicit request
+seed replaces its previous seed. Read-only hits and automatic rollback forks
+inherit the parent session's seed. An explicit seed on a fork applies only to
+that request. Resetting or reassigning the session clears the retained value.
+Without a match, the configured seed still applies.
 
 Seeded requests do not consume each other's randomness. For repeatability,
 keep the request, sampling settings, model files, Kronk and library versions,

@@ -5,7 +5,7 @@ import (
 
 	"github.com/ardanlabs/kronk/sdk/kronk/applog"
 	internalspec "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
-	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
+	mtpengine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/mtp"
 )
 
 var (
@@ -38,12 +38,16 @@ func resolveSpeculationPlan(ctx context.Context, log applog.Logger, cfg Config) 
 		return internalspec.Resolve(internalspec.Config{Mode: mode, ClassicConfigured: classic})
 	}
 
-	companion := modelprofile.MTPArchitectureNone
+	var companion mtpengine.Artifact
 	if cfg.DrafterFile != "" && mode != SpeculationDSpark {
-		companion = probeMTPCompanion(ctx, log, cfg.DrafterFile)
+		var err error
+		companion, err = readMTPArtifact([]string{cfg.DrafterFile})
+		if err != nil && log != nil {
+			log(ctx, "draft-model-mtp", "status", "probe-skip", "file", cfg.DrafterFile, "err", err)
+		}
 	}
 
-	if (mode == SpeculationDSpark || mode == SpeculationAuto && companion.IsZero()) && cfg.DrafterFile != "" {
+	if (mode == SpeculationDSpark || mode == SpeculationAuto && companion.Architecture.IsZero()) && cfg.DrafterFile != "" {
 		plan, err := resolveDSparkSpeculationPlan(ctx, log, cfg)
 		if err != nil || plan.Source == internalspec.SourceDSpark {
 			return plan, err
@@ -56,7 +60,7 @@ func resolveSpeculationPlan(ctx context.Context, log applog.Logger, cfg Config) 
 		}
 	}
 
-	return resolveMTPSpeculationPlan(cfg, companion)
+	return resolveMTPSpeculationPlan(ctx, log, cfg, companion)
 }
 
 func configuredClassicNDraft(cfg Config) int {
