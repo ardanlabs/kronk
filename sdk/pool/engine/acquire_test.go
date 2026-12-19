@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/pool/engine/loader"
@@ -15,6 +16,7 @@ type preparedHandle struct {
 	activeStreams atomic.Int32
 	unloadCalls   atomic.Int32
 	unloadErr     error
+	releaseUnload chan struct{}
 }
 
 func (h *preparedHandle) ActiveStreams() int {
@@ -23,10 +25,15 @@ func (h *preparedHandle) ActiveStreams() int {
 
 func (h *preparedHandle) Unload(context.Context) error {
 	h.unloadCalls.Add(1)
+	if h.releaseUnload != nil {
+		<-h.releaseUnload
+	}
 	return h.unloadErr
 }
 
 type preparedLoader struct {
+	firstHandle  *preparedHandle
+	ramBytes     int64
 	prepareCalls int
 	planPrepared any
 	loadPrepared any
@@ -44,7 +51,7 @@ func (pl *preparedLoader) Prepare(context.Context, loader.LoadRequest) (any, err
 
 func (pl *preparedLoader) Plan(_ context.Context, req loader.LoadRequest) (resman.PlanRequest, error) {
 	pl.planPrepared = req.Prepared
-	return resman.PlanRequest{Key: req.Key, RAMBytes: 1}, nil
+	return resman.PlanRequest{Key: req.Key, RAMBytes: max(1, pl.ramBytes)}, nil
 }
 
 func (pl *preparedLoader) Load(ctx context.Context, req loader.LoadRequest) (*preparedHandle, error) {
@@ -65,6 +72,10 @@ func (pl *preparedLoader) Load(ctx context.Context, req loader.LoadRequest) (*pr
 	}
 
 	h := &preparedHandle{}
+	if pl.firstHandle != nil {
+		h = pl.firstHandle
+		pl.firstHandle = nil
+	}
 	if pl.handles != nil {
 		pl.handles[req.Key] = h
 	}
@@ -150,6 +161,198 @@ func TestAcquireValidationFailureUnloadsAndReleases(t *testing.T) {
 	}
 	if _, exists := p.cache.GetIfPresent("model"); exists {
 		t.Error("cache contains handle after validation failure")
+	}
+}
+
+func newUnloadPool(t *testing.T, pl *preparedLoader, ttl time.Duration) (*Pool[*preparedHandle], loader.LoadRequest) {
+	t.Helper()
+	p, err := New(Config{
+		Log:      func(context.Context, string, ...any) {},
+		Resman:   newTestResourceManager(t),
+		MaxItems: 2,
+		TTL:      ttl,
+	}, pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.cache.StopAllGoroutines() })
+	req := loader.LoadRequest{ModelID: "a", Key: "a"}
+	if _, err := p.Acquire(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+	return p, req
+}
+
+func TestAcquireDuringUnload(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		ttl       time.Duration
+		full      bool
+		unloadErr error
+	}{
+		{name: "invalidate"},
+		{name: "expired", ttl: time.Second},
+		{name: "at item cap", full: true},
+		{name: "restored", unloadErr: errors.New("unload failed")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				old := &preparedHandle{unloadErr: tt.unloadErr, releaseUnload: make(chan struct{})}
+				pl := &preparedLoader{firstHandle: old}
+				p, req := newUnloadPool(t, pl, tt.ttl)
+				items := 1
+				if tt.full {
+					if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "b", Key: "b"}); err != nil {
+						t.Fatal(err)
+					}
+					items++
+				}
+
+				if tt.ttl > 0 {
+					synctest.Sleep(tt.ttl)
+				} else {
+					p.Invalidate(req.Key)
+				}
+
+				type result struct {
+					h   *preparedHandle
+					err error
+				}
+				results := make(chan result, 3)
+				acquire := func(ctx context.Context) {
+					h, err := p.Acquire(ctx, req)
+					results <- result{h, err}
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				go acquire(ctx)
+				synctest.Wait()
+				go acquire(t.Context())
+				go acquire(t.Context())
+				synctest.Wait()
+				cancel()
+				synctest.Wait()
+				if len(results) != 1 || pl.prepareCalls != items {
+					t.Errorf("before release: got %d results and %d preparations, want only the cancellation and %d preparations", len(results), pl.prepareCalls, items)
+				}
+				close(old.releaseUnload)
+				if got := <-results; !errors.Is(got.err, context.Canceled) {
+					t.Fatalf("first Acquire: got %v, want context.Canceled", got.err)
+				}
+
+				first, second := <-results, <-results
+				if first.err != nil || second.err != nil || first.h != second.h || first.h == nil {
+					t.Fatalf("expected one shared handle, got %+v and %+v", first, second)
+				}
+				if (first.h == old) != (tt.unloadErr != nil) {
+					t.Errorf("reused old handle: %t, unload error: %v", first.h == old, tt.unloadErr)
+				}
+				if got := old.unloadCalls.Load(); got != 1 {
+					t.Errorf("Unload calls: got %d, want 1", got)
+				}
+				if u := p.ResourceManager().Usage(); len(u.Reservations) != items || u.RAMUsed != int64(items) || p.ItemsInPool() != items {
+					t.Errorf("got %d items and usage %+v, want %d resident models", p.ItemsInPool(), u, items)
+				}
+			})
+		})
+	}
+}
+
+func TestAcquireDuringUnloadForBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := &preparedHandle{releaseUnload: make(chan struct{})}
+		p, req := newUnloadPool(t, &preparedLoader{firstHandle: old, ramBytes: 600}, 0)
+		results := make(chan error, 2)
+		acquire := func(r loader.LoadRequest) {
+			_, err := p.Acquire(t.Context(), r)
+			results <- err
+		}
+		go acquire(loader.LoadRequest{ModelID: "b", Key: "b"})
+		synctest.Wait()
+		go acquire(req)
+		synctest.Wait()
+		if old.unloadCalls.Load() != 1 || len(results) != 0 {
+			t.Error("expected both acquisitions to wait for a to unload")
+		}
+		close(old.releaseUnload)
+
+		// Only one reservation fits. The loser may see the winner still
+		// loading (busy) or already cached (eligible for eviction).
+		for range 2 {
+			if err := <-results; err != nil && !errors.Is(err, ErrServerBusy) {
+				t.Errorf("Acquire: %v", err)
+			}
+		}
+		if u := p.ResourceManager().Usage(); len(u.Reservations) != 1 || u.RAMUsed != 600 || p.ItemsInPool() != 1 {
+			t.Errorf("got %d items and usage %+v, want one 600-byte model", p.ItemsInPool(), u)
+		}
+	})
+}
+
+func TestAcquireDuringUnloadTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := &preparedHandle{releaseUnload: make(chan struct{})}
+		p, req := newUnloadPool(t, &preparedLoader{firstHandle: old}, 0)
+		defer close(old.releaseUnload)
+		p.Invalidate(req.Key)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if _, err := p.Acquire(ctx, req); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Acquire: got %v, want deadline exceeded", err)
+		}
+		if _, err := p.Acquire(t.Context(), req); !errors.Is(err, ErrServerBusy) {
+			t.Fatalf("Acquire: got %v, want ErrServerBusy", err)
+		}
+	})
+}
+
+func TestAcquireDuringUnloadShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := &preparedHandle{releaseUnload: make(chan struct{})}
+		pl := &preparedLoader{firstHandle: old}
+		p, req := newUnloadPool(t, pl, 0)
+		p.Invalidate(req.Key)
+		acquired := make(chan error, 1)
+		go func() {
+			_, err := p.Acquire(t.Context(), req)
+			acquired <- err
+		}()
+		synctest.Wait()
+		shutdown := make(chan error, 1)
+		go func() { shutdown <- p.Shutdown(t.Context()) }()
+		synctest.Wait()
+		if len(acquired) != 1 || len(shutdown) != 0 {
+			t.Error("expected shutdown to interrupt acquisition and wait for unload")
+		}
+		close(old.releaseUnload)
+		if err := <-acquired; !errors.Is(err, ErrPoolClosed) {
+			t.Errorf("Acquire: got %v, want ErrPoolClosed", err)
+		}
+		if err := <-shutdown; err != nil {
+			t.Fatal(err)
+		}
+		if pl.prepareCalls != 1 || p.ItemsInPool() != 0 || p.ResourceManager().Usage().RAMUsed != 0 {
+			t.Error("shutdown should release the original reservation without preparing another load")
+		}
+	})
+}
+
+func TestAcquireForeignReservation(t *testing.T) {
+	rm := newTestResourceManager(t)
+	ticket, _, err := rm.Reserve(resman.PlanRequest{Key: "a", RAMBytes: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rm.Release(ticket)
+	p, err := New(Config{
+		Log:      func(context.Context, string, ...any) {},
+		Resman:   rm,
+		MaxItems: 1,
+	}, &preparedLoader{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "a", Key: "a"}); !errors.Is(err, resman.ErrDuplicateKey) {
+		t.Fatalf("Acquire: got %v, want ErrDuplicateKey", err)
 	}
 }
 

@@ -86,9 +86,6 @@ func selectEvictionVictim(reason string, req resman.PlanRequest, idleColdestFirs
 // In both cases the choice respects: never evict newKey itself, and
 // never evict an entry with active streams.
 func (c *Pool[H]) evictOneIdle(ctx context.Context, newKey, reason string, req resman.PlanRequest) error {
-	const pollInterval = 25 * time.Millisecond
-	const maxWait = 60 * time.Second
-
 	// Walk the cache in coldest-first order to preserve LRU semantics
 	// for the fallback path, recording only entries that are evictable
 	// (non-self, no active streams).
@@ -123,31 +120,8 @@ func (c *Pool[H]) evictOneIdle(ctx context.Context, newKey, reason string, req r
 	metrics.AddPoolEviction(reason, victimSelectionMode)
 
 	evictStart := time.Now()
-	c.clearEvictionError(victim)
-	c.cache.Invalidate(victim)
-
-	deadline := time.Now().Add(maxWait)
-	for {
-		if err := c.evictionError(victim); err != nil {
-			return fmt.Errorf("evict-one-idle: unload victim[%s]: %w", victim, err)
-		}
-		if !c.hasTicket(victim) && int(c.itemsInPool.Load()) < c.maxItems+1 {
-			// The eviction callback has run (ticket released) and the
-			// counter has been decremented or is at its previous level.
-			// We use cap+1 to allow the counter check to succeed even
-			// if another acquire raced; the loop in reserveWithEviction
-			// will recheck on the next iteration.
-			break
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("evict-one-idle: timeout waiting for victim[%s] to unload", victim)
-		}
-
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(pollInterval):
-		}
+	if err := c.InvalidateSync(ctx, victim); err != nil {
+		return fmt.Errorf("evict-one-idle: %w", err)
 	}
 
 	metrics.ObservePoolEvictWait(time.Since(evictStart))
@@ -202,7 +176,6 @@ func (c *Pool[H]) eviction(event otter.DeletionEvent[string, H]) {
 
 	unloadDur := time.Since(unloadStart)
 	metrics.ObservePoolUnloadDuration(event.Key, unloadDur)
-	c.clearEvictionError(event.Key)
 
 	// Track the eviction reason as observed by the otter cache. The
 	// "evict-before-load" path also fires this callback (via
@@ -215,17 +188,7 @@ func (c *Pool[H]) eviction(event otter.DeletionEvent[string, H]) {
 	metrics.ClearVRAM(event.Key)
 	metrics.ClearPoolActiveStreams(event.Key)
 
-	// Decrement BEFORE takeTicket. evictOneIdle's wait predicate reads
-	// hasTicket() first and then itemsInPool, and uses ticket-absence
-	// as a signal that the counter is up to date. Sequencing the
-	// decrement before takeTicket means the mutex release inside
-	// takeTicket publishes the new counter value to any observer that
-	// subsequently sees hasTicket()==false — keeping the two pieces of
-	// state consistent from the waiter's point of view.
-	c.itemsInPool.Add(-1)
-
-	if ticket, ok := c.takeTicket(event.Key); ok {
-		c.resman.Release(ticket)
+	if c.releaseTicket(event.Key) {
 		c.log(ctx, "pool eviction",
 			"status", "reservation-released",
 			"key", event.Key,
@@ -240,8 +203,16 @@ func (c *Pool[H]) eviction(event otter.DeletionEvent[string, H]) {
 // its item count and resource reservation. Unload errors mean the engine must
 // conservatively continue treating the model as resident.
 func (c *Pool[H]) restoreAfterFailedEviction(ctx context.Context, event otter.DeletionEvent[string, H], err error) {
+	c.ticketsMu.Lock()
 	_, restored := c.cache.Set(event.Key, event.Value)
-	c.setEvictionError(event.Key, err)
+	c.evictionErrs[event.Key] = err
+	if t := c.tickets[event.Key]; t != nil {
+		c.tickets[event.Key] = &poolTicket{reservation: t.reservation, done: make(chan struct{})}
+		t.err = err
+		close(t.done)
+	}
+	c.ticketsMu.Unlock()
+
 	c.log(ctx, "pool eviction",
 		"key", event.Key,
 		"status", "unload-failed-restored",

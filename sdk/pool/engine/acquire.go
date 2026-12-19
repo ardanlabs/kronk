@@ -16,7 +16,8 @@ import (
 
 // Acquire returns the cached handle for req.Key, loading it if
 // necessary. Concurrent calls for the same key are deduplicated via
-// singleflight so only one Load runs at a time.
+// singleflight so only one Load runs at a time. If the previous handle is
+// unloading, callers wait for its release or reuse it if eviction fails.
 //
 // The result is annotated with "hit", "miss", "dedup", "busy", or
 // "error" metrics labels matching the prior pool behavior. Callers
@@ -66,9 +67,32 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		}
 		defer finishLoad()
 
-		// Double-check pool after acquiring the singleflight lock.
-		if h, exists := c.cache.GetIfPresent(req.Key); exists {
-			return h, nil
+		// Snapshot the ticket before checking the cache so a restoration
+		// between the two can't leave us waiting on a fresh ticket. Only
+		// this flight can load the key, so a miss with a ticket means the
+		// previous handle is still being evicted.
+		var timeout <-chan time.Time
+		for {
+			t := c.ticket(req.Key)
+			if h, exists := c.cache.GetIfPresent(req.Key); exists {
+				return h, nil
+			}
+			if t == nil {
+				break
+			}
+			if timeout == nil {
+				timeout = time.After(maxEvictionWait)
+			}
+			select {
+			case <-t.done:
+				if c.loadsCtx.Err() != nil {
+					return zero, ErrPoolClosed
+				}
+			case <-c.loadsCtx.Done():
+				return zero, ErrPoolClosed
+			case <-timeout:
+				return zero, fmt.Errorf("acquire: timeout waiting for key[%s] to unload: %w", req.Key, ErrServerBusy)
+			}
 		}
 
 		if preparer, ok := c.loader.(loader.Preparer); ok {

@@ -91,9 +91,19 @@ type Pool[H loader.Handle] struct {
 	loads        sync.WaitGroup
 	shuttingDown bool
 	ticketsMu    sync.Mutex
-	tickets      map[string]resman.Ticket
+	tickets      map[string]*poolTicket
 	evictionErrs map[string]error
 }
+
+// A ticket's done channel identifies one eviction attempt. A failed attempt
+// keeps the reservation but gives the restored entry a fresh channel.
+type poolTicket struct {
+	reservation resman.Ticket
+	done        chan struct{}
+	err         error // Published by closing done.
+}
+
+const maxEvictionWait = 60 * time.Second
 
 // New constructs a Pool wired to the supplied loader. The caller owns
 // the resource manager passed in cfg.Resman and is responsible for its
@@ -129,7 +139,7 @@ func New[H loader.Handle](cfg Config, l loader.Loader[H]) (*Pool[H], error) {
 		resman:       cfg.Resman,
 		loadsCtx:     loadsCtx,
 		cancelLoads:  cancelLoads,
-		tickets:      make(map[string]resman.Ticket),
+		tickets:      make(map[string]*poolTicket),
 		evictionErrs: make(map[string]error),
 	}
 
@@ -180,8 +190,17 @@ func (c *Pool[H]) GetExisting(key string) (H, bool) {
 // reservation may not be released by the time this returns; use
 // InvalidateSync when a consistent post-eviction view is required.
 func (c *Pool[H]) Invalidate(key string) {
-	c.clearEvictionError(key)
+	c.invalidate(key)
+}
+
+// Capture the eviction we're starting or joining. A new load can reuse the
+// key before the waiter runs, so checking for key absence can miss completion.
+func (c *Pool[H]) invalidate(key string) *poolTicket {
+	c.ticketsMu.Lock()
+	defer c.ticketsMu.Unlock()
+	delete(c.evictionErrs, key)
 	c.cache.Invalidate(key)
+	return c.tickets[key]
 }
 
 // InvalidateSync invalidates a cache entry and waits for the eviction callback
@@ -189,29 +208,21 @@ func (c *Pool[H]) Invalidate(key string) {
 // active or unloading fails, the entry and reservation are restored and the
 // unload error is returned.
 func (c *Pool[H]) InvalidateSync(ctx context.Context, key string) error {
-	const pollInterval = 25 * time.Millisecond
-	const maxWait = 60 * time.Second
+	t := c.invalidate(key)
+	if t == nil {
+		return nil
+	}
 
-	c.clearEvictionError(key)
-	c.cache.Invalidate(key)
-
-	deadline := time.Now().Add(maxWait)
-	for {
-		if err := c.evictionError(key); err != nil {
-			return fmt.Errorf("invalidate-sync: unload key[%s]: %w", key, err)
+	select {
+	case <-t.done:
+		if t.err != nil {
+			return fmt.Errorf("invalidate-sync: unload key[%s]: %w", key, t.err)
 		}
-		if !c.hasTicket(key) {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("invalidate-sync: timeout waiting for key[%s] to unload", key)
-		}
-
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(pollInterval):
-		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(maxEvictionWait):
+		return fmt.Errorf("invalidate-sync: timeout waiting for key[%s] to unload", key)
 	}
 }
 
@@ -295,7 +306,9 @@ func (c *Pool[H]) storeLoaded(key string, ticket resman.Ticket, h H) bool {
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
 
-	c.storeTicket(key, ticket)
+	c.ticketsMu.Lock()
+	defer c.ticketsMu.Unlock()
+	c.tickets[key] = &poolTicket{reservation: ticket, done: make(chan struct{})}
 	c.cache.Set(key, h)
 	c.itemsInPool.Add(1)
 
@@ -332,56 +345,34 @@ func (c *Pool[H]) Loader() loader.Loader[H] {
 
 // =============================================================================
 
-// storeTicket records a successful reservation so the eviction callback
-// can release it when the handle is unloaded.
-func (c *Pool[H]) storeTicket(key string, t resman.Ticket) {
+func (c *Pool[H]) ticket(key string) *poolTicket {
 	c.ticketsMu.Lock()
 	defer c.ticketsMu.Unlock()
-	c.tickets[key] = t
+	return c.tickets[key]
 }
 
-// takeTicket removes and returns a stored ticket. The second return
-// value is false when no ticket was found for the key.
-func (c *Pool[H]) takeTicket(key string) (resman.Ticket, bool) {
+func (c *Pool[H]) releaseTicket(key string) bool {
 	c.ticketsMu.Lock()
 	defer c.ticketsMu.Unlock()
-	t, ok := c.tickets[key]
-	if ok {
-		delete(c.tickets, key)
+	t := c.tickets[key]
+	if t == nil {
+		return false
 	}
-	return t, ok
-}
 
-// hasTicket reports whether a ticket is still tracked for key.
-func (c *Pool[H]) hasTicket(key string) bool {
-	c.ticketsMu.Lock()
-	defer c.ticketsMu.Unlock()
-	_, ok := c.tickets[key]
-	return ok
-}
-
-func (c *Pool[H]) setEvictionError(key string, err error) {
-	c.ticketsMu.Lock()
-	defer c.ticketsMu.Unlock()
-	c.evictionErrs[key] = err
-}
-
-func (c *Pool[H]) clearEvictionError(key string) {
-	c.ticketsMu.Lock()
-	defer c.ticketsMu.Unlock()
+	// Both new callers and existing waiters must see the released budget
+	// and updated item count before they can try another reservation.
+	c.resman.Release(t.reservation)
+	c.itemsInPool.Add(-1)
+	delete(c.tickets, key)
 	delete(c.evictionErrs, key)
+	close(t.done)
+	return true
 }
 
 func (c *Pool[H]) clearEvictionErrors() {
 	c.ticketsMu.Lock()
 	defer c.ticketsMu.Unlock()
 	clear(c.evictionErrs)
-}
-
-func (c *Pool[H]) evictionError(key string) error {
-	c.ticketsMu.Lock()
-	defer c.ticketsMu.Unlock()
-	return c.evictionErrs[key]
 }
 
 func (c *Pool[H]) firstEvictionError() (string, error) {
@@ -398,7 +389,7 @@ func (c *Pool[H]) firstEvictionError() (string, error) {
 // Reservations slice down to entries that belong to this pool so they
 // don't surface another backend's in-flight loads as their own.
 func (c *Pool[H]) HasTicket(key string) bool {
-	return c.hasTicket(key)
+	return c.ticket(key) != nil
 }
 
 // activeTicketCount returns the number of currently tracked tickets.
