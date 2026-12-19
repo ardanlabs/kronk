@@ -48,28 +48,26 @@ func addBatchEntry(batch llama.BatchExt, token llama.Token, position llama.Pos, 
 	return nil
 }
 
-// DecodeDraft executes and synchronizes one prepared draft step. The host owns
-// decode-code translation and request-local fallback before sampling any output.
+// DecodeDraft submits one prepared step. On success the caller must call
+// SampleDraft before reusing the batch or changing draft state.
 func (r *Resources) DecodeDraft() (int32, error) {
-	return r.decode(r.DraftBatch)
+	return llama.Process(r.Context, llama.ProcessTypeDecode, r.DraftBatch)
 }
 
-// SampleDraft reads the completed step's token and borrowed hidden output.
+// SampleDraft synchronizes through llama.cpp's sampler result accessors.
+// Borrow the hidden row last: another synchronization invalidates it.
 func (r *Resources) SampleDraft() (llama.Token, []float32) {
 	return llama.SamplerSample(r.Sampler, r.Context, -1), yzmaspec.GetEmbeddingsNextNIth(r.Context, 0, r.embeddingSize)
 }
 
-// DecodeMirror executes a chunk rendered by the model's media-aware adapter.
+// DecodeMirror waits for the chunk to finish because no output read fences
+// the mirror before batch reuse or sequence cleanup.
 func (r *Resources) DecodeMirror() (int32, error) {
-	return r.decode(r.MirrorBatch)
-}
-
-func (r *Resources) decode(batch llama.BatchExt) (int32, error) {
-	ret, err := llama.Process(r.Context, llama.ProcessTypeDecode, batch)
-	if err == nil && ret == 0 {
-		llama.Synchronize(r.Context)
+	ret, err := llama.Process(r.Context, llama.ProcessTypeDecode, r.MirrorBatch)
+	if err != nil || ret != 0 {
+		return ret, err
 	}
-	return ret, err
+	return ret, llama.Synchronize(r.Context)
 }
 
 // DeviceRows reports whether the target-to-draft device link is active.
