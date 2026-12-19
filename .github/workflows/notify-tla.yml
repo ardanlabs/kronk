@@ -1,0 +1,39 @@
+name: Notify kronk_tla
+on:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+# Tells ardanlabs/kronk_tla that main moved. That repository holds TLA+ models
+# of this repository's concurrent code; on this event it reports the models
+# whose Go files changed, so they can be reviewed against the new code.
+# Nothing here depends on the result.
+#
+# Hosted runner on purpose: the job makes one API call and needs no checkout.
+#
+# KRONK_TLA_DISPATCH is a fine-grained token limited to ardanlabs/kronk_tla
+# with "Contents: Read and write", which GitHub requires to send a
+# repository_dispatch event. It grants nothing on this repository. The job
+# runs only on pushes to main here, so pull requests never see it, and it
+# does nothing when the secret is not set.
+jobs:
+  notify:
+    name: Send the event
+    if: github.repository == 'ardanlabs/kronk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send the event
+        env:
+          GH_TOKEN: ${{ secrets.KRONK_TLA_DISPATCH }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [[ -z "${GH_TOKEN}" ]]; then
+            echo "::notice::KRONK_TLA_DISPATCH is not set; skipping"
+            exit 0
+          fi
+          gh api repos/ardanlabs/kronk_tla/dispatches \
+            -f event_type=kronk-main \
+            -f "client_payload[sha]=${SHA}"
