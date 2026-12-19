@@ -2000,7 +2000,7 @@ Response so far      The capital of France is Paris and it is`}</code></pre>
             <tbody>
               <tr>
                 <td><code>auto</code> (default)</td>
-                <td>Prefer a configured classic draft, then the selected compatible companion, then a supported embedded MTP head. Without a usable source, run the target alone.</td>
+                <td>Prefer a configured classic draft, then companion MTP, embedded MTP, and finally the selected DSpark or DFlash2 companion. Otherwise run the target alone.</td>
               </tr>
               <tr>
                 <td><code>disabled</code></td>
@@ -2066,6 +2066,7 @@ Response so far      The capital of France is Paris and it is`}</code></pre>
           <h4 id="inkling-2-mini-companions">Inkling-2-Mini companions</h4>
           <p>The shipped catalog selects the BF16 DFlash2 companion from <code>maternion/Inkling-2-Mini-DFlash2-GGUF</code> for both <code>ggml-org/Inkling-2-Mini-Q8_0</code> and <code>unsloth/Inkling-2-Mini-UD-Q8_K_XL</code>. The installed companion filename follows the target name, but the companion remains BF16 for both targets. Both combinations have been exercised on Metal. Do not assume the same results on other backends or with other DFlash-family files.</p>
           <p>DSpark has been validated on CPU and Metal with <code>Inkling-2-Mini-Q8_0.gguf</code> from <code>ggml-org/Inkling-2-Mini-GGUF</code> and <code>dspark-Inkling-2-Mini-Q8_0.gguf</code>. That pairing does not establish compatibility with other quantizations, CUDA, or Vulkan. Select the DSpark companion explicitly instead of relying on the catalog's DFlash2 selection.</p>
+          <p>At load time, <code>device_rows[true]</code> means DSpark reads target features directly from the target's backend. If the companion needs a different layer order or cannot read that buffer, Kronk copies features through host memory instead. <code>device_rows[false]</code> still allows drafting. To compare the two paths, start the server with <code>LLAMA_DFLASH_DEV=0</code> to force host copies. Unset it and restart the server to restore automatic selection.</p>
           <h3 id="64-configuring-speculative-decoding">6.4 Configuring Speculative Decoding</h3>
           <p>Set <code>speculation</code> and <code>draft-model</code> under the <strong>target model ID</strong> in <code>~/.kronk/models/model_config.yaml</code>. Replace placeholder IDs with installed IDs from <code>kronk model list</code>. Each YAML example below is a separate configuration. If you already have a file, edit the matching entry under <code>models</code> and restart the server. These settings do not belong in a chat request. See <a href="https://www.kronkai.com/manual#chapter-3-model-configuration">Chapter 3</a> for the complete file format.</p>
           <h4 id="use-automatic-selection-or-require-mtp">Use automatic selection or require MTP</h4>

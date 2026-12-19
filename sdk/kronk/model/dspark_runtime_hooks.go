@@ -2,7 +2,6 @@ package model
 
 import (
 	"fmt"
-	"slices"
 
 	dsparkengine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/dspark"
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -10,7 +9,7 @@ import (
 
 // WithDSparkTarget supplies a stable target batch to the internal controller.
 // Slot bookkeeping and decode locking remain owned by the batch engine.
-func (e *batchEngine) WithDSparkTarget(consume func(dsparkengine.SyncInput) []dsparkengine.SyncResult) {
+func (e *batchEngine) WithDSparkTarget(consume func(dsparkengine.SyncInput)) {
 	batch := e.decodedPrefill
 	if batch == nil {
 		e.model.decodeMu.Lock()
@@ -18,7 +17,27 @@ func (e *batchEngine) WithDSparkTarget(consume func(dsparkengine.SyncInput) []ds
 		batch = e.batch
 	}
 	d := e.model.draft.(*dsparkDrafter)
-	d.withTargetRows(e, batch, consume)
+	// The controller consumes these mappings through finalization, before
+	// the next target batch. Reuse each contribution's row capacity.
+	if d.mapping == nil {
+		d.mapping = make([]dsparkengine.SequenceInput, len(e.slots))
+		d.active = make([]dsparkengine.SequenceInput, 0, len(e.slots))
+	}
+	d.active = d.active[:0]
+	for _, s := range e.slots {
+		seq := &d.mapping[s.seqID]
+		*seq = dsparkengine.SequenceInput{Slot: -1, Sequence: s.seqID, Rows: seq.Rows[:0]}
+		if s.active && dsparkengine.NeedsTargetRows(s.prefillDone, e.speculation.DisableReason(s.id)) {
+			seq.Slot = s.id
+		}
+	}
+	dsparkFeatureRows(d.mapping, batch.entries)
+	for _, seq := range d.mapping {
+		if len(seq.Rows) > 0 || seq.RowError != nil {
+			d.active = append(d.active, seq)
+		}
+	}
+	consume(dsparkengine.SyncInput{Resources: d.r, RowCount: batch.len(), Sequences: d.active})
 }
 
 // DSparkGenerationInput adapts request parameters and target capacity without
@@ -41,41 +60,37 @@ func (e *batchEngine) DSparkGenerationInput(slotID int) dsparkengine.GenerationI
 	}
 }
 
-func (d *dsparkDrafter) withTargetRows(e *batchEngine, batch *extendedBatch, consume func(dsparkengine.SyncInput) []dsparkengine.SyncResult) {
-	input := dsparkengine.SyncInput{Resources: d.r, RowCount: batch.len()}
-	for _, s := range e.slots {
-		if !s.active {
-			continue
-		}
-		rows, err := dsparkFeatureRows(batch.entries, s.seqID)
-		input.Sequences = append(input.Sequences, dsparkengine.SequenceInput{
-			Slot: s.id, Sequence: s.seqID, Rows: rows, RowError: err,
-		})
-	}
-	for _, result := range consume(input) {
-		s := e.slots[result.Slot]
-		if result.Err != nil {
-			e.model.log(s.job.ctx, "draft-model-dspark", "status", "feature-sync-disabled",
-				"slot", s.id, "seq", result.Sequence, "reason", "accepted-prefix-unavailable", "err", result.Err)
-			continue
-		}
-		e.model.log(s.job.ctx, "draft-model-dspark", "status", "features-synchronized",
-			"slot", s.id, "seq", result.Sequence, "rows", result.Rows, "next_position", result.NextPosition)
-	}
+// LogDSparkSync reports the native cause even if the request already fell back.
+func (e *batchEngine) LogDSparkSync(phase string, result dsparkengine.SyncResult) {
+	s := e.slots[result.Slot]
+	e.model.log(s.job.ctx, "draft-model-dspark", "status", "feature-sync-disabled", "phase", phase,
+		"slot", s.id, "seq", result.Sequence, "rows", result.Rows, "next_position", result.NextPosition,
+		"reason", "accepted-prefix-unavailable", "err", result.Err)
 }
 
-func dsparkFeatureRows(entries []extendedBatchEntry, seq llama.SeqId) ([]dsparkengine.FeatureRow, error) {
-	var rows []dsparkengine.FeatureRow
-	for i, entry := range entries {
-		if entry.sequenceID != seq && !slices.Contains(entry.extraSequenceIDs, seq) {
-			continue
+func dsparkFeatureRows(mapping []dsparkengine.SequenceInput, entries []extendedBatchEntry) {
+	for i := range entries {
+		entry := &entries[i]
+		add := func(id llama.SeqId) {
+			if id < 0 || int(id) >= len(mapping) {
+				return
+			}
+			seq := &mapping[id]
+			if seq.Slot < 0 || seq.RowError != nil {
+				return
+			}
+			if !entry.hasToken || len(entry.embedding) != 0 || entry.positionCount != 1 {
+				seq.Rows = seq.Rows[:0]
+				seq.RowError = fmt.Errorf("DSpark supports only text rows with one position (row %d)", i)
+				return
+			}
+			seq.Rows = append(seq.Rows, dsparkengine.FeatureRow{Row: i, Sequence: id, Position: entry.positions[0]})
 		}
-		if !entry.hasToken || len(entry.embedding) != 0 || entry.positionCount != 1 {
-			return nil, fmt.Errorf("DSpark supports only text rows with one position (row %d)", i)
+		add(entry.sequenceID)
+		for _, id := range entry.extraSequenceIDs {
+			add(id)
 		}
-		rows = append(rows, dsparkengine.FeatureRow{Row: i, Sequence: seq, Position: entry.positions[0]})
 	}
-	return rows, nil
 }
 
 var _ dsparkengine.Host = (*batchEngine)(nil)

@@ -17,7 +17,7 @@ type SequenceInput struct {
 	RowError error
 }
 
-// SyncResult reports a completed handoff or request-local synchronization loss.
+// SyncResult describes the failed handoff that disabled drafting for a sequence.
 type SyncResult struct {
 	Slot         int
 	Sequence     llama.SeqId
@@ -27,7 +27,7 @@ type SyncResult struct {
 }
 
 // SynchronizeTarget captures target features once, then synchronizes accepted
-// sequences. A failed handoff disables only that sequence until Reset.
+// sequences. It returns only failures, disabling each affected sequence until Reset.
 func SynchronizeTarget(input SyncInput) []SyncResult {
 	if input.RowCount == 0 {
 		return nil
@@ -49,9 +49,10 @@ func synchronizeCaptured(input SyncInput, captureErr error) []SyncResult {
 		if err == nil {
 			err = r.Synchronize(seq.Rows)
 		}
-		if err != nil {
-			r.sequences[seq.Sequence].disabled = true
+		if err == nil {
+			continue
 		}
+		r.sequences[seq.Sequence].disabled = true
 		results = append(results, SyncResult{Slot: seq.Slot, Sequence: seq.Sequence,
 			Rows: len(seq.Rows), NextPosition: r.NextPosition(seq.Sequence), Err: err})
 	}

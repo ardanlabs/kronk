@@ -157,10 +157,12 @@ func (m *Models) kronkResolvedConfig(modelID string, mc map[string]ModelConfig, 
 	return out, nil
 }
 
-// resolveDrafterFile preserves the indexed auto default while allowing an
-// explicit method to select another installed, co-located companion. Native
-// loading remains responsible for validating model/companion compatibility.
+// resolveDrafterFile prefers an indexed MTP companion in auto mode. An
+// explicit method can select another installed, co-located companion.
 func (m *Models) resolveDrafterFile(modelID string, fp Path, mode model.SpeculationMode) (string, error) {
+	if mode == model.SpeculationAuto && fp.MTPFile != "" {
+		return fp.MTPFile, nil
+	}
 	if mode != model.SpeculationAuto && mode != model.SpeculationDSpark && mode != model.SpeculationDFlash2 {
 		return fp.MTPFile, nil
 	}

@@ -219,6 +219,9 @@ func TestDSparkGenerationPolicy(t *testing.T) {
 					return dspark.Proposal{Candidates: []llama.Token{11, 23, 47}[:count]}, nil
 				}}
 			controller := dspark.New(&host)
+			if err := controller.StartRequest(0); err != nil || controller.DisableReason(0) != tt.reason {
+				t.Fatalf("before prefill: got %q, %v, want %q", controller.DisableReason(0), err, tt.reason)
+			}
 			got, err := controller.PlanGeneration(0)
 			want := 0
 			if tt.reason == "" {
@@ -227,6 +230,7 @@ func TestDSparkGenerationPolicy(t *testing.T) {
 			if err != nil || len(got.Candidates) != want || controller.DisableReason(0) != tt.reason {
 				t.Fatalf("generation=%+v error=%v reason=%q, want count=%d reason=%q", got, err, controller.DisableReason(0), want, tt.reason)
 			}
+			host.input = dspark.GenerationInput{SamplingCompatible: true}
 			if err := controller.StartRequest(0); err != nil || controller.DisableReason(0) != "" {
 				t.Fatalf("new request retained fallback: %v %q", err, controller.DisableReason(0))
 			}
@@ -445,12 +449,14 @@ func (fh *fakeHost) CommitMTPSync(int, mtp.SyncResult) {}
 
 func (*fakeHost) ResetDSparkSequence(int) error { return nil }
 
-func (*fakeHost) WithDSparkTarget(consume func(dspark.SyncInput) []dspark.SyncResult) {
+func (*fakeHost) LogDSparkSync(string, dspark.SyncResult) {}
+
+func (*fakeHost) WithDSparkTarget(consume func(dspark.SyncInput)) {
 	consume(dspark.SyncInput{})
 }
 
 func (*fakeHost) DSparkGenerationInput(int) dspark.GenerationInput {
-	return dspark.GenerationInput{}
+	return dspark.GenerationInput{SamplingCompatible: true}
 }
 
 func (fh *fakeHost) HasTargetSnapshot(slot int) bool { return fh.snapshot[slot] }

@@ -51,12 +51,12 @@ func TestDSparkFromFiles(t *testing.T) {
 		t.Errorf("independent KV: got %d, want %d", gpu.SlotMemory, genericCache(in).SlotMemory)
 	}
 	base := llamaComputeMemory(in)
-	wantHost := int64(12*97*9216 + 4*97*2304 + 4*8*2304 + 28*200058 + 4*2304 + 4*3*7*2304 + 3*9*(4*2304+8) + 4*24*200058)
+	wantHost := int64(8*97*9216 + 4*97*2304 + 4*8*2304 + 28*200058 + 8*3126 + 16*97*3 + 4*3*7*2304 + 3*(4*2304+8) + 4*24*200058)
 	if got := gpu.ComputeMemory.WorkspaceCPU - base.WorkspaceCPU; got != wantHost {
 		t.Errorf("host allocations: got %d, want %d", got, wantHost)
 	}
 	// Graph allowance must exceed even the padded borrowed projection's rows.
-	if got := gpu.ComputeMemory.WorkspaceGPU - base.WorkspaceGPU; got < 4*13*201024 {
+	if got := gpu.ComputeMemory.WorkspaceGPU - base.WorkspaceGPU - 4*97*9216; got < 4*13*201024 {
 		t.Errorf("padded projection allowance: got %d, want >= %d", got, 4*13*201024)
 	}
 	if gpu.UnifiedFootprint() <= int64(len(data))+gpu.SlotMemory+wantHost {
@@ -89,14 +89,21 @@ func TestDSparkAllocationAxes(t *testing.T) {
 		ContextWindow: 4096, Slots: 3, NBatch: 97, NUBatch: 13,
 		dspark: dsparkInput{BlockSize: 8, FeatureWidth: 9216}, OutputRows: 24}
 	base := dsparkComputeMemory(input)
+	input.dspark.DeviceRows = true
+	device := dsparkComputeMemory(input)
+	const tray = 4 * 97 * 9216
+	if device.WorkspaceGPU-base.WorkspaceGPU != tray || base.WorkspaceCPU-device.WorkspaceCPU != tray {
+		t.Fatal("device extraction must move exactly one logical batch of features")
+	}
+	input.dspark.DeviceRows = false
 	for _, tt := range []struct {
 		name                   string
 		batch, slots, features int64
 		wantHost               int64
 	}{
-		{"logical rows", 98, 3, 9216, 12*9216 + 4*2304},
+		{"logical rows", 98, 3, 9216, 12*9216 + 4*2304 + 16*3},
 		{"feature layers", 97, 3, 11520, 12 * 97 * 2304},
-		{"retained slots", 97, 4, 9216, 9*(4*2304+8) + 4*7*2304},
+		{"retained slots", 97, 4, 9216, 4*2304 + 8 + 4*7*2304 + 16*97},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			changed := input
@@ -110,8 +117,13 @@ func TestDSparkAllocationAxes(t *testing.T) {
 		})
 	}
 	input.NBatch = 5
-	if err := configureDSpark(&input, dsparkMetadata(), []gguf.TensorInfo{{Name: "markov_w1.weight", Dims: []int64{256, 200058}}}); err != nil {
+	metadata := dsparkMetadata()
+	metadata["dflash.target_layers"] = "[48, 5, 23, 41]"
+	if err := configureDSpark(&input, metadata, []gguf.TensorInfo{{Name: "markov_w1.weight", Dims: []int64{256, 200058}}}); err != nil {
 		t.Fatal(err)
+	}
+	if input.dspark.DeviceRows {
+		t.Fatal("unsorted target layers require host extraction")
 	}
 	if input.OutputRows != 5 {
 		t.Errorf("batch-bounded logits rows: got %d, want 5", input.OutputRows)

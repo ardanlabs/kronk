@@ -105,6 +105,7 @@ version: 2
 #   imc-session-capacity: 8                     # Reusable IMC identities (default: nseq-max * queue-depth)
 #   incremental-cache: true                     # Incremental message caching (IMC) for agentic workflows (default: true)
 #   insecure-logging: false                     # Log potentially sensitive data like message content (debug only)
+#   kv-cache-mode: partitioned                  # KV storage: partitioned (default, dedicated per slot) or shared (one pool across slots)
 #   lazy-mode: auto                             # On-demand reading of eligible tensors: auto (default), off, on
 #   load-mode: auto                             # Model loading: auto (default), mmap, none, mlock, mmap+mlock, direct-io
 #   main-gpu: 0                                 # Primary GPU index for single-GPU mode

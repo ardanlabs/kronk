@@ -2,6 +2,7 @@ package vram
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 )
@@ -9,9 +10,10 @@ import (
 type dsparkInput struct {
 	BlockSize    int64 // Qualified Markov sidecar's block capacity.
 	FeatureWidth int64 // Concatenated target extraction width.
+	DeviceRows   bool  // The layer order permits native row references.
 }
 
-// configureDSpark recognizes the host-synchronized, own-KV Markov sidecar.
+// configureDSpark recognizes the own-KV Markov sidecar.
 // Borrowed token/output tables are not part of this model's weight residency.
 func configureDSpark(input *Input, metadata map[string]string, tensors []gguf.TensorInfo) error {
 	if input.Architecture != "dflash" {
@@ -36,7 +38,7 @@ func configureDSpark(input *Input, metadata map[string]string, tensors []gguf.Te
 		return errors.New("dspark requires extraction and embedding dimensions")
 	}
 	input.VocabularySize = max(input.VocabularySize, vocabulary)
-	input.dspark = dsparkInput{BlockSize: block, FeatureWidth: int64(len(layers)) * input.EmbeddingLength}
+	input.dspark = dsparkInput{BlockSize: block, FeatureWidth: int64(len(layers)) * input.EmbeddingLength, DeviceRows: slices.IsSorted(layers)}
 	input.OutputRows = min(block*max(input.Slots, 1), companionBatch(*input))
 	// No target rollback state or appended MTP layers live in this context.
 	input.RecurrentStateCopies = 1
@@ -71,19 +73,27 @@ func dsparkComputeMemory(input Input) ComputeMemory {
 	memory := llamaComputeMemory(graph)
 	width, features := input.EmbeddingLength, input.dspark.FeatureWidth
 	rows := min(input.OutputRows, batch)
-	// Target per-layer extraction slabs, the copied concatenated tray, and
-	// BatchExt feature storage each cover ALL logical batch rows, not slots.
-	// Dense NextN readback is a separate hidden-width logical-batch slab.
-	// Markov ring entries retain a position tag (conservatively eight bytes).
-	host := 12*batch*features + 4*batch*width
+	// Reserve the target feature buffer on the output device when eligible.
+	// Placement is checked at load time: retain the host copy and BatchExt
+	// allowances for fallback, without counting extraction twice on Metal.
+	tray := 4 * batch * features
+	host := 2*tray + 4*batch*width // Dense NextN remains a separate host slab.
+	if input.dspark.DeviceRows && input.GPULayers != -1 {
+		memory.WorkspaceGPU += tray
+	} else {
+		host += tray
+	}
 	// One reusable anchor/prediction state block, independent of sequence count.
 	host += 4 * input.dspark.BlockSize * width
 	// Shared target sampling may retain a float32 law, native-int indices and
 	// a padded index/logit heap. Sparse proposal copies are bounded by their
-	// packed native row width; one residual law is needed during verification.
-	host += 28*input.VocabularySize + 4*width
+	// packed native row width. One duplicate-ID bitset serves all sequences.
+	host += 28*input.VocabularySize + 8*((input.VocabularySize+63)/64)
+	// Each retained mapping can grow to a full tray of feature rows.
+	host += 16 * batch * max(input.Slots, 1)
 	host += 4 * max(input.Slots, 1) * (input.dspark.BlockSize - 1) * width
-	host += max(input.Slots, 1) * (input.dspark.BlockSize + 1) * (4*width + 8)
+	// Each sequence retains one Markov vector and its accepted boundary.
+	host += max(input.Slots, 1) * (4*width + 8)
 	// Native output buffers coexist with graph logits and dense NextN rows.
 	host += 4 * rows * input.VocabularySize
 	memory.WorkspaceCPU += host

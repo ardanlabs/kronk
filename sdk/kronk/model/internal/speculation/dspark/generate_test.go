@@ -3,6 +3,7 @@ package dspark
 import (
 	"math"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -48,7 +49,7 @@ func TestPackedToken(t *testing.T) {
 }
 
 func TestGenerateRejectsUnusablePrefix(t *testing.T) {
-	r := Resources{width: 2, sequences: []sequence{newSequence(8, 2)}}
+	r := Resources{width: 2, sequences: []sequence{newSequence(2)}}
 	if _, err := r.Generate(-1, 0, 1, 7, 0, nil); err == nil {
 		t.Fatal("invalid sequence accepted")
 	}
@@ -63,15 +64,39 @@ func TestGenerateRejectsUnusablePrefix(t *testing.T) {
 	}
 }
 
+func BenchmarkPackedDistribution(b *testing.B) {
+	for _, k := range []int{16, 64, 256} {
+		b.Run(strconv.Itoa(k), func(b *testing.B) {
+			const vocab = 200058
+			row := make([]float32, 2+2*k)
+			row[1] = float32(k)
+			for i := range k {
+				row[2+i] = float32(i * 7919 % vocab)
+				row[2+k+i] = 1 / float32(k)
+			}
+			r := Resources{nVocab: vocab}
+			var q []llama.DraftCandidate
+			for b.Loop() {
+				var err error
+				q, err = r.packedDistribution(q, row, 0)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestPackedDistribution(t *testing.T) {
+	r := Resources{nVocab: 8}
 	row := []float32{3, 3, 0, 3, 7, 0.2, 0.5, 0.3, 999}
-	got, err := packedDistribution(row, 3, 8)
+	got, err := r.packedDistribution(nil, row, 3)
 	want := []llama.DraftCandidate{{Tok: 0, Prob: 0.2}, {Tok: 3, Prob: 0.5}, {Tok: 7, Prob: 0.3}}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("law: got %v/%v, want %v", got, err, want)
 	}
 	zeroMass := []float32{3, 3, 0, 3, 7, 0, 1, 0}
-	got, err = packedDistribution(zeroMass, 3, 8)
+	got, err = r.packedDistribution(got, zeroMass, 3)
 	if err != nil || !slices.Equal(got, []llama.DraftCandidate{{Tok: 3, Prob: 1}}) {
 		t.Fatalf("zero support: got %v/%v, want only selected token with mass one", got, err)
 	}
@@ -90,15 +115,18 @@ func TestPackedDistribution(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			bad := slices.Clone(row)
 			bad[tt.index] = tt.value
-			if _, err := packedDistribution(bad, 3, 8); err == nil {
+			if _, err := r.packedDistribution(got, bad, 3); err == nil {
 				t.Fatal("invalid graph law accepted")
+			}
+			if q, err := r.packedDistribution(got, row, 3); err != nil || !slices.Equal(q, want) {
+				t.Fatalf("valid row after error: got %v/%v, want %v", q, err, want)
 			}
 		})
 	}
-	if _, err := packedDistribution(row, 2, 8); err == nil {
+	if _, err := r.packedDistribution(got, row, 2); err == nil {
 		t.Fatal("selected token absent from sparse support accepted")
 	}
-	if _, err := packedDistribution(row[:1], 3, 8); err == nil {
+	if _, err := r.packedDistribution(got, row[:1], 3); err == nil {
 		t.Fatal("truncated header accepted")
 	}
 }

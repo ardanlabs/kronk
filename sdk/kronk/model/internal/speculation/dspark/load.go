@@ -3,6 +3,7 @@ package dspark
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
@@ -69,7 +70,8 @@ func Load(req LoadRequest) (_ *Resources, err error) {
 			return nil, fmt.Errorf("DSpark load: invalid native extraction layer %d", layer)
 		}
 	}
-	if err := validateVocab(llama.ModelGetVocab(req.TargetModel), llama.ModelGetVocab(r.Model)); err != nil {
+	r.vocab = llama.ModelGetVocab(r.Model)
+	if err := validateVocab(llama.ModelGetVocab(req.TargetModel), r.vocab); err != nil {
 		return nil, err
 	}
 	block, err := gguf.ParseInt64(req.DraftMetadata, "dflash.block_size")
@@ -92,19 +94,35 @@ func Load(req LoadRequest) (_ *Resources, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("DSpark injection batch: %w", err)
 	}
-	r.chunk = int(llama.NUBatch(r.Context))
-	r.mask = llama.VocabMASK(llama.ModelGetVocab(r.Model))
+	r.nBatch = int(llama.NBatch(r.Context))
+	r.nUBatch = int(llama.NUBatch(r.Context))
+	r.nCtxSeq = int(llama.NCtxSeq(r.Context))
+	r.nVocab = llama.VocabNTokens(r.vocab)
+	r.mask = llama.VocabMASK(r.vocab)
 	r.blockState = make([]float32, (limit+1)*r.width)
-	r.features = make([]float32, int(params.NBatch)*r.width*len(layers))
+	r.targetBatch = int(llama.NBatch(r.target))
 	r.sequences = make([]sequence, int(params.NSeqMax))
 	for i := range r.sequences {
-		r.sequences[i] = newSequence(int(block), r.width)
+		r.sequences[i] = newSequence(r.width)
 	}
 	for _, layer := range layers {
 		if err := llama.SetEmbeddingsLayerInp(r.target, uint32(layer), true); err != nil {
 			return nil, fmt.Errorf("DSpark register target layer %d: %w", layer, err)
 		}
 		r.layers = append(r.layers, layer)
+	}
+	// Native rows concatenate layers by ID. ProposalLimit already rejects
+	// duplicate IDs. Never reorder a companion's learned feature columns.
+	if slices.IsSorted(r.layers) && os.Getenv("LLAMA_DFLASH_DEV") != "0" {
+		llama.SetEmbeddingsLayerInpDev(r.target, true)
+		// The reader checks allocation and backend access to the actual buffer.
+		r.deviceRows = llama.SupportsEmbdRow(r.Context)
+		if !r.deviceRows {
+			llama.SetEmbeddingsLayerInpDev(r.target, false)
+		}
+	}
+	if !r.deviceRows {
+		r.features = make([]float32, r.targetBatch*r.width*len(layers))
 	}
 	loaded = true
 	return &r, nil

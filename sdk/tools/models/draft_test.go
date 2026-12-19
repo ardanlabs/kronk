@@ -400,7 +400,7 @@ func TestInstalledCompanionSelectionPaths(t *testing.T) {
 				cfg, err := m.KronkResolvedConfig(id, map[string]ModelConfig{id: {Speculation: mode}})
 				want := companion
 				switch {
-				case mode == model.SpeculationMTP:
+				case mode == model.SpeculationMTP, mode == model.SpeculationAuto:
 					want = wantMTP
 				case method == DraftMethodConventional:
 					want = ""

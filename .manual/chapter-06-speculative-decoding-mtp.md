@@ -80,7 +80,7 @@ when it loads the target. Only one drafter can be active for a loaded model.
 
 | `speculation`    | Behavior at model load                                                                                                                                        |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `auto` (default) | Prefer a configured classic draft, then the selected compatible companion, then a supported embedded MTP head. Without a usable source, run the target alone. |
+| `auto` (default) | Prefer a configured classic draft, then companion MTP, embedded MTP, and finally the selected DSpark or DFlash2 companion. Otherwise run the target alone. |
 | `disabled`       | Run the target alone, even when draft files remain installed.                                                                                                 |
 | `classic`        | Require a separate draft specified by `draft-model.model-id` and `nseq-max: 1`.                                                                               |
 | `mtp`            | Require a compatible MTP companion or embedded head.                                                                                                          |
@@ -135,6 +135,13 @@ from `ggml-org/Inkling-2-Mini-GGUF` and `dspark-Inkling-2-Mini-Q8_0.gguf`.
 That pairing does not establish compatibility with other quantizations,
 CUDA, or Vulkan. Select the DSpark companion explicitly instead of relying
 on the catalog's DFlash2 selection.
+
+At load time, `device_rows[true]` means DSpark reads target features directly
+from the target's backend. If the companion needs a different layer order or
+cannot read that buffer, Kronk copies features through host memory instead.
+`device_rows[false]` still allows drafting. To compare the two paths, start
+the server with `LLAMA_DFLASH_DEV=0` to force host copies. Unset it and
+restart the server to restore automatic selection.
 
 ### 6.4 Configuring Speculative Decoding
 

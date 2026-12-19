@@ -7,6 +7,87 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
+func BenchmarkResidualDraw(b *testing.B) {
+	p := make([]float32, 200058)
+	indices := make([]int, 20)
+	for i := range indices {
+		indices[i] = i * 2
+		p[i*2] = 0.05
+	}
+	q := make([]llama.DraftCandidate, 64)
+	for i := range q {
+		q[i] = llama.DraftCandidate{Tok: llama.Token(i + 16), Prob: 1.0 / 64}
+	}
+	target := DistributionTarget{Probabilities: p, Survivors: indices}
+	input := DistributionInput{Random: func() float64 { return 0.9 }}
+	for b.Loop() {
+		sampleProbabilities(input, target, q)
+	}
+}
+
+func TestVerifyDistributionTargetPrecision(t *testing.T) {
+	// Each middle token has less than half a float32 ULP at 0.5.
+	p := make([]float32, 65538)
+	p[0], p[len(p)-1] = 0.5, 0.4990234375
+	for i := 1; i < len(p)-1; i++ {
+		p[i] = 0x1p-26
+	}
+	for _, tt := range []struct {
+		draw float64
+		want llama.Token
+	}{
+		{math.Nextafter(0.5, 0), 0},
+		{0.5 + 0x1p-11, 32769},
+		{math.Nextafter(0.5+0x1p-10, 0), 65536},
+		{0.5 + 0x1p-10, 65537},
+	} {
+		got := VerifyDistribution(DistributionInput{
+			Target: func(int) DistributionTarget { return DistributionTarget{Probabilities: p} },
+			Accept: func(int, llama.Token, bool) bool { return true },
+			Random: func() float64 { return tt.draw },
+		})
+		if got.Bonus != tt.want {
+			t.Errorf("draw %.17g: got %d, want %d", tt.draw, got.Bonus, tt.want)
+		}
+	}
+}
+
+func TestVerifyDistributionRepresentedResidual(t *testing.T) {
+	// Token 0 loses two ULPs, but rounding leaves only one ULP of
+	// represented positive residual. The missing mass is not a token.
+	const ulp = 0x1p-25
+	for _, tt := range []struct {
+		name string
+		p    []float32
+		q    []llama.DraftCandidate
+		draw float64
+		want llama.Token
+	}{
+		{"inside only", []float32{0.5 - 2*ulp, 0.25 + ulp, 0.25}, []llama.DraftCandidate{{Tok: 0, Prob: 0.5}, {Tok: 1, Prob: 0.25}, {Tok: 2, Prob: 0.25}}, 0.75, 1},
+		{"outside only", []float32{0.5 - 2*ulp, 0.5, 0, ulp}, []llama.DraftCandidate{{Tok: 0, Prob: 0.5}, {Tok: 1, Prob: 0.5}}, 0.75, 3},
+		{"disjoint", []float32{0, 0.25, 0, 0.75}, []llama.DraftCandidate{{Tok: 0, Prob: 1}}, 0.25, 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			draws := 0
+			got := VerifyDistribution(DistributionInput{
+				Candidates: []llama.Token{0}, Distributions: [][]llama.DraftCandidate{tt.q},
+				Target: func(int) DistributionTarget { return DistributionTarget{Probabilities: tt.p} },
+				Accept: func(int, llama.Token, bool) bool { t.Fatal("unexpected acceptance"); return false },
+				Random: func() float64 {
+					draws++
+					if draws == 1 {
+						return math.Nextafter(1, 0)
+					}
+					return tt.draw
+				},
+			})
+			if got.Bonus != tt.want || draws != 2 {
+				t.Errorf("got token %d after %d draws, want %d after 2 draws", got.Bonus, draws, tt.want)
+			}
+		})
+	}
+}
+
 func TestVerifyDistributionAcceptanceBoundaries(t *testing.T) {
 	// p=(1/4,3/8,1/8,1/4), q=(3/4,1/4,0,0).
 	// Candidate 0 accepts below 1/3; candidate 1 always accepts (p/q=3/2).
@@ -107,7 +188,6 @@ func TestVerifyDistributionResidualBoundaries(t *testing.T) {
 					}
 					return tt.draw
 				},
-				Random32: func() float32 { t.Fatal("unexpected target draw"); return 0 },
 			})
 			want := DistributionResult{Drafted: 1, Bonus: tt.want, Complete: true}
 			if got != want || draws != 2 {
@@ -185,9 +265,8 @@ func TestVerifyDistributionZeroSupport(t *testing.T) {
 					}
 					return DistributionTarget{Token: 7, Probabilities: tt.probabilities, SamplerAccepted: true}
 				},
-				Accept:   func(int, llama.Token, bool) bool { t.Fatal("unexpected Accept"); return false },
-				Random:   func() float64 { return 0.5 },
-				Random32: func() float32 { return 0.5 },
+				Accept: func(int, llama.Token, bool) bool { t.Fatal("unexpected Accept"); return false },
+				Random: func() float64 { return 0.5 },
 			})
 			want := DistributionResult{Drafted: 1, Bonus: tt.want, Complete: true, SamplerAccepted: tt.name != "target zero at candidate"}
 			if got != want {
@@ -198,7 +277,7 @@ func TestVerifyDistributionZeroSupport(t *testing.T) {
 }
 
 func TestVerifyDistributionFullAcceptanceBonus(t *testing.T) {
-	// All candidate ratios exceed one, so only Random32 may be called for the
+	// All candidate ratios exceed one, so only one draw is needed for the
 	// bonus. Enumerate every bonus CDF boundary of (1/8,0,3/8,1/2).
 	tests := []struct {
 		name string
@@ -240,8 +319,7 @@ func TestVerifyDistributionFullAcceptanceBonus(t *testing.T) {
 					accepts++
 					return true
 				},
-				Random:   func() float64 { t.Fatal("unexpected acceptance draw"); return 0 },
-				Random32: func() float32 { draws++; return tt.draw },
+				Random: func() float64 { draws++; return float64(tt.draw) },
 			})
 			want := DistributionResult{Accepted: 2, Drafted: 2, Bonus: tt.want, SamplerAccepted: true, Complete: true}
 			if got != want || rows != 3 || accepts != 2 || draws != 1 {
