@@ -77,6 +77,7 @@ type chatJob struct {
 	imcNewMsgsHash       string        // New cachedMsgsHash after extension
 	imcClearSeq          bool          // True if sequence must be cleared before decoding (rebuild)
 	imcNewCachedTokens   []llama.Token // Full token sequence to store in session after decode
+	imcRollbackPosition  int           // Rollback boundary this preparation captured; the session offers it only once published.
 
 	// IMC media cache build — deferred media decode using mtmd pipeline.
 	imcMediaBuild         bool            // True if cache build requires the mtmd pipeline (images/audio)

@@ -158,7 +158,7 @@ func TestIMCReadOnlyCheckpointOwnership(t *testing.T) {
 			if got := m.borrowIMCTextCheckpoint([]llama.Token{1, 2, 8, 9}, ""); got != nil {
 				t.Fatal("unpublished metadata was accepted over the previous bytes")
 			}
-			m.imcPublishSession(s)
+			m.imcPublishSession(s, 0)
 			if got := m.borrowIMCTextCheckpoint([]llama.Token{1, 2, 10}, ""); got != nil {
 				t.Fatal("late sibling hit after the writer advanced the checkpoint")
 			}

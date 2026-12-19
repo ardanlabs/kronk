@@ -413,15 +413,20 @@ func (m *Model) imcCommitMediaAdvance(ctx context.Context, session *imcSession, 
 // RAM-only sessions become visible to planners immediately. Persistence-enabled
 // sessions retain the reservation through completion and Save so borrowed bytes
 // cannot change underneath storage. Call this only after the RAM checkpoint and
-// metadata have committed for the same prefix. It returns whether the job
-// still owns the reservation.
-func (m *Model) imcPublishSession(session *imcSession) bool {
+// metadata have committed for the same prefix. A positive rollbackPosition is
+// the boundary this preparation staged with imcStageRollback; zero keeps the
+// rollback point the session already offers, which an append leaves valid. It
+// returns whether the job still owns the reservation.
+func (m *Model) imcPublishSession(session *imcSession, rollbackPosition int) bool {
 	if session == nil {
 		return false
 	}
 
 	m.cacheMu.Lock()
 	defer m.cacheMu.Unlock()
+	if rollbackPosition > 0 {
+		session.rollbackPosition = rollbackPosition
+	}
 	session.updatePrefixHash()
 	session.kvState.observe(session.cache.cachedMsgCount)
 	session.draftKVState.observe(session.cache.cachedMsgCount)

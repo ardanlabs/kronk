@@ -797,7 +797,7 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 			} else if sessionWasCommitted {
 				switch {
 				case snapshotOK:
-					job.imcReservationHeld = e.model.imcPublishSession(job.imcSession)
+					job.imcReservationHeld = e.model.imcPublishSession(job.imcSession, job.imcRollbackPosition)
 				default:
 					if err := e.model.imcInvalidateReservedSession(job.ctx, job.imcSession); err != nil {
 						e.model.log(job.ctx, "start-slot", "status", "imc-session-invalidate-failed", "err", err)

@@ -166,7 +166,7 @@ func publishStorageTestSession(t *testing.T, m *Model, media bool) (*chatJob, D)
 		commitTestStore(t, s.draftKVState, 2)
 		s.pendingH = []float32{0.25, -0.5}
 	}
-	held := m.imcPublishSession(s)
+	held := m.imcPublishSession(s, 0)
 	job := chatJob{imcSession: s, imcSessionID: s.id, imcReservationHeld: held, imcUsageVersion: m.imcBeginRequestUsage(s),
 		imcRequest: d.Clone(), d: d, params: Params{Temperature: 0.35}}
 	return &job, d
@@ -201,7 +201,7 @@ func TestIMCStorageRoundTrip(t *testing.T) {
 				s.draftKVState = &imcCheckpoint{}
 				copy(prepareTestStore(t, s.draftKVState, 2), []byte{7, 3})
 				commitTestStore(t, s.draftKVState, 2)
-				m.imcPublishSession(s)
+				m.imcPublishSession(s, 0)
 			}
 			// Backend I/O must not hold cacheMu, and the RAM bytes must remain
 			// reserved until the synchronous consumer returns.
@@ -350,7 +350,7 @@ func TestIMCStorageSearchWindowAndLongestPrefix(t *testing.T) {
 		job, _ = publishStorageTestSession(t, m, false)
 		job.imcSession.cache.cachedTokens = []llama.Token{10}
 		job.imcSession.cache.totalTokensCached = 1
-		m.imcPublishSession(job.imcSession)
+		m.imcPublishSession(job.imcSession, 0)
 		saveStorageTestSession(t, m, job, "recent, shorter")
 		store.snapshots[1].Record.Summary.SavedAt = store.snapshots[0].Record.Summary.SavedAt.Add(time.Minute)
 		if store.snapshots[1].Record.Summary.Ref.Key.ID == firstID {

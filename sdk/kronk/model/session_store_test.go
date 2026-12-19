@@ -103,7 +103,7 @@ func TestIMCReclaimsOversizedBuffersOnlyOnShorterRebuild(t *testing.T) {
 						if draftBytes == 0 || tt.kvOnly {
 							s.pendingH = nil
 						}
-						m.imcPublishSession(s)
+						m.imcPublishSession(s, 0)
 					}
 					// Separate valid bytes from capacity so the test rejects a
 					// policy that mistakes allocation headroom for lower demand.

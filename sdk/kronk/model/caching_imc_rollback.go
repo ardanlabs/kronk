@@ -73,17 +73,31 @@ func (m *Model) imcRollbackBoundary(s *slot) int {
 	return boundary
 }
 
+// imcStageRollback records the boundary whose partial state the job's
+// preparation is about to overwrite (position 0) or has just captured. The
+// session offers no rollback point from the first overwrite until
+// imcPublishSession pairs the staged boundary with its full snapshot, so a
+// preparation that never publishes cannot leave its state usable with another
+// checkpoint. The job owns the session's reservation.
+func (m *Model) imcStageRollback(job *chatJob, position int, hidden []float32) {
+	session := job.imcSession
+	m.cacheMu.Lock()
+	session.rollbackPosition = 0
+	session.rollbackPendingH = append(session.rollbackPendingH[:0], hidden...)
+	m.cacheMu.Unlock()
+	job.imcRollbackPosition = position
+}
+
 // snapshotIMCRollback runs only on the batch loop while the session is reserved.
-// Its prefix becomes visible only when the paired full snapshot is published.
+// Its boundary is staged on the job and becomes visible only when the paired
+// full snapshot is published.
 func (e *batchEngine) snapshotIMCRollback(s *slot, position int) error {
 	m := e.model
 	if err := m.waitForPendingDecode(); err != nil {
 		return err
 	}
 	session := s.job.imcSession
-	m.cacheMu.Lock()
-	session.rollbackPosition = 0
-	m.cacheMu.Unlock()
+	m.imcStageRollback(s.job, 0, nil)
 	var hidden []float32
 	if d, ok := m.draft.(mtpBackendDrafter); ok {
 		state, ready := d.draftCheckpointState(s, llama.Pos(position))
@@ -100,10 +114,7 @@ func (e *batchEngine) snapshotIMCRollback(s *slot, position int) error {
 			return fmt.Errorf("snapshot draft rollback: %w", err)
 		}
 	}
-	m.cacheMu.Lock()
-	session.rollbackPendingH = append(session.rollbackPendingH[:0], hidden...)
-	session.rollbackPosition = position
-	m.cacheMu.Unlock()
+	m.imcStageRollback(s.job, position, hidden)
 	m.log(s.job.ctx, "imc", "status", "rollback-checkpoint", "imc_cache_entry", session.id,
 		"position", position, "partial_bytes", session.rollbackState.Len(),
 		"draft_partial_bytes", session.rollbackDraftState.Len(), "state_values", len(hidden))

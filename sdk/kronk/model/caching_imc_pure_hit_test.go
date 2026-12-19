@@ -324,7 +324,7 @@ func TestIMCCommitAndResetRenderInputHash(t *testing.T) {
 		t.Error("after commit (no publish): reserved should still be true")
 	}
 
-	m.imcPublishSession(session)
+	m.imcPublishSession(session, 0)
 	if session.reserved {
 		t.Error("after publish: reserved should be false")
 	}
