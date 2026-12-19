@@ -8,6 +8,11 @@
 (* states the rules, with 20.5.3 for cancellation and release; the         *)
 (* invariants at the end of this file are those rules.                     *)
 (*                                                                         *)
+(* The decision scheduler (decision_scheduler.go) follows the same         *)
+(* protocol: beginSubmit, closeAdmission, terminate, drain and jobs that   *)
+(* carry over between batches.  It has no actions of its own here.  When   *)
+(* it changes, check it against this model.                                *)
+(*                                                                         *)
 (* Each action is one step that the Go code performs without another       *)
 (* goroutine being able to observe a half-way state (one mutex section,    *)
 (* one atomic operation, one channel operation).  The comment on each      *)
@@ -68,7 +73,9 @@ ASSUME /\ MaxItems \in Nat \ {0}
        /\ QueueDepth \in Nat \ {0}
        /\ Runtimes \subseteq {"batchseq", "pool"} /\ Runtimes # {}
        \* evaluateSchedule reports every failure as fatal.  "retryable" is the
-       \* other branch of processLoop, which only a test evaluator reaches.
+       \* other branch of processLoop.  For embedding and rerank only a test
+       \* evaluator reaches it.  The decision engine reaches it in production
+       \* (decision_engine.go: a decode code above 0 followed by a clean clear).
        /\ DecodeFailures \subseteq {"fatal", "retryable"}
        /\ MaxCancels \in Nat
        /\ TokenLimitSplits \in BOOLEAN
