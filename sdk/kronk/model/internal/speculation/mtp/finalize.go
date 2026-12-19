@@ -13,7 +13,7 @@ type FinalizePlan = speculation.FinalizePlan
 // decode matches single-row replay, but batched replay can round differently.
 func (s *SlotState) RollbackDraft(plan FinalizePlan, past llama.Pos, remove func(from, to llama.Pos) error) (llama.Pos, error) {
 	base := past - llama.Pos(plan.Drafted)
-	keepBase := plan.Accepted == 0 && base == s.TargetRange.BasePos && len(s.VerifyHidden) > 0
+	keepBase := !s.BatchedBase && plan.Accepted == 0 && base == s.TargetRange.BasePos && len(s.VerifyHidden) > 0
 	keep := base
 	if keepBase {
 		keep++

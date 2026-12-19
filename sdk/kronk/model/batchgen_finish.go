@@ -142,6 +142,8 @@ func (e *batchEngine) releaseSlot(s *slot, err error, delivered bool, elapsed ti
 	draftCoveredTokens := s.specCoveredTotal
 	targetRollbacks := s.specTargetRollbacks
 	mirrorDecodesSkipped := s.mtp.MirrorDecodesSkipped
+	batchedTokens := s.mtp.BatchedTokens
+	decodesSaved := s.mtp.DecodesSaved
 	disableReason := e.speculation.DisableReason(s.id)
 
 	s.span.End()
@@ -214,7 +216,8 @@ func (e *batchEngine) releaseSlot(s *slot, err error, delivered bool, elapsed ti
 			"draft_target_rollbacks", targetRollbacks,
 		)
 		if e.model.draft.mtp() {
-			args = append(args, "mtp_mirror_decodes_skipped", mirrorDecodesSkipped)
+			args = append(args, "mtp_mirror_decodes_skipped", mirrorDecodesSkipped,
+				"mtp_batched_draft_tokens", batchedTokens, "mtp_draft_decodes_saved", decodesSaved)
 		}
 		if disableReason != "" {
 			args = append(args, "draft_disable_reason", disableReason)

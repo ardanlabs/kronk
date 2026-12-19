@@ -11,7 +11,9 @@ import (
 
 // Controller implements MTP speculative-decoding lifecycle orchestration.
 type Controller struct {
-	host Host
+	host   Host
+	drafts []draft
+	active []int
 }
 
 // Host exposes target-engine lifecycle and one-step llama operations to MTP.
@@ -21,8 +23,8 @@ type Host interface {
 	SlotActive(slot int) bool
 	MTPDisableReason(slot int) string
 	MTPPrefillInput(slot int, prefill speculation.Prefill) (SyncInput, error)
-	CanSpeculate(slot int) bool
-	MTPDraftInput(slot int) (DraftInput, error)
+	MTPDraftInput(slot int) (DraftInput, bool)
+	MTPDraftBatch() DraftBatch
 	CommitMTPDraft(slot int, result DraftResult)
 	CommitSpeculative(slot int, candidates []llama.Token, targetRange speculation.TargetRange) error
 	TrackTargetRange(slot int, targetRange speculation.TargetRange)
@@ -46,7 +48,7 @@ type Host interface {
 
 // New constructs an MTP speculation controller.
 func New(host Host) *Controller {
-	return &Controller{host: host}
+	return &Controller{host: host, drafts: make([]draft, host.SlotCount()), active: make([]int, 0, host.SlotCount())}
 }
 
 func (*Controller) Mode() speculation.Mode                  { return speculation.ModeMTP }
@@ -88,28 +90,13 @@ func (c *Controller) BeginBatch() {
 	}
 }
 
-func (*Controller) Prepare() {}
-
 func (c *Controller) PlanGeneration(slot int) (speculation.Generation, error) {
-	if !c.host.CanSpeculate(slot) {
-		return speculation.Generation{}, nil
+	d := &c.drafts[slot]
+	if len(d.result.Candidates) == 0 {
+		return speculation.Generation{}, d.err
 	}
-	input, err := c.host.MTPDraftInput(slot)
-	if err != nil {
-		return speculation.Generation{}, err
-	}
-	result, err := Generate(input)
-	if err != nil {
-		return speculation.Generation{}, fmt.Errorf("generating MTP draft tokens: %w", err)
-	}
-	// DecodeStep may disable MTP after a native draft failure. Discard any
-	// candidates produced before that failure instead of committing state from
-	// a draft context that has been cleared or may be poisoned.
-	if !c.host.CanSpeculate(slot) {
-		return speculation.Generation{}, nil
-	}
-	c.host.CommitMTPDraft(slot, result)
-	return speculation.Generation{Candidates: result.Candidates, Mode: "mtp"}, nil
+	c.host.CommitMTPDraft(slot, d.result)
+	return speculation.Generation{Candidates: d.result.Candidates, Mode: "mtp"}, nil
 }
 
 func (c *Controller) CommitGeneration(slot int, candidates []llama.Token, targetRange speculation.TargetRange) error {

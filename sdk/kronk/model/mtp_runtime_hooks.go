@@ -169,57 +169,57 @@ func (e *batchEngine) resetMTPMediaPrefix(s *slot) error {
 	return nil
 }
 
-// MTPDraftInput binds the slot's native draft operations to the MTP controller.
-func (e *batchEngine) MTPDraftInput(slotID int) (mtpengine.DraftInput, error) {
+// MTPDraftInput reports whether generation needs a target row. Ordinary slots
+// still reserve their base token even if they have no draft budget.
+func (e *batchEngine) MTPDraftInput(slotID int) (mtpengine.DraftInput, bool) {
 	s := e.slots[slotID]
-	draft := e.model.draft.core()
-	resources := mtpResources(e.model.draft)
-	nEmbd := resources.EmbeddingSize()
-	nDraft := e.maxDraftForSlot(s, draft.nDraft)
-	if nDraft == 0 || len(s.mtp.PendingHidden) != nEmbd {
-		return mtpengine.DraftInput{}, nil
+	if !s.prefillDone || s.job.ctx.Err() != nil || int(s.nPast) >= e.model.cfg.ContextWindow() {
+		return mtpengine.DraftInput{}, false
 	}
-
-	shared := mtpUsesSharedKV(e.model.draft)
-	mode := "mtp"
-	if shared {
-		mode = "mtp shared"
+	if !e.CanSpeculate(slotID) || len(s.mtp.PendingHidden) != mtpResources(e.model.draft).EmbeddingSize() {
+		return mtpengine.DraftInput{}, true
 	}
 	return mtpengine.DraftInput{
-		Token:         s.sampled,
-		Position:      s.draftNPast,
-		Hidden:        s.mtp.PendingHidden,
-		Count:         nDraft,
+		Token:      s.sampled,
+		Position:   s.draftNPast,
+		Hidden:     s.mtp.PendingHidden,
+		SeqIDs:     s.seqIDs,
+		Count:      e.maxDraftForSlot(s, e.model.draft.core().nDraft),
+		Candidates: s.draftTokensBuf,
+		Done:       s.job.ctx.Done(),
+	}, true
+}
+
+// MTPDraftBatch exposes the remaining target space and the draft context.
+func (e *batchEngine) MTPDraftBatch() mtpengine.DraftBatch {
+	resources := mtpResources(e.model.draft)
+	return mtpengine.DraftBatch{
+		TargetSpace:   e.model.cfg.EffectiveNBatch() - e.batch.len(),
 		FixedPosition: mtpUsesFixedDraftPosition(e.model.draft),
-		Candidates:    s.draftTokensBuf,
+		Clear:         resources.ClearDraft,
+		Add:           resources.AddDraft,
+		Sample:        resources.SampleDraft,
 		NextHidden:    resources.NextHidden,
 		IsEOG: func(token llama.Token) bool {
 			return llama.VocabIsEOG(e.model.vocab, token)
 		},
-		DecodeStep: func(token llama.Token, position llama.Pos, hidden []float32) (llama.Token, bool, error) {
-			if err := resources.PrepareDraft(token, position, s.seqIDs, hidden); err != nil {
-				return 0, false, err
-			}
-
+		Decode: func() error {
 			ret, err := resources.DecodeDraft()
 			if err != nil || ret != 0 {
-				e.model.log(s.job.ctx, "speculative", "status", "mtp-draft-decode-error",
-					"slot", s.id, "seq", s.seqID, "mode", mode, "position", position, "token", token, "ret", ret, "err", err)
-				cause := decodeError(ret, err)
-				if disableErr := e.DisableMTP(s.id, "draft-decode-error", "draft", 0, cause); disableErr != nil {
-					return 0, false, fmt.Errorf("%s draft decode at pos %d: %w", mode, position, errors.Join(cause, disableErr))
-				}
-				return 0, false, nil
+				return fmt.Errorf("MTP draft decode (ret %d): %w", ret, decodeError(ret, err))
 			}
-			return resources.SampleDraft(), true, nil
+			return nil
 		},
-	}, nil
+	}
 }
 
 func (e *batchEngine) CommitMTPDraft(slotID int, result mtpengine.DraftResult) {
 	s := e.slots[slotID]
 	s.draftTokensBuf = result.Candidates
 	s.draftNPast = result.Position
+	s.mtp.BatchedBase = result.BatchedTokens > 0
+	s.mtp.BatchedTokens += result.BatchedTokens
+	s.mtp.DecodesSaved += result.DecodesSaved
 	s.specDraftedTotal += len(result.Candidates)
 }
 

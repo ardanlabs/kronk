@@ -11,6 +11,9 @@ type SlotState struct {
 	HasTargetRows bool
 	Disabled      bool
 	DisableReason string
+	BatchedBase   bool
+	BatchedTokens int
+	DecodesSaved  int
 	// MirrorDecodesSkipped counts successful base retentions on first-token rejection.
 	MirrorDecodesSkipped int
 }
@@ -23,6 +26,9 @@ func (s *SlotState) Reset() {
 	s.HasTargetRows = false
 	s.Disabled = false
 	s.DisableReason = ""
+	s.BatchedBase = false
+	s.BatchedTokens = 0
+	s.DecodesSaved = 0
 	s.MirrorDecodesSkipped = 0
 }
 

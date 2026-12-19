@@ -210,7 +210,7 @@ models:
   # nseq-max: 1  ~53GB VRAM
   # nseq-max: 2  ~57GB VRAM
   unsloth/Qwen4-35B-A3B-UD-Q8_K_XL/AGENT:
-    nseq-max: 1
+    nseq-max: 2
     context-window: 131072
     chat-template-kwargs:
       preserve_thinking: true

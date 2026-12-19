@@ -15,16 +15,19 @@ func TestRollbackDraft(t *testing.T) {
 		drafted, accepted int
 		base, wantPast    llama.Pos
 		wantReplay        bool
+		batched           bool
 	}{
-		{"one proposal rejected", 1, 0, 7, 8, false},
-		{"first rejected", 3, 0, 7, 8, false},
-		{"partial acceptance", 3, 2, 7, 7, true},
-		{"full acceptance", 3, 3, 7, 7, true},
-		{"unaligned draft", 3, 0, 9, 7, true},
+		{"one proposal rejected", 1, 0, 7, 8, false, false},
+		{"first rejected", 3, 0, 7, 8, false, false},
+		{"batched first rejected", 3, 0, 7, 7, true, true},
+		{"partial acceptance", 3, 2, 7, 7, true, false},
+		{"full acceptance", 3, 3, 7, 7, true, false},
+		{"unaligned draft", 3, 0, 9, 7, true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rows := []float32{31, 32, 41, 42, 51, 52, 61, 62}[:2*(1+tt.accepted)]
 			s := SlotState{PendingHidden: []float32{11, 12}, VerifyHidden: rows, MirrorDecodesSkipped: 2}
+			s.BatchedBase = tt.batched
 			s.TrackTargetRange(speculation.TargetRange{Start: 4, Count: int32(1 + tt.drafted), BasePos: tt.base})
 			past := 7 + llama.Pos(tt.drafted)
 			var removed []llama.Pos

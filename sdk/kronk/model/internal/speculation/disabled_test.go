@@ -83,6 +83,7 @@ func TestMTPController(t *testing.T) {
 	controller := mtp.New(&host)
 
 	controller.BeginBatch()
+	controller.Prepare()
 	generation, err := controller.PlanGeneration(1)
 	if err != nil {
 		t.Fatalf("PlanGeneration() error = %v, want nil", err)
@@ -167,19 +168,23 @@ func TestMTPSyncCleanupFailure(t *testing.T) {
 
 func TestMTPControllerDiscardsDraftWhenDecodeDisablesMTP(t *testing.T) {
 	host := fakeHost{
-		active:             []bool{true},
-		canSpeculate:       []bool{true},
-		candidates:         map[int][]llama.Token{0: {21}},
-		disableDuringDraft: map[int]bool{0: true},
+		active:       []bool{true},
+		canSpeculate: []bool{true},
+		candidates:   map[int][]llama.Token{0: {21}},
+		draftErr:     errors.New("draft decode"),
 	}
 	controller := mtp.New(&host)
 
+	controller.Prepare()
 	generation, err := controller.PlanGeneration(0)
 	if err != nil {
 		t.Fatalf("PlanGeneration() error = %v, want nil", err)
 	}
 	if len(generation.Candidates) != 0 || generation.Mode != "" {
 		t.Errorf("generation = %+v, want ordinary fallback", generation)
+	}
+	if !errors.Is(host.disableCause, host.draftErr) {
+		t.Errorf("disable cause: got %v, want %v", host.disableCause, host.draftErr)
 	}
 	if len(host.mtpCommits) != 0 {
 		t.Errorf("MTP commits = %v, want none", host.mtpCommits)
@@ -322,24 +327,24 @@ func TestMTPPrefillFallback(t *testing.T) {
 }
 
 type fakeHost struct {
-	active             []bool
-	needsPrefill       []bool
-	canSpeculate       []bool
-	hasRound           []bool
-	pending            []bool
-	snapshot           map[int]bool
-	candidates         map[int][]llama.Token
-	disableDuringDraft map[int]bool
-	prefillErr         map[int]error
-	prefillInput       map[int]mtp.SyncInput
-	syncErr            map[int]error
-	disabled           map[int]string
-	disableErr         error
-	disablePhase       string
-	disableCause       error
-	failure            error
-	mtpCommits         []int
-	events             []string
+	active       []bool
+	needsPrefill []bool
+	canSpeculate []bool
+	hasRound     []bool
+	pending      []bool
+	snapshot     map[int]bool
+	candidates   map[int][]llama.Token
+	draftErr     error
+	prefillErr   map[int]error
+	prefillInput map[int]mtp.SyncInput
+	syncErr      map[int]error
+	disabled     map[int]string
+	disableErr   error
+	disablePhase string
+	disableCause error
+	failure      error
+	mtpCommits   []int
+	events       []string
 }
 
 func (fh *fakeHost) SlotCount() int                      { return len(fh.active) }
@@ -369,25 +374,29 @@ func (fh *fakeHost) ClassicGenerationInput(slot int) (classic.GenerationInput, e
 
 func (*fakeHost) CommitClassicDraft(int, classic.GenerationResult) {}
 
-func (fh *fakeHost) MTPDraftInput(slot int) (mtp.DraftInput, error) {
+func (fh *fakeHost) MTPDraftInput(slot int) (mtp.DraftInput, bool) {
+	if len(fh.candidates[slot]) == 0 {
+		return mtp.DraftInput{}, true
+	}
 	fh.event("generate", slot)
-	candidates := fh.candidates[slot]
-	return mtp.DraftInput{
-		Token:      1,
-		Hidden:     []float32{1},
-		Count:      len(candidates),
-		IsEOG:      func(llama.Token) bool { return false },
-		NextHidden: func() []float32 { return []float32{1} },
-		DecodeStep: func(_ llama.Token, _ llama.Pos, _ []float32) (llama.Token, bool, error) {
-			if fh.disableDuringDraft[slot] {
-				fh.canSpeculate[slot] = false
-				return 0, false, nil
-			}
-			next := candidates[0]
-			candidates = candidates[1:]
-			return next, true, nil
+	return mtp.DraftInput{Hidden: []float32{1}, Count: len(fh.candidates[slot]), SeqIDs: []llama.SeqId{llama.SeqId(slot)}}, true
+}
+
+func (fh *fakeHost) MTPDraftBatch() mtp.DraftBatch {
+	var slots []llama.SeqId
+	depth := -1
+	return mtp.DraftBatch{
+		TargetSpace: 8,
+		Clear:       func() error { slots = slots[:0]; depth++; return nil },
+		Add: func(_ llama.Token, _ llama.Pos, ids []llama.SeqId, _ []float32) error {
+			slots = append(slots, ids[0])
+			return nil
 		},
-	}, nil
+		Decode:     func() error { return fh.draftErr },
+		Sample:     func(row int32) llama.Token { return fh.candidates[int(slots[row])][depth] },
+		IsEOG:      func(llama.Token) bool { return false },
+		NextHidden: func(int32) []float32 { return []float32{1} },
+	}
 }
 
 func (fh *fakeHost) CommitMTPDraft(slot int, _ mtp.DraftResult) {
