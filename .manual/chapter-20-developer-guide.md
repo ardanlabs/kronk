@@ -280,6 +280,10 @@ permit, counter, reservation and worker exactly once, including early errors.
 The producer owns completion of its output. A consumer that stops reading must
 signal cancellation so a blocked send cannot strand the operation.
 
+Channel closure alone does not establish success for synchronous `Chat`.
+Require a finish reason. If the channel closes without one, return the
+context error when available, otherwise report an incomplete response.
+
 Coordinate unload with admission and outstanding work. A caller's deadline
 does not prove that native work has stopped. Check the backend's shutdown
 contract before reusing a handle or releasing its memory budget.
@@ -292,6 +296,13 @@ A generation slot owns one active job at a time. Its sequence ID isolates
 native state inside a shared context. Preserve the mapping from every input
 token and media position to its sequence and from every output row to its job.
 Test unequal prompt lengths and completion times so a swapped index is visible.
+
+If a stream send would block, park that slot and let the batch loop continue
+with other slots. The delivery worker owns only the unsent responses from
+the current round. Deliver them in order, including tool deltas, finish and
+usage. The batch loop retains the native state and keeps the slot assigned
+until the worker reports completion, cancellation or shutdown. Only then can
+the loop resume generation or finish the job and release the slot.
 
 Reset request-specific parser, sampler, proposal, media, cancellation and error
 state on reuse. Eligible successful text work can leave a resident sequence.
@@ -424,6 +435,11 @@ alone cannot establish where the next token belongs. Consume or copy borrowed
 native outputs before another decode or projection can overwrite them. Replay
 projected embeddings with their positions and pair any independent draft
 snapshot with the same target boundary and hidden state.
+
+For a text-only suffix after a cached M-RoPE media prefix, queue the tokens
+for ordinary chunked text prefill. Decoding the entire suffix during slot
+setup would delay other slots. Start at the cached logical position and use
+the physical count of cached KV cells for prompt accounting.
 
 #### 20.6.3 Parser registry ownership
 
