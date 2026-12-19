@@ -289,12 +289,20 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 		}
 		if residentReused {
 			cacheIdx = llama.Pos(residentPosition)
+		}
+		switch {
+		case residentReused && match.recovery != nil:
+			e.model.log(job.ctx, "start-slot", "status", "imc-resident-recovery-hit", "slot", s.id, "seq", s.seqID,
+				"reused_input_tokens", residentPosition, "fallback_position", job.imcRestorePosition,
+				"common_prefix_tokens", match.commonPrefix, "additional_prefill_tokens", match.candidate-residentPosition,
+				"input_tokens_to_decode", len(job.samplerPromptTokens)-residentPosition)
+		case residentReused:
 			e.model.log(job.ctx, "start-slot", "status", "imc-resident-hit", "execution_source", "resident",
 				"slot", s.id, "seq", s.seqID, "reused_input_tokens", residentPosition,
 				"input_tokens_to_decode", len(job.samplerPromptTokens)-residentPosition,
 				"fallback_position", job.imcRestorePosition, "stable_position", job.imcNewTotalCached,
 				"target_restore_calls", 0, "draft_restore_calls", 0, "target_restore_bytes_avoided", restoreLength)
-		} else if job.imcTokenPlan {
+		case job.imcTokenPlan:
 			e.logResidentMiss(s, match, residentReason, fallbackSource)
 		}
 
@@ -308,7 +316,7 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			}
 		}
 
-		// A resident hit skips both target and independent draft restoration.
+		// A resident hit skips both full session snapshots.
 		if cacheIdx > 0 && len(kvState) == 0 && !job.imcClearSeq && !residentReused {
 			invalidateErr := e.model.imcInvalidateReservedSession(job.ctx, job.imcSession)
 			e.finishSlot(s, errors.Join(fmt.Errorf("start-slot: imc externalized state is empty for seq %d", s.seqID), invalidateErr))
