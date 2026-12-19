@@ -4,9 +4,10 @@
 (* the request queue, slot ownership, cancellation, finish, delivery to a  *)
 (* slow consumer, and stop.  The code is batchgen_engine.go,               *)
 (* batchgen_schedule.go, batchgen_finish.go, batchgen_delivery.go and      *)
-(* batchgen_shutdown.go, plus Model.chatStreaming and submitToBatchEngine  *)
-(* in chat.go.  Manual sections 20.5.3 and 20.5.4 state the rules; the     *)
-(* invariants at the end of this file are those rules.                     *)
+(* batchgen_shutdown.go, plus Model.chatStreaming (with the deferred       *)
+(* function of its goroutine) and submitToBatchEngine in chat.go.  Manual  *)
+(* sections 20.5.3 and 20.5.4 state the rules; the invariants at the end   *)
+(* of this file are those rules.                                           *)
 (*                                                                         *)
 (* The engine loop is one goroutine.  The other goroutines are the         *)
 (* callers that submit, the caller of stop, one delivery worker for each   *)
@@ -19,23 +20,41 @@
 (* on each action names the Go code it stands for.  When that code         *)
 (* changes, change the action with it.                                     *)
 (*                                                                         *)
-(* Four things are folded into one step.  finishSlot reads the request     *)
+(* Five things are folded into one step.  finishSlot reads the request     *)
 (* context several times; the model reads it once.  releaseSlot and        *)
 (* failJob lower the stream counter and then close the stream; the model   *)
 (* does both at once.  A worker closes its done channel and then wakes     *)
 (* the loop; the model does both at once.  drainSlots fails the waiting    *)
-(* jobs one after another; the model fails them together.                  *)
+(* jobs one after another; the model fails them together.  With MTP,       *)
+(* finishSlot called while the slots consume the shared target outputs     *)
+(* (consumeTargetOutputs) only marks the slot inactive (finishPending),    *)
+(* and the loop calls finishSlotNow for it once every slot has consumed    *)
+(* them; the model finishes the slot at once.  In between the loop works   *)
+(* only on other slots, and finishSlotNow reads the context, the stopped   *)
+(* flag and the stream itself; CommitBatch visits slots in any order,      *)
+(* which covers that.                                                      *)
 (*                                                                         *)
 (* Left out on purpose: tokens, sampling, parsers and the content of a     *)
 (* response (a stream carries "delta", "final" and "err"); how many        *)
-(* tokens a prompt has (prefill is one decode); media preparation and      *)
-(* the isolated media decode; speculative decoding, including a finish     *)
-(* it defers; IMC, except that a job holds one session reservation until   *)
-(* the slot releases it (.tla/imc covers the rest); which free slot        *)
-(* fillSlots prefers; a failed prepareChat, which never reaches the        *)
-(* engine; the timeout of the context given to stop; and Model.Unload      *)
-(* after stop returns (.tla/admission covers it).  The stream buffer is    *)
-(* ChanCap, not 32.                                                        *)
+(* tokens a prompt has (prefill is one decode); the max_reasoning_tokens   *)
+(* budget, which can only fail a slot; the reasoning recovery checkpoint,  *)
+(* host memory that only a resident sequence carries on; media             *)
+(* preparation and the isolated media decode; speculative decoding,        *)
+(* including a finish it defers and the MTP draft and mirror batches       *)
+(* that several slots share (a failed one disables MTP for every slot in   *)
+(* it and fails only a slot whose draft sequence cannot be cleared, so     *)
+(* SlotErrors covers it); IMC, except that a job holds one session         *)
+(* reservation until the slot releases it (.tla/imc covers the rest; the   *)
+(* code may give the reservation back sooner, at publication or with a     *)
+(* deferred snapshot, and chatJob.releaseIMCReservation makes every later  *)
+(* release do nothing); the steps of IMC preparation and of                *)
+(* finishStartSlot, except that they can fail a prefilling slot;           *)
+(* output-free decodes that are still in flight when the next step starts  *)
+(* (waitForPendingDecode); which free slot fillSlots prefers               *)
+(* (matchResident); a failed prepareChat, which never reaches the engine;  *)
+(* the timeout of the context given to stop; and Model.Unload after stop   *)
+(* returns (.tla/admission covers it).  The stream buffer is ChanCap, not  *)
+(* 32.                                                                     *)
 (*                                                                         *)
 (* The engine does not limit how many jobs wait.  requestQ is bounded,     *)
 (* but fillSlots moves it into pendingJobs, which is not.  The limit of    *)
@@ -54,7 +73,7 @@ CONSTANTS
     QueueCap,       \* capacity of batchEngine.requestQ
     ChanCap,        \* buffer of one response stream (streamChBuffer)
     MaxDeltas,      \* most "delta" responses one job produces
-    SlotErrors,     \* TRUE: a slot can fail on its own (start, staging, sampling)
+    SlotErrors,     \* TRUE: a slot can fail on its own (start, prepare, staging, sampling, MTP)
     DecodeCanFail,  \* TRUE: the shared llama decode can fail
     Stuck           \* jobs whose consumer may stop reading and never cancel
 
@@ -200,7 +219,8 @@ Init ==
 -----------------------------------------------------------------------------
 (* Building blocks.  None of these is an action on its own. *)
 
-\* failJob, and the failure path of submitToBatchEngine: release the
+\* failJob, and a refused submit (the deferred function in chatStreaming's
+\* goroutine, when submitToBatchEngine returns an error): release the
 \* reservation, lower the stream counter, send one error response and close
 \* the stream.  These jobs never sent anything, so the stream has room.
 \* What a closed stream still buffers is the consumer's; the model forgets it.
@@ -312,7 +332,8 @@ Start(j) ==
                    queueVars, epc, todo, assembling, rows, prefPicked, wake, stopVars>>
 
 \* batchEngine.submit: admissionMu.RLock and the check of stopped.  A caller
-\* that is refused releases its reservation and ends its own stream.
+\* that is refused releases its reservation and ends its own stream; the
+\* engine never saw the job.
 SubmitEnter(j) ==
     /\ jpc[j] = "submit"
     /\ IF stopped
@@ -490,8 +511,11 @@ StartSlot(s, j) ==
                    streams, delta>>
 
 \* fillSlots, one pending job: fail it if cancelled, start it on a slot that
-\* is neither active, parked, nor released while this batch is assembling,
-\* or keep it pending.  startSlot can fail and finish the slot at once.
+\* is neither active, parked, nor released while this batch is assembling
+\* (slotAvailable), or keep it pending.  startSlot can fail and finish the
+\* slot at once.  slotAvailable also refuses a slot with finishPending set;
+\* the loop clears that flag in the batch that set it, so fillSlots never
+\* sees it.
 FillSlots ==
     /\ epc = "fill"
     /\ IF fillQ = <<>>
@@ -518,6 +542,12 @@ FillSlots ==
 \* stageGeneration and stageTextPrefill, one slot.  Every generating slot
 \* adds a row; one prefilling slot per batch does.  Both check the request
 \* context first, and addPrefillChunk also checks shutdownCh.
+\*
+\* A prefilling slot can also fail on its own while the batch is assembled:
+\* in advanceIMCPreparation or resumeMediaSetup (admitBatch), in
+\* finishStartSlot when its preparation ends, or in addPrefillChunk.  Only
+\* that slot is finished.  The model lets it happen at any point of this
+\* pass; in the code the first two come before stageGeneration.
 Stage(s) ==
     LET j == sjob[s]
     IN  /\ epc = "stage"
@@ -532,12 +562,15 @@ Stage(s) ==
                      \/ /\ SlotErrors
                         /\ Finish(s, j, FALSE)
                         /\ UNCHANGED <<rows, prefPicked>>
-           ELSE IF prefPicked
-           THEN Skip /\ UNCHANGED <<rows, prefPicked>>
-           ELSE /\ prefPicked' = TRUE
-                /\ IF cancelled[j] \/ shutClosed
-                   THEN Finish(s, j, FALSE) /\ UNCHANGED rows
-                   ELSE rows' = rows \cup {<<s, j>>} /\ Skip
+           ELSE \/ IF prefPicked
+                   THEN Skip /\ UNCHANGED <<rows, prefPicked>>
+                   ELSE /\ prefPicked' = TRUE
+                        /\ IF cancelled[j] \/ shutClosed
+                           THEN Finish(s, j, FALSE) /\ UNCHANGED rows
+                           ELSE rows' = rows \cup {<<s, j>>} /\ Skip
+                \/ /\ SlotErrors
+                   /\ Finish(s, j, FALSE)
+                   /\ UNCHANGED <<rows, prefPicked>>
         /\ UNCHANGED <<cancelled, queueVars, epc, assembling, wake, stopVars>>
 
 \* decodeBatch.  An empty batch is not decoded.
@@ -576,26 +609,33 @@ SendDelta(j) ==
 
 \* commitBatch and the sampling that follows it, one slot.  A staged row is
 \* applied only if its slot is still active (DecodeBatch leaves the others
-\* out of todo).  A prefill row ends prefill; a
-\* generation row yields one response, the end of generation, or an error.
-\* A send to a cancelled job fails and finishes the slot.
+\* out of todo).  A prefill row ends prefill; a generation row yields
+\* responses, then possibly the end of generation or an error.  One round
+\* can send several responses and then end: a token can release several
+\* stop-gate pieces and then reach max_tokens, and MTP sends every accepted
+\* token of a verified prefix.  So a response may leave the slot in todo,
+\* and the finish that follows can find job.pending non-empty.  A send to a
+\* cancelled job fails and finishes the slot.
 CommitBatch(s) ==
     LET j == sjob[s]
     IN  /\ epc = "commit"
         /\ s \in todo
-        /\ todo' = todo \ {s}
         /\ IF sphase[s] = "prefill"
            THEN /\ sphase' = [sphase EXCEPT ![s] = "gen"]
+                /\ todo' = todo \ {s}
                 /\ UNCHANGED <<sjob, sactive, sdeliv, dfin, quar, resident, workVars,
                                chanVars, acctVars>>
            ELSE \/ /\ ~cancelled[j]
                    /\ delta[j] < MaxDeltas
                    /\ delta' = [delta EXCEPT ![j] = @ + 1]
                    /\ SendDelta(j)
+                   /\ \E more \in BOOLEAN :
+                          todo' = IF more THEN todo ELSE todo \ {s}
                    /\ UNCHANGED <<jpc, closes, resv, result, streams, slotVars,
                                   workVars>>
-                \/ Finish(s, j, TRUE)
-                \/ (cancelled[j] \/ SlotErrors) /\ Finish(s, j, FALSE)
+                \/ /\ todo' = todo \ {s}
+                   /\ \/ Finish(s, j, TRUE)
+                      \/ (cancelled[j] \/ SlotErrors) /\ Finish(s, j, FALSE)
         /\ UNCHANGED <<cancelled, queueVars, epc, assembling, rows, prefPicked, wake,
                        stopVars>>
 

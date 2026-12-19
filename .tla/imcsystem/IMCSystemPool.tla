@@ -11,7 +11,8 @@
 (* published entry, or notes the boundary at which a missing one can be    *)
 (* built.  The single batch-loop goroutine does everything else: it        *)
 (* restores from a pinned entry (continueStartSlot) and builds a missing   *)
-(* one (snapshotSystemCache).  Both run from start to end inside one       *)
+(* one (snapshotSystemCache, called from advanceIMCPreparationSlot and     *)
+(* advanceIMCMediaPreparation).  Both run from start to end inside one     *)
 (* batch-loop call.  The variable `loop` names the job whose call the      *)
 (* batch loop is in; request goroutines run between any two of its steps,  *)
 (* other jobs' batch-loop steps do not.                                    *)
@@ -28,14 +29,17 @@
 (*                                                                         *)
 (* Left out on purpose: tokens, hashes and templates; the working session  *)
 (* the request restores into (IMCPublication.tla models it; here a reader  *)
-(* that leaves the pool is done); the planner's "server busy" return,      *)
-(* which undoes its pin in the cacheMu section that took it; pendingH,     *)
-(* which is written and read in the same steps as the draft bytes;         *)
-(* imcSystemCacheStore, which only allocates an empty store; lastUsed (a   *)
-(* build may replace any idle entry, not only the least recently used);    *)
-(* restoreCount, snapshotBytes and IMCSystemCaches, which only report;     *)
-(* memory accounting (System entries are excluded from reclamation);       *)
-(* slots and the queue bound.                                              *)
+(* that leaves the pool is done); the planner's "server busy" and failed   *)
+(* reset returns (imcReserveRebuild), which come before it looks at the    *)
+(* pool and so hold no pin; the resident sequence a slot may still hold,   *)
+(* except that it can make a restore unnecessary; a deferred snapshot of   *)
+(* the working session (imc_defer.go), which does not touch the pool;      *)
+(* pendingH, which is written and read in the same steps as the draft      *)
+(* bytes; imcSystemCacheStore, which only allocates an empty store;        *)
+(* lastUsed (a build may replace any idle entry, not only the least        *)
+(* recently used); restoreCount, snapshotBytes and IMCSystemCaches, which  *)
+(* only report; memory accounting (System entries are excluded from        *)
+(* reclamation); slots and the queue bound.                                *)
 (*                                                                         *)
 (* Nobody waits in this protocol.  A planner that meets an entry under     *)
 (* construction treats the prefix as missing and plans a build of its own; *)
@@ -101,7 +105,7 @@ RestorePCs == {"rtarget", "rdraft", "rbad", "rend"}
 
 BuildPCs == {"breset", "bfill", "bdraft", "bpub", "abort", "abort2"}
 
-PCs == {"idle", "reset", "queued"} \cup RestorePCs \cup BuildPCs
+PCs == {"idle", "queued"} \cup RestorePCs \cup BuildPCs
 
 TypeOK ==
     /\ ent \in [Entries ->
@@ -149,20 +153,21 @@ Leave(j) ==
 (* The request goroutine. *)
 
 \* processIMCTokenPlan / processIMCMediaPlans, when no working session
-\* serves the request.  imcFindSystemCache pins a published entry in the
-\* planner's cacheMu section.  The text planner then drops cacheMu to reset
-\* its destination session ("reset"); the media planner looks for the entry
-\* after that reset, in one section ("queued").  With no entry the planner
-\* sets imcSystemBoundaryTokens and the request will try to build one.
+\* serves the request.  Both planners first reserve and reset a destination
+\* session (imcReserveRebuild, which drops cacheMu for the reset and takes
+\* it again), and only then, in the cacheMu section that ends the plan,
+\* call imcFindSystemCache, which pins a published entry.  Nothing in the
+\* planner can fail after the pin.  With no entry the planner sets
+\* imcSystemBoundaryTokens and the request will try to build one.
 Plan(j, p) ==
     /\ job[j].pc = "idle"
     /\ ~unloaded
     /\ IF \E e \in Entries : Visible(e) /\ ent[e].tok = p
-       THEN \E e \in Entries, next \in {"reset", "queued"} :
+       THEN \E e \in Entries :
               /\ Visible(e) /\ ent[e].tok = p
               /\ ent' = [ent EXCEPT ![e].pins = @ + 1]
               /\ job' = [job EXCEPT ![j] =
-                           [IdleJob EXCEPT !.pc = next, !.kind = "restore",
+                           [IdleJob EXCEPT !.pc = "queued", !.kind = "restore",
                                            !.pre = p, !.ent = e,
                                            !.pinned = TRUE]]
        ELSE /\ job' = [job EXCEPT ![j] =
@@ -171,21 +176,13 @@ Plan(j, p) ==
             /\ UNCHANGED ent
     /\ UNCHANGED <<loop, unloaded>>
 
-\* processIMCTokenPlan after resetSessionForRequest: a failed reset gives
-\* the pin back and fails the request.
-PlanResetDone(j, ok) ==
-    /\ job[j].pc = "reset"
-    /\ IF ok
-       THEN /\ job' = [job EXCEPT ![j].pc = "queued"]
-            /\ UNCHANGED ent
-       ELSE Leave(j)
-    /\ UNCHANGED <<loop, unloaded>>
-
-\* The request never reaches its restore or its boundary: prepareChat or
-\* submit fails (releaseIMCReservationIfHeld), it is cancelled in the queue
-\* or the engine shuts down (failJob), or startSlot fails before
-\* continueStartSlot (finishSlot).  A build request that ends here, or whose
-\* prefill never stops at the boundary, builds nothing.
+\* The request never reaches its restore or its boundary: prepareChat
+\* fails, or submit fails and chatStreaming's deferred function runs (both
+\* call releaseIMCReservationIfHeld), it is cancelled in the queue or the
+\* engine shuts down (failJob), or startSlot fails before continueStartSlot
+\* (finishSlot).  A build request that ends here, or whose prefill never
+\* stops at the boundary (a resident sequence already reaches past it),
+\* builds nothing.
 Abandon(j) ==
     /\ job[j].pc = "queued"
     /\ Leave(j)
@@ -216,11 +213,13 @@ RestoreStart(j) ==
             /\ UNCHANGED ent
     /\ UNCHANGED unloaded
 
-\* continueStartSlot: Bytes and StateSeqSetData, outside cacheMu.  "skip"
-\* is a resident sequence that makes the restore unnecessary.  "bad" is a
-\* failed read, or a restore that took fewer bytes than the entry holds:
-\* imcInvalidateReservedSession clears the request's working session, and
-\* the System entry is not touched.
+\* continueStartSlot: readIMCSnapshot and StateSeqSetData, outside cacheMu.
+\* "skip" is a resident sequence that makes the restore unnecessary
+\* (resumeResidentSequence).  "bad" is a failed resident check, a failed
+\* read, a read of the wrong length, or a restore that took fewer bytes
+\* than the entry holds.  The last two call imcInvalidateReservedSession,
+\* which clears the request's working session; a cancelled read does not.
+\* The System entry is not touched in any of them.
 RestoreTarget(j, outcome) ==
     /\ job[j].pc = "rtarget"
     /\ outcome \in {"ok", "skip", "bad"}
@@ -257,11 +256,13 @@ Victims ==
         empty == {e \in free : ent[e].tok = NoPrefix}
     IN  IF empty # {} THEN empty ELSE free
 
-\* snapshotSystemCache: prefill stopped exactly at the System boundary,
-\* then imcReserveSystemCache, one cacheMu section.  Nothing is reserved
-\* when the prefix is under construction, when it is already published, or
-\* when every entry is being built or pinned.  Otherwise the victim keeps
-\* its published metadata and gets the marker and the new identity.
+\* snapshotSystemCache: prefill stopped exactly at the System boundary
+\* (capAtCheckpoints), then waitForPendingDecode and imcReserveSystemCache,
+\* one cacheMu section.  Nothing is reserved when the pending decode
+\* failed, when the prefix is under construction, when it is already
+\* published, or when every entry is being built or pinned.  Otherwise the
+\* victim keeps its published metadata and gets the marker and the new
+\* identity.
 BuildReserve(j) ==
     LET p == job[j].pre
     IN  /\ job[j].pc = "queued" /\ job[j].kind = "build"
@@ -289,10 +290,10 @@ BuildReset(j) ==
                 /\ job' = [job EXCEPT ![j].pc = "bfill"]
         /\ UNCHANGED <<loop, unloaded>>
 
-\* snapshotSystemCache: StateSeqGetSize, Prepare, StateSeqGetData and
+\* snapshotSystemCache: imcSnapshotSize, Prepare, StateSeqGetData and
 \* Commit.  The store has a length only after Commit, and Prepare and
-\* Commit both refuse a cancelled context.  ~ok is an empty or short
-\* extract.
+\* Commit both refuse a cancelled context.  ~ok is a failed synchronize in
+\* imcSnapshotSize, or an empty or short extract.
 BuildFill(j, ok) ==
     LET e == job[j].ent
     IN  /\ job[j].pc = "bfill"
@@ -307,8 +308,10 @@ BuildFill(j, ok) ==
 \* snapshotSystemCache: snapshotDraftCheckpoint.  A missing draft snapshot
 \* is logged and the build goes on to publish the target alone.
 \*   "ok"    the drafter's bytes are committed
-\*   "none"  the snapshot failed and the store is empty: the deferred Reset
-\*           ran, or the failure came after Prepare dropped the length
+\*   "none"  the snapshot failed (no draft state at the boundary, a short
+\*           extract, a refused Commit) and the store is empty: the
+\*           deferred Reset ran, or the failure came after Prepare dropped
+\*           the length
 \*   "kept"  the context was cancelled before Prepare: Prepare refuses, the
 \*           deferred Reset refuses, and the store keeps the bytes it had
 \*           when the entry was chosen
@@ -386,7 +389,6 @@ Trouble(j) == Abandon(j) \/ Cancel(j)
 
 \* What the code does next once it is running, whatever the outcome.
 Step(j) ==
-    \/ PlanResetDone(j, TRUE) \/ PlanResetDone(j, FALSE)
     \/ RestoreStart(j)
     \/ \E o \in {"ok", "skip", "bad"} : RestoreTarget(j, o)
     \/ RestoreDraft(j) \/ RestoreEnd(j)
