@@ -151,6 +151,11 @@ func (b Backend) validateDimensions(target, draft llama.Model) (int, error) {
 		}
 		return nEmbd, nil
 	}
+	targetTokens := llama.VocabNTokens(llama.ModelGetVocab(target))
+	draftTokens := llama.VocabNTokens(llama.ModelGetVocab(draft))
+	if targetTokens <= 0 || targetTokens != draftTokens {
+		return 0, fmt.Errorf("MTP vocabulary mismatch: target has %d tokens, draft has %d tokens", targetTokens, draftTokens)
+	}
 	if b.sharedKV {
 		nEmbd, nEmbdOut := int(llama.ModelNEmbd(target)), int(llama.ModelNEmbdOut(draft))
 		if nEmbd <= 0 {
@@ -160,11 +165,6 @@ func (b Backend) validateDimensions(target, draft llama.Model) (int, error) {
 			return 0, fmt.Errorf("mtp-shared: assistant n_embd_out %d != target n_embd %d", nEmbdOut, nEmbd)
 		}
 		return nEmbd, nil
-	}
-	targetTokens := llama.VocabNTokens(llama.ModelGetVocab(target))
-	draftTokens := llama.VocabNTokens(llama.ModelGetVocab(draft))
-	if targetTokens != draftTokens {
-		return 0, fmt.Errorf("mtp-separate vocabulary mismatch: target has %d tokens, draft has %d tokens", targetTokens, draftTokens)
 	}
 	nEmbd, draftNEmbd := int(llama.ModelNEmbdOut(target)), int(llama.ModelNEmbdOut(draft))
 	if nEmbd <= 0 || draftNEmbd != nEmbd {

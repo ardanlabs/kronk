@@ -102,21 +102,6 @@ func (e *batchEngine) CommitClassicDraft(slotID int, result classicengine.Genera
 	s.specDraftedTotal += len(result.Candidates)
 }
 
-func (e *batchEngine) MTPDraftInput(slotID int) (mtp.DraftInput, error) {
-	return e.mtpDraftInput(e.slots[slotID])
-}
-
-func (e *batchEngine) CommitMTPDraft(slotID int, result mtp.DraftResult) {
-	s := e.slots[slotID]
-	s.draftTokensBuf = result.Candidates
-	s.mtp.DraftHidden = result.Hidden
-	s.draftNPast = result.Position
-	if mtpUsesSharedKV(e.model.draft) && len(result.Hidden) == mtpResources(e.model.draft).EmbeddingSize() {
-		s.mtp.PendingHidden = append(s.mtp.PendingHidden[:0], result.Hidden...)
-	}
-	s.specDraftedTotal += len(result.Candidates)
-}
-
 func (e *batchEngine) CommitSpeculative(slotID int, candidates []llama.Token, targetRange speculation.TargetRange) error {
 	s := e.slots[slotID]
 	s.specBasePast = targetRange.BasePos
@@ -135,63 +120,12 @@ func (e *batchEngine) CommitSpeculative(slotID int, candidates []llama.Token, ta
 	return nil
 }
 
-func (e *batchEngine) TrackTargetRange(slotID int, targetRange speculation.TargetRange) {
-	s := e.slots[slotID]
-	s.mtp.TrackTargetRange(targetRange)
-}
-
-func (e *batchEngine) ResetTargetRange(slotID int) {
-	s := e.slots[slotID]
-	s.mtp.ClearTargetRange()
-}
-
 func (e *batchEngine) HasSpeculativeRound(slotID int) bool {
 	return e.slots[slotID].specDraftTokens != nil
 }
 
 func (e *batchEngine) HasPendingFinalize(slotID int) bool {
 	return e.slots[slotID].specPendingFinalize
-}
-
-func (e *batchEngine) MTPSyncInput(slotID int, effectiveCount int) (mtp.SyncInput, error) {
-	s := e.slots[slotID]
-	if !s.mtp.HasTargetRows || s.mtp.Disabled {
-		return mtp.SyncInput{}, nil
-	}
-
-	resources := mtpResources(e.model.draft)
-	count := int(s.mtp.TargetRange.Count)
-	if effectiveCount > 0 {
-		count = effectiveCount
-	}
-	start := int(s.mtp.TargetRange.Start)
-	totalRows := e.batch.len()
-	if start < 0 || count <= 0 || start+count > totalRows {
-		return mtp.SyncInput{}, fmt.Errorf("target rows unavailable for range [%d..%d)", start, start+count)
-	}
-	var hiddenRows []float32
-	nEmbd := resources.EmbeddingSize()
-	if len(s.mtp.VerifyHidden) >= count*nEmbd {
-		hiddenRows = s.mtp.VerifyHidden[:count*nEmbd]
-	} else if !resources.DeviceRows() {
-		hidden := resources.TargetHidden(totalRows)
-		if hidden == nil {
-			return mtp.SyncInput{}, fmt.Errorf("target pre-norm rows unavailable for range [%d..%d)", start, start+count)
-		}
-		hiddenRows = hidden[start*nEmbd : (start+count)*nEmbd]
-	}
-	return e.mtpSyncInput(s, e.batch.entries[start:start+count], hiddenRows, s.mtp.TargetRange.BasePos+llama.Pos(count), start)
-}
-
-func (e *batchEngine) CommitMTPSync(slotID int, result mtp.SyncResult) {
-	if !result.Active {
-		return
-	}
-	s := e.slots[slotID]
-	s.mtp.PendingHidden = result.PendingHidden
-	s.draftNPast = result.Position
-	s.mtp.VerifyHidden = s.mtp.VerifyHidden[:0]
-	s.mtp.ClearTargetRange()
 }
 
 func (e *batchEngine) ProcessOrdinary(slotID int, buf []byte) {
@@ -307,18 +241,6 @@ func (e *batchEngine) CompleteClassicFinalize(slotID int, buf []byte, plan class
 	e.CompleteSpeculativeFinalize(slotID, buf, plan, hybridRestore)
 }
 
-func (e *batchEngine) MTPVerifyInput(slotID int, buf []byte) (mtp.VerifyInput, error) {
-	s := e.slots[slotID]
-	nDraft := len(s.specDraftTokens)
-	if s.mtp.HasTargetRows && !s.mtp.Disabled {
-		if err := e.captureVerifyPreNorm(s, 1+nDraft); err != nil {
-			s.mtp.VerifyHidden = s.mtp.VerifyHidden[:0]
-			s.mtp.Disable("verify-prenorm-capture")
-		}
-	}
-	return e.MatchVerifyInput(slotID, buf), nil
-}
-
 // MatchVerifyInput exposes target sampling/output without algorithm state.
 func (e *batchEngine) MatchVerifyInput(slotID int, buf []byte) speculation.MatchInput {
 	s := e.slots[slotID]
@@ -423,32 +345,6 @@ func (e *batchEngine) recordTargetSpecRollback(s *slot, snapshot bool) {
 	}
 	s.specTargetRollbacks[strategy]++
 	e.specTargetRollbacks[strategy]++
-}
-
-func (e *batchEngine) RollbackMTPDraft(slotID int, plan mtp.FinalizePlan) error {
-	s := e.slots[slotID]
-	ext, ownDraftKV := e.model.draft.(draftKVExternalizer)
-	if !ownDraftKV {
-		return nil
-	}
-	draft := ext.core()
-	draftBasePast := s.draftNPast - llama.Pos(plan.Drafted)
-	if draftBasePast < s.draftNPast {
-		removed, err := llama.MemorySeqRm(draft.mem, s.seqID, draftBasePast, s.draftNPast)
-		if err != nil {
-			return fmt.Errorf("removing MTP draft positions: %w", err)
-		}
-		if !removed {
-			return fmt.Errorf("removing MTP draft positions for seq %d", s.seqID)
-		}
-	}
-	s.draftNPast = draftBasePast
-	return nil
-}
-
-func (e *batchEngine) DisableMTP(slotID int, reason string, accepted int) error {
-	s := e.slots[slotID]
-	return e.disableMTPForRequestSpec(s.job.ctx, s, reason, accepted)
 }
 
 func (e *batchEngine) CompleteSpeculativeFinalize(slotID int, buf []byte, plan speculation.FinalizePlan, hybridRestore bool) {

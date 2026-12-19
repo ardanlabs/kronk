@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,6 +42,7 @@ type batchEngine struct {
 	// were written after finishSlot's initial clear.
 	batchReleased       []bool
 	batchAssembling     bool
+	consumingMTP        bool
 	batchIteration      uint64
 	imcPrepNext         int
 	prefillNext         int
@@ -287,16 +289,32 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 			return
 		}
 		e.commitBatch(ctx, &pending, started)
-		e.speculation.AfterTargetDecode(buf)
-		for _, s := range e.slots {
-			if s.recoveryRequested {
-				s.recoveryRequested = false
-				e.captureResidentRecovery(s)
-			}
-		}
+		e.consumeTargetOutputs(ctx, buf)
 	}
 	if pending.isolated != nil {
 		e.processIsolatedMediaSlot(pending.isolated, pending.mediaIdx, buf)
+	}
+}
+
+func (e *batchEngine) consumeTargetOutputs(ctx context.Context, buf []byte) {
+	e.consumingMTP = e.speculation.Mode() == speculation.ModeMTP
+	e.speculation.AfterTargetDecode(buf)
+	if e.consumingMTP && slices.Contains(e.batchReleased, true) {
+		e.model.decodeMu.Lock()
+		e.clearReleasedRows(ctx)
+		e.model.decodeMu.Unlock()
+	}
+	e.consumingMTP = false
+	for _, s := range e.slots {
+		if s.finishPending {
+			s.finishPending = false
+			e.finishSlotNow(s, s.finishErr)
+			continue
+		}
+		if s.recoveryRequested {
+			s.recoveryRequested = false
+			e.captureResidentRecovery(s)
+		}
 	}
 }
 
@@ -607,13 +625,8 @@ func (e *batchEngine) decodeBatch(ctx context.Context, stagedMedia *stagedMediaC
 	// Only ordinary, output-free text can remain in flight. A loaded projector
 	// does not consume target outputs; draft contexts can consume them even
 	// when no logits were requested.
-	deferCompletion := e.model.draft == nil && e.batch.outputFreeText()
-	for _, released := range e.batchReleased {
-		if released {
-			deferCompletion = false
-			break
-		}
-	}
+	released := slices.Contains(e.batchReleased, true)
+	deferCompletion := e.model.draft == nil && e.batch.outputFreeText() && !released
 	e.model.pendingDecode = true
 	var ret int32
 	var err error
@@ -634,10 +647,10 @@ func (e *batchEngine) decodeBatch(ctx context.Context, stagedMedia *stagedMediaC
 			err = e.afterDraftPrefill(stagedMedia.slot, e.batch, stagedMedia.rowStart, stagedMedia.nextPast)
 		}
 	}
-	for i, released := range e.batchReleased {
-		if released {
-			llama.MemorySeqRm(e.model.mem, e.slots[i].seqID, -1, -1)
-		}
+	// A successful MTP decode still has borrowed outputs. Defer even the
+	// second clear of slots released while this batch was being assembled.
+	if released && (err != nil || ret != 0 || e.speculation.Mode() != speculation.ModeMTP) {
+		e.clearReleasedRows(ctx)
 	}
 	e.model.decodeMu.Unlock()
 	e.batchAssembling = false
@@ -647,6 +660,20 @@ func (e *batchEngine) decodeBatch(ctx context.Context, stagedMedia *stagedMediaC
 		return decodeStarted, decodeError(ret, err)
 	}
 	return decodeStarted, nil
+}
+
+// clearReleasedRows runs under decodeMu after the original job has ended.
+func (e *batchEngine) clearReleasedRows(ctx context.Context) {
+	for i, released := range e.batchReleased {
+		if !released {
+			continue
+		}
+		seq := e.slots[i].seqID
+		removed, err := llama.MemorySeqRm(e.model.mem, seq, -1, -1)
+		if err != nil || !removed {
+			e.model.log(ctx, "batch-engine", "status", "released-rows-cleanup-failed", "slot", i, "seq", seq, "removed", removed, "err", err)
+		}
+	}
 }
 
 func (e *batchEngine) commitBatch(ctx context.Context, p *batchPrefill, decodeStarted time.Time) {

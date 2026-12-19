@@ -2027,6 +2027,7 @@ Response so far      The capital of France is Paris and it is`}</code></pre>
           <p><strong>Requiring a method makes a missing or incompatible drafter a model-load error.</strong> Do not supply a classic <code>draft-model.model-id</code> when requiring MTP, DSpark, or DFlash2. Automatic selection can skip an unsupported method, but errors loading an already selected drafter can still prevent the model from loading. A successful load does not guarantee drafting on every request.</p>
           <h4 id="mtp-compatibility">MTP compatibility</h4>
           <p>Check the exact downloaded GGUF and the installed llama.cpp library. Some files retain MTP metadata even though the publisher removed the prediction weights. Neither an MTP filename nor a larger <code>ndraft</code> supplies missing weights. If the library lacks MTP support, <code>auto</code> can run the target alone; <code>speculation: mtp</code> fails to load it.</p>
+          <p><code>ndraft</code> limits proposed tokens per round. Supported Qwen and Nemotron models reuse one MTP block for every proposal, so <code>ndraft: 3</code> does not require three blocks. A Gemma4 assistant runs all its layers for each proposal.</p>
           <table className="flags-table">
             <thead>
               <tr>
@@ -5103,7 +5104,7 @@ Lowest    Kronk baseline`}</code></pre>
             <li>The model's <code>sampling-parameters.seed</code>.</li>
             <li>A newly generated random seed.</li>
           </ol>
-          <p>A participating session retains the selected seed across turns. An explicit request seed replaces its previous seed. Resetting or reassigning the session clears the retained value. Without a match, the configured seed still applies.</p>
+          <p>A writable session retains the selected seed across turns. An explicit request seed replaces its previous seed. Read-only hits and automatic rollback forks inherit the parent session's seed. An explicit seed on a fork applies only to that request. Resetting or reassigning the session clears the retained value. Without a match, the configured seed still applies.</p>
           <p>Seeded requests do not consume each other's randomness. For repeatability, keep the request, sampling settings, model files, Kronk and library versions, backend, devices, speculative mode, and batching conditions the same. A seed does not guarantee identical results when these change.</p>
           <h3 id="103-repetition-control">10.3 Repetition Control</h3>
           <p>Token penalties discourage individual tokens. DRY discourages repeated sequences. Both can consider prompt tokens as well as generated tokens, so penalties can make it harder to copy names, quote text, or repeat JSON keys.</p>

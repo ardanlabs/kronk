@@ -15,12 +15,19 @@ import (
 
 func TestQwen4ExpCompanionMTPResourceEstimates(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "qwen4exp-mtp.gguf")
-	writeTestGGUF(t, file, map[string]any{
-		"general.architecture":          "qwen4exp",
-		"qwen4exp.nextn_predict_layers": uint32(1),
-	})
 	target := filepath.Join(t.TempDir(), "target.gguf")
-	writeTestGGUF(t, target, map[string]any{"general.architecture": "llama"})
+	metadata := map[string]any{
+		"general.architecture":            "qwen4exp",
+		"qwen4exp.embedding_length":       uint32(2560),
+		"qwen4exp.block_count":            uint32(48),
+		"qwen4exp.hyper_connection.count": uint32(4),
+		"tokenizer.ggml.model":            "gpt2",
+		"tokenizer.ggml.tokens":           []string{"a b", "c"},
+	}
+	writeTestGGUF(t, target, metadata)
+	metadata["qwen4exp.block_count"] = uint32(49)
+	metadata["qwen4exp.nextn_predict_layers"] = uint32(1)
+	writeTestGGUF(t, file, metadata)
 	cfg := Config{ModelFiles: []string{target}, DrafterFile: file}
 
 	plan, err := resolveSpeculationPlan(t.Context(), nil, cfg)
@@ -33,6 +40,84 @@ func TestQwen4ExpCompanionMTPResourceEstimates(t *testing.T) {
 	}
 	if got := SpeculativeContextCount(cfg); got != 2 {
 		t.Errorf("SpeculativeContextCount = %d, want 2 for Qwen4Exp companion MTP", got)
+	}
+}
+
+func TestMTPCompanionSelection(t *testing.T) {
+	for _, tt := range []struct {
+		name, key string
+		value     any
+		wantErr   string
+	}{
+		{"same width wrong architecture", "general.architecture", "qwen35moe", "architecture"},
+		{"different token order", "tokenizer.ggml.tokens", []string{"c", "a b"}, "token-ID"},
+		{"same display different boundaries", "tokenizer.ggml.tokens", []string{"a", "b c"}, "token-ID"},
+		{"missing tokens", "tokenizer.ggml.tokens", nil, "token-ID"},
+		{"different tokenizer", "tokenizer.ggml.model", "other", "tokenizer"},
+		{"different width", "qwen35.embedding_length", uint32(4096), "output width"},
+		{"multiple own-KV blocks", "qwen35.nextn_predict_layers", uint32(2), "one MTP block"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			target, draft := filepath.Join(dir, "target.gguf"), filepath.Join(dir, "draft.gguf")
+			metadata := map[string]any{
+				"general.architecture": "qwen35", "qwen35.embedding_length": uint32(5120), "qwen35.block_count": uint32(65),
+				"tokenizer.ggml.model": "gpt2", "tokenizer.ggml.tokens": []string{"a b", "c"},
+			}
+			writeTestGGUF(t, target, metadata)
+			metadata["qwen35.nextn_predict_layers"] = uint32(1)
+			metadata[tt.key] = tt.value
+			if tt.value == nil {
+				delete(metadata, tt.key)
+			}
+			writeTestGGUF(t, draft, metadata, "blk.64.nextn.eh_proj.weight")
+			cfg := Config{ModelFiles: []string{target}, DrafterFile: draft}
+			plan, err := resolveSpeculationPlan(t.Context(), nil, cfg)
+			if err != nil || plan.Source != speculationSourceNone {
+				t.Fatalf("auto: got %+v, %v, want target only", plan, err)
+			}
+			cfg.Speculation = SpeculationMTP
+			if _, err := resolveSpeculationPlan(t.Context(), nil, cfg); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("mtp: got %v, want %q", err, tt.wantErr)
+			}
+			cfg.Speculation = SpeculationAuto
+			writeTestGGUF(t, target, map[string]any{"general.architecture": "qwen35", "qwen35.block_count": uint32(65), "qwen35.nextn_predict_layers": uint32(1)}, "blk.64.nextn.eh_proj.weight")
+			plan, err = resolveSpeculationPlan(t.Context(), nil, cfg)
+			if err != nil || plan.MTPArtifact != mtpArtifactEmbedded {
+				t.Errorf("auto: got %+v, %v, want embedded fallback", plan, err)
+			}
+		})
+	}
+}
+
+func TestEmbeddedMTPBlockCount(t *testing.T) {
+	for _, arch := range []string{"qwen35", "qwen35moe", "qwen4exp", "nemotron_h_moe"} {
+		t.Run(arch, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "model.gguf")
+			cfg := Config{ModelFiles: []string{file}}
+			metadata := map[string]any{
+				"general.architecture":         arch,
+				arch + ".block_count":          uint32(42),
+				arch + ".nextn_predict_layers": uint32(2),
+			}
+			writeTestGGUF(t, file, metadata, "blk.40.nextn.eh_proj.weight", "blk.41.nextn.eh_proj.weight")
+			plan, err := resolveSpeculationPlan(t.Context(), nil, cfg)
+			if err != nil || plan.Source != speculationSourceNone || plan.LoadMTP || mtpFilesEnabled(cfg.ModelFiles) {
+				t.Errorf("two blocks: got %+v, %v, want target only without MTP resources", plan, err)
+			}
+			cfg.Speculation = SpeculationMTP
+			if _, err := resolveSpeculationPlan(t.Context(), nil, cfg); err == nil || !strings.Contains(err.Error(), "one MTP block, got 2") {
+				t.Errorf("explicit MTP: got %v, want block count error", err)
+			}
+
+			metadata[arch+".nextn_predict_layers"] = uint32(1)
+			writeTestGGUF(t, file, metadata, "blk.41.nextn.eh_proj.weight")
+			cfg.Speculation = SpeculationAuto
+			plan, err = resolveSpeculationPlan(t.Context(), nil, cfg)
+			if err != nil || plan.MTPArtifact != mtpArtifactEmbedded || plan.NDraft != 3 {
+				t.Errorf("one block: got %+v, %v, want embedded MTP with depth 3", plan, err)
+			}
+		})
 	}
 }
 
@@ -181,6 +266,18 @@ func writeTestGGUFWithTensors(t *testing.T, file string, metadata map[string]any
 			}
 			if err := binary.Write(&data, binary.LittleEndian, value); err != nil {
 				t.Fatalf("binary.Write() value error = %v", err)
+			}
+		case []string:
+			for _, field := range []any{gguf.MetadataValueTypeArray, gguf.MetadataValueTypeString, uint64(len(value))} {
+				if err := binary.Write(&data, binary.LittleEndian, field); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, token := range value {
+				if err := binary.Write(&data, binary.LittleEndian, uint64(len(token))); err != nil {
+					t.Fatal(err)
+				}
+				data.WriteString(token)
 			}
 		case string:
 			if err := binary.Write(&data, binary.LittleEndian, gguf.MetadataValueTypeString); err != nil {

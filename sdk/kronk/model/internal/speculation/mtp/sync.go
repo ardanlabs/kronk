@@ -46,7 +46,10 @@ func Synchronize(input SyncInput) (SyncResult, error) {
 	if nRows == 0 {
 		return SyncResult{}, nil
 	}
-	if nRows < 0 || input.EmbeddingSize <= 0 || (input.Device == nil && len(input.HiddenRows) != nRows*input.EmbeddingSize) {
+	// Shared-KV verification supplies just the pending row. Prefill may
+	// instead supply the complete dense view of the target contribution.
+	compact := input.SharedKV && len(input.HiddenRows) == input.EmbeddingSize
+	if nRows < 0 || input.EmbeddingSize <= 0 || (input.Device == nil && !compact && len(input.HiddenRows) != nRows*input.EmbeddingSize) {
 		return SyncResult{}, fmt.Errorf("synchronizing MTP: got %d hidden values for %d rows with embedding size %d", len(input.HiddenRows), nRows, input.EmbeddingSize)
 	}
 
@@ -97,7 +100,7 @@ func Synchronize(input SyncInput) (SyncResult, error) {
 			return SyncResult{}, err
 		}
 	} else {
-		copy(pending, input.HiddenRows[(nRows-1)*input.EmbeddingSize:])
+		copy(pending, input.HiddenRows[len(input.HiddenRows)-input.EmbeddingSize:])
 	}
 
 	return SyncResult{PendingHidden: pending, Position: input.NextPosition, Active: true}, nil

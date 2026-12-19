@@ -24,68 +24,48 @@ const defMTPNDraft = 3
 
 // resolveMTPSpeculationPlan adapts model configuration and detected capabilities
 // to the internal speculation plan without loading native resources.
-func resolveMTPSpeculationPlan(cfg Config, companion modelprofile.MTPArchitecture) (internalspec.Plan, error) {
-	embedded, err := modelFilesMTPArchitecture(cfg.ModelFiles)
+func resolveMTPSpeculationPlan(ctx context.Context, log applog.Logger, cfg Config, companion mtpengine.Artifact) (internalspec.Plan, error) {
+	target, err := readMTPArtifact(cfg.ModelFiles)
 	if err != nil {
 		return internalspec.Plan{}, fmt.Errorf("detect embedded MTP: %w", err)
 	}
 
-	architecture := companion
-	if architecture == modelprofile.MTPArchitectureNone {
-		architecture = embedded
-	}
-
-	return internalspec.Resolve(internalspec.Config{
-		Mode:                     cfg.SpeculationMode(),
-		ClassicConfigured:        cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate(),
-		ClassicNDraft:            configuredClassicNDraft(cfg),
-		MTPNDraft:                mtpNDraft(cfg),
-		EmbeddedMTPArchitecture:  internalMTPArchitecture(embedded),
-		CompanionMTPArchitecture: internalMTPArchitecture(companion),
-		MTPAvailable:             yzmaspec.Available(),
-		MTPArchitectureEnabled:   modelprofile.MTPEnabled(architecture),
+	return mtpengine.ResolvePlan(ctx, log, cfg.DrafterFile, target, companion, internalspec.Config{
+		Mode:              cfg.SpeculationMode(),
+		ClassicConfigured: cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate(),
+		ClassicNDraft:     configuredClassicNDraft(cfg),
+		MTPNDraft:         mtpNDraft(cfg),
+		MTPAvailable:      yzmaspec.Available(),
 	})
 }
 
-func internalMTPArchitecture(architecture modelprofile.MTPArchitecture) internalspec.MTPArchitecture {
-	switch architecture {
-	case modelprofile.MTPArchitectureQwen35OwnKV:
-		return internalspec.MTPArchitectureQwen35OwnKV
-	case modelprofile.MTPArchitectureQwen4ExpOwnKV:
-		return internalspec.MTPArchitectureQwen4ExpOwnKV
-	case modelprofile.MTPArchitectureNemotronOwnKV:
-		return internalspec.MTPArchitectureNemotronOwnKV
-	case modelprofile.MTPArchitectureGemmaSharedKV:
-		return internalspec.MTPArchitectureGemmaSharedKV
-	case modelprofile.MTPArchitectureGLM5Next:
-		return internalspec.MTPArchitectureGLM5Next
-	default:
-		return internalspec.MTPArchitectureNone
-	}
+func modelFilesMTPArchitecture(modelFiles []string) (modelprofile.MTPArchitecture, error) {
+	artifact, err := readMTPArtifact(modelFiles)
+	return artifact.Architecture, err
 }
 
-// modelFilesMTPArchitecture reports the MTP runtime contract declared by the
+// readMTPArtifact reports the MTP runtime contract declared by the
 // first GGUF shard, including recognized contracts that Kronk does not enable.
 // Qwen35 also requires its first MTP block's projection in the tensor directory
 // of one of the shards: converted models can retain NextN metadata after
 // stripping the MTP weights. This check must run before llama loads the model:
 // llama.cpp skips gated MTP tensors unless ModelParams.LoadMTP is enabled.
-func modelFilesMTPArchitecture(modelFiles []string) (modelprofile.MTPArchitecture, error) {
+func readMTPArtifact(modelFiles []string) (mtpengine.Artifact, error) {
 	if len(modelFiles) == 0 {
-		return modelprofile.MTPArchitectureNone, fmt.Errorf("no model files provided")
+		return mtpengine.Artifact{}, fmt.Errorf("no model files provided")
 	}
 
 	data, err := gguf.ReadHeaderBytes(modelFiles[0])
 	if err != nil {
-		return modelprofile.MTPArchitectureNone, err
+		return mtpengine.Artifact{}, err
 	}
 
-	metadata, err := gguf.ParseMetadata(data)
+	metadata, tokens, err := gguf.ParseMetadataWithTokenTable(data)
 	if err != nil {
-		return modelprofile.MTPArchitectureNone, err
+		return mtpengine.Artifact{}, err
 	}
 
-	return mtpengine.ResolveArtifactArchitecture(metadata, func(head string) (bool, error) {
+	architecture, err := mtpengine.ResolveArtifactArchitecture(metadata, func(head string) (bool, error) {
 		for i, file := range modelFiles {
 			if i > 0 {
 				data, err = gguf.ReadHeaderBytes(file)
@@ -105,6 +85,10 @@ func modelFilesMTPArchitecture(modelFiles []string) (modelprofile.MTPArchitectur
 		}
 		return false, nil
 	})
+	if err != nil {
+		return mtpengine.Artifact{}, err
+	}
+	return mtpengine.Artifact{Architecture: architecture, Metadata: metadata, TokenTable: tokens}, nil
 }
 
 // mtpNDraft returns the starting (ceiling) number of draft tokens for the
@@ -125,18 +109,4 @@ func mtpNDraft(cfg Config) int {
 func mtpFilesEnabled(files []string) bool {
 	architecture, err := modelFilesMTPArchitecture(files)
 	return err != nil || modelprofile.MTPEnabled(architecture)
-}
-
-// probeMTPCompanion reports the runtime shape declared by a separate-file MTP
-// companion. Unsupported architectures return MTPArchitectureNone.
-func probeMTPCompanion(ctx context.Context, log applog.Logger, file string) modelprofile.MTPArchitecture {
-	architecture, err := modelFilesMTPArchitecture([]string{file})
-	if err != nil {
-		if log != nil {
-			log(ctx, "draft-model-mtp", "status", "probe-skip", "file", file, "err", err)
-		}
-		return modelprofile.MTPArchitectureNone
-	}
-
-	return architecture
 }

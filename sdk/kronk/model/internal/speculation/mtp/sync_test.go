@@ -7,6 +7,24 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
+func TestSharedVerifyCheckpoint(t *testing.T) {
+	rows := []float32{31, 32}
+	input := SyncInput{RowCount: 3, HiddenRows: rows, EmbeddingSize: 2, NextPosition: 17, SharedKV: true}
+	result, err := Synchronize(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(rows)
+	if !result.Active || result.Position != 17 || !slices.Equal(result.PendingHidden, []float32{31, 32}) {
+		t.Errorf("shared verification: got %+v, want pending [31 32] at position 17", result)
+	}
+	input.SharedKV = false
+	input.ChunkSize = 3
+	if _, err := Synchronize(input); err == nil {
+		t.Error("independent KV accepted a single hidden row for three tokens")
+	}
+}
+
 func TestSynchronize(t *testing.T) {
 	tests := []struct {
 		name         string

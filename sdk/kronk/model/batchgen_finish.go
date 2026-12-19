@@ -22,12 +22,24 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 	}
 	// A successful stop inside verification must still reconcile rejected
 	// target rows and synchronize the accepted sidecar prefix. Keep the slot
-	// alive until the controller's finalization pass; errors clear immediately.
+	// alive until the controller's finalization pass.
 	if err == nil && s.job.ctx.Err() == nil && s.processingSpecToken &&
 		len(s.specDraftTokens) > 0 && e.speculation.DeferFinish(e.tracksResidentText(s)) {
 		s.specFinishPending = true
 		return
 	}
+	// Stop sampling immediately, but leave the sequence intact while peers
+	// still borrow logits and hidden rows from this target decode.
+	if e.consumingMTP {
+		s.active = false
+		s.finishPending = true
+		s.finishErr = err
+		return
+	}
+	e.finishSlotNow(s, err)
+}
+
+func (e *batchEngine) finishSlotNow(s *slot, err error) {
 	// Cancellation can arrive between output-free prefill submissions. Finish
 	// their GPU work before clearing the sequence or freeing slot resources.
 	err = errors.Join(err, e.model.waitForPendingDecode())

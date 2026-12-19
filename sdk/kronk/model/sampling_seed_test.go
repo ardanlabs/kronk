@@ -169,8 +169,9 @@ func TestResolveSamplingSeedsOmitted(t *testing.T) {
 func TestResolveRequestSamplingSeedsSession(t *testing.T) {
 	m := Model{}
 	session := imcSession{cache: &imcPrefix{}}
+	job := chatJob{imcSession: &session}
 
-	first, _, source, err := m.resolveRequestSamplingSeeds(nil, false, &session)
+	first, _, source, err := m.resolveRequestSamplingSeeds(&job)
 	if err != nil {
 		t.Fatalf("resolveRequestSamplingSeeds first: %v", err)
 	}
@@ -181,7 +182,7 @@ func TestResolveRequestSamplingSeedsSession(t *testing.T) {
 		t.Errorf("session seed: got %d present[%t], want %d present[true]", session.samplingSeed, session.hasSamplingSeed, first.master)
 	}
 
-	second, _, source, err := m.resolveRequestSamplingSeeds(nil, false, &session)
+	second, _, source, err := m.resolveRequestSamplingSeeds(&job)
 	if err != nil {
 		t.Fatalf("resolveRequestSamplingSeeds second: %v", err)
 	}
@@ -193,7 +194,9 @@ func TestResolveRequestSamplingSeedsSession(t *testing.T) {
 	}
 
 	explicit := uint32(99)
-	third, _, source, err := m.resolveRequestSamplingSeeds(&explicit, true, &session)
+	job.d = D{"seed": explicit}
+	job.params.Seed = &explicit
+	third, _, source, err := m.resolveRequestSamplingSeeds(&job)
 	if err != nil {
 		t.Fatalf("resolveRequestSamplingSeeds explicit: %v", err)
 	}
@@ -204,7 +207,9 @@ func TestResolveRequestSamplingSeedsSession(t *testing.T) {
 		t.Errorf("explicit master: got %d session[%d], want %d", third.master, session.samplingSeed, explicit)
 	}
 	configured := uint32(7)
-	fourth, _, source, err := m.resolveRequestSamplingSeeds(&configured, false, &session)
+	job.d = nil
+	job.params.Seed = &configured
+	fourth, _, source, err := m.resolveRequestSamplingSeeds(&job)
 	if err != nil {
 		t.Fatalf("resolveRequestSamplingSeeds after explicit: %v", err)
 	}
@@ -217,11 +222,35 @@ func TestResolveRequestSamplingSeedsSession(t *testing.T) {
 		t.Errorf("reset session seed: got %d present[%t], want 0 present[false]", session.samplingSeed, session.hasSamplingSeed)
 	}
 
-	fifth, _, source, err := m.resolveRequestSamplingSeeds(&configured, false, &session)
+	fifth, _, source, err := m.resolveRequestSamplingSeeds(&job)
 	if err != nil {
 		t.Fatalf("resolveRequestSamplingSeeds configured: %v", err)
 	}
 	if source != "configured" || fifth.master != configured || session.samplingSeed != configured {
 		t.Errorf("configured master: got %d session[%d] source[%s], want %d session[%d] source[configured]", fifth.master, session.samplingSeed, source, configured, configured)
+	}
+}
+
+func TestReadOnlySamplingSeed(t *testing.T) {
+	m := Model{}
+	parent := imcSession{samplingSeed: 0, hasSamplingSeed: true}
+	job := chatJob{imcReadSeed: m.imcSamplingSeed(&parent), params: Params{Seed: new(uint32(7))}}
+	parent.samplingSeed = 99 // The source can be reused after the borrow ends.
+
+	got, _, source, err := m.resolveRequestSamplingSeeds(&job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source != "session" || got.master != 0 {
+		t.Errorf("read-only hit: got %s:%d, want session:0", source, got.master)
+	}
+
+	job.imcReadSeed = nil
+	got, _, source, err = m.resolveRequestSamplingSeeds(&job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source != "configured" || got.master != 7 {
+		t.Errorf("read-only miss: got %s:%d, want configured:7", source, got.master)
 	}
 }

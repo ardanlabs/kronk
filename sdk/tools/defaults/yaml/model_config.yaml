@@ -24,14 +24,12 @@ version: 2
 #       password-sha-256: <64 hexadecimal characters>
 #   auth:
 #     host: ""
-#     admin-enabled: false
 #     tls:
 #       enabled: false
 #       ca-file: ""
 #       server-name: ""
 #     local:
 #       issuer: kronk project
-#       enabled: false
 #   authorization:
 #     mode: open                                # open, management, authenticated, full-protected
 #   mcp:
@@ -118,8 +116,8 @@ version: 2
 #
 #   ngpu-layers: 0                              # GPU layers to offload (0 = all, -1 = none, N = specific count)
 #   nseq-max: 2                                 # Parallel sequences; explicit value is fixed
-#   nthreads: 0                                 # Threads for generation (0 = hardware-aware Yzma default)
-#   nthreads-batch: 0                           # Threads for batch processing (0 = hardware-aware Yzma default)
+#   nthreads: 0                                 # Generation threads (0 = GOMAXPROCS with a minimum of 4)
+#   nthreads-batch: 0                           # Batch processing threads (0 = GOMAXPROCS with a minimum of 4)
 #   numa: distribute                            # NUMA strategy: "" (off), distribute, isolate, numactl, mirror
 #   offload-kqv: true                           # Offload KV cache to GPU (false = keep on CPU)
 #   op-offload: true                            # Offload tensor operations to GPU (false = keep on CPU)
@@ -161,7 +159,7 @@ version: 2
 #     reasoning_effort: low                     # Top-level request parameter: none, minimal, low, medium, or high
 #     repeat_last_n: 64                         # Tokens to consider for repetition penalty
 #     repeat_penalty: 1.0                       # Repetition penalty
-#     seed: 42                                  # Sampling seed (unset = random)
+#     seed: 42                                  # Sampling seed (0–4294967295); request and IMC session seeds take precedence
 #     temperature: 0.6                          # Sampling temperature
 #     top_k: 20                                 # Top-K sampling
 #     top_p: 0.95                               # Top-P (nucleus) sampling

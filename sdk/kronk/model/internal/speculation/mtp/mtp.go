@@ -32,12 +32,14 @@ type Host interface {
 	MTPSyncInput(slot int, effectiveCount int) (SyncInput, error)
 	CommitMTPSync(slot int, result SyncResult)
 	ProcessOrdinary(slot int, buf []byte)
-	MTPVerifyInput(slot int, buf []byte) (VerifyInput, error)
+	MatchVerifyInput(slot int, buf []byte) VerifyInput
 	CommitMatchVerify(slot int, buf []byte, result VerifyResult)
+	HasTargetSnapshot(slot int) bool
+	CaptureMTPRows(slot int, allowDevice bool) error
 	SpeculativeFinalizePlan(slot int) (FinalizePlan, bool)
 	RollbackSpeculativeTarget(slot int, plan FinalizePlan) (bool, error)
 	RollbackMTPDraft(slot int, plan FinalizePlan) error
-	DisableMTP(slot int, reason string, accepted int) error
+	DisableMTP(slot int, reason, phase string, accepted int, cause error) error
 	CompleteSpeculativeFinalize(slot int, buf []byte, plan FinalizePlan, hybridRestore bool)
 	Fail(slot int, err error)
 }
@@ -62,6 +64,10 @@ func (c *Controller) DisableReason(slot int) string { return c.host.MTPDisableRe
 // fatal to the caller.
 func (c *Controller) AfterPrefill(slot int, prefill speculation.Prefill) error {
 	input, err := c.host.MTPPrefillInput(slot, prefill)
+	return c.sync(slot, "prefill", 0, input, err)
+}
+
+func (c *Controller) sync(slot int, phase string, accepted int, input SyncInput, err error) error {
 	if err == nil {
 		var result SyncResult
 		result, err = Synchronize(input)
@@ -70,8 +76,8 @@ func (c *Controller) AfterPrefill(slot int, prefill speculation.Prefill) error {
 			return nil
 		}
 	}
-	if disableErr := c.host.DisableMTP(slot, "sync-error", 0); disableErr != nil {
-		return fmt.Errorf("disabling MTP after prefill sync failure: %w", errors.Join(err, disableErr))
+	if disableErr := c.host.DisableMTP(slot, "sync-error", phase, accepted, err); disableErr != nil {
+		return fmt.Errorf("disabling MTP after %s sync failure: %w", phase, errors.Join(err, disableErr))
 	}
 	return nil
 }
@@ -124,34 +130,34 @@ func (c *Controller) AfterTargetDecode(buf []byte) {
 			continue
 		}
 		input, err := c.host.MTPSyncInput(slot, 0)
-		if err != nil {
-			if disableErr := c.host.DisableMTP(slot, "sync-error", 0); disableErr != nil {
-				c.host.Fail(slot, disableErr)
-				continue
-			}
-			c.host.ProcessOrdinary(slot, buf)
+		if err := c.sync(slot, "ordinary", 0, input, err); err != nil {
+			c.host.Fail(slot, err)
 			continue
 		}
-		result, err := Synchronize(input)
-		if err != nil {
-			if disableErr := c.host.DisableMTP(slot, "sync-error", 0); disableErr != nil {
-				c.host.Fail(slot, disableErr)
-				continue
-			}
-			c.host.ProcessOrdinary(slot, buf)
-			continue
-		}
-		c.host.CommitMTPSync(slot, result)
 		c.host.ProcessOrdinary(slot, buf)
 	}
+	// Snapshot replay decodes on the target, overwriting every slot's device
+	// rows. Decide for the entire batch before the first rollback.
+	allowDevice := true
 	for slot := range c.host.SlotCount() {
-		if c.host.SlotActive(slot) && c.host.HasSpeculativeRound(slot) {
-			input, err := c.host.MTPVerifyInput(slot, buf)
-			if err != nil {
-				c.host.Fail(slot, fmt.Errorf("MTP verify: %w", err))
-				continue
+		if !c.host.SlotActive(slot) || !c.host.HasSpeculativeRound(slot) {
+			continue
+		}
+		result := Verify(c.host.MatchVerifyInput(slot, buf))
+		c.host.CommitMatchVerify(slot, buf, result)
+		if result.Accepted < result.Drafted && c.host.HasTargetSnapshot(slot) {
+			allowDevice = false
+		}
+	}
+	for slot := range c.host.SlotCount() {
+		if !c.host.SlotActive(slot) || !c.host.HasPendingFinalize(slot) {
+			continue
+		}
+		if err := c.host.CaptureMTPRows(slot, allowDevice); err != nil {
+			plan, _ := c.host.SpeculativeFinalizePlan(slot)
+			if disableErr := c.host.DisableMTP(slot, "verify-prenorm-capture", "verify", plan.Accepted, err); disableErr != nil {
+				c.host.Fail(slot, fmt.Errorf("MTP verify: %w", errors.Join(err, disableErr)))
 			}
-			c.host.CommitMatchVerify(slot, buf, Verify(input))
 		}
 	}
 	for slot := range c.host.SlotCount() {
@@ -177,18 +183,9 @@ func (c *Controller) finalize(slot int, buf []byte) {
 	}
 
 	input, err := c.host.MTPSyncInput(slot, 1+plan.Accepted)
-	if err == nil {
-		var result SyncResult
-		result, err = Synchronize(input)
-		if err == nil {
-			c.host.CommitMTPSync(slot, result)
-		}
-	}
-	if err != nil {
-		if disableErr := c.host.DisableMTP(slot, "sync-error", plan.Accepted); disableErr != nil {
-			c.host.Fail(slot, disableErr)
-			return
-		}
+	if err := c.sync(slot, "finalize", plan.Accepted, input, err); err != nil {
+		c.host.Fail(slot, err)
+		return
 	}
 	c.host.CompleteSpeculativeFinalize(slot, buf, plan, hybridRestore)
 }

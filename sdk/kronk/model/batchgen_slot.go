@@ -44,6 +44,7 @@ type chatJob struct {
 	tailTokens          []llama.Token  // Non-empty inference tail after the stable cached target.
 	imcTokenPlan        bool           // True when samplerPromptTokens/tailTokens are authoritative.
 	imcReadTarget       int            // Maximum prefix length for a read-only lookup at slot startup.
+	imcReadSeed         *uint32        // Seed copied from the borrowed checkpoint, never written back.
 	imcMatchKind        string         // exact, append, anchor, media-append, or rebuild; used for diagnostics.
 	imcPromptPlan       promptPlan     // Logical stable prefix committed with the session.
 
@@ -133,10 +134,12 @@ type slot struct {
 
 // slotRequest is discarded as a unit after native resources are released.
 type slotRequest struct {
-	job      *chatJob // Current request being processed
-	active   bool     // Eligible for engine work. A parked slot still owns its job and sequence.
-	delivery *slotDelivery
-	span     trace.Span // OpenTelemetry span for request tracing
+	job           *chatJob // Current request being processed
+	active        bool     // Eligible for engine work. A parked slot still owns its job and sequence.
+	delivery      *slotDelivery
+	finishPending bool // Inactive until every slot has consumed the shared target outputs.
+	finishErr     error
+	span          trace.Span // OpenTelemetry span for request tracing
 
 	// -------------------------------------------------------------------------
 	// Sampling
