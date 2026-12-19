@@ -6,7 +6,6 @@ import "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 // stores one value per execution slot but does not interpret its invariants.
 type SlotState struct {
 	PendingHidden []float32
-	DraftHidden   []float32
 	VerifyHidden  []float32
 	TargetRange   speculation.TargetRange
 	HasTargetRows bool
@@ -19,7 +18,6 @@ type SlotState struct {
 // Reset begins a new request while retaining reusable buffer capacity.
 func (s *SlotState) Reset() {
 	s.PendingHidden = s.PendingHidden[:0]
-	s.DraftHidden = s.DraftHidden[:0]
 	s.VerifyHidden = s.VerifyHidden[:0]
 	s.TargetRange = speculation.TargetRange{}
 	s.HasTargetRows = false

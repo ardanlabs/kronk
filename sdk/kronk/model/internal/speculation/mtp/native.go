@@ -55,9 +55,14 @@ func (r *Resources) DecodeDraft() (int32, error) {
 }
 
 // SampleDraft synchronizes through llama.cpp's sampler result accessors.
-// Borrow the hidden row last: another synchronization invalidates it.
-func (r *Resources) SampleDraft() (llama.Token, []float32) {
-	return llama.SamplerSample(r.Sampler, r.Context, -1), yzmaspec.GetEmbeddingsNextNIth(r.Context, 0, r.embeddingSize)
+func (r *Resources) SampleDraft() llama.Token {
+	return llama.SamplerSample(r.Sampler, r.Context, -1)
+}
+
+// NextHidden borrows the draft row until PrepareDraft copies it into the
+// native batch with BatchExtSetEmbdState, before the next decode.
+func (r *Resources) NextHidden() []float32 {
+	return yzmaspec.GetEmbeddingsNextNIth(r.Context, 0, r.embeddingSize)
 }
 
 // DecodeMirror waits for the chunk to finish because no output read fences
@@ -99,31 +104,24 @@ func (r *Resources) CopyTargetHidden(total, start, count int, out []float32) (bo
 	return true, nil
 }
 
-// PreparePendingRow seeds the sequence's reserved device row for shifted replay.
-func (r *Resources) PreparePendingRow(seqID llama.SeqId, hidden []float32) (int32, error) {
-	row := int32(llama.NBatch(r.target)) + int32(seqID)
-	pending := r.MirrorHidden[:r.embeddingSize]
-	clear(pending)
-	if len(hidden) == r.embeddingSize {
-		copy(pending, hidden)
-	}
-	if !yzmaspec.SetEmbeddingsNextNRows(r.target, int64(row), r.embeddingSize, pending) {
-		return 0, errors.New("MTP device replay: writing pending hidden row")
-	}
-	return row, nil
-}
-
 // SetMirrorState attaches shifted MTP state without changing rendered token,
-// projected input embeddings, positions, or sequence aliases. A nil hidden row
-// selects the device row supplied by the host's target-batch mapping.
-func (r *Resources) SetMirrorState(index int32, hidden []float32, deviceRow int32) error {
-	if hidden == nil {
+// projected input embeddings, positions, or sequence aliases. Only the first
+// token of the entire contribution uses the sequence's reserved device row.
+func (r *Resources) SetMirrorState(index int32, hidden ShiftedRows, i int, seqID llama.SeqId, deviceRowStart int) error {
+	if len(hidden.rows) == 0 {
+		deviceRow := int32(deviceRowStart + i - 1)
+		if i == 0 {
+			deviceRow = int32(llama.NBatch(r.target)) + int32(seqID)
+			if !yzmaspec.SetEmbeddingsNextNRows(r.target, int64(deviceRow), r.embeddingSize, hidden.pending) {
+				return errors.New("MTP device replay: writing pending hidden row")
+			}
+		}
 		if !yzmaspec.BatchExtSetEmbdStateRow(r.MirrorBatch, index, deviceRow) {
 			return fmt.Errorf("setting MTP mirror device row %d", deviceRow)
 		}
 		return nil
 	}
-	if err := llama.BatchExtSetEmbdState(r.MirrorBatch, index, hidden, r.embeddingSize); err != nil {
+	if err := llama.BatchExtSetEmbdState(r.MirrorBatch, index, hidden.At(i), r.embeddingSize); err != nil {
 		return fmt.Errorf("setting MTP mirror state: %w", err)
 	}
 	return nil

@@ -98,7 +98,6 @@ func (e *batchEngine) mtpSyncInput(s *slot, rows []extendedBatchEntry, hiddenRow
 		RowCount:      len(rows),
 		HiddenRows:    hiddenRows,
 		PendingHidden: s.mtp.PendingHidden,
-		HiddenScratch: resources.MirrorHidden,
 		NextPosition:  nextPosition,
 		EmbeddingSize: nEmbd,
 		ChunkSize:     resources.MirrorCapacity(),
@@ -111,16 +110,13 @@ func (e *batchEngine) mtpSyncInput(s *slot, rows []extendedBatchEntry, hiddenRow
 	}
 
 	device := resources.DeviceRows() && len(hiddenRows) == 0
-	var pendingRow int32
 	if device {
-		var err error
-		pendingRow, err = resources.PreparePendingRow(s.seqID, s.mtp.PendingHidden)
-		if err != nil {
-			return input, err
+		input.ReadDeviceLastRow = func(out []float32) error {
+			return resources.ReadLastRow(deviceRowStart+len(rows)-1, out)
 		}
 	}
 
-	input.DecodeOwnChunk = func(start, end int, shiftedHidden []float32) error {
+	input.DecodeOwnChunk = func(start, end int, shiftedHidden mtpengine.ShiftedRows) error {
 		if len(s.seqIDs) == 0 {
 			return errors.New("MTP replay: no sequence ID")
 		}
@@ -141,19 +137,8 @@ func (e *batchEngine) mtpSyncInput(s *slot, rows []extendedBatchEntry, hiddenRow
 			if err != nil {
 				return fmt.Errorf("adding MTP mirror row: %w", err)
 			}
-			if device {
-				stateRow := int32(deviceRowStart + start + i - 1)
-				if start+i == 0 {
-					stateRow = pendingRow
-				}
-				if err := resources.SetMirrorState(idx, nil, stateRow); err != nil {
-					return err
-				}
-			} else {
-				hidden := shiftedHidden[i*nEmbd : (i+1)*nEmbd]
-				if err := resources.SetMirrorState(idx, hidden, 0); err != nil {
-					return err
-				}
+			if err := resources.SetMirrorState(idx, shiftedHidden, start+i, s.seqID, deviceRowStart); err != nil {
+				return err
 			}
 		}
 		ret, err := resources.DecodeMirror()
@@ -163,16 +148,6 @@ func (e *batchEngine) mtpSyncInput(s *slot, rows []extendedBatchEntry, hiddenRow
 			return fmt.Errorf("decoding MTP mirror rows [%d..%d): %w", start, end, decodeError(ret, err))
 		}
 		return nil
-	}
-	if device {
-		input.Device = &mtpengine.DeviceSync{
-			DecodeChunk: func(start, end int) error {
-				return input.DecodeOwnChunk(start, end, nil)
-			},
-			ReadLastRow: func(out []float32) error {
-				return resources.ReadLastRow(deviceRowStart+len(rows)-1, out)
-			},
-		}
 	}
 	return input, nil
 }
@@ -217,13 +192,13 @@ func (e *batchEngine) MTPDraftInput(slotID int) (mtpengine.DraftInput, error) {
 		Count:         nDraft,
 		FixedPosition: mtpUsesFixedDraftPosition(e.model.draft),
 		Candidates:    s.draftTokensBuf,
-		HiddenScratch: s.mtp.DraftHidden,
+		NextHidden:    resources.NextHidden,
 		IsEOG: func(token llama.Token) bool {
 			return llama.VocabIsEOG(e.model.vocab, token)
 		},
-		DecodeStep: func(token llama.Token, position llama.Pos, hidden []float32) (llama.Token, []float32, bool, error) {
+		DecodeStep: func(token llama.Token, position llama.Pos, hidden []float32) (llama.Token, bool, error) {
 			if err := resources.PrepareDraft(token, position, s.seqIDs, hidden); err != nil {
-				return 0, nil, false, err
+				return 0, false, err
 			}
 
 			ret, err := resources.DecodeDraft()
@@ -232,12 +207,11 @@ func (e *batchEngine) MTPDraftInput(slotID int) (mtpengine.DraftInput, error) {
 					"slot", s.id, "seq", s.seqID, "mode", mode, "position", position, "token", token, "ret", ret, "err", err)
 				cause := decodeError(ret, err)
 				if disableErr := e.DisableMTP(s.id, "draft-decode-error", "draft", 0, cause); disableErr != nil {
-					return 0, nil, false, fmt.Errorf("%s draft decode at pos %d: %w", mode, position, errors.Join(cause, disableErr))
+					return 0, false, fmt.Errorf("%s draft decode at pos %d: %w", mode, position, errors.Join(cause, disableErr))
 				}
-				return 0, nil, false, nil
+				return 0, false, nil
 			}
-			nextToken, nextHidden := resources.SampleDraft()
-			return nextToken, nextHidden, true, nil
+			return resources.SampleDraft(), true, nil
 		},
 	}, nil
 }
@@ -245,11 +219,7 @@ func (e *batchEngine) MTPDraftInput(slotID int) (mtpengine.DraftInput, error) {
 func (e *batchEngine) CommitMTPDraft(slotID int, result mtpengine.DraftResult) {
 	s := e.slots[slotID]
 	s.draftTokensBuf = result.Candidates
-	s.mtp.DraftHidden = result.Hidden
 	s.draftNPast = result.Position
-	if mtpUsesSharedKV(e.model.draft) && len(result.Hidden) == mtpResources(e.model.draft).EmbeddingSize() {
-		s.mtp.PendingHidden = append(s.mtp.PendingHidden[:0], result.Hidden...)
-	}
 	s.specDraftedTotal += len(result.Candidates)
 }
 

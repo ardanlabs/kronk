@@ -289,7 +289,7 @@ func TestMTPPrefillFallback(t *testing.T) {
 				delete(host.syncErr, 0)
 				host.prefillInput = map[int]mtp.SyncInput{0: {
 					RowCount: 1, HiddenRows: []float32{11, 13}, EmbeddingSize: 2, ChunkSize: 1,
-					DecodeOwnChunk: func(int, int, []float32) error { return syncErr },
+					DecodeOwnChunk: func(int, int, mtp.ShiftedRows) error { return syncErr },
 				}}
 			}
 			if tt.cleanupFails {
@@ -373,18 +373,19 @@ func (fh *fakeHost) MTPDraftInput(slot int) (mtp.DraftInput, error) {
 	fh.event("generate", slot)
 	candidates := fh.candidates[slot]
 	return mtp.DraftInput{
-		Token:  1,
-		Hidden: []float32{1},
-		Count:  len(candidates),
-		IsEOG:  func(llama.Token) bool { return false },
-		DecodeStep: func(_ llama.Token, _ llama.Pos, _ []float32) (llama.Token, []float32, bool, error) {
+		Token:      1,
+		Hidden:     []float32{1},
+		Count:      len(candidates),
+		IsEOG:      func(llama.Token) bool { return false },
+		NextHidden: func() []float32 { return []float32{1} },
+		DecodeStep: func(_ llama.Token, _ llama.Pos, _ []float32) (llama.Token, bool, error) {
 			if fh.disableDuringDraft[slot] {
 				fh.canSpeculate[slot] = false
-				return 0, nil, false, nil
+				return 0, false, nil
 			}
 			next := candidates[0]
 			candidates = candidates[1:]
-			return next, []float32{1}, true, nil
+			return next, true, nil
 		},
 	}, nil
 }

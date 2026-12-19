@@ -55,28 +55,26 @@ func TestSynchronize(t *testing.T) {
 				EmbeddingSize: 2,
 				ChunkSize:     2,
 				SharedKV:      tt.sharedKV,
-				DecodeOwnChunk: func(start, end int, hiddenRows []float32) error {
+				DecodeOwnChunk: func(start, end int, hidden ShiftedRows) error {
 					if tt.sharedKV {
 						t.Fatal("shared KV must not replay rows")
 					}
-					copy(mirrored[start*2:end*2], hiddenRows)
+					for i := start; i < end; i++ {
+						copy(mirrored[i*2:], hidden.At(i))
+					}
 					return nil
 				},
 			}
 			if tt.device {
 				input.HiddenRows = nil
-				input.Device = &DeviceSync{
-					DecodeChunk: func(start, end int) error {
-						// Represent the native, already-shifted row view without
-						// supplying a bulk host HiddenRows buffer to Synchronize.
-						deviceView := []float32{5, 6, 10, 11, 20, 21}
-						copy(mirrored[start*2:end*2], deviceView[start*2:end*2])
-						return nil
-					},
-					ReadLastRow: func(out []float32) error {
-						copy(out, []float32{30, 31})
-						return nil
-					},
+				input.DecodeOwnChunk = func(start, end int, hidden ShiftedRows) error {
+					deviceView := []float32{hidden.pending[0], hidden.pending[1], 10, 11, 20, 21}
+					copy(mirrored[start*2:end*2], deviceView[start*2:end*2])
+					return nil
+				}
+				input.ReadDeviceLastRow = func(out []float32) error {
+					copy(out, []float32{30, 31})
+					return nil
 				}
 			}
 			result, err := Synchronize(input)
@@ -93,5 +91,28 @@ func TestSynchronize(t *testing.T) {
 				t.Errorf("Position = %d, want %d", result.Position, tt.nextPosition)
 			}
 		})
+	}
+}
+
+func TestSynchronizeResetSlot(t *testing.T) {
+	stale := []float32{91, 92}
+	rows := []float32{11, 12, 21, 22}
+	result, err := Synchronize(SyncInput{
+		RowCount: 2, EmbeddingSize: 2, ChunkSize: 1,
+		PendingHidden: stale[:0], HiddenRows: rows,
+		DecodeOwnChunk: func(start, end int, hidden ShiftedRows) error {
+			want := [][]float32{{0, 0}, {11, 12}}
+			if got := hidden.At(start); !slices.Equal(got, want[start]) {
+				t.Errorf("row %d: got %v, want %v", start, got, want[start])
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(rows)
+	if !slices.Equal(result.PendingHidden, []float32{21, 22}) {
+		t.Errorf("pending: got %v, want [21 22]", result.PendingHidden)
 	}
 }
