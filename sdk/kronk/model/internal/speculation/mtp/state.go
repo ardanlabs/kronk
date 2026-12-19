@@ -12,6 +12,8 @@ type SlotState struct {
 	HasTargetRows bool
 	Disabled      bool
 	DisableReason string
+	// MirrorDecodesSkipped counts successful base retentions on first-token rejection.
+	MirrorDecodesSkipped int
 }
 
 // Reset begins a new request while retaining reusable buffer capacity.
@@ -23,6 +25,7 @@ func (s *SlotState) Reset() {
 	s.HasTargetRows = false
 	s.Disabled = false
 	s.DisableReason = ""
+	s.MirrorDecodesSkipped = 0
 }
 
 // TrackTargetRange records target rows awaiting synchronization.

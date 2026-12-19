@@ -9,13 +9,14 @@ import (
 
 func TestSlotStateResetRetainsBuffersAndClearsLifecycle(t *testing.T) {
 	state := SlotState{
-		PendingHidden: []float32{1},
-		DraftHidden:   []float32{2},
-		VerifyHidden:  []float32{3},
-		TargetRange:   speculation.TargetRange{Count: 1},
-		HasTargetRows: true,
-		Disabled:      true,
-		DisableReason: "test",
+		PendingHidden:        []float32{1},
+		DraftHidden:          []float32{2},
+		VerifyHidden:         []float32{3},
+		TargetRange:          speculation.TargetRange{Count: 1},
+		HasTargetRows:        true,
+		Disabled:             true,
+		DisableReason:        "test",
+		MirrorDecodesSkipped: 3,
 	}
 	pendingCapacity := cap(state.PendingHidden)
 
@@ -27,7 +28,7 @@ func TestSlotStateResetRetainsBuffersAndClearsLifecycle(t *testing.T) {
 	if len(state.DraftHidden) != 0 || len(state.VerifyHidden) != 0 {
 		t.Fatalf("transient hidden buffers not reset")
 	}
-	if state.HasTargetRows || state.TargetRange.Count != 0 || state.Disabled || state.DisableReason != "" {
+	if state.HasTargetRows || state.TargetRange.Count != 0 || state.Disabled || state.DisableReason != "" || state.MirrorDecodesSkipped != 0 {
 		t.Fatalf("lifecycle state not reset: %+v", state)
 	}
 }

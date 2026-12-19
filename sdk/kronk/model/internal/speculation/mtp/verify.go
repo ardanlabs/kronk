@@ -50,7 +50,8 @@ func (s *SlotState) CaptureVerifyRows(resources *Resources, totalRows, accepted 
 // verifyCopyRange excludes the sampled bonus, which has no decoded row yet.
 func verifyCopyRange(start, accepted int, sharedKV, deviceReplay bool) (int, int) {
 	switch {
-	case sharedKV:
+	case sharedKV || accepted == 0:
+		// No mirror is needed, so capture the pending row even on device.
 		return start + accepted, 1
 	case deviceReplay:
 		// Device replay reads the pending row after the mirror completes.

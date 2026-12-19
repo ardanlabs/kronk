@@ -277,18 +277,20 @@ func (e *batchEngine) RollbackMTPDraft(slotID int, plan mtpengine.FinalizePlan) 
 	if !ownDraftKV {
 		return nil
 	}
-	draft := ext.core()
-	draftBasePast := s.draftNPast - llama.Pos(plan.Drafted)
-	if draftBasePast < s.draftNPast {
-		removed, err := llama.MemorySeqRm(draft.mem, s.seqID, draftBasePast, s.draftNPast)
+	past, err := s.mtp.RollbackDraft(plan, s.draftNPast, func(from, to llama.Pos) error {
+		removed, err := llama.MemorySeqRm(ext.core().mem, s.seqID, from, to)
 		if err != nil {
 			return fmt.Errorf("removing MTP draft positions: %w", err)
 		}
 		if !removed {
 			return fmt.Errorf("removing MTP draft positions for seq %d", s.seqID)
 		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	s.draftNPast = draftBasePast
+	s.draftNPast = past
 	return nil
 }
 

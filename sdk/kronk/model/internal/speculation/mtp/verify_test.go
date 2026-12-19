@@ -14,6 +14,7 @@ func TestVerifyCopyRange(t *testing.T) {
 		start, count   int
 	}{
 		{"first rejection", 0, false, false, 7, 1},
+		{"device first rejection", 0, false, true, 7, 1},
 		{"last rejection", 2, false, false, 7, 3},
 		{"full acceptance", 3, false, false, 7, 4},
 		{"shared base", 0, true, false, 7, 1},
