@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -15,17 +14,13 @@ import (
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
 
-// TestKnownIssueCancelledAppendRollbackPointIsRestored runs the trace of
-// TestKnownIssueCancelledAppendLeavesStaleRollbackPoint against a loaded
-// model: the partial state a cancelled append captured is restored into a
-// later request whose prompt never contained that append. It needs
-// unsloth/Qwen3.5-0.8B-Q8_0 in the local model store.
-//
-//	KRONK_KNOWN_ISSUES=1 go test ./sdk/kronk/model/ -run TestKnownIssue -count=1
-func TestKnownIssueCancelledAppendRollbackPointIsRestored(t *testing.T) {
-	if os.Getenv("KRONK_KNOWN_ISSUES") != "1" {
-		t.Skip("known issue: a cancelled append leaves its rollback point on the session and a later request restores it over different content; see .tla/imc/IMCPublicationKnown.cfg (RollbackPaired)")
-	}
+// TestIMCRollbackCancelledAppendIsNotRestored runs the cancelled trace of
+// TestIMCRollbackAbandonedAppendDropsPoint against a loaded model: the partial
+// state a cancelled append captured must not be restored into a later request
+// whose prompt never contained that append, while the point of a completed
+// append still is. It needs unsloth/Qwen3.5-0.8B-Q8_0 in the local model
+// store.
+func TestIMCRollbackCancelledAppendIsNotRestored(t *testing.T) {
 	if testing.Short() {
 		t.Skip("model inference skipped in short mode")
 	}
@@ -140,8 +135,9 @@ func TestKnownIssueCancelledAppendRollbackPointIsRestored(t *testing.T) {
 	if _, cached, err := chat(ctx, model.Messages(history, model.TextMessage(model.RoleUser, shared+"Reply with OK.")), false); err != nil || cached == 0 {
 		t.Fatalf("short append: got cached=%d err=%v, want an append to the published session", cached, err)
 	}
-	if after, _ := events(); len(after) != len(captured) {
-		t.Fatalf("short append: got rollback points %v, want none captured after %v", after, captured)
+	checkpointsBefore, _ := events()
+	if len(checkpointsBefore) != len(captured) {
+		t.Fatalf("short append: got rollback points %v, want none captured after %v", checkpointsBefore, captured)
 	}
 
 	// Step 5: a request that keeps the short append up to the old boundary
@@ -158,10 +154,25 @@ func TestKnownIssueCancelledAppendRollbackPointIsRestored(t *testing.T) {
 	t.Logf("fork (cached=%d): %q", cached, got)
 	t.Logf("cold control:      %q", want)
 
-	_, restored := events()
+	captured, restored := events()
 	for _, position := range restored {
 		if position == stale {
 			t.Errorf("fork restored the rollback point at %d that the cancelled append captured; that content was never published", stale)
 		}
+	}
+
+	// Step 6: with no rollback point to use, the fork rebuilt its prompt in
+	// the other session and published a point of its own, inside the base
+	// conversation. The long append shares that much with the fork, so
+	// repeating it restores the published point.
+	if len(captured) != len(checkpointsBefore)+1 {
+		t.Fatalf("fork: got rollback points %v after %v, want its rebuild to capture one more", captured, checkpointsBefore)
+	}
+	paired := captured[len(captured)-1]
+	if _, _, err := chat(ctx, model.Messages(history, model.TextMessage(model.RoleUser, long)), false); err != nil {
+		t.Fatalf("repeated long append: %v", err)
+	}
+	if _, after := events(); len(after) != len(restored)+1 || after[len(after)-1] != paired {
+		t.Errorf("repeated long append: got rollback restores %v after %v, want one more at the published point %d", after, restored, paired)
 	}
 }

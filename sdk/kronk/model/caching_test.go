@@ -509,7 +509,7 @@ func TestIMCCommitSessionPreservesKVState(t *testing.T) {
 		t.Error("reserved should still be true after commit (publication is deferred)")
 	}
 
-	m.imcPublishSession(session)
+	m.imcPublishSession(session, 0)
 	if session.reserved {
 		t.Error("reserved should be false after publish")
 	}
@@ -893,9 +893,9 @@ func TestIMCSessions(t *testing.T) {
 	}
 
 	m.imcCommitSession(context.Background(), m.imcSessions[0], "hash", 3000, 2, nil, false, nil, "")
-	m.imcPublishSession(m.imcSessions[0])
+	m.imcPublishSession(m.imcSessions[0], 0)
 	m.imcCommitSession(context.Background(), m.imcSessions[0], "hash", 1000, 2, nil, false, nil, "")
-	m.imcPublishSession(m.imcSessions[0])
+	m.imcPublishSession(m.imcSessions[0], 0)
 	if m.imcSessions[0].allocatedContext != 3000 {
 		t.Errorf("allocatedContext = %d, want high-water context 3000", m.imcSessions[0].allocatedContext)
 	}
@@ -1073,7 +1073,7 @@ func TestIMCCommitDoesNotPublishUntilSnapshot(t *testing.T) {
 	copy(buf, []byte{1, 2, 3})
 	commitTestStore(t, m.imcSessions[0].kvState, 3)
 	job := chatJob{imcSession: session, imcSessionID: session.id, imcReservationHeld: true}
-	job.imcReservationHeld = m.imcPublishSession(session)
+	job.imcReservationHeld = m.imcPublishSession(session, 0)
 	if session.reserved || job.hasIMCReservation() {
 		t.Fatal("published session must be unreserved")
 	}

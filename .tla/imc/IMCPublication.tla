@@ -25,11 +25,27 @@
 (*                                                                         *)
 (* Left out on purpose: tokens, hashes, templates and media contents; the  *)
 (* draft (MTP) checkpoint and pendingH, which are written and read in the  *)
-(* same steps as the target bytes; the System prefix pool; resident        *)
-(* sequences beyond "the restore is skipped"; memory accounting; which     *)
-(* idle session is least recently used (any may be chosen); execution      *)
-(* slots and the queue bound; model unload; store List and Delete.  A      *)
-(* rollback point is only "which writer captured it", not its position.    *)
+(* same steps as the target bytes; the System prefix pool; memory          *)
+(* accounting; which idle session is least recently used (any may be       *)
+(* chosen); execution slots and the queue bound; model unload; store List  *)
+(* and Delete.  A rollback point is only "which writer captured it", not   *)
+(* its position.                                                           *)
+(*                                                                         *)
+(* Also left out, because no invariant here could tell them apart from     *)
+(* steps the model already has:                                            *)
+(*   - A resident sequence (resumeResidentSequence, or a resident recovery *)
+(*     checkpoint) belongs to the slot.  It is used after the same cacheMu *)
+(*     check as a restore and only replaces the restore; the request then  *)
+(*     commits, snapshots and publishes as usual.  WriterStart's second    *)
+(*     case is that skip.                                                  *)
+(*   - The recovery checkpoint (batchgen_resident_recovery.go) is written  *)
+(*     by snapshotIMCPartial into the slot's own stores, never into a      *)
+(*     session's rollback stores, and takes no cacheMu or reservation.     *)
+(*   - The deferred snapshot (imcdefer builds, advanceIMCPreparationSlot): *)
+(*     only without a store and without rollback points, it releases the   *)
+(*     reservation before imcCommitSession and keeps generating.  The      *)
+(*     session is left as the planner found it, exactly as PrepAbort       *)
+(*     leaves it; the request's later steps touch no session.              *)
 (*                                                                         *)
 (* Run:  the command is at the top of each .cfg file                       *)
 (***************************************************************************)
@@ -43,7 +59,6 @@ CONSTANTS
     MaxRev,             \* bound: highest revision of one conversation
     Persistence,        \* modes to check: FALSE is RAM only, TRUE has a store
     RollbackPoints,     \* TRUE: the architecture keeps rollback points
-    LateDecodeFailure,  \* TRUE: the last prefill decode can fail after imcCommitSession
     NoSession,
     NoJob
 
@@ -52,7 +67,6 @@ ASSUME /\ MaxContent \in Nat \ {0}
        /\ MaxRev \in Nat
        /\ Persistence \subseteq BOOLEAN /\ Persistence # {}
        /\ RollbackPoints \in BOOLEAN
-       /\ LateDecodeFailure \in BOOLEAN
        /\ NoSession \notin Sessions
        /\ NoJob \notin Jobs
 
@@ -76,15 +90,16 @@ Keys == 1..MaxKeys
 (*   reserved, replacing, restoring : the three flags of the same name     *)
 (*   key, rev   stored.Ref: 0 means an identity the store has never seen   *)
 (*   conflict   storageConflict                                            *)
-(*   rb         the rollback point: "none"; "mine", captured by the        *)
+(*   rbpos      rollbackPosition > 0: the session offers a rollback point  *)
+(*   rb         where the partial state in rollbackState comes from, which *)
+(*              the code does not record: "none"; "mine", captured by the  *)
 (*              current owner, which has not published yet; "orphan",      *)
 (*              captured by a writer that ended without publishing;        *)
-(*              "paired", captured and published by one writer; "stale",   *)
-(*              an orphan that a later publication made usable             *)
+(*              "paired", captured and published by one writer             *)
 EmptySession ==
     [meta |-> 0, dig |-> 0, bytes |-> 0, reserved |-> FALSE,
      replacing |-> FALSE, restoring |-> FALSE, key |-> 0, rev |-> 0,
-     conflict |-> FALSE, rb |-> "none"]
+     conflict |-> FALSE, rbpos |-> FALSE, rb |-> "none"]
 
 (* The fields of a job:                                                    *)
 (*   pc     where the request is                                           *)
@@ -96,9 +111,11 @@ EmptySession ==
 (*   bor    the content of the bytes this job is reading right now; for    *)
 (*          an import, the content it loaded from the store                *)
 (*   ik, irev  the stored revision an import found                         *)
+(*   rbst   chatJob.imcRollbackPosition > 0: this preparation captured a   *)
+(*          rollback point and has staged its boundary                     *)
 IdleJob ==
     [pc |-> "idle", kind |-> "none", sess |-> NoSession, held |-> FALSE,
-     exp |-> 0, bor |-> 0, ik |-> 0, irev |-> 0]
+     exp |-> 0, bor |-> 0, ik |-> 0, irev |-> 0, rbst |-> FALSE]
 
 PCs == {"idle", "find", "open", "install", "reset", "resetok", "reseterr",
         "queued", "fread", "restore", "invfail", "invfail2", "invcont",
@@ -115,11 +132,12 @@ TypeOK ==
                    bytes : 0..MaxContent, reserved : BOOLEAN,
                    replacing : BOOLEAN, restoring : BOOLEAN,
                    key : 0..MaxKeys, rev : 0..MaxRev, conflict : BOOLEAN,
-                   rb : {"none", "mine", "orphan", "paired", "stale"}]]
+                   rbpos : BOOLEAN,
+                   rb : {"none", "mine", "orphan", "paired"}]]
     /\ job \in [Jobs ->
                   [pc : PCs, kind : Kinds, sess : Sessions \cup {NoSession},
                    held : BOOLEAN, exp : 0..MaxContent, bor : 0..MaxContent,
-                   ik : 0..MaxKeys, irev : 0..MaxRev]]
+                   ik : 0..MaxKeys, irev : 0..MaxRev, rbst : BOOLEAN]]
     /\ store \in [Keys -> [rev : 0..MaxRev, cont : 0..MaxContent]]
     /\ keys \in 0..MaxKeys
     /\ next \in 0..MaxContent
@@ -166,8 +184,9 @@ WillCreate(j) ==
 
 Budget == next + Cardinality({j \in Jobs : WillCreate(j)}) < MaxContent
 
-\* imcReleaseReservation.  A rollback point captured by a writer that never
-\* published stays in the session.
+\* imcReleaseReservation.  The partial state captured by a writer that never
+\* published stays in the session.  Its boundary was staged on the request
+\* and ends with it; the session's own rollbackPosition is already 0.
 Released(s) ==
     [ses EXCEPT ![s].reserved = FALSE,
                 ![s].rb = IF @ = "mine" THEN "orphan" ELSE @]
@@ -385,12 +404,14 @@ InvalidateStores(j, ok) ==
     /\ UNCHANGED <<store, keys, next, loop, storage>>
 
 \* imcInvalidateReservedSession: resetCurrentSessionMetadata under cacheMu.
-\* After a failed restore the request ends (finishSlot releases).  After a
-\* failed snapshot the request goes on generating and keeps the session.
+\* After a failed restore or a late failure the request ends (finishSlot
+\* releases).  After a failed snapshot the request goes on generating and
+\* keeps the session.
 InvalidateMeta(j) ==
     LET s       == job[j].sess
         cleared == [ses EXCEPT ![s].meta = 0, ![s].dig = 0,
-                               ![s].rb = "none", ![s].reserved = TRUE]
+                               ![s].rbpos = FALSE, ![s].rb = "none",
+                               ![s].reserved = TRUE]
     IN  /\ job[j].pc \in {"invfail2", "invcont2"}
         /\ IF job[j].pc = "invfail2"
            THEN /\ ses' = [cleared EXCEPT ![s].reserved = FALSE]
@@ -408,20 +429,24 @@ PrepAbort(j) ==
     /\ Finish(j)
     /\ UNCHANGED <<store, keys, next, loop, storage>>
 
-\* snapshotIMCRollback, at a chunk boundary before the last chunk.  The
-\* point lies past the published prefix, so nothing can match it yet.  The
-\* second case is a drafter whose state is not ready: the old point is
-\* dropped and none is captured.
+\* snapshotIMCRollback, at a chunk boundary before the last chunk.
+\* imcStageRollback clears the session's rollbackPosition before the partial
+\* state is overwritten, and stages the new boundary on the request: the
+\* session offers no point until this request publishes.  The second case
+\* is a drafter whose state is not ready: the old point is dropped and none
+\* is captured.
 PrepRollback(j) ==
     LET s == job[j].sess
     IN  /\ RollbackPoints
         /\ job[j].pc = "prep" /\ job[j].kind \in {"append", "rebuild"}
         /\ loop = NoJob
         /\ \/ /\ ses[s].rb # "mine"
-              /\ ses' = [ses EXCEPT ![s].rb = "mine"]
+              /\ ses' = [ses EXCEPT ![s].rbpos = FALSE, ![s].rb = "mine"]
+              /\ job' = [job EXCEPT ![j].rbst = TRUE]
            \/ /\ ses[s].rb \notin {"mine", "none"}
-              /\ ses' = [ses EXCEPT ![s].rb = "none"]
-        /\ UNCHANGED <<job, store, keys, next, loop, storage>>
+              /\ ses' = [ses EXCEPT ![s].rbpos = FALSE, ![s].rb = "none"]
+              /\ UNCHANGED job
+        /\ UNCHANGED <<store, keys, next, loop, storage>>
 
 \* advanceIMCPreparationSlot / advanceIMCMediaPreparation, the last chunk.
 \* A text build or append calls imcCommitSession: new metadata, digest
@@ -439,14 +464,13 @@ PrepDone(j) ==
         /\ loop' = j
         /\ UNCHANGED <<store, keys, storage>>
 
-\* finishStartSlot: waitForPendingDecode fails.  finishSlot releases the
-\* session with new metadata and old bytes.
+\* finishStartSlot: waitForPendingDecode or imcSnapshotSize fails after
+\* imcCommitSession.  The code calls imcInvalidateReservedSession, then
+\* finishSlot releases: the same steps as after a bad restore.
 LateFail(j) ==
-    /\ LateDecodeFailure
     /\ job[j].pc = "committed"
-    /\ Finish(j)
-    /\ loop' = NoJob
-    /\ UNCHANGED <<store, keys, next, storage>>
+    /\ job' = [job EXCEPT ![j].pc = "invfail"]
+    /\ UNCHANGED <<ses, store, keys, next, loop, storage>>
 
 \* finishStartSlot: imcCheckpoint.Prepare drops the committed length.  With
 \* a cancelled context it refuses, and so does the Reset that follows.
@@ -468,19 +492,18 @@ SnapshotFill(j, ok) ==
 \* imcPublishSession: the digest returns.  Without a store the reservation
 \* ends here; with one it is kept until the save.
 \*
-\* A rollback point this writer captured is now paired with its checkpoint.
-\* One left by an earlier writer that never published is still in the
-\* session; it becomes usable if the new prefix is longer than its position,
-\* which depends on token counts the model does not have.
+\* A boundary this request staged becomes the session's rollbackPosition in
+\* the same cacheMu section, paired with its checkpoint.  A request that
+\* staged none leaves rollbackPosition alone: an older point stays offered
+\* (an append keeps it valid), and partial state left by a writer that never
+\* published stays unoffered.
 Publish(j) ==
-    LET s    == job[j].sess
-        rbs  == CASE ses[s].rb = "mine"   -> {"paired"}
-                  [] ses[s].rb = "orphan" -> {"orphan", "stale"}
-                  [] OTHER                -> {ses[s].rb}
+    LET s == job[j].sess
     IN  /\ job[j].pc = "pub"
-        /\ \E r \in rbs :
-             ses' = [ses EXCEPT ![s].dig = ses[s].meta, ![s].rb = r,
-                                ![s].reserved = storage]
+        /\ ses' = [ses EXCEPT ![s].dig = ses[s].meta,
+                              ![s].rbpos = job[j].rbst \/ @,
+                              ![s].rb = IF @ = "mine" THEN "paired" ELSE @,
+                              ![s].reserved = storage]
         /\ job' = [job EXCEPT ![j] =
                      IF storage THEN [@ EXCEPT !.pc = "gen"]
                      ELSE [IdleJob EXCEPT !.pc = "gen", !.kind = job[j].kind]]
@@ -501,12 +524,20 @@ StageFill(j, ok) ==
 
 \* imcCommitMediaAdvance: one cacheMu section swaps in the staged bytes and
 \* the matching metadata and digest.  The reservation is kept until
-\* finishSlot.  A media session never offers a rollback point.
+\* finishSlot.
+\*
+\* rollbackPosition and the partial state are left as they are.  A text
+\* session's point survives a media append (validTextToMediaAnchorSession):
+\* the new checkpoint extends the prefix the point was taken from, as an
+\* append does, so the point still pairs with it.  The code also never
+\* offers it: imcRollbackMatch refuses a session with hasMedia, and only
+\* resetCurrentSessionMetadata or an import (both clear rollbackPosition)
+\* make a session text-only again.
 CommitAdvance(j) ==
     LET s == job[j].sess
     IN  /\ job[j].pc = "advance"
         /\ ses' = [ses EXCEPT ![s].meta = next + 1, ![s].dig = next + 1,
-                              ![s].bytes = next + 1, ![s].rb = "none"]
+                              ![s].bytes = next + 1]
         /\ next' = next + 1
         /\ job' = [job EXCEPT ![j].pc = "gen"]
         /\ loop' = NoJob
@@ -680,16 +711,18 @@ StagedAdvancePreservesAnchor ==
 \* during a text build, append or initial media build: Invalidate that
 \* working checkpoint."  Once no request holds a session, it is either
 \* empty or a complete checkpoint that can be matched; nothing is left
-\* half-way.  Holds when LateDecodeFailure is FALSE.
+\* half-way, even when the last prefill decode fails after imcCommitSession.
 NoUnusableLeftover ==
     \A s \in Sessions :
         ~ses[s].reserved /\ ses[s].meta > 0
         => ses[s].dig = ses[s].meta /\ ses[s].bytes = ses[s].meta
 
 \* 20.6.1: "Rollback point: A RAM-only earlier boundary is usable only with
-\* its matching full checkpoint."  A point captured by a writer that never
-\* published must not become usable under a later writer's checkpoint.
-RollbackPaired == \A s \in Sessions : ses[s].rb # "stale"
+\* its matching full checkpoint."  A session offers a rollback point only
+\* while its partial state is the one a writer captured and then published.
+\* State captured by a writer that never published must not become usable
+\* under a later writer's checkpoint.
+RollbackPaired == \A s \in Sessions : ses[s].rbpos => ses[s].rb = "paired"
 
 \* imcFindStoredSession: "Do not fork a conversation that another slot or
 \* import already owns."  Two sessions never carry one stored identity.
