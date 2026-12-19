@@ -9,7 +9,7 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
-func TestGreedyCount(t *testing.T) {
+func TestProposalCount(t *testing.T) {
 	for _, tt := range []struct {
 		name                                     string
 		requested, limit, batch, ubatch, context int
@@ -27,7 +27,7 @@ func TestGreedyCount(t *testing.T) {
 		{"negative", -1, 7, 256, 256, 1024, 24, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := greedyCount(tt.requested, tt.limit, tt.batch, tt.ubatch, tt.context, tt.position); got != tt.want {
+			if got := proposalCount(tt.requested, tt.limit, tt.batch, tt.ubatch, tt.context, tt.position); got != tt.want {
 				t.Errorf("count: got %d, want %d", got, tt.want)
 			}
 		})

@@ -25,7 +25,7 @@ type LoadRequest struct {
 	LoadCompanion  func() (llama.Model, error)
 }
 
-// Load creates the qualified Markov-DFlash resource owner for greedy proposals.
+// Load creates the qualified Markov-DFlash resource owner for DSpark proposals.
 // Native model loading validates remaining tensor shapes;
 // this boundary rejects other DFlash variants before constructing their graph.
 func Load(req LoadRequest) (_ *Resources, err error) {
@@ -87,7 +87,9 @@ func Load(req LoadRequest) (_ *Resources, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("DSpark memory: %w", err)
 	}
-	llama.MemoryClear(r.Memory, true)
+	if err := llama.MemoryClear(r.Memory, true); err != nil {
+		return nil, fmt.Errorf("DSpark clear initial memory: %w", err)
+	}
 	llama.SetCausalAttn(r.Context, false)
 	yzmaspec.SetEmbeddingsNextN(r.Context, true, false)
 	r.batch, err = llama.BatchExtInit(r.Context)

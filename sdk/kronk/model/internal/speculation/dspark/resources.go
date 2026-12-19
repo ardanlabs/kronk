@@ -238,21 +238,27 @@ func (r *Resources) inject(group []SequenceInput) ([]float32, error) {
 			}
 		}
 	}
+	return r.decode("injection", count)
+}
+
+// decode drains even a failed submission before the caller can release target
+// rows or remove provisional KV. NextN rows are borrowed until the next decode
+// or synchronization on this context.
+func (r *Resources) decode(phase string, count int) ([]float32, error) {
 	code, err := llama.Process(r.Context, llama.ProcessTypeDecode, r.batch)
-	// A failed submission can still be reading the target's rows.
 	syncErr := llama.Synchronize(r.Context)
 	if err != nil {
-		return nil, fmt.Errorf("DSpark injection decode: %w", errors.Join(err, syncErr))
+		return nil, fmt.Errorf("DSpark %s decode: %w", phase, errors.Join(err, syncErr))
 	}
 	if code != 0 {
-		return nil, errors.Join(fmt.Errorf("DSpark injection decode returned %d", code), syncErr)
+		return nil, errors.Join(fmt.Errorf("DSpark %s decode returned %d", phase, code), syncErr)
 	}
 	if syncErr != nil {
-		return nil, fmt.Errorf("DSpark injection synchronize: %w", syncErr)
+		return nil, fmt.Errorf("DSpark %s synchronize: %w", phase, syncErr)
 	}
 	states := yzmaspec.GetEmbeddingsNextN(r.Context, count, r.width)
 	if len(states) != count*r.width {
-		return nil, fmt.Errorf("DSpark injection: missing Markov states")
+		return nil, fmt.Errorf("DSpark %s: missing NextN rows (expected %d)", phase, count)
 	}
 	return states, nil
 }

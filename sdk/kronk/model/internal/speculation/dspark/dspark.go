@@ -29,7 +29,6 @@ type Host interface {
 // GenerationInput borrows proposal resources and describes the request's limits.
 // The algorithm owns support policy; the host owns slot and parameter adaptation.
 type GenerationInput struct {
-	Temperature        float32
 	SamplingCompatible bool
 	HasMedia           bool
 	MaxDraft           int

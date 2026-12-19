@@ -6,7 +6,6 @@ import (
 	"math"
 	"slices"
 
-	yzmaspec "github.com/hybridgroup/yzma/exp/speculative"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
@@ -52,7 +51,7 @@ func (r *Resources) Generate(seq llama.SeqId, anchor llama.Token, position llama
 	if last != position-1 {
 		return Proposal{}, fmt.Errorf("DSpark generate: native prefix ends at %d, want %d", last, position-1)
 	}
-	count = greedyCount(count, r.proposals, r.nBatch, r.nUBatch, r.nCtxSeq, position)
+	count = proposalCount(count, r.proposals, r.nBatch, r.nUBatch, r.nCtxSeq, position)
 	if count == 0 {
 		return Proposal{}, nil
 	}
@@ -97,22 +96,9 @@ func (r *Resources) Generate(seq llama.SeqId, anchor llama.Token, position llama
 			err = errors.Join(err, fmt.Errorf("DSpark block cleanup: native suffix removal failed"))
 		}
 	}()
-	code, err := llama.Process(r.Context, llama.ProcessTypeDecode, r.batch)
-	// Drain even a failed submission before cleanup. Reading NextN submits
-	// no further work, so the same fence covers suffix removal on success.
-	syncErr := llama.Synchronize(r.Context)
+	draws, err := r.decode("block", count+1)
 	if err != nil {
-		return Proposal{}, fmt.Errorf("DSpark block decode: %w", errors.Join(err, syncErr))
-	}
-	if code != 0 {
-		return Proposal{}, errors.Join(fmt.Errorf("DSpark block decode returned %d", code), syncErr)
-	}
-	if syncErr != nil {
-		return Proposal{}, fmt.Errorf("DSpark block synchronize: %w", syncErr)
-	}
-	draws := yzmaspec.GetEmbeddingsNextN(r.Context, count+1, r.width)
-	if len(draws) != len(block) {
-		return Proposal{}, fmt.Errorf("DSpark block: missing packed prediction rows")
+		return Proposal{}, err
 	}
 	s.proposal.Candidates = slices.Grow(s.proposal.Candidates[:0], count)
 	proposal.Candidates = s.proposal.Candidates
@@ -194,7 +180,7 @@ func (r *Resources) packedDistribution(dst []llama.DraftCandidate, row []float32
 	return q, nil
 }
 
-func greedyCount(requested, limit, batch, ubatch, context int, position llama.Pos) int {
+func proposalCount(requested, limit, batch, ubatch, context int, position llama.Pos) int {
 	// The anchor consumes one row as well. Noncausal blocks must fit in a
 	// single physical microbatch; splitting would change their attention.
 	return max(0, min(requested, limit, batch-1, ubatch-1, context-int(position)-1))

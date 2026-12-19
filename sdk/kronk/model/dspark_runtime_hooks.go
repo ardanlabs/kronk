@@ -46,7 +46,6 @@ func (e *batchEngine) DSparkGenerationInput(slotID int) dsparkengine.GenerationI
 	s := e.slots[slotID]
 	d := e.model.draft.(*dsparkDrafter)
 	return dsparkengine.GenerationInput{
-		Temperature:        s.job.params.Temperature,
 		SamplingCompatible: independentDraftSamplingSupported(s.job.params),
 		HasMedia:           len(s.job.media) > 0 || s.job.imcSessionMedia,
 		MaxDraft:           e.maxDraftForSlot(s, d.c.nDraft),

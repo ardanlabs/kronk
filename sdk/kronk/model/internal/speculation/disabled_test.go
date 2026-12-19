@@ -201,20 +201,19 @@ func (h *dsparkHost) DSparkGenerationInput(int) dspark.GenerationInput { return 
 func TestDSparkGenerationPolicy(t *testing.T) {
 	for _, tt := range []struct {
 		name              string
-		temperature       float32
 		media, compatible bool
 		limit             int
 		reason            string
 	}{
-		{"greedy text", 0, false, true, 3, ""},
-		{"sampled", 0.8, false, true, 3, ""},
-		{"unsupported controls", 0, false, false, 3, "unsupported-sampling"},
-		{"media", 0, true, true, 3, "unsupported-media"},
-		{"no room for proposals", 0, false, true, 0, ""},
+		{"supported text", false, true, 3, ""},
+		{"limited budget", false, true, 1, ""},
+		{"unsupported controls", false, false, 3, "unsupported-sampling"},
+		{"media", true, true, 3, "unsupported-media"},
+		{"no room for proposals", false, true, 0, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			host := dsparkHost{active: []bool{true}}
-			host.input = dspark.GenerationInput{Temperature: tt.temperature, HasMedia: tt.media, SamplingCompatible: tt.compatible, MaxDraft: tt.limit,
+			host.input = dspark.GenerationInput{HasMedia: tt.media, SamplingCompatible: tt.compatible, MaxDraft: tt.limit,
 				Generate: func(count int) (dspark.Proposal, error) {
 					return dspark.Proposal{Candidates: []llama.Token{11, 23, 47}[:count]}, nil
 				}}
