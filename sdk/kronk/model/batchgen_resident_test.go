@@ -55,6 +55,65 @@ func TestResidentSidecarBoundaries(t *testing.T) {
 	}
 }
 
+func TestResidentRecoveryBeforeForcedClose(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		draft     drafter
+		remaining int
+	}{
+		{"ordinary", nil, 2},
+		{"three drafts", &mtpDrafter{mtpAdapter{c: &draftCore{nDraft: 3}}}, 5},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := batchEngine{model: &Model{draft: tt.draft}}
+			s := slot{reasoning: &reasoningBudget{marker: "</think>"}}
+			for left := 10; left >= 0; left-- {
+				s.reasoning.remaining = left
+				if got := e.nearReasoningEnd(&s, "word"); got != (left == tt.remaining) {
+					t.Errorf("capture hint with %d remaining: got %t, want %t", left, got, left == tt.remaining)
+				}
+			}
+			s.reasoning = nil
+			if !e.nearReasoningEnd(&s, "</think>") || e.nearReasoningEnd(&s, "word") {
+				t.Error("without a budget only the natural closer should request capture")
+			}
+		})
+	}
+}
+
+func TestResidentRecoveryBoundaries(t *testing.T) {
+	e := batchEngine{model: &Model{draft: &mtpDrafter{}}}
+	s := slot{resident: &residentSequence{
+		tokens:   []llama.Token{1, 2, 3, 4, 5, 6},
+		recovery: &residentRecovery{position: 4},
+	}}
+	for _, tt := range []struct {
+		name                   string
+		prompt                 []llama.Token
+		stable, fallback, want int
+	}{
+		{"exact append wins", []llama.Token{1, 2, 3, 4, 5, 6, 7}, 6, 2, 6},
+		{"rewrite at boundary", []llama.Token{1, 2, 3, 4, 9, 7}, 5, 2, 4},
+		{"truncate after boundary", []llama.Token{1, 2, 3, 4, 5}, 4, 2, 4},
+		{"round crossed divergence", []llama.Token{1, 2, 3, 9, 5}, 4, 2, 0},
+		{"omitted reasoning", []llama.Token{1, 2, 9, 4, 5}, 4, 2, 0},
+		{"unrelated session", []llama.Token{9, 2, 3, 4, 5}, 4, 0, 0},
+		{"unstable suffix", []llama.Token{1, 2, 3, 4, 5}, 3, 2, 0},
+		{"logits token required", []llama.Token{1, 2, 3, 4}, 4, 2, 0},
+		{"session equally useful", []llama.Token{1, 2, 3, 4, 5, 9}, 5, 4, 0},
+		{"session covers more", []llama.Token{1, 2, 3, 4, 5, 9}, 5, 5, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			job := chatJob{object: ObjectChatText, imcTokenPlan: true, imcCacheHit: true,
+				imcNewCachedTokens: tt.prompt[:tt.stable], samplerPromptTokens: tt.prompt,
+				imcRestorePosition: llama.Pos(tt.fallback)}
+			if got := e.matchResident(&s, &job); got.position != tt.want {
+				t.Errorf("resident position: got %d (%s), want %d", got.position, got.reason, tt.want)
+			}
+		})
+	}
+}
+
 func TestResidentMissDiagnostics(t *testing.T) {
 	for _, tt := range []struct {
 		name                                            string

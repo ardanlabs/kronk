@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"math"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
@@ -91,11 +92,11 @@ func (e *batchEngine) snapshotIMCRollback(s *slot, position int) error {
 		}
 		hidden = state
 	}
-	if err := e.snapshotIMCPartial(s.job.ctx, m.lctx, s.seqID, &session.rollbackState); err != nil {
+	if err := e.snapshotIMCPartial(s.job.ctx, m.lctx, s.seqID, &session.rollbackState, math.MaxInt); err != nil {
 		return err
 	}
 	if ext, ok := m.draft.(draftKVExternalizer); ok {
-		if err := e.snapshotIMCPartial(s.job.ctx, ext.draftKVCtx(), s.seqID, &session.rollbackDraftState); err != nil {
+		if err := e.snapshotIMCPartial(s.job.ctx, ext.draftKVCtx(), s.seqID, &session.rollbackDraftState, math.MaxInt); err != nil {
 			return fmt.Errorf("snapshot draft rollback: %w", err)
 		}
 	}
@@ -111,7 +112,7 @@ func (e *batchEngine) snapshotIMCRollback(s *slot, position int) error {
 
 // snapshotIMCPartial retains only native state that suffix removal cannot recover.
 // Both target and independent MTP contexts use the same native format.
-func (e *batchEngine) snapshotIMCPartial(ctx context.Context, lctx llama.Context, seqID llama.SeqId, store *imcCheckpoint) error {
+func (e *batchEngine) snapshotIMCPartial(ctx context.Context, lctx llama.Context, seqID llama.SeqId, store *imcCheckpoint, limit int) error {
 	m := e.model
 	m.decodeMu.Lock()
 	if err := llama.Synchronize(lctx); err != nil {
@@ -120,6 +121,9 @@ func (e *batchEngine) snapshotIMCPartial(ctx context.Context, lctx llama.Context
 	}
 	size := llama.StateSeqGetSizeExt(lctx, seqID, llamaStatePartialOnly)
 	m.decodeMu.Unlock()
+	if limit < 0 || size > uint64(limit) {
+		return fmt.Errorf("partial checkpoint requires %d bytes, budget %d", size, limit)
+	}
 	buf, err := prepareSessionSnapshot(ctx, store, size)
 	if err != nil {
 		return err
@@ -143,13 +147,17 @@ func (e *batchEngine) restoreIMCRollback(ctx context.Context, s *slot, source *i
 // restoreIMCPartial overlays the earlier partial state on the latest full KV,
 // truncates the request's sequence, and verifies its exact continuation position.
 func (e *batchEngine) restoreIMCPartial(ctx context.Context, lctx llama.Context, mem llama.Memory, seqID llama.SeqId, store *imcCheckpoint, position llama.Pos) error {
+	e.model.decodeMu.Lock()
+	defer e.model.decodeMu.Unlock()
+	return restorePartialLocked(ctx, lctx, mem, seqID, store, position)
+}
+
+// restorePartialLocked requires matching attention KV and decodeMu held.
+func restorePartialLocked(ctx context.Context, lctx llama.Context, mem llama.Memory, seqID llama.SeqId, store *imcCheckpoint, position llama.Pos) error {
 	data, err := store.Bytes(ctx)
 	if err != nil {
 		return err
 	}
-	m := e.model
-	m.decodeMu.Lock()
-	defer m.decodeMu.Unlock()
 	n := llama.StateSeqSetDataExt(lctx, data, seqID, llamaStatePartialOnly)
 	if n != uint64(len(data)) {
 		return fmt.Errorf("restore rollback checkpoint: read %d of %d bytes", n, len(data))

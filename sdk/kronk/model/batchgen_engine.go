@@ -288,6 +288,12 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 		}
 		e.commitBatch(ctx, &pending, started)
 		e.speculation.AfterTargetDecode(buf)
+		for _, s := range e.slots {
+			if s.recoveryRequested {
+				s.recoveryRequested = false
+				e.captureResidentRecovery(s)
+			}
+		}
 	}
 	if pending.isolated != nil {
 		e.processIsolatedMediaSlot(pending.isolated, pending.mediaIdx, buf)

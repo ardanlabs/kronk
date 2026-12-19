@@ -11,12 +11,13 @@ import (
 
 // residentSequence owns accepted text history and the continuation state paired
 // with the slot's live native sequence. It never owns a request, sampler, session
-// reservation, or checkpoint buffer. Resource-owned continuation stays in place;
+// reservation, or session checkpoint. Resource-owned continuation stays in place;
 // request-owned state is transferred here without copying.
 type residentSequence struct {
 	tokens        []llama.Token
 	draftPosition llama.Pos
 	draftState    []float32
+	recovery      *residentRecovery
 }
 
 // prepareSlotSequence drains pending work before preparing native sequence
@@ -72,6 +73,7 @@ type residentMatch struct {
 	tokens       int
 	commonPrefix int
 	candidate    int
+	recovery     *residentRecovery
 }
 
 // matchResident ranks only usable token boundaries. Rewinding ordinary
@@ -95,6 +97,11 @@ func (e *batchEngine) matchResident(s *slot, job *chatJob) residentMatch {
 		m.reason = "checkpoint-covers-more"
 	case m.candidate < m.tokens && !e.canRewindResident():
 		m.reason = "unsupported-rewind"
+		if cp := s.resident.recovery; cp != nil && cp.position <= m.candidate && cp.position > int(job.imcRestorePosition) {
+			m.position = cp.position
+			m.recovery = cp
+			m.reason = "resident-recovery"
+		}
 	default:
 		m.position = m.candidate
 		m.reason = "prefix-match"
@@ -120,7 +127,7 @@ func (e *batchEngine) logResidentMiss(s *slot, match residentMatch, reason, sour
 
 // resumeResidentSequence validates and consumes a slot-owned continuation. The
 // caller has drained pending decode and holds decodeMu. A failed validation
-// leaves cleanup to the ordinary checkpoint path; no checkpoint is read here.
+// leaves cleanup to the ordinary checkpoint path, including after partial writes.
 func (e *batchEngine) resumeResidentSequence(s *slot, match residentMatch) (int, string, error) {
 	position := match.position
 	if position == 0 {
@@ -132,7 +139,15 @@ func (e *batchEngine) resumeResidentSequence(s *slot, match residentMatch) (int,
 	if err != nil || last != end-1 {
 		return 0, "target-coverage", nil
 	}
-	if e.model.draft != nil {
+	source := "resident"
+	switch {
+	case match.recovery != nil:
+		if err := e.restoreResidentRecovery(s, match.recovery); err != nil {
+			e.model.log(s.job.ctx, "imc", "status", "resident-recovery-failed", "slot", s.id, "err", err)
+			return 0, "recovery-failed", nil
+		}
+		source = "resident-recovery"
+	case e.model.draft != nil:
 		if r.draftPosition != end {
 			return 0, "sidecar-position", nil
 		}
@@ -140,8 +155,9 @@ func (e *batchEngine) resumeResidentSequence(s *slot, match residentMatch) (int,
 		if reason := d.resumeDraftSequence(s, end, r.draftState); reason != "" {
 			return 0, reason, nil
 		}
-	}
-	if llama.Pos(position) < end {
+		s.draftNPast = r.draftPosition
+		s.draftResumeSource = "resident-sequence"
+	case llama.Pos(position) < end:
 		removed, err := llama.MemorySeqRm(e.model.mem, s.seqID, llama.Pos(position), -1)
 		if err != nil {
 			return 0, "rewind-failed", fmt.Errorf("resident rewind: %w", err)
@@ -154,14 +170,10 @@ func (e *batchEngine) resumeResidentSequence(s *slot, match residentMatch) (int,
 			return 0, "rewind-coverage", nil
 		}
 	}
-	s.draftNPast = r.draftPosition
-	if e.model.draft != nil {
-		s.draftResumeSource = "resident-sequence"
-	}
 	s.resident = nil
-	s.imcReuseSource = "resident"
+	s.imcReuseSource = source
 	s.reusedPromptTokens = position
-	return position, "prefix-match", nil
+	return position, match.reason, nil
 }
 
 // recordOrdinaryDecoded runs after successful target decode and sidecar handoff,
@@ -213,6 +225,10 @@ func (e *batchEngine) finishResidentSequence(s *slot, requestErr error, delivere
 		}
 		s.resident = &residentSequence{
 			tokens: s.decodedTokens, draftPosition: draftPosition, draftState: draftState,
+		}
+		// Tool completion is inferred from the parsed calls at delivery.
+		if s.finishReason == FinishReasonLength || (s.finishReason == "" && len(s.respToolCalls) > 0) {
+			s.resident.recovery = s.recovery
 		}
 		s.decodedTokens = nil
 		e.model.log(s.job.ctx, "finish-slot", "status", "seq-retained", "slot", s.id, "seq", s.seqID,

@@ -280,6 +280,10 @@ permit, counter, reservation and worker exactly once, including early errors.
 The producer owns completion of its output. A consumer that stops reading must
 signal cancellation so a blocked send cannot strand the operation.
 
+Channel closure alone does not establish success for synchronous `Chat`.
+Require a finish reason. If the channel closes without one, return the
+context error when available, otherwise report an incomplete response.
+
 Coordinate unload with admission and outstanding work. A caller's deadline
 does not prove that native work has stopped. Check the backend's shutdown
 contract before reusing a handle or releasing its memory budget.
@@ -292,6 +296,13 @@ A generation slot owns one active job at a time. Its sequence ID isolates
 native state inside a shared context. Preserve the mapping from every input
 token and media position to its sequence and from every output row to its job.
 Test unequal prompt lengths and completion times so a swapped index is visible.
+
+If a stream send would block, park that slot and let the batch loop continue
+with other slots. The delivery worker owns only the unsent responses from
+the current round. Deliver them in order, including tool deltas, finish and
+usage. The batch loop retains the native state and keeps the slot assigned
+until the worker reports completion, cancellation or shutdown. Only then can
+the loop resume generation or finish the job and release the slot.
 
 Reset request-specific parser, sampler, proposal, media, cancellation and error
 state on reuse. Eligible successful text work can leave a resident sequence.
@@ -326,6 +337,7 @@ media plan and expected revision before restoring it.
 | ----- | ---------------------- |
 | Working checkpoint | The model publishes a stable input prefix and matching native snapshot together. A writer reserves the session across queueing, restore and publication. |
 | Resident sequence | An idle slot can continue verified live state instead of restoring a less useful checkpoint. It does not own the session, sampler or request. |
+| Reasoning recovery point | One partial checkpoint depends on the slot's live attention KV. Only a successfully delivered tool call or length stop transfers it from the request to the resident. |
 | System prefix | The model retains immutable, independently rendered system prefixes in RAM. Readers restore into independent working state. |
 | Rollback point | A RAM-only earlier boundary is usable only with its matching full checkpoint and required companion state. |
 | Persistent record | An optional application-owned store holds a complete revision. The model decides whether it can be imported and restored. |
@@ -343,12 +355,27 @@ resident suffix when the runtime can recover the earlier state. Recurrent,
 sliding-window and speculative state need a verified continuation boundary.
 Never derive a shorter native checkpoint by slicing serialized bytes.
 
+**Resident recovery.** Treat the reasoning closer as a capture hint. Near a
+forced close, request capture early enough to allow for a verification round
+and a client trimming the last token. Wait until all slots finish verification.
+Require accepted token history and native positions to agree. Pair the target
+partial state with independent MTP draft state and a copy of the hidden row
+at that position. Count all three against the 96 MiB per-slot limit.
+
+Prefer direct continuation. For recovery, require an exact prefix through
+the saved position, stay within the stable input, leave the final logits
+token to decode and improve on the planned fallback. Under `decodeMu`,
+restore partial state over the matching live KV, remove the suffix and verify
+the final target and draft positions. Discard the point with the resident.
+Never replace the session's rollback point with a slot's recovery point.
+
 **Failure contracts differ by path.**
 
 | Failure | Required outcome |
 | ------- | ---------------- |
 | Stale expected revision | Treat as retryable contention. Leave the newer publication intact. |
-| Empty or partially restored target snapshot | Fail the request and invalidate the unusable state. |
+| Failed resident recovery | Clear the slot's target and independent draft sequences before trying the original fallback. If cleanup fails, fail the request. |
+| Empty or partially restored session target snapshot | Fail the request and invalidate the unusable state. |
 | Incomplete target snapshot during a text build, append or initial media build | Invalidate that working checkpoint. Current generation can still continue if its live target is valid. |
 | Failed staged media advance | Fail the advance and preserve the previous published anchor. An ordinary reassignment does not offer this guarantee. |
 | Missing optional System retention or external save | Preserve valid working state and inference. |
@@ -408,6 +435,11 @@ alone cannot establish where the next token belongs. Consume or copy borrowed
 native outputs before another decode or projection can overwrite them. Replay
 projected embeddings with their positions and pair any independent draft
 snapshot with the same target boundary and hidden state.
+
+For a text-only suffix after a cached M-RoPE media prefix, queue the tokens
+for ordinary chunked text prefill. Decoding the entire suffix during slot
+setup would delay other slots. Start at the cached logical position and use
+the physical count of cached KV cells for prompt accounting.
 
 #### 20.6.3 Parser registry ownership
 

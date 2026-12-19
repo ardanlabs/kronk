@@ -126,7 +126,12 @@ While another slot generates output, Kronk processes up to 512 tokens at a
 time for ordinary text prefill and text-only message cache preparation.
 Otherwise the 2048-token limit applies. Smaller groups can shorten pauses
 in the existing stream at the cost of a longer wait for the new response.
-The second setting has no effect with one slot or on media processing.
+The second setting has no effect with one slot.
+
+If a follow-up request reuses a cached image or audio prefix and adds only
+text, Kronk processes the new text in chunks under the same limits. Other
+slots can generate between chunks. These limits do not split an image or
+audio clip into smaller pieces.
 
 Images and audio can add processing time before the first token. If Kronk
 rejects an image because it cannot fit in a single batch, increase
@@ -144,6 +149,10 @@ normally when the model finishes its response, a stop condition matches, or
 the request reaches `max_tokens`. See [Chapter 9](https://www.kronkai.com/manual#chapter-9-api-endpoints)
 for stream formats and [Chapter 10](https://www.kronkai.com/manual#chapter-10-request-parameters)
 for output limits.
+
+If a client reads too slowly, Kronk pauses generation for that stream while
+other slots continue. The paused stream still occupies its slot. With one
+slot, the next request must wait until the stream finishes or is cancelled.
 
 ### 4.5 Timeouts and Cancellation
 
@@ -165,8 +174,14 @@ the HTTP status the client already received.
 A caller can cancel while waiting, preparing, or generating. An earlier
 caller deadline still applies. A waiting request does not cause Kronk to
 cancel a running request. Model shutdown can interrupt pending and active
-requests. Direct SDK callers should set their own overall deadline;
-`max_tokens` limits output length, not elapsed time.
+requests.
+
+If you use the SDK, set an overall deadline on the request context.
+`max_tokens` limits output length, not elapsed time. If you stop reading a
+stream, cancel its context so Kronk can release the slot without waiting for
+you to read the remaining output. If cancellation interrupts a synchronous
+`Chat` call before it finishes, the call returns an error rather than treating
+partial output as a complete response.
 
 ### 4.6 Embedding and Reranking
 

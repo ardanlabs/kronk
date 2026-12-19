@@ -157,6 +157,8 @@ type slotRequest struct {
 	reasonTokens       int           // Tokens in reasoning/thinking section
 	completionTokens   int           // Tokens in completion section
 	decodedTokens      []llama.Token // Accepted decoded text history; excludes sampled-but-undecoded output.
+	recoveryRequested  bool          // Defer capture until all verification rows have been consumed.
+	recovery           *residentRecovery
 
 	// -------------------------------------------------------------------------
 	// Text Prefill (text-only requests)
