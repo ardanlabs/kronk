@@ -132,7 +132,7 @@ version: 2
 #   rope-freq-base: 1000000                     # RoPE base frequency (nil = from model, e.g., 10000 Llama, 1000000 Qwen)
 #   rope-freq-scale: 0.25                       # RoPE frequency scale (nil = auto-calculated)
 #   rope-scaling-type: yarn                     # RoPE scaling: none, linear, yarn
-#   speculation: auto                           # auto, disabled, classic, or mtp
+#   speculation: auto                           # auto, disabled, classic, mtp, dspark, dflash2
 #   split-mode: row                             # Multi-GPU split: none, layer, row (row recommended for MoE models)
 #   swa-full: false                             # Compact SWA cache by default; true overrides with full cache
 #   template: qwen3.jinja                       # Jinja template file override (from templates dir)
