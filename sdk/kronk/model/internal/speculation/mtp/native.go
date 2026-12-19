@@ -65,10 +65,7 @@ func (r *Resources) NextHidden(row int32) []float32 {
 // the mirror before batch reuse or sequence cleanup.
 func (r *Resources) DecodeMirror() (int32, error) {
 	ret, err := llama.Process(r.Context, llama.ProcessTypeDecode, r.MirrorBatch)
-	if err != nil || ret != 0 {
-		return ret, err
-	}
-	return ret, llama.Synchronize(r.Context)
+	return ret, errors.Join(err, llama.Synchronize(r.Context))
 }
 
 // DeviceRows reports whether the target-to-draft device link is active.

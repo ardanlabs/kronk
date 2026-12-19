@@ -7,6 +7,11 @@ import (
 )
 
 func TestVerifyCopyRange(t *testing.T) {
+	batched := SlotState{BatchedBase: true}
+	if _, count := batched.verifyCopyRange(7, 0, false, true); count != 0 {
+		t.Errorf("batched rejection: copied %d rows, want device replay", count)
+	}
+	var single SlotState
 	for _, tt := range []struct {
 		name           string
 		accepted       int
@@ -23,7 +28,7 @@ func TestVerifyCopyRange(t *testing.T) {
 		{"device replay", 2, false, true, 7, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			start, count := verifyCopyRange(7, tt.accepted, tt.shared, tt.device)
+			start, count := single.verifyCopyRange(7, tt.accepted, tt.shared, tt.device)
 			if start != tt.start || count != tt.count {
 				t.Errorf("copy start/count: got %d/%d, want %d/%d", start, count, tt.start, tt.count)
 			}

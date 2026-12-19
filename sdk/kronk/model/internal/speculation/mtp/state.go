@@ -5,15 +5,17 @@ import "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 // SlotState contains all request-local state owned by MTP. The batch engine
 // stores one value per execution slot but does not interpret its invariants.
 type SlotState struct {
-	PendingHidden []float32
-	VerifyHidden  []float32
-	TargetRange   speculation.TargetRange
-	HasTargetRows bool
-	Disabled      bool
-	DisableReason string
-	BatchedBase   bool
-	BatchedTokens int
-	DecodesSaved  int
+	PendingHidden      []float32
+	VerifyHidden       []float32
+	TargetRange        speculation.TargetRange
+	HasTargetRows      bool
+	Disabled           bool
+	DisableReason      string
+	BatchedBase        bool
+	BatchedTokens      int
+	DecodesSaved       int
+	BatchedMirrorRows  int
+	MirrorDecodesSaved int
 	// MirrorDecodesSkipped counts successful base retentions on first-token rejection.
 	MirrorDecodesSkipped int
 }
@@ -29,6 +31,8 @@ func (s *SlotState) Reset() {
 	s.BatchedBase = false
 	s.BatchedTokens = 0
 	s.DecodesSaved = 0
+	s.BatchedMirrorRows = 0
+	s.MirrorDecodesSaved = 0
 	s.MirrorDecodesSkipped = 0
 }
 

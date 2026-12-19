@@ -121,7 +121,7 @@ func TestMTPBatchCaptureBeforeReplay(t *testing.T) {
 				snapshot:   map[int]bool{1: tt.snapshot},
 			}
 			mtp.New(&host).AfterTargetDecode(nil)
-			want := []string{"verify:0", "verify:1", tt.want + ":0", tt.want + ":1", "sync:0", "finalize:0", "sync:1", "finalize:1"}
+			want := []string{"verify:0", "verify:1", tt.want + ":0", tt.want + ":1", "sync:0", "sync:1", "finalize:0", "finalize:1"}
 			if !slices.Equal(host.events, want) {
 				t.Errorf("events: got %v, want %v", host.events, want)
 			}
@@ -294,7 +294,8 @@ func TestMTPPrefillFallback(t *testing.T) {
 				delete(host.syncErr, 0)
 				host.prefillInput = map[int]mtp.SyncInput{0: {
 					RowCount: 1, HiddenRows: []float32{11, 13}, EmbeddingSize: 2, ChunkSize: 1,
-					DecodeOwnChunk: func(int, int, mtp.ShiftedRows) error { return syncErr },
+					StageMirror:  func(int, int, mtp.ShiftedRows, bool) error { return nil },
+					DecodeMirror: func() error { return syncErr },
 				}}
 			}
 			if tt.cleanupFails {

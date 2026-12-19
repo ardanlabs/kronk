@@ -55,7 +55,11 @@ func TestSynchronize(t *testing.T) {
 				EmbeddingSize: 2,
 				ChunkSize:     2,
 				SharedKV:      tt.sharedKV,
-				DecodeOwnChunk: func(start, end int, hidden ShiftedRows) error {
+				DecodeMirror:  func() error { return nil },
+				StageMirror: func(start, end int, hidden ShiftedRows, first bool) error {
+					if !first {
+						t.Fatal("independent chunks must start a fresh batch")
+					}
 					if tt.sharedKV {
 						t.Fatal("shared KV must not replay rows")
 					}
@@ -67,7 +71,7 @@ func TestSynchronize(t *testing.T) {
 			}
 			if tt.device {
 				input.HiddenRows = nil
-				input.DecodeOwnChunk = func(start, end int, hidden ShiftedRows) error {
+				input.StageMirror = func(start, end int, hidden ShiftedRows, _ bool) error {
 					deviceView := []float32{hidden.pending[0], hidden.pending[1], 10, 11, 20, 21}
 					copy(mirrored[start*2:end*2], deviceView[start*2:end*2])
 					return nil
@@ -100,7 +104,8 @@ func TestSynchronizeResetSlot(t *testing.T) {
 	result, err := Synchronize(SyncInput{
 		RowCount: 2, EmbeddingSize: 2, ChunkSize: 1,
 		PendingHidden: stale[:0], HiddenRows: rows,
-		DecodeOwnChunk: func(start, end int, hidden ShiftedRows) error {
+		DecodeMirror: func() error { return nil },
+		StageMirror: func(start, end int, hidden ShiftedRows, _ bool) error {
 			want := [][]float32{{0, 0}, {11, 12}}
 			if got := hidden.At(start); !slices.Equal(got, want[start]) {
 				t.Errorf("row %d: got %v, want %v", start, got, want[start])

@@ -9,6 +9,120 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
+type mirrorHost struct {
+	Host
+	rows       []float32
+	widths     []int
+	results    [3]SyncResult
+	rolledBack int
+}
+
+func (*mirrorHost) SlotCount() int              { return 3 }
+func (*mirrorHost) SlotActive(int) bool         { return true }
+func (*mirrorHost) HasPendingFinalize(int) bool { return true }
+func (*mirrorHost) SpeculativeFinalizePlan(slot int) (FinalizePlan, bool) {
+	return FinalizePlan{Drafted: 3, Accepted: []int{2, 0, 3}[slot]}, true
+}
+func (*mirrorHost) RollbackSpeculativeTarget(int, FinalizePlan) (bool, error) { return false, nil }
+func (h *mirrorHost) RollbackMTPDraft(int, FinalizePlan) error {
+	h.rolledBack++
+	return nil
+}
+func (h *mirrorHost) MTPSyncInput(slot, count int) (SyncInput, error) {
+	base := float32(10 * (slot + 1))
+	return SyncInput{
+		RowCount: count, ChunkSize: 8, EmbeddingSize: 1,
+		PendingHidden: []float32{base}, HiddenRows: []float32{base + 1, base + 2, base + 3, base + 4}[:count],
+		NextPosition: llama.Pos(100*slot + count),
+		StageMirror: func(start, end int, hidden ShiftedRows, first bool) error {
+			if h.rolledBack != 3 {
+				return errors.New("mirror staged before peer rollback")
+			}
+			if first {
+				h.rows = h.rows[:0]
+			}
+			for i := start; i < end; i++ {
+				h.rows = append(h.rows, hidden.At(i)...)
+			}
+			return nil
+		},
+		DecodeMirror: func() error { h.widths = append(h.widths, len(h.rows)); return nil },
+	}, nil
+}
+func (h *mirrorHost) CommitMTPSync(slot int, result SyncResult)                 { h.results[slot] = result }
+func (*mirrorHost) CompleteSpeculativeFinalize(int, []byte, FinalizePlan, bool) {}
+
+func TestFinalizeAcceptedPrefixes(t *testing.T) {
+	var h mirrorHost
+	New(&h).finalize(nil)
+	want := []float32{10, 11, 12, 20, 30, 31, 32, 33}
+	if !slices.Equal(h.widths, []int{8}) || !slices.Equal(h.rows, want) {
+		t.Fatalf("mirror widths/rows: got %v/%v, want [8]/%v", h.widths, h.rows, want)
+	}
+	for i, rows := range []int{3, 1, 4} {
+		r := h.results[i]
+		if !r.Active || r.Position != llama.Pos(100*i+rows) || !slices.Equal(r.PendingHidden, []float32{float32(10*(i+1) + rows)}) {
+			t.Errorf("slot %d: wrong continuation %+v", i, r)
+		}
+		if r.BatchedMirrorRows != rows || r.MirrorDecodesSaved != min(i, 1) {
+			t.Errorf("slot %d: wrong mirror counters %+v", i, r)
+		}
+	}
+}
+
+func TestMirrorBatchFailureIsolation(t *testing.T) {
+	failure := errors.New("mirror failure")
+	for _, phase := range []string{"stage", "decode", "read"} {
+		t.Run(phase, func(t *testing.T) {
+			var staged, widths []int
+			group := make([]finalization, 3)
+			for i := range group {
+				group[i].input = SyncInput{
+					RowCount: 1, ChunkSize: 2, EmbeddingSize: 1,
+					StageMirror: func(_, _ int, _ ShiftedRows, first bool) error {
+						if first {
+							staged = staged[:0]
+						}
+						staged = append(staged, i)
+						if phase == "stage" && i == 1 {
+							return failure
+						}
+						return nil
+					},
+					DecodeMirror: func() error {
+						widths = append(widths, len(staged))
+						if phase == "decode" && i == 0 {
+							return failure
+						}
+						return nil
+					},
+					ReadDeviceLastRow: func(out []float32) error {
+						if phase == "read" && i == 1 {
+							return failure
+						}
+						out[0] = float32(i + 1)
+						return nil
+					},
+				}
+			}
+			mirrorPrefixes(group)
+			wantWidths := []int{2, 1}
+			if phase == "stage" {
+				wantWidths[0] = 1
+			}
+			if !slices.Equal(widths, wantWidths) {
+				t.Errorf("decode widths: got %v, want %v", widths, wantWidths)
+			}
+			for i, p := range group {
+				failed := i == 1 || (phase == "decode" && i == 0)
+				if errors.Is(p.err, failure) != failed || p.result.Active == failed {
+					t.Errorf("slot %d: got result %+v err %v, want failed=%t", i, p.result, p.err, failed)
+				}
+			}
+		})
+	}
+}
+
 func TestRollbackDraft(t *testing.T) {
 	for _, tt := range []struct {
 		name              string

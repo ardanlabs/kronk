@@ -82,6 +82,8 @@ func (e *batchEngine) CommitMTPSync(slotID int, result mtpengine.SyncResult) {
 	s := e.slots[slotID]
 	s.mtp.PendingHidden = result.PendingHidden
 	s.draftNPast = result.Position
+	s.mtp.BatchedMirrorRows += result.BatchedMirrorRows
+	s.mtp.MirrorDecodesSaved += result.MirrorDecodesSaved
 	s.mtp.VerifyHidden = s.mtp.VerifyHidden[:0]
 	s.mtp.ClearTargetRange()
 }
@@ -116,13 +118,15 @@ func (e *batchEngine) mtpSyncInput(s *slot, rows []extendedBatchEntry, hiddenRow
 		}
 	}
 
-	input.DecodeOwnChunk = func(start, end int, shiftedHidden mtpengine.ShiftedRows) error {
+	input.StageMirror = func(start, end int, shiftedHidden mtpengine.ShiftedRows, first bool) error {
 		if len(s.seqIDs) == 0 {
 			return errors.New("MTP replay: no sequence ID")
 		}
 		mirror := extendedBatch{native: resources.MirrorBatch}
-		if err := llama.BatchExtClear(mirror.native); err != nil {
-			return fmt.Errorf("clearing MTP mirror batch: %w", err)
+		if first {
+			if err := llama.BatchExtClear(mirror.native); err != nil {
+				return fmt.Errorf("clearing MTP mirror batch: %w", err)
+			}
 		}
 		for i, row := range rows[start:end] {
 			// Projected input embeddings and MTP hidden states are separate
@@ -141,11 +145,14 @@ func (e *batchEngine) mtpSyncInput(s *slot, rows []extendedBatchEntry, hiddenRow
 				return err
 			}
 		}
+		return nil
+	}
+	input.DecodeMirror = func() error {
 		ret, err := resources.DecodeMirror()
 		if err != nil || ret != 0 {
 			e.model.log(s.job.ctx, "speculative", "status", "mtp-mirror-decode-error",
 				"slot", s.id, "seq", s.seqID, "ret", ret, "err", err)
-			return fmt.Errorf("decoding MTP mirror rows [%d..%d): %w", start, end, decodeError(ret, err))
+			return fmt.Errorf("decoding MTP mirror batch: %w", decodeError(ret, err))
 		}
 		return nil
 	}

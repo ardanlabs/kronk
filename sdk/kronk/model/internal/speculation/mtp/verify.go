@@ -29,7 +29,7 @@ func (s *SlotState) CaptureVerifyRows(resources *Resources, totalRows, accepted 
 	if start < 0 || count > int(s.TargetRange.Count) || start+count > totalRows {
 		return fmt.Errorf("verify-prenorm-capture: slot range [%d..%d) out of target batch (size %d)", start, start+count, totalRows)
 	}
-	start, count = verifyCopyRange(start, accepted, sharedKV, allowDevice && resources.DeviceRows())
+	start, count = s.verifyCopyRange(start, accepted, sharedKV, allowDevice && resources.DeviceRows())
 	if count == 0 {
 		return nil
 	}
@@ -48,10 +48,11 @@ func (s *SlotState) CaptureVerifyRows(resources *Resources, totalRows, accepted 
 }
 
 // verifyCopyRange excludes the sampled bonus, which has no decoded row yet.
-func verifyCopyRange(start, accepted int, sharedKV, deviceReplay bool) (int, int) {
+func (s *SlotState) verifyCopyRange(start, accepted int, sharedKV, deviceReplay bool) (int, int) {
 	switch {
-	case sharedKV || accepted == 0:
-		// No mirror is needed, so capture the pending row even on device.
+	case sharedKV || (accepted == 0 && !s.BatchedBase):
+		// A retained base needs its pending row now. Batched bases replay
+		// even on first rejection, using the same row source as their peers.
 		return start + accepted, 1
 	case deviceReplay:
 		// Device replay reads the pending row after the mirror completes.

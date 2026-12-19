@@ -11,9 +11,10 @@ import (
 
 // Controller implements MTP speculative-decoding lifecycle orchestration.
 type Controller struct {
-	host   Host
-	drafts []draft
-	active []int
+	host    Host
+	drafts  []draft
+	active  []int
+	pending []finalization
 }
 
 // Host exposes target-engine lifecycle and one-step llama operations to MTP.
@@ -48,7 +49,13 @@ type Host interface {
 
 // New constructs an MTP speculation controller.
 func New(host Host) *Controller {
-	return &Controller{host: host, drafts: make([]draft, host.SlotCount()), active: make([]int, 0, host.SlotCount())}
+	n := host.SlotCount()
+	return &Controller{
+		host:    host,
+		drafts:  make([]draft, n),
+		active:  make([]int, 0, n),
+		pending: make([]finalization, 0, n),
+	}
 }
 
 func (*Controller) Mode() speculation.Mode                  { return speculation.ModeMTP }
@@ -70,13 +77,17 @@ func (c *Controller) AfterPrefill(slot int, prefill speculation.Prefill) error {
 }
 
 func (c *Controller) sync(slot int, phase string, accepted int, input SyncInput, err error) error {
+	var result SyncResult
 	if err == nil {
-		var result SyncResult
 		result, err = Synchronize(input)
-		if err == nil {
-			c.host.CommitMTPSync(slot, result)
-			return nil
-		}
+	}
+	return c.commitSync(slot, phase, accepted, result, err)
+}
+
+func (c *Controller) commitSync(slot int, phase string, accepted int, result SyncResult, err error) error {
+	if err == nil {
+		c.host.CommitMTPSync(slot, result)
+		return nil
 	}
 	if disableErr := c.host.DisableMTP(slot, "sync-error", phase, accepted, err); disableErr != nil {
 		return fmt.Errorf("disabling MTP after %s sync failure: %w", phase, errors.Join(err, disableErr))
@@ -147,32 +158,39 @@ func (c *Controller) AfterTargetDecode(buf []byte) {
 			}
 		}
 	}
-	for slot := range c.host.SlotCount() {
-		if c.host.SlotActive(slot) && c.host.HasPendingFinalize(slot) {
-			c.finalize(slot, buf)
-		}
-	}
+	c.finalize(buf)
 }
 
-func (c *Controller) finalize(slot int, buf []byte) {
-	plan, ok := c.host.SpeculativeFinalizePlan(slot)
-	if !ok {
-		return
-	}
-	hybridRestore, err := c.host.RollbackSpeculativeTarget(slot, plan)
-	if err != nil {
-		c.host.Fail(slot, err)
-		return
-	}
-	if err := c.host.RollbackMTPDraft(slot, plan); err != nil {
-		c.host.Fail(slot, err)
-		return
+func (c *Controller) finalize(buf []byte) {
+	for slot := range c.host.SlotCount() {
+		if !c.host.SlotActive(slot) || !c.host.HasPendingFinalize(slot) {
+			continue
+		}
+		plan, ok := c.host.SpeculativeFinalizePlan(slot)
+		if !ok {
+			continue
+		}
+		restored, err := c.host.RollbackSpeculativeTarget(slot, plan)
+		if err == nil {
+			err = c.host.RollbackMTPDraft(slot, plan)
+		}
+		if err != nil {
+			c.host.Fail(slot, err)
+			continue
+		}
+		input, err := c.host.MTPSyncInput(slot, 1+plan.Accepted)
+		c.pending = append(c.pending, finalization{slot: slot, plan: plan, restored: restored, input: input, err: err})
 	}
 
-	input, err := c.host.MTPSyncInput(slot, 1+plan.Accepted)
-	if err := c.sync(slot, "finalize", plan.Accepted, input, err); err != nil {
-		c.host.Fail(slot, err)
-		return
+	// Finish all native reads before completing a request can release its rows.
+	mirrorPrefixes(c.pending)
+	for _, p := range c.pending {
+		if err := c.commitSync(p.slot, "finalize", p.plan.Accepted, p.result, p.err); err != nil {
+			c.host.Fail(p.slot, err)
+			continue
+		}
+		c.host.CompleteSpeculativeFinalize(p.slot, buf, p.plan, p.restored)
 	}
-	c.host.CompleteSpeculativeFinalize(slot, buf, plan, hybridRestore)
+	clear(c.pending)
+	c.pending = c.pending[:0]
 }
