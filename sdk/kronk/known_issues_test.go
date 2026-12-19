@@ -73,6 +73,8 @@ func (ul *unloadLog) take() []string {
 // context that is already done sets shutdownFlag, then fails in
 // batchEngine.stop. The flag is never reset, so the handle refuses every
 // request and every later Unload, and the native model is never freed.
+//
+// Tracked in https://github.com/ardanlabs/kronk/issues/1302
 func TestKnownIssueFailedUnloadLeavesDeadHandle(t *testing.T) {
 	skipKnownIssue(t, "a failed Unload leaves a handle that refuses requests and can never be freed", "MarkedMeansFreed")
 

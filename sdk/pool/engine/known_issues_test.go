@@ -110,6 +110,8 @@ func (*gatedLoader) Display(*gatedHandle, string) loader.Display {
 // once, but the eviction callback releases the reservation only after Unload
 // returns. An Acquire in that window misses the cache, starts a new load and
 // has its reservation rejected with resman.ErrDuplicateKey.
+//
+// Tracked in https://github.com/ardanlabs/kronk/issues/1300
 func TestKnownIssueAcquireDuringEvictionReturnsDuplicateKey(t *testing.T) {
 	skipKnownIssue(t, "Acquire for a key whose eviction is still running fails with resman.ErrDuplicateKey", "NoDuplicateKeyError")
 
@@ -192,6 +194,8 @@ func TestKnownIssueAcquireDuringEvictionReturnsDuplicateKey(t *testing.T) {
 // trace: the items cap is checked against a counter that rises only after
 // Load returns, so concurrent cold loads of different keys all pass the check
 // and more than MaxItems handles are loaded at once.
+//
+// Tracked in https://github.com/ardanlabs/kronk/issues/1301
 func TestKnownIssueConcurrentColdLoadsExceedMaxItems(t *testing.T) {
 	skipKnownIssue(t, "concurrent cold loads of different keys all pass the MaxItems check", "CapRespected")
 
