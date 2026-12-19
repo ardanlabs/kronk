@@ -126,7 +126,7 @@ func (c *Controller) DisableReason(slot int) string { return c.reasons[slot] }
 
 func (c *Controller) record(results []SyncResult) []SyncResult {
 	for _, result := range results {
-		if result.Err != nil && c.reasons[result.Slot] == "" {
+		if c.reasons[result.Slot] == "" {
 			c.reasons[result.Slot] = "accepted-prefix-unavailable"
 		}
 	}

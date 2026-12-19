@@ -15,9 +15,11 @@ import (
 // dsparkDrafter exposes borrowed handles and checkpoints independent KV together
 // with its accepted-prefix Markov state through the shared IMC contract.
 type dsparkDrafter struct {
-	c   *draftCore
-	r   *dsparkengine.Resources
-	log applog.Logger
+	c       *draftCore
+	r       *dsparkengine.Resources
+	log     applog.Logger
+	mapping []dsparkengine.SequenceInput
+	active  []dsparkengine.SequenceInput
 }
 
 func (*dsparkDrafter) sealedDrafter()                             {}
@@ -39,12 +41,11 @@ func (d *dsparkDrafter) clearDraftCheckpoint(s *slot) {
 }
 
 func (d *dsparkDrafter) retainDraftSequence(s *slot) ([]float32, bool) {
-	return nil, d.resumeDraftSequence(s, s.nPast, nil) == ""
+	return nil, d.r.CanResume(s.seqID, s.nPast)
 }
 
 func (d *dsparkDrafter) resumeDraftSequence(s *slot, position llama.Pos, _ []float32) string {
-	last, err := llama.MemorySeqPosMax(d.c.mem, s.seqID)
-	if err != nil || last != position-1 || len(d.r.CheckpointState(s.seqID, position)) == 0 {
+	if !d.r.CanResume(s.seqID, position) {
 		return "dspark-coverage"
 	}
 	return ""
@@ -98,7 +99,7 @@ func loadDSpark(ctx context.Context, log applog.Logger, cfg Config, targetCtx ll
 		r: r, log: log,
 	}
 	log(ctx, "draft-model-dspark", "status", "loaded", "file", cfg.DrafterFile,
-		"nDraft", plan.NDraft, "nCtx", llama.NCtx(r.Context), "execution", "text")
+		"nDraft", plan.NDraft, "nCtx", llama.NCtx(r.Context), "execution", "text", "device_rows", r.DeviceRows())
 	return &d, nil
 }
 

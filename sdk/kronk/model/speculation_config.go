@@ -34,12 +34,15 @@ func resolveSpeculationPlan(ctx context.Context, log applog.Logger, cfg Config) 
 		return resolveDFlash2SpeculationPlan(ctx, log, cfg)
 	}
 
-	if mode == SpeculationDSpark && (classic || cfg.DrafterFile == "") {
-		return internalspec.Resolve(internalspec.Config{Mode: mode, ClassicConfigured: classic})
+	if mode == SpeculationDSpark {
+		if classic || cfg.DrafterFile == "" {
+			return internalspec.Resolve(internalspec.Config{Mode: mode, ClassicConfigured: classic})
+		}
+		return resolveDSparkSpeculationPlan(ctx, log, cfg)
 	}
 
 	var companion mtpengine.Artifact
-	if cfg.DrafterFile != "" && mode != SpeculationDSpark {
+	if cfg.DrafterFile != "" {
 		var err error
 		companion, err = readMTPArtifact([]string{cfg.DrafterFile})
 		if err != nil && log != nil {
@@ -47,20 +50,20 @@ func resolveSpeculationPlan(ctx context.Context, log applog.Logger, cfg Config) 
 		}
 	}
 
-	if (mode == SpeculationDSpark || mode == SpeculationAuto && companion.Architecture.IsZero()) && cfg.DrafterFile != "" {
-		plan, err := resolveDSparkSpeculationPlan(ctx, log, cfg)
-		if err != nil || plan.Source == internalspec.SourceDSpark {
-			return plan, err
-		}
-		if mode == SpeculationAuto {
-			plan, err = resolveDFlash2SpeculationPlan(ctx, log, cfg)
-			if err != nil || plan.Source == internalspec.SourceDFlash2 {
-				return plan, err
-			}
-		}
+	mtp, err := resolveMTPSpeculationPlan(ctx, log, cfg, companion)
+	if err != nil || mtp.Active() || mode != SpeculationAuto || cfg.DrafterFile == "" || !companion.Architecture.IsZero() {
+		return mtp, err
 	}
 
-	return resolveMTPSpeculationPlan(ctx, log, cfg, companion)
+	plan, err := resolveDSparkSpeculationPlan(ctx, log, cfg)
+	if err != nil || plan.Active() {
+		return plan, err
+	}
+	plan, err = resolveDFlash2SpeculationPlan(ctx, log, cfg)
+	if err != nil || plan.Active() {
+		return plan, err
+	}
+	return mtp, nil
 }
 
 func configuredClassicNDraft(cfg Config) int {

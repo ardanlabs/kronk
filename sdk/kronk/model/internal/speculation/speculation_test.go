@@ -65,8 +65,7 @@ func TestResolveDFlash2(t *testing.T) {
 		want                          Source
 		wantErr                       string
 	}{
-		{"auto stages unavailable DFlash2", ModeAuto, false, true, false, SourceDFlash2, ""},
-		{"auto selects available DFlash2", ModeAuto, false, true, true, SourceDFlash2, ""},
+		{"auto prefers embedded MTP over DFlash2", ModeAuto, false, true, true, SourceMTP, ""},
 		{"auto classic wins", ModeAuto, true, true, true, SourceClassic, ""},
 		{"disabled ignores companion", ModeDisabled, false, true, true, SourceNone, ""},
 		{"explicit MTP ignores companion", ModeMTP, false, true, true, SourceMTP, ""},
@@ -107,8 +106,7 @@ func TestResolveDSpark(t *testing.T) {
 		want                          Source
 		wantErr                       string
 	}{
-		{"auto prefers DSpark over MTP", ModeAuto, false, true, true, SourceDSpark, ""},
-		{"auto stages unavailable DSpark without activation", ModeAuto, false, true, false, SourceDSpark, ""},
+		{"auto prefers companion MTP over DSpark", ModeAuto, false, true, true, SourceMTP, ""},
 		{"auto classic still wins", ModeAuto, true, true, true, SourceClassic, ""},
 		{"disabled ignores all", ModeDisabled, true, true, true, SourceNone, ""},
 		{"explicit MTP ignores DSpark", ModeMTP, false, true, true, SourceMTP, ""},
@@ -148,6 +146,24 @@ func TestResolveDSpark(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAutoWithoutUsableMTP(t *testing.T) {
+	cfg := Config{
+		Mode: ModeAuto, EmbeddedMTPArchitecture: MTPArchitectureQwen35OwnKV,
+		MTPArchitectureEnabled: true,
+		DSparkConfigured:       true, DSparkAvailable: true,
+		DFlash2Configured: true, DFlash2Available: true,
+	}
+	if plan, err := Resolve(cfg); err != nil || plan.Source != SourceDSpark || !plan.Active() {
+		t.Fatalf("unavailable MTP: got %+v, %v, want DSpark", plan, err)
+	}
+	cfg.DSparkConfigured = false
+	cfg.MTPAvailable = true
+	cfg.MTPArchitectureEnabled = false
+	if plan, err := Resolve(cfg); err != nil || plan.Source != SourceDFlash2 || !plan.Active() {
+		t.Fatalf("unsupported MTP: got %+v, %v, want DFlash2", plan, err)
 	}
 }
 

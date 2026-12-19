@@ -20,15 +20,55 @@ func TestDSparkFeatureSequenceMapping(t *testing.T) {
 		{hasToken: true, sequenceID: 1, positionCount: 1, positions: [4]llama.Pos{13}},
 		{hasToken: true, sequenceID: 2, extraSequenceIDs: []llama.SeqId{0}, positionCount: 1, positions: [4]llama.Pos{4}},
 	}
-	rows, err := dsparkFeatureRows(entries, 0)
+	mapping := make([]dsparkengine.SequenceInput, 3)
+	dsparkFeatureRows(mapping, entries)
 	want := []dsparkengine.FeatureRow{{Row: 1, Sequence: 0, Position: 3}, {Row: 3, Sequence: 0, Position: 4}}
-	if err != nil || !reflect.DeepEqual(rows, want) {
-		t.Fatalf("mapped rows: got %v, %v, want %v", rows, err, want)
+	if !reflect.DeepEqual(mapping[0].Rows, want) || !reflect.DeepEqual(mapping[1].Rows, []dsparkengine.FeatureRow{
+		{Row: 0, Sequence: 1, Position: 12}, {Row: 2, Sequence: 1, Position: 13},
+	}) || !reflect.DeepEqual(mapping[2].Rows, []dsparkengine.FeatureRow{{Row: 3, Sequence: 2, Position: 4}}) {
+		t.Fatalf("incorrect interleaved or shared rows: %+v", mapping)
 	}
+	clear(mapping)
 	entries[1].hasToken = false
-	if _, err := dsparkFeatureRows(entries, 0); err == nil {
-		t.Fatal("accepted a non-text row for DSpark")
+	dsparkFeatureRows(mapping, entries)
+	if mapping[0].RowError == nil || len(mapping[0].Rows) != 0 || len(mapping[1].Rows) != 2 || len(mapping[2].Rows) != 1 {
+		t.Fatalf("non-text row was not isolated: %+v", mapping)
 	}
+}
+
+func TestDSparkKeepsPromptButSkipsUnsupportedGeneration(t *testing.T) {
+	d := &dsparkDrafter{c: &draftCore{nDraft: 3}}
+	e := batchEngine{model: &Model{draft: d}, batch: &extendedBatch{}}
+	for i := range 2 {
+		job := &chatJob{params: Params{RepeatPenalty: DefRepeatPenalty, MaxTokens: 1}}
+		e.slots = append(e.slots, &slot{id: i, seqID: llama.SeqId(i), active: true, job: job})
+		e.batch.entries = append(e.batch.entries, extendedBatchEntry{hasToken: true, sequenceID: llama.SeqId(i), positionCount: 1})
+	}
+	e.slots[0].job.params.FrequencyPenalty = 1
+	e.speculation = dsparkengine.New(&e)
+	for i := range e.slots {
+		if err := e.speculation.StartRequest(i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want ...int) {
+		t.Helper()
+		e.WithDSparkTarget(func(input dsparkengine.SyncInput) {
+			var got []int
+			for _, seq := range input.Sequences {
+				got = append(got, seq.Rows[0].Row)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("captured rows: got %v, want %v", got, want)
+			}
+		})
+	}
+	check(0, 1)
+	e.slots[0].prefillDone = true
+	e.slots[1].prefillDone = true
+	check(1)
+	e.slots[1].active = false
+	check()
 }
 
 func TestDSparkSelectionCompatibility(t *testing.T) {

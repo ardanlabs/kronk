@@ -9,23 +9,28 @@ import (
 
 	"github.com/ardanlabs/kronk/sdk/applog"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/dspark"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/mtp"
 	"github.com/hybridgroup/yzma/pkg/llama"
 	"go.opentelemetry.io/otel/trace"
 )
 
-// Use the MTP controller and real slot lifecycle with scripted target rows.
-type mtpFinishHost struct {
+// Use real controllers and slot lifecycles with scripted target rows.
+type speculativeFinishHost struct {
 	*batchEngine
 	stopErr  error
 	peerRead bool
 }
 
-func (h *mtpFinishHost) ProcessOrdinary(id int, _ []byte) {
+func (*speculativeFinishHost) WithDSparkTarget(consume func(dspark.SyncInput)) {
+	consume(dspark.SyncInput{})
+}
+
+func (h *speculativeFinishHost) ProcessOrdinary(id int, _ []byte) {
 	h.finishSlot(h.slots[id], h.stopErr)
 }
 
-func (h *mtpFinishHost) MatchVerifyInput(id int, _ []byte) mtp.VerifyInput {
+func (h *speculativeFinishHost) MatchVerifyInput(id int, _ []byte) mtp.VerifyInput {
 	s := h.slots[id]
 	return mtp.VerifyInput{
 		Candidates: s.specDraftTokens,
@@ -44,50 +49,55 @@ func (h *mtpFinishHost) MatchVerifyInput(id int, _ []byte) mtp.VerifyInput {
 	}
 }
 
-func TestMTPFinishWaitsForPeerVerification(t *testing.T) {
-	for _, mode := range []string{"ordinary", "accepted-stop", "error", "cancel"} {
-		t.Run(mode, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			e := batchEngine{model: &Model{log: applog.DiscardLogger}}
-			h := mtpFinishHost{batchEngine: &e}
-			e.speculation = mtp.New(&h)
-			for i := range 2 {
-				s := &slot{id: i, seqID: llama.SeqId(i), active: true, specDraftTokens: []llama.Token{42}}
-				s.job = &chatJob{ctx: t.Context(), ch: make(chan ChatResponse, 4)}
-				s.span = trace.SpanFromContext(t.Context())
-				s.mtp.PendingHidden = []float32{11}
-				e.slots = append(e.slots, s)
-			}
-			first := e.slots[0]
-			switch mode {
-			case "ordinary":
-				first.specDraftTokens = nil
-			case "error":
-				h.stopErr = errors.New("output failed")
-			case "cancel":
-				first.job.ctx = ctx
-				cancel()
-				h.stopErr = ctx.Err()
-			}
-			e.model.activeStreams.Store(2)
-			e.consumeTargetOutputs(t.Context(), nil)
-			if !h.peerRead || !e.slotAvailable(first) || first.job != nil || e.model.activeStreams.Load() != 0 {
-				t.Fatal("expected peer verification before release of both slots")
-			}
-			first.active = true
-			first.job = &chatJob{ctx: t.Context(), ch: make(chan ChatResponse, 4)}
-			first.span = trace.SpanFromContext(t.Context())
-			if first.finishErr != nil || first.specDraftTokens != nil || len(first.mtp.PendingHidden) != 0 {
-				t.Fatal("next request inherited terminal or draft state")
-			}
-			e.model.activeStreams.Store(1)
-			h.stopErr = nil
-			e.consumeTargetOutputs(t.Context(), nil)
-			if !e.slotAvailable(first) || e.model.activeStreams.Load() != 0 {
-				t.Fatal("next request did not finish")
-			}
-		})
+func TestSpeculativeFinishWaitsForPeerVerification(t *testing.T) {
+	for _, method := range []string{"mtp", "dspark"} {
+		for _, mode := range []string{"ordinary", "accepted-stop", "error", "cancel"} {
+			t.Run(method+"/"+mode, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				e := batchEngine{model: &Model{log: applog.DiscardLogger}}
+				h := speculativeFinishHost{batchEngine: &e}
+				for i := range 2 {
+					s := &slot{id: i, seqID: llama.SeqId(i), active: true, specDraftTokens: []llama.Token{42}}
+					s.job = &chatJob{ctx: t.Context(), ch: make(chan ChatResponse, 4)}
+					s.span = trace.SpanFromContext(t.Context())
+					s.mtp.PendingHidden = []float32{11}
+					e.slots = append(e.slots, s)
+				}
+				e.speculation = mtp.New(&h)
+				if method == "dspark" {
+					e.speculation = dspark.New(&h)
+				}
+				first := e.slots[0]
+				switch mode {
+				case "ordinary":
+					first.specDraftTokens = nil
+				case "error":
+					h.stopErr = errors.New("output failed")
+				case "cancel":
+					first.job.ctx = ctx
+					cancel()
+					h.stopErr = ctx.Err()
+				}
+				e.model.activeStreams.Store(2)
+				e.consumeTargetOutputs(t.Context(), nil)
+				if !h.peerRead || !e.slotAvailable(first) || first.job != nil || e.model.activeStreams.Load() != 0 {
+					t.Fatal("expected peer verification before release of both slots")
+				}
+				first.active = true
+				first.job = &chatJob{ctx: t.Context(), ch: make(chan ChatResponse, 4)}
+				first.span = trace.SpanFromContext(t.Context())
+				if first.finishErr != nil || first.specDraftTokens != nil || len(first.mtp.PendingHidden) != 0 {
+					t.Fatal("next request inherited terminal or draft state")
+				}
+				e.model.activeStreams.Store(1)
+				h.stopErr = nil
+				e.consumeTargetOutputs(t.Context(), nil)
+				if !e.slotAvailable(first) || e.model.activeStreams.Load() != 0 {
+					t.Fatal("next request did not finish")
+				}
+			})
+		}
 	}
 }
 
@@ -187,7 +197,7 @@ func TestTerminalDeliveryLifetime(t *testing.T) {
 				e.speculation = speculation.NewDisabled(&e)
 				e.model.activeStreams.Store(1)
 				if mode == "mtp-drain" {
-					e.speculation = mtp.New(&mtpFinishHost{batchEngine: &e})
+					e.speculation = mtp.New(&speculativeFinishHost{batchEngine: &e})
 					e.consumeTargetOutputs(ctx, nil)
 				} else {
 					e.finishSlot(s, nil)

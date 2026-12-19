@@ -48,13 +48,9 @@ func (e *batchEngine) WithDFlash2Target(consume func(dflash2engine.SyncInput) []
 	}
 	for _, result := range consume(input) {
 		s := e.slots[result.Slot]
-		if result.Err != nil {
-			e.model.log(s.job.ctx, "draft-model-dflash2", "status", "feature-sync-disabled",
-				"slot", s.id, "seq", result.Sequence, "reason", "accepted-prefix-unavailable", "err", result.Err)
-			continue
-		}
-		e.model.log(s.job.ctx, "draft-model-dflash2", "status", "features-synchronized",
-			"slot", s.id, "seq", result.Sequence, "rows", result.Rows, "next_position", result.NextPosition)
+		e.model.log(s.job.ctx, "draft-model-dflash2", "status", "feature-sync-disabled",
+			"slot", s.id, "seq", result.Sequence, "rows", result.Rows, "next_position", result.NextPosition,
+			"reason", "accepted-prefix-unavailable", "err", result.Err)
 	}
 }
 

@@ -11,11 +11,11 @@ import (
 // state. Target output processing remains owned by the model engine.
 type Host interface {
 	speculation.Host
-	WithDSparkTarget(consume func(SyncInput) []SyncResult)
+	WithDSparkTarget(consume func(SyncInput))
+	LogDSparkSync(phase string, result SyncResult)
 	DSparkGenerationInput(slot int) GenerationInput
 	CommitSpeculative(slot int, candidates []llama.Token, targetRange speculation.TargetRange) error
 	HasSpeculativeRound(slot int) bool
-	HasPendingFinalize(slot int) bool
 	MatchVerifyInput(slot int, buf []byte) speculation.MatchInput
 	CommitMatchVerify(slot int, buf []byte, result speculation.MatchResult)
 	DistributionVerifyInput(slot int, buf []byte, distributions [][]llama.DraftCandidate) speculation.DistributionInput
@@ -29,7 +29,6 @@ type Host interface {
 // GenerationInput borrows proposal resources and describes the request's limits.
 // The algorithm owns support policy; the host owns slot and parameter adaptation.
 type GenerationInput struct {
-	Temperature        float32
 	SamplingCompatible bool
 	HasMedia           bool
 	MaxDraft           int
@@ -38,7 +37,11 @@ type GenerationInput struct {
 
 // New constructs a block controller with request-local synchronization.
 func New(host Host) *Controller {
-	c := Controller{host: host, reasons: make([]string, host.SlotCount()), proposals: make([]Proposal, host.SlotCount())}
+	slots := host.SlotCount()
+	c := Controller{
+		host: host, reasons: make([]string, slots), proposals: make([]Proposal, slots),
+		batched: make([]injectionStats, slots),
+	}
 	return &c
 }
 
@@ -48,6 +51,26 @@ type Controller struct {
 	host      Host
 	reasons   []string
 	proposals []Proposal
+	pending   []pendingFinalize
+	accepted  []SequenceInput
+	batched   []injectionStats
+}
+
+type injectionStats struct {
+	groups int
+	rows   int
+}
+
+// BatchedInjections reports this request's participation in successful
+// multi-sequence submissions and the number of its own rows in those batches.
+func (c *Controller) BatchedInjections(slot int) (groups, rows int) {
+	stats := c.batched[slot]
+	return stats.groups, stats.rows
+}
+
+type pendingFinalize struct {
+	slot int
+	plan speculation.FinalizePlan
 }
 
 func (*Controller) Mode() speculation.Mode                        { return speculation.ModeDSpark }
@@ -61,8 +84,17 @@ func (*Controller) TargetRowsStaged(int, speculation.TargetRange) {}
 // KV or Markov state. The host explicitly clears or retains that sequence before
 // beginning a request, independently of this request-local controller state.
 func (c *Controller) StartRequest(slot int) error {
-	c.reasons[slot] = ""
 	c.proposals[slot] = Proposal{}
+	c.batched[slot] = injectionStats{}
+	input := c.host.DSparkGenerationInput(slot)
+	switch {
+	case input.HasMedia:
+		c.reasons[slot] = "unsupported-media"
+	case !input.SamplingCompatible:
+		c.reasons[slot] = "unsupported-sampling"
+	default:
+		c.reasons[slot] = ""
+	}
 	return nil
 }
 
@@ -73,13 +105,7 @@ func (c *Controller) PlanGeneration(slot int) (speculation.Generation, error) {
 		return speculation.Generation{}, nil
 	}
 	input := c.host.DSparkGenerationInput(slot)
-	switch {
-	case input.HasMedia:
-		c.reasons[slot] = "unsupported-media"
-	case !input.SamplingCompatible:
-		c.reasons[slot] = "unsupported-sampling"
-	}
-	if c.reasons[slot] != "" || input.MaxDraft <= 0 {
+	if input.MaxDraft <= 0 {
 		return speculation.Generation{}, nil
 	}
 	proposal, err := input.Generate(input.MaxDraft)
@@ -98,7 +124,7 @@ func (c *Controller) CommitGeneration(slot int, candidates []llama.Token, target
 
 // AfterPrefill consumes the host's borrowed prefill batch without emitting tokens.
 func (c *Controller) AfterPrefill(slot int, prefill speculation.Prefill) error {
-	c.host.WithDSparkTarget(func(input SyncInput) []SyncResult {
+	c.host.WithDSparkTarget(func(input SyncInput) {
 		for _, seq := range input.Sequences {
 			if seq.Slot != slot {
 				continue
@@ -110,10 +136,11 @@ func (c *Controller) AfterPrefill(slot int, prefill speculation.Prefill) error {
 				}
 			}
 			seq.Rows = rows
-			input.Sequences = []SequenceInput{seq}
-			return c.record(SynchronizeTarget(input))
+			if input.RowCount > 0 {
+				c.syncSequences("prefill", input.Resources, []SequenceInput{seq}, input.Resources.Capture(input.RowCount))
+			}
+			return
 		}
-		return nil
 	})
 	return nil
 }
@@ -121,36 +148,30 @@ func (c *Controller) AfterPrefill(slot int, prefill speculation.Prefill) error {
 // DisableReason reports why this request uses target-only generation.
 func (c *Controller) DisableReason(slot int) string { return c.reasons[slot] }
 
-func (c *Controller) record(results []SyncResult) []SyncResult {
-	for _, result := range results {
-		if result.Err != nil {
-			c.reasons[result.Slot] = "accepted-prefix-unavailable"
-		}
-	}
-	return results
+// NeedsTargetRows keeps prompt checkpoints for later requests, even when
+// this request cannot draft. Temporary budget limits do not disable sync.
+func NeedsTargetRows(prefillDone bool, disableReason string) bool {
+	return !prefillDone || disableReason == ""
 }
 
-// AfterTargetDecode copies and injects the target features before processing
-// output can finish a slot and clear its native sequence.
+// AfterTargetDecode injects ordinary rows immediately and speculative rows
+// only after verification establishes each accepted prefix.
 func (c *Controller) AfterTargetDecode(buf []byte) {
 	var captured SyncInput
 	var captureErr error
-	c.host.WithDSparkTarget(func(input SyncInput) []SyncResult {
+	c.host.WithDSparkTarget(func(input SyncInput) {
 		captured = input
-		if input.RowCount == 0 {
-			return nil
+		if input.RowCount == 0 || len(input.Sequences) == 0 {
+			return
 		}
-		// Copy the entire shared tray BEFORE any slot can roll back/redecode
-		// the target. Speculative suffixes must not reach sidecar accepted KV.
 		captureErr = input.Resources.Capture(input.RowCount)
-		ordinary := input
-		ordinary.Sequences = nil
+		c.accepted = c.accepted[:0]
 		for _, seq := range input.Sequences {
 			if !c.host.HasSpeculativeRound(seq.Slot) {
-				ordinary.Sequences = append(ordinary.Sequences, seq)
+				c.accepted = append(c.accepted, seq)
 			}
 		}
-		return c.record(synchronizeCaptured(ordinary, captureErr))
+		c.syncSequences("ordinary", input.Resources, c.accepted, captureErr)
 	})
 	for slot := range c.host.SlotCount() {
 		if !c.host.SlotActive(slot) {
@@ -170,26 +191,35 @@ func (c *Controller) AfterTargetDecode(buf []byte) {
 		}
 		c.proposals[slot] = Proposal{}
 	}
-	// All target samples and bonus logprobs have now been consumed. Native
-	// recovery may invalidate the target tray, but not captured feature copies.
+	// Snapshot replay for even one slot can overwrite every device row.
+	// Finish reading the whole tray before the first target rollback.
+	c.pending = c.pending[:0]
+	c.accepted = c.accepted[:0]
 	for _, seq := range captured.Sequences {
-		if !c.host.SlotActive(seq.Slot) || !c.host.HasPendingFinalize(seq.Slot) {
+		if !c.host.SlotActive(seq.Slot) {
 			continue
 		}
 		plan, ok := c.host.SpeculativeFinalizePlan(seq.Slot)
 		if !ok {
 			continue
 		}
-		restored, err := c.host.RollbackSpeculativeTarget(seq.Slot, plan)
+		if seq.RowError == nil && len(seq.Rows) < 1+plan.Accepted {
+			seq.RowError = fmt.Errorf("DSpark finalize: got %d rows for %d accepted tokens", len(seq.Rows), plan.Accepted)
+		}
+		if seq.RowError == nil {
+			seq.Rows = seq.Rows[:1+plan.Accepted]
+		}
+		c.accepted = append(c.accepted, seq)
+		c.pending = append(c.pending, pendingFinalize{slot: seq.Slot, plan: plan})
+	}
+	c.syncSequences("finalize", captured.Resources, c.accepted, captureErr)
+	for _, p := range c.pending {
+		restored, err := c.host.RollbackSpeculativeTarget(p.slot, p.plan)
 		if err != nil {
-			c.host.Fail(seq.Slot, err)
+			c.host.Fail(p.slot, err)
 			continue
 		}
-		seq.Rows = seq.Rows[:1+plan.Accepted]
-		accepted := captured
-		accepted.Sequences = []SequenceInput{seq}
-		c.record(synchronizeCaptured(accepted, captureErr))
-		c.host.CompleteSpeculativeFinalize(seq.Slot, buf, plan, restored)
+		c.host.CompleteSpeculativeFinalize(p.slot, buf, p.plan, restored)
 	}
 }
 

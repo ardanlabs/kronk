@@ -10,68 +10,53 @@ import (
 )
 
 // Resources owns the sidecar model, independent context/KV, injection batch,
-// copied target features, and position-tagged Markov states. Target handles and
+// feature handoff, and position-tagged Markov states. Target handles and
 // the embedding/output tensors linked through CtxOther are borrowed. Exported
 // native handles are borrowed views; Free is their only cleanup owner.
 type Resources struct {
-	Model      llama.Model
-	Context    llama.Context
-	Memory     llama.Memory
-	target     llama.Context
-	batch      llama.BatchExt
-	layers     []int32
-	width      int
-	chunk      int
-	features   []float32
-	rows       int
-	sequences  []sequence
-	blockState []float32
-	mask       llama.Token
-	proposals  int
+	Model       llama.Model
+	Context     llama.Context
+	Memory      llama.Memory
+	target      llama.Context
+	targetBatch int
+	deviceRows  bool
+	batch       llama.BatchExt
+	layers      []int32
+	width       int
+	nBatch      int
+	nUBatch     int
+	nCtxSeq     int
+	vocab       llama.Vocab
+	nVocab      int32
+	features    []float32
+	rows        int
+	sequences   []sequence
+	blockState  []float32
+	seen        []uint64
+	mask        llama.Token
+	proposals   int
 }
 
 type sequence struct {
-	next      llama.Pos
-	positions []llama.Pos
-	states    []float32
-	disabled  bool
+	next     llama.Pos
+	state    []float32
+	proposal Proposal
+	disabled bool
 }
 
-func newSequence(block, width int) sequence {
-	s := sequence{positions: make([]llama.Pos, block+1), states: make([]float32, (block+1)*width)}
-	s.reset()
-	return s
+func newSequence(width int) sequence {
+	return sequence{state: make([]float32, width)}
 }
 
 func (s *sequence) reset() {
 	s.next = 0
 	s.disabled = false
-	for i := range s.positions {
-		s.positions[i] = -1
-	}
-	clear(s.states)
+	clear(s.state)
 }
 
 func (s *sequence) store(pos llama.Pos, state []float32) {
-	index := int(pos) % len(s.positions)
-	copy(s.states[index*len(state):], state)
-	s.positions[index] = pos
+	copy(s.state, state)
 	s.next = pos + 1
-}
-
-// ContextState returns the copied Markov state at an accepted position, or nil
-// when it is absent or its ring entry has been reused. The slice is borrowed
-// until this sequence is reset or synchronized again.
-func (r *Resources) ContextState(seq llama.SeqId, pos llama.Pos) []float32 {
-	if seq < 0 || int(seq) >= len(r.sequences) || pos < 0 {
-		return nil
-	}
-	s := &r.sequences[seq]
-	index := int(pos) % len(s.positions)
-	if s.positions[index] != pos || pos >= s.next {
-		return nil
-	}
-	return s.states[index*r.width : (index+1)*r.width]
 }
 
 // NextPosition returns the first position not yet injected for a sequence.
@@ -80,19 +65,27 @@ func (r *Resources) NextPosition(seq llama.SeqId) llama.Pos {
 }
 
 // CheckpointState returns the borrowed Markov vector paired with the exact
-// accepted prefix. Earlier ring entries are unnecessary: subsequent proposals
-// start at position and synchronization stores each newly accepted position.
+// accepted prefix. It is valid until the next update or reset of this sequence.
 func (r *Resources) CheckpointState(seq llama.SeqId, position llama.Pos) []float32 {
 	s := &r.sequences[seq]
-	if s.disabled || s.next != position {
+	if s.disabled || position <= 0 || s.next != position {
 		return nil
 	}
-	return r.ContextState(seq, position-1)
+	return s.state
+}
+
+// CanResume requires both the Markov vector and native KV at the exact
+// accepted boundary. Neither one alone can reconstruct the other.
+func (r *Resources) CanResume(seq llama.SeqId, position llama.Pos) bool {
+	if len(r.CheckpointState(seq, position)) == 0 {
+		return false
+	}
+	last, err := llama.MemorySeqPosMax(r.Memory, seq)
+	return err == nil && last == position-1
 }
 
 // RestoreCheckpoint restores the Markov vector only when the independent native
-// KV ends at the same accepted boundary. State is copied into this sequence's
-// ring; no ring entry or disabled flag from its previous occupant survives.
+// KV ends at the same accepted boundary.
 func (r *Resources) RestoreCheckpoint(seq llama.SeqId, position llama.Pos, state []float32) bool {
 	if position <= 0 || len(state) != r.width {
 		return false
@@ -106,8 +99,9 @@ func (r *Resources) RestoreCheckpoint(seq llama.SeqId, position llama.Pos, state
 	if err != nil || last != position-1 {
 		return false
 	}
-	r.ClearCheckpoint(seq)
-	r.sequences[seq].store(position-1, state)
+	s := &r.sequences[seq]
+	s.store(position-1, state)
+	s.disabled = false
 	return true
 }
 
@@ -131,12 +125,18 @@ func (r *Resources) Reset(seq llama.SeqId) error {
 	return nil
 }
 
-// Free unregisters target extraction before releasing owned sidecar resources.
+// Free drains the reader before detaching the target's borrowed feature buffer.
 // It is safe after a partial load and never frees the borrowed target.
 func (r *Resources) Free() error {
 	var errs []error
+	if r.deviceRows {
+		errs = append(errs, llama.Synchronize(r.Context))
+	}
 	if r.target != 0 {
-		llama.Synchronize(r.target)
+		errs = append(errs, llama.Synchronize(r.target))
+		if r.deviceRows {
+			llama.SetEmbeddingsLayerInpDev(r.target, false)
+		}
 		for _, layer := range r.layers {
 			errs = append(errs, llama.SetEmbeddingsLayerInp(r.target, uint32(layer), false))
 		}
@@ -162,14 +162,21 @@ type FeatureRow struct {
 	Position llama.Pos
 }
 
-// Capture copies every requested layer in metadata order before another target
-// decode can overwrite native outputs. The caller holds the target decode lock.
+// DeviceRows reports whether injection borrows the target's native rows.
+func (r *Resources) DeviceRows() bool { return r.deviceRows }
+
+// Capture borrows device rows or copies host layers in metadata order. The
+// caller synchronizes the target first and consumes all borrowed rows before
+// submitting another target decode, including recovery of a rejected suffix.
 func (r *Resources) Capture(rows int) error {
 	r.rows = 0
-	if rows <= 0 || rows*len(r.layers)*r.width > len(r.features) {
+	if rows <= 0 || rows > r.targetBatch {
 		return fmt.Errorf("DSpark capture: invalid target row count %d", rows)
 	}
-	llama.Synchronize(r.target)
+	if r.deviceRows {
+		r.rows = rows
+		return nil
+	}
 	for k, layer := range r.layers {
 		values, err := llama.GetEmbeddingsLayerInp(r.target, uint32(layer), rows, r.width)
 		if err != nil {
@@ -190,15 +197,7 @@ func copyLayer(out, values []float32, rows, width, layers, layer int) {
 	}
 }
 
-// Synchronize injects copied accepted features, preserving their actual batch
-// indices and sequence positions. It retains each chunk's Markov states before
-// the next sidecar decode overwrites native NextN output. Missing cached prefixes
-// are errors, not permission to treat a suffix as a complete draft context.
-func (r *Resources) Synchronize(rows []FeatureRow) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	seq := rows[0].Sequence
+func (r *Resources) validateRows(seq llama.SeqId, rows []FeatureRow) error {
 	if seq < 0 || int(seq) >= len(r.sequences) {
 		return fmt.Errorf("DSpark sync: invalid sequence %d", seq)
 	}
@@ -208,37 +207,58 @@ func (r *Resources) Synchronize(rows []FeatureRow) error {
 			return fmt.Errorf("DSpark sync: row %d sequence %d position %d does not extend sequence %d at %d", row.Row, row.Sequence, row.Position, seq, s.next+llama.Pos(i))
 		}
 	}
+	return nil
+}
+
+// inject stages each sequence contiguously so native sequence splitting
+// preserves the order of dense NextN rows, even for unequal prefixes.
+func (r *Resources) inject(group []SequenceInput) ([]float32, error) {
+	if err := llama.BatchExtClear(r.batch); err != nil {
+		return nil, fmt.Errorf("DSpark injection batch: %w", err)
+	}
 	width := len(r.layers) * r.width
-	for start := 0; start < len(rows); start += r.chunk {
-		chunk := rows[start:min(start+r.chunk, len(rows))]
-		if err := llama.BatchExtClear(r.batch); err != nil {
-			return fmt.Errorf("DSpark injection batch: %w", err)
-		}
-		for _, row := range chunk {
-			values := r.features[row.Row*width : (row.Row+1)*width]
-			idx, err := llama.BatchExtAddEmbd(r.batch, seq, values, width)
+	var count int
+	for _, input := range group {
+		seq := input.Sequence
+		count += len(input.Rows)
+		for _, row := range input.Rows {
+			var idx int32
+			var err error
+			if r.deviceRows {
+				idx, err = llama.BatchExtAddEmbdRow(r.batch, seq, int32(row.Row))
+			} else {
+				values := r.features[row.Row*width : (row.Row+1)*width]
+				idx, err = llama.BatchExtAddEmbd(r.batch, seq, values, width)
+			}
 			if err != nil {
-				return fmt.Errorf("DSpark feature row %d: %w", row.Row, err)
+				return nil, fmt.Errorf("DSpark feature row %d: %w", row.Row, err)
 			}
 			if err := llama.BatchExtSetPos(r.batch, idx, row.Position, row.Position, row.Position, 0); err != nil {
-				return fmt.Errorf("DSpark feature position %d: %w", row.Position, err)
+				return nil, fmt.Errorf("DSpark feature position %d: %w", row.Position, err)
 			}
 		}
-		code, err := llama.Process(r.Context, llama.ProcessTypeDecode, r.batch)
-		if err != nil {
-			return fmt.Errorf("DSpark injection decode: %w", err)
-		}
-		if code != 0 {
-			return fmt.Errorf("DSpark injection decode returned %d", code)
-		}
-		llama.Synchronize(r.Context)
-		states := yzmaspec.GetEmbeddingsNextN(r.Context, len(chunk), r.width)
-		if len(states) != len(chunk)*r.width {
-			return fmt.Errorf("DSpark injection: missing Markov states")
-		}
-		for i, row := range chunk {
-			s.store(row.Position, states[i*r.width:(i+1)*r.width])
-		}
 	}
-	return nil
+	return r.decode("injection", count)
+}
+
+// decode drains even a failed submission before the caller can release target
+// rows or remove provisional KV. NextN rows are borrowed until the next decode
+// or synchronization on this context.
+func (r *Resources) decode(phase string, count int) ([]float32, error) {
+	code, err := llama.Process(r.Context, llama.ProcessTypeDecode, r.batch)
+	syncErr := llama.Synchronize(r.Context)
+	if err != nil {
+		return nil, fmt.Errorf("DSpark %s decode: %w", phase, errors.Join(err, syncErr))
+	}
+	if code != 0 {
+		return nil, errors.Join(fmt.Errorf("DSpark %s decode returned %d", phase, code), syncErr)
+	}
+	if syncErr != nil {
+		return nil, fmt.Errorf("DSpark %s synchronize: %w", phase, syncErr)
+	}
+	states := yzmaspec.GetEmbeddingsNextN(r.Context, count, r.width)
+	if len(states) != count*r.width {
+		return nil, fmt.Errorf("DSpark %s: missing NextN rows (expected %d)", phase, count)
+	}
+	return states, nil
 }

@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.5](#v1335)
+  - [Automatic Drafter Selection](#v1335-automatic-drafter-selection)
   - [IMC Cache Hit Logs](#v1335-imc-cache-hit-logs)
   - [Chat Integer Parameters](#v1335-chat-integer-parameters)
   - [Decision Request Errors](#v1335-decision-request-errors)
@@ -87,6 +88,13 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.5
+
+### v1.33.5: Automatic Drafter Selection
+
+With `speculation: auto`, Kronk now prefers companion or embedded MTP over
+DSpark and DFlash2. A configured classic draft still takes priority. To keep
+using an installed DSpark or DFlash2 companion when MTP is also available,
+set `speculation: dspark` or `speculation: dflash2` on the model.
 
 ### v1.33.5: IMC Cache Hit Logs
 

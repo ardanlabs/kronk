@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
@@ -129,6 +130,37 @@ func TestApplySamplerFiltersTopPZeroKeepsHighestToken(t *testing.T) {
 	}
 	if probs[1] != 1 {
 		t.Errorf("highest probability: got %v, want 1", probs[1])
+	}
+}
+
+func TestFilteredSpeculativeDrawOrder(t *testing.T) {
+	for _, k := range []int32{0, DefTopK} {
+		logits := make([]float32, 64)
+		for i := range logits {
+			logits[i] = float32(i) / 16
+		}
+		p := make([]float32, len(logits))
+		indices := applySamplerFilters(logits, p, []llama.Token{63}, 1, 1, 0, k, nil, &filterState{})
+		for _, reject := range []bool{false, true} {
+			input := speculation.DistributionInput{
+				Target: func(int) speculation.DistributionTarget {
+					return speculation.DistributionTarget{Probabilities: p, Survivors: indices}
+				},
+				Accept: func(int, llama.Token, bool) bool { t.Fatal("accepted suppressed token"); return false },
+				Random: func() float64 { return 0 },
+			}
+			if reject {
+				input.Candidates = []llama.Token{63}
+				input.Distributions = [][]llama.DraftCandidate{{{Tok: 63, Prob: 1}}}
+			}
+			want := llama.Token(0)
+			if k > 0 {
+				want = 63 - llama.Token(k)
+			}
+			if got := speculation.VerifyDistribution(input); !got.Complete || got.Bonus != want {
+				t.Errorf("top-k=%d rejection=%t: got %+v, want token %d", k, reject, got, want)
+			}
+		}
 	}
 }
 

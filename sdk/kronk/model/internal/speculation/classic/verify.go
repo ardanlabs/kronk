@@ -17,7 +17,6 @@ type VerifyInput struct {
 	Target        func(index int) Target
 	Accept        func(index int, token llama.Token, samplerAccepted bool) bool
 	Random        func() float64
-	Random32      func() float32
 }
 
 // VerifyResult describes the accepted prefix and target bonus token.
@@ -36,7 +35,6 @@ func Verify(input VerifyInput) VerifyResult {
 		Target:        input.Target,
 		Accept:        input.Accept,
 		Random:        input.Random,
-		Random32:      input.Random32,
 	})
 	if result.Drafted > 0 {
 		rate := float64(result.Accepted) / float64(result.Drafted)

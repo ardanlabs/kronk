@@ -70,6 +70,9 @@ func Resolve(cfg Config) (Plan, error) {
 		if cfg.ClassicConfigured {
 			return Plan{Mode: cfg.Mode, Source: SourceClassic, NDraft: cfg.ClassicNDraft, Available: true}, nil
 		}
+		if cfg.MTPAvailable && cfg.MTPArchitectureEnabled && (cfg.CompanionMTPArchitecture != MTPArchitectureNone || cfg.EmbeddedMTPArchitecture != MTPArchitectureNone) {
+			break
+		}
 		if cfg.DSparkConfigured {
 			return Plan{Mode: cfg.Mode, Source: SourceDSpark, NDraft: cfg.DSparkNDraft, Available: cfg.DSparkAvailable}, nil
 		}

@@ -145,13 +145,13 @@ func TestProbabilitySamplingIsRepeatable(t *testing.T) {
 	rng1 := rand.New(rand.NewSource(42))
 	rng2 := rand.New(rand.NewSource(42))
 	input1 := VerifyInput{
-		State:    &SlotState{},
-		Random32: rng1.Float32,
-		Target:   func(int) Target { return Target{Probabilities: probabilities} },
-		Accept:   func(int, llama.Token, bool) bool { return true },
+		State:  &SlotState{},
+		Random: rng1.Float64,
+		Target: func(int) Target { return Target{Probabilities: probabilities} },
+		Accept: func(int, llama.Token, bool) bool { return true },
 	}
 	input2 := input1
-	input2.Random32 = rng2.Float32
+	input2.Random = rng2.Float64
 
 	for range 20 {
 		got := Verify(input1).Bonus

@@ -1,11 +1,36 @@
 package speculation
 
-import "github.com/hybridgroup/yzma/pkg/llama"
+import (
+	"slices"
+
+	"github.com/hybridgroup/yzma/pkg/llama"
+)
+
+// Sampling describes the target controls that affect whether an independent
+// drafter can reproduce the target law during verification.
+type Sampling struct {
+	Grammar          bool
+	AdaptivePTarget  float32
+	DryMultiplier    float32
+	FrequencyPenalty float32
+	PresencePenalty  float32
+	RepeatPenalty    float32
+	XtcProbability   float32
+}
+
+// SupportsIndependentDraft reports whether the shared verifier implements
+// every active control. A repeat penalty of one leaves logits unchanged.
+func (s Sampling) SupportsIndependentDraft() bool {
+	return s == (Sampling{RepeatPenalty: 1})
+}
 
 // DistributionTarget contains the target model's decision for one verification row.
 type DistributionTarget struct {
-	Token           llama.Token
-	Probabilities   []float32
+	Token         llama.Token
+	Probabilities []float32
+	// Survivors optionally lists all retained indices. Sampling may reorder
+	// this borrowed scratch slice into token-ID order before the next row.
+	Survivors       []int
 	SamplerAccepted bool
 }
 
@@ -13,9 +38,8 @@ type DistributionTarget struct {
 // Probabilities are normalized, vocabulary-indexed target laws. Each sparse draft
 // row is normalized and contains unique, valid vocabulary tokens with positive
 // proposal probabilities; omitted tokens have zero proposal probability.
-// Candidates must be sampled from these same draft laws. Random and Random32
-// return independent draws in [0, 1);
-// nil random callbacks use zero, with Random32 falling back to Random.
+// Candidates must be sampled from these same draft laws. Random returns
+// independent draws in [0, 1); a nil callback uses zero.
 // Target is called in order through the first rejection, or through the bonus row
 // at len(Candidates). Accept handles accepted candidates only; returning false
 // stops verification without requesting another row or producing a bonus token.
@@ -26,7 +50,6 @@ type DistributionInput struct {
 	Target        func(index int) DistributionTarget
 	Accept        func(index int, token llama.Token, samplerAccepted bool) bool
 	Random        func() float64
-	Random32      func() float32
 }
 
 // DistributionResult describes the accepted prefix and target replacement/bonus.
@@ -80,7 +103,7 @@ func VerifyDistribution(input DistributionInput) DistributionResult {
 			pTarget := target.Probabilities[candidate]
 			ratio := float64(pTarget) / float64(qDraft)
 			if ratio < 1 && random(input) >= ratio {
-				result.Bonus = sampleAdjusted(input, target.Probabilities, input.Distributions[i])
+				result.Bonus = sampleProbabilities(input, target, input.Distributions[i])
 				result.Complete = true
 				return result
 			}
@@ -103,7 +126,7 @@ func chooseTarget(input DistributionInput, target DistributionTarget) llama.Toke
 	if input.Greedy || len(target.Probabilities) == 0 {
 		return target.Token
 	}
-	return sampleProbabilities(input, target.Probabilities)
+	return sampleProbabilities(input, target, nil)
 }
 
 func random(input DistributionInput) float64 {
@@ -122,68 +145,54 @@ func lookupProbability(entries []llama.DraftCandidate, token llama.Token) float3
 	return 0
 }
 
-func sampleProbabilities(input DistributionInput, probabilities []float32) llama.Token {
-	var r float32
-	if input.Random32 != nil {
-		r = input.Random32()
-	} else {
-		r = float32(random(input))
-	}
-	var cumulative float32
-	last := 0
-	for i, probability := range probabilities {
-		if probability > 0 {
-			last = i
-		}
-		cumulative += probability
-		if r < cumulative {
-			return llama.Token(i)
+// weights preserves draft order for positive residuals inside q, followed
+// by token-ID order outside q. With no draft this yields the target law.
+func (target DistributionTarget) weights(draft []llama.DraftCandidate, yield func(llama.Token, float64) bool) {
+	p := target.Probabilities
+	indices := target.Survivors
+	for _, entry := range draft {
+		delta := float64(p[entry.Tok]) - float64(entry.Prob)
+		if delta > 0 && !yield(entry.Tok, delta) {
+			return
 		}
 	}
-	return llama.Token(last)
+	n := len(p)
+	if indices != nil {
+		n = len(indices)
+	}
+	for i := range n {
+		if indices != nil {
+			i = indices[i]
+		}
+		if p[i] > 0 && lookupProbability(draft, llama.Token(i)) == 0 && !yield(llama.Token(i), float64(p[i])) {
+			return
+		}
+	}
 }
 
-func sampleAdjusted(input DistributionInput, target []float32, draft []llama.DraftCandidate) llama.Token {
-	scratch := make([]llama.DraftCandidate, 0, len(draft))
-	var adjustedSum float64
-	var draftTargetSum float64
-	for _, candidate := range draft {
-		pTarget := float64(target[candidate.Tok])
-		draftTargetSum += pTarget
-		difference := pTarget - float64(candidate.Prob)
-		if difference > 0 {
-			scratch = append(scratch, llama.DraftCandidate{Tok: candidate.Tok, Prob: float32(difference)})
-			adjustedSum += difference
-		}
+func sampleProbabilities(input DistributionInput, target DistributionTarget, draft []llama.DraftCandidate) llama.Token {
+	// Avoid sorting a broad top-P prefix when a dense scan is cheaper.
+	if len(target.Survivors) > len(target.Probabilities)/2 {
+		target.Survivors = nil
 	}
-
-	residualMass := max(0, 1-draftTargetSum)
-	totalMass := adjustedSum + residualMass
-	if totalMass <= 0 {
-		return sampleProbabilities(input, target)
+	slices.Sort(target.Survivors)
+	// Rounded probabilities need not sum to one. Measure and sample exactly
+	// the same weights, especially when p and q are nearly identical.
+	var total float64
+	target.weights(draft, func(_ llama.Token, weight float64) bool {
+		total += weight
+		return true
+	})
+	if total == 0 && len(draft) > 0 {
+		return sampleProbabilities(input, target, nil)
 	}
-	r := random(input) * totalMass
-	if r < adjustedSum && len(scratch) > 0 {
-		var cumulative float64
-		for _, candidate := range scratch {
-			cumulative += float64(candidate.Prob)
-			if r < cumulative {
-				return candidate.Tok
-			}
-		}
-		return scratch[len(scratch)-1].Tok
-	}
-
-	r -= adjustedSum
+	r := random(input) * total
 	var cumulative float64
-	for i, probability := range target {
-		if probability == 0 || lookupProbability(draft, llama.Token(i)) > 0 {
-			continue
-		}
-		cumulative += float64(probability)
-		if r < cumulative {
-			return llama.Token(i)
-		}
-	}
-	return sampleProbabilities(input, target)
+	var last llama.Token
+	target.weights(draft, func(token llama.Token, weight float64) bool {
+		last = token
+		cumulative += weight
+		return r >= cumulative
+	})
+	return last
 }

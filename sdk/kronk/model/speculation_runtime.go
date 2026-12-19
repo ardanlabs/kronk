@@ -71,13 +71,16 @@ func (e *batchEngine) CanSpeculate(slotID int) bool {
 }
 
 func independentDraftSamplingSupported(p Params) bool {
-	return p.Grammar == "" &&
-		p.AdaptivePTarget == 0 &&
-		p.DryMultiplier == 0 &&
-		p.FrequencyPenalty == 0 &&
-		p.PresencePenalty == 0 &&
-		p.RepeatPenalty == DefRepeatPenalty &&
-		p.XtcProbability == 0
+	controls := speculation.Sampling{
+		Grammar:          p.Grammar != "",
+		AdaptivePTarget:  p.AdaptivePTarget,
+		DryMultiplier:    p.DryMultiplier,
+		FrequencyPenalty: p.FrequencyPenalty,
+		PresencePenalty:  p.PresencePenalty,
+		RepeatPenalty:    p.RepeatPenalty,
+		XtcProbability:   p.XtcProbability,
+	}
+	return controls.SupportsIndependentDraft()
 }
 
 func (e *batchEngine) ClassicGenerationInput(slotID int) (classicengine.GenerationInput, error) {
@@ -143,7 +146,7 @@ func (e *batchEngine) ClassicVerifyInput(slotID int, buf []byte) (classicengine.
 	return classicengine.VerifyInput{
 		State: &s.classic, Candidates: input.Candidates, Distributions: input.Distributions,
 		Greedy: input.Greedy, Target: input.Target, Accept: input.Accept,
-		Random: input.Random, Random32: input.Random32,
+		Random: input.Random,
 	}, nil
 }
 
@@ -179,7 +182,7 @@ func (e *batchEngine) DistributionVerifyInput(slotID int, buf []byte, distributi
 			draft.sortIndices = applySamplerFilters(logits, draft.targetProbs, e.model.suppressTokens,
 				s.job.params.Temperature, s.job.params.TopP, s.job.params.MinP, s.job.params.TopK,
 				draft.sortIndices, &draft.filterBuf)
-			return speculation.DistributionTarget{Probabilities: draft.targetProbs}
+			return speculation.DistributionTarget{Probabilities: draft.targetProbs, Survivors: draft.sortIndices}
 		},
 		Accept: func(index int, token llama.Token, samplerAccepted bool) bool {
 			s.specAcceptedTotal++
@@ -187,8 +190,7 @@ func (e *batchEngine) DistributionVerifyInput(slotID int, buf []byte, distributi
 			e.handleSpeculativeToken(s, token, s.specBaseBatch+int32(index), buf, samplerAccepted, false, nil)
 			return s.active && !s.specFinishPending
 		},
-		Random:   s.specRNG.Float64,
-		Random32: s.specRNG.Float32,
+		Random: s.specRNG.Float64,
 	}
 }
 

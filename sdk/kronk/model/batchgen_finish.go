@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	dsparkengine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/dspark"
 	"github.com/ardanlabs/kronk/sdk/kronk/observ/metrics"
 	"github.com/hybridgroup/yzma/pkg/llama"
 	"github.com/hybridgroup/yzma/pkg/mtmd"
@@ -30,7 +31,7 @@ func (e *batchEngine) finishSlot(s *slot, err error) {
 	}
 	// Stop sampling immediately, but leave the sequence intact while peers
 	// still borrow logits and hidden rows from this target decode.
-	if e.consumingMTP {
+	if e.consumingSpecOutputs {
 		s.active = false
 		s.finishPending = true
 		s.finishErr = err
@@ -221,6 +222,10 @@ func (e *batchEngine) releaseSlot(s *slot, err error, delivered bool, elapsed ti
 			args = append(args, "mtp_mirror_decodes_skipped", mirrorDecodesSkipped,
 				"mtp_batched_draft_tokens", batchedTokens, "mtp_draft_decodes_saved", decodesSaved,
 				"mtp_batched_mirror_rows", batchedMirrorRows, "mtp_mirror_decodes_saved", mirrorDecodesSaved)
+		}
+		if ds, ok := e.speculation.(*dsparkengine.Controller); ok {
+			groups, rows := ds.BatchedInjections(slotID)
+			args = append(args, "dspark_batched_injections", groups, "dspark_batched_injection_rows", rows)
 		}
 		if disableReason != "" {
 			args = append(args, "draft_disable_reason", disableReason)

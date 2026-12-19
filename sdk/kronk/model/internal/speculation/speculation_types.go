@@ -10,8 +10,8 @@ type Mode struct {
 var modes = make(map[string]Mode)
 
 var (
-	// ModeAuto selects a configured classic drafter, a compatible DSpark or
-	// DFlash2 companion, or a companion or embedded MTP implementation.
+	// ModeAuto prefers a configured classic drafter, then companion or embedded
+	// MTP, then a compatible DSpark or DFlash2 companion.
 	ModeAuto = newMode("auto")
 
 	// ModeDisabled runs target-only generation.

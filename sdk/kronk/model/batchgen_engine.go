@@ -40,17 +40,17 @@ type batchEngine struct {
 	// slot's stable seqID must not be reassigned in the same iteration. After
 	// decode, those sequences are cleared again to remove any staged rows that
 	// were written after finishSlot's initial clear.
-	batchReleased       []bool
-	batchAssembling     bool
-	consumingMTP        bool
-	batchIteration      uint64
-	imcPrepNext         int
-	prefillNext         int
-	mediaNext           int
-	diagnostics         atomic.Pointer[BatchEngineSnapshot]
-	speculation         speculation.Controller
-	decodedPrefill      *extendedBatch    // Borrowed only during AfterPrefill, under decodeMu.
-	specTargetRollbacks map[string]uint64 // Successful target recoveries over this engine's lifetime
+	batchReleased        []bool
+	batchAssembling      bool
+	consumingSpecOutputs bool
+	batchIteration       uint64
+	imcPrepNext          int
+	prefillNext          int
+	mediaNext            int
+	diagnostics          atomic.Pointer[BatchEngineSnapshot]
+	speculation          speculation.Controller
+	decodedPrefill       *extendedBatch    // Borrowed only during AfterPrefill, under decodeMu.
+	specTargetRollbacks  map[string]uint64 // Successful target recoveries over this engine's lifetime
 
 	// Diagnostics below are owned by processLoop and copied into diagnostics
 	// at batch-loop boundaries for concurrent observers.
@@ -297,14 +297,14 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 }
 
 func (e *batchEngine) consumeTargetOutputs(ctx context.Context, buf []byte) {
-	e.consumingMTP = e.speculation.Mode() == speculation.ModeMTP
+	e.consumingSpecOutputs = e.speculation.Enabled()
 	e.speculation.AfterTargetDecode(buf)
-	if e.consumingMTP && slices.Contains(e.batchReleased, true) {
+	if e.consumingSpecOutputs && slices.Contains(e.batchReleased, true) {
 		e.model.decodeMu.Lock()
 		e.clearReleasedRows(ctx)
 		e.model.decodeMu.Unlock()
 	}
-	e.consumingMTP = false
+	e.consumingSpecOutputs = false
 	for _, s := range e.slots {
 		if s.finishPending {
 			s.finishPending = false
@@ -647,9 +647,9 @@ func (e *batchEngine) decodeBatch(ctx context.Context, stagedMedia *stagedMediaC
 			err = e.afterDraftPrefill(stagedMedia.slot, e.batch, stagedMedia.rowStart, stagedMedia.nextPast)
 		}
 	}
-	// A successful MTP decode still has borrowed outputs. Defer even the
+	// A successful speculative decode still has borrowed outputs. Defer even the
 	// second clear of slots released while this batch was being assembled.
-	if released && (err != nil || ret != 0 || e.speculation.Mode() != speculation.ModeMTP) {
+	if released && (err != nil || ret != 0 || !e.speculation.Enabled()) {
 		e.clearReleasedRows(ctx)
 	}
 	e.model.decodeMu.Unlock()
