@@ -9593,6 +9593,11 @@ jq -er '.data[0].b64_json' edit.json | base64 -d > watercolor.png`}</code></pre>
                 <td>Check the affected page and anchors, then the embedded build when in scope.</td>
               </tr>
               <tr>
+                <td>Code a TLA+ spec models</td>
+                <td>The spec's directory under <code>.tla</code>, listed in <code>.tla/README.md</code></td>
+                <td>Update the spec with the code and run <code>make tla-check ARGS=&lt;directory&gt;</code>.</td>
+              </tr>
+              <tr>
                 <td>Packaging or CI</td>
                 <td>Workflow, build target and deployment owner in <a href="#2010-ci-release-containers-and-nix">§20.10</a></td>
                 <td>Validate the affected artifact or job without publishing it.</td>
@@ -9900,9 +9905,17 @@ make bui-build
 go build -o /dev/null ./cmd/server/api/services/kronk
 git diff --check`}</code></pre>
           <p>Check the generated diff, links, tables and examples. Build success alone cannot detect a broken fragment or an incorrect command. If the task restricts edits to Markdown, validate in an isolated copy or leave generation pending. Do not hand-edit generated components or bundled assets.</p>
+          <h4 id="2094-formal-specs">20.9.4 Formal specs</h4>
+          <p><code>.tla</code> holds small TLA+ models of the concurrent parts of the SDK: the pool engine, request admission and unload, the batch engines, IMC publication and the Bucky and Malina lifecycles. The TLC checker tries every interleaving of a model's steps and prints the sequence that breaks a rule. <code>.tla/README.md</code> maps each spec to its Go code and explains the files and how to read a trace.</p>
+          <p>The checker proves the model, not the Go code. When a change touches code that a spec models, update the spec in the same change and run its checks. They need Java 11 or later.</p>
+          <pre className="code-block"><code className="language-shell">{`make tla-check ARGS=pool
+.tla/check.sh --known pool`}</code></pre>
+          <p>The first command checks the rules that must hold. The second confirms that each rule recorded in a <code>Known.cfg</code> file, which lists what the code breaks today, still fails. When a fix makes one hold, move it to the main config.</p>
+          <p>Some known rules have a Go reproduction named <code>TestKnownIssue...</code>. It asserts the correct behaviour, so it fails until the code is fixed, and it is skipped unless <code>KRONK_KNOWN_ISSUES=1</code> is set.</p>
           <h3 id="2010-ci-release-containers-and-nix">20.10 CI, Release, Containers, and Nix</h3>
           <h4 id="20101-linux-ci">20.10.1 Linux CI</h4>
           <p>Use <code>.github/workflows</code> for the active jobs, triggers and permissions. Linux separates static checks, race coverage, server API tests and SDK integration. Inspect the shared setup action and <code>.github/test-models.txt</code> when changing fixtures. A local unit test does not reproduce the CI device or model matrix.</p>
+          <p>The TLA+ workflow model-checks the specs in <code>.tla</code> on a hosted runner when a spec or the Go code it models changes. See <a href="#2094-formal-specs">§20.9.4</a>.</p>
           <p>Runner labels are cumulative requirements. Request the backend and Docker capabilities the job actually uses. Keep custom labels aligned with actionlint. Review the event trust boundary before routing work to self-hosted runners. Unreviewed code must not gain access to persistent caches or trusted credentials.</p>
           <h5>Runner caches</h5>
           <p><code>zarf/docker/runner</code> owns runner setup, isolation, proxy and cache policy. Separate per-job state from persistent build layers and shared Go caches. Never clear a fleet-wide cache from an individual job. Validate a change with both a cold job and a subsequent warm job, checking that no private state or live container crosses the boundary. Use the runner checks for the selected fleet rather than inferring capabilities from a host name.</p>

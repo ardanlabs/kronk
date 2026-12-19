@@ -197,11 +197,11 @@ Reserve(c) ==
 EvictWait(c) ==
     /\ pc[c] = "evwait"
     /\ IF evErr[victim[c]] THEN Finish(c, FALSE, "evict")
-       ELSE IF shut THEN Finish(c, FALSE, "closed")   \* the load context is cancelled
-       ELSE /\ victim[c] \notin tickets
-            /\ items < MaxItems + 1
-            /\ pc' = [pc EXCEPT ![c] = "reserve"]
-            /\ UNCHANGED <<stale, lastErr, leader>>
+       ELSE IF victim[c] \notin tickets /\ items < MaxItems + 1
+            THEN /\ pc' = [pc EXCEPT ![c] = "reserve"]
+                 /\ UNCHANGED <<stale, lastErr, leader>>
+            \* The loop looks at the load context only after the two checks above.
+            ELSE shut /\ Finish(c, FALSE, "closed")
     /\ UNCHANGED <<poolVars, active, key, victim, shut, spc>>
 
 \* loader.Load and Validate.  A failure releases the reservation.

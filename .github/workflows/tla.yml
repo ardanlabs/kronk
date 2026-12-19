@@ -69,3 +69,10 @@ jobs:
 
       - name: Model check
         run: bash .tla/check.sh "${{ matrix.spec }}"
+
+      # The *Known.cfg files list rules the Go code breaks today. This step
+      # fails when one stops failing (move the rule to the main config) or no
+      # longer parses. The imc spec has no such file.
+      - name: Known rules still fail
+        if: matrix.spec != 'imc'
+        run: bash .tla/check.sh --known "${{ matrix.spec }}"

@@ -4,6 +4,13 @@
 #   .tla/check.sh            # all runs
 #   .tla/check.sh pool       # the runs of one spec directory
 #   .tla/check.sh PoolEngine # runs whose config name starts with PoolEngine
+#   .tla/check.sh --known [pool]  # the *Known.cfg files; see below
+#
+# A *Known.cfg file lists rules the Go code breaks today. With --known each
+# one must still end in a rule violation: a pass means the rule now holds and
+# belongs in the main config, and any other error means the file has rotted.
+# TLC stops at the first rule that fails, so this does not prove that every
+# rule in the file still fails.
 #
 # Needs Java 11 or later. The TLA+ tools jar is downloaded once, at a pinned
 # release, and verified against a pinned checksum. Set TLA_TOOLS_DIR to choose
@@ -40,6 +47,26 @@ RUNS=(
   "malina MCMalina MalinaLive.cfg"
 )
 
+# The same, for the configs of rules the code is known to break.
+KNOWN=(
+  "pool MCPoolEngine PoolEngineKnown.cfg"
+  "admission MCAdmission AdmissionKnown.cfg"
+  "imcsystem MCIMCSystemPool IMCSystemPoolKnown.cfg"
+  "batch MCBatchEngine BatchEngineKnown.cfg"
+  "batchseq MCBatchSeq BatchSeqKnown.cfg"
+  "bucky MCBucky BuckyKnown.cfg"
+  "bucky MCBuckyStream BuckyStreamKnown.cfg"
+  "malina MCMalina MalinaKnown.cfg"
+)
+
+# TLC exit codes for "a rule was violated": 12 safety, 13 liveness.
+want_violation=0
+if [[ "${1:-}" == "--known" ]]; then
+  want_violation=1
+  RUNS=("${KNOWN[@]}")
+  shift
+fi
+
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tools_dir="${TLA_TOOLS_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/kronk/tla/${TLA_VERSION}}"
 jar="${tools_dir}/tla2tools.jar"
@@ -61,7 +88,7 @@ fi
 if [[ ! -f "${jar}" ]] || [[ "$(sha256 "${jar}")" != "${TLA_SHA256}" ]]; then
   mkdir -p "${tools_dir}"
   echo "tla: downloading tla2tools.jar ${TLA_VERSION}"
-  curl -fsSL -o "${jar}.tmp" "${TLA_URL}"
+  curl -fsSL --retry 3 --retry-connrefused -o "${jar}.tmp" "${TLA_URL}"
   if [[ "$(sha256 "${jar}.tmp")" != "${TLA_SHA256}" ]]; then
     rm -f "${jar}.tmp"
     echo "tla: checksum mismatch for ${TLA_URL}" >&2
@@ -84,17 +111,29 @@ for run in "${RUNS[@]}"; do
   ran=$((ran + 1))
 
   echo "::group::tla: ${dir}/${cfg}"
-  if (cd "${root}/${dir}" &&
+  code=0
+  (cd "${root}/${dir}" &&
     java -cp "${jar}" tla2sany.SANY "${module}.tla" &&
     java -XX:+UseParallelGC -cp "${jar}" tlc2.TLC \
       -workers auto \
       -metadir "${work}/${cfg}" \
       -config "${cfg}" \
-      "${module}"); then
-    echo "::endgroup::"
+      "${module}") || code=$?
+  echo "::endgroup::"
+
+  if [[ "${want_violation}" -eq 1 ]]; then
+    if [[ "${code}" -eq 12 || "${code}" -eq 13 ]]; then
+      echo "tla: STILL BROKEN ${dir}/${cfg}"
+    elif [[ "${code}" -eq 0 ]]; then
+      echo "tla: FAIL ${dir}/${cfg}: no rule is violated; move the rules to the main config"
+      failed=1
+    else
+      echo "tla: FAIL ${dir}/${cfg}: TLC exit code ${code}"
+      failed=1
+    fi
+  elif [[ "${code}" -eq 0 ]]; then
     echo "tla: PASS ${dir}/${cfg}"
   else
-    echo "::endgroup::"
     echo "tla: FAIL ${dir}/${cfg}"
     failed=1
   fi

@@ -69,6 +69,7 @@ in [§20.9](#209-verification-for-llm-agents) to Go changes.
 | Speech synthesis | `audioapp` and `sdk/kronk` | Check voice validation, output format and missing encoder behavior. |
 | Image generation or editing | `imageapp` and `sdk/malina` | Check bundle requirements, cancellation and subsequent context use. |
 | BUI or manual | BUI source or `.manual` | Check the affected page and anchors, then the embedded build when in scope. |
+| Code a TLA+ spec models | The spec's directory under `.tla`, listed in `.tla/README.md` | Update the spec with the code and run `make tla-check ARGS=<directory>`. |
 | Packaging or CI | Workflow, build target and deployment owner in [§20.10](#2010-ci-release-containers-and-nix) | Validate the affected artifact or job without publishing it. |
 
 ### 20.3 Repository Ownership Map
@@ -668,6 +669,31 @@ cannot detect a broken fragment or an incorrect command. If the task restricts
 edits to Markdown, validate in an isolated copy or leave generation pending.
 Do not hand-edit generated components or bundled assets.
 
+#### 20.9.4 Formal specs
+
+`.tla` holds small TLA+ models of the concurrent parts of the SDK: the pool
+engine, request admission and unload, the batch engines, IMC publication and
+the Bucky and Malina lifecycles. The TLC checker tries every interleaving of a
+model's steps and prints the sequence that breaks a rule. `.tla/README.md`
+maps each spec to its Go code and explains the files and how to read a trace.
+
+The checker proves the model, not the Go code. When a change touches code that
+a spec models, update the spec in the same change and run its checks. They
+need Java 11 or later.
+
+```shell
+make tla-check ARGS=pool
+.tla/check.sh --known pool
+```
+
+The first command checks the rules that must hold. The second confirms that
+each rule recorded in a `Known.cfg` file, which lists what the code breaks
+today, still fails. When a fix makes one hold, move it to the main config.
+
+Some known rules have a Go reproduction named `TestKnownIssue...`. It asserts
+the correct behaviour, so it fails until the code is fixed, and it is skipped
+unless `KRONK_KNOWN_ISSUES=1` is set.
+
 ### 20.10 CI, Release, Containers, and Nix
 
 #### 20.10.1 Linux CI
@@ -676,6 +702,9 @@ Use `.github/workflows` for the active jobs, triggers and permissions. Linux
 separates static checks, race coverage, server API tests and SDK integration.
 Inspect the shared setup action and `.github/test-models.txt` when changing
 fixtures. A local unit test does not reproduce the CI device or model matrix.
+
+The TLA+ workflow model-checks the specs in `.tla` on a hosted runner when a
+spec or the Go code it models changes. See [§20.9.4](#2094-formal-specs).
 
 Runner labels are cumulative requirements. Request the backend and Docker
 capabilities the job actually uses. Keep custom labels aligned with actionlint.

@@ -24,12 +24,23 @@
 (* none, because some request exists for each case.                        *)
 (*                                                                         *)
 (* Left out on purpose: tokens, hashes, templates and media contents; the  *)
-(* draft (MTP) checkpoint and pendingH, which are written and read in the  *)
-(* same steps as the target bytes; the System prefix pool; memory          *)
-(* accounting; which idle session is least recently used (any may be       *)
-(* chosen); execution slots and the queue bound; model unload; store List  *)
-(* and Delete.  A rollback point is only "which writer captured it", not   *)
-(* its position.                                                           *)
+(* System prefix pool; memory accounting; which idle session is least      *)
+(* recently used (any may be chosen); execution slots and the queue bound; *)
+(* model unload; store List and Delete.  A rollback point is only "which   *)
+(* writer captured it", not its position.                                  *)
+(*                                                                         *)
+(* The draft checkpoint (draftKVState) and pendingH are left out too,      *)
+(* though they are not written in the same step as the target bytes.       *)
+(* finishStartSlot runs snapshotDraftCheckpoint after the target Commit,   *)
+(* and it can fail on its own.  If the request is cancelled in between,    *)
+(* Prepare and every Reset after it refuse, and the session is published   *)
+(* with an empty pendingH over the draft bytes of an earlier prefix.       *)
+(* restoreDraftCheckpoint does not adopt such a pair; it clears the draft  *)
+(* and keeps the target.  MTP and DSpark need pendingH, and DFlash2 takes  *)
+(* the bytes only when they end at the restore position.  Between resets   *)
+(* (imcReserveRebuild clears both stores) a session's prefix only grows,   *)
+(* so draft bytes that end there were taken at the same prefix.  A stale   *)
+(* draft is therefore never used against another prefix.                   *)
 (*                                                                         *)
 (* Also left out, because no invariant here could tell them apart from     *)
 (* steps the model already has:                                            *)
@@ -706,10 +717,10 @@ StagedAdvancePreservesAnchor ==
                /\ ses[s].dig = job[j].exp
                /\ ses[s].bytes = job[j].exp
 
-\* 20.6.1: "Empty or partially restored target snapshot: Fail the request
-\* and invalidate the unusable state." and "Incomplete target snapshot
-\* during a text build, append or initial media build: Invalidate that
-\* working checkpoint."  Once no request holds a session, it is either
+\* 20.6.1: "Empty or partially restored session target snapshot: Fail the
+\* request and invalidate the unusable state." and "Incomplete target
+\* snapshot during a text build, append or initial media build: Invalidate
+\* that working checkpoint."  Once no request holds a session, it is either
 \* empty or a complete checkpoint that can be matched; nothing is left
 \* half-way, even when the last prefill decode fails after imcCommitSession.
 NoUnusableLeftover ==
