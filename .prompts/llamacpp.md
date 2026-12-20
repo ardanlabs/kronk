@@ -16,6 +16,8 @@ This prompt has two outcomes:
 
 Use authoritative llama.cpp and yzma source, history, release notes, tests, and documentation. Inspect Kronk's actual usage before deciding that a change applies.
 
+On every upgrade, check each open entry in [Kronk #1309](https://github.com/ardanlabs/kronk/issues/1309) against the proposed llama.cpp headers, exported symbols, and yzma bindings. Look for C-compatible replacements, including renamed APIs, with documented ownership and lifetimes that pure Go can use safely. An exported symbol that still returns a C++ container does not resolve the blocker. Apply the review gate to newly usable APIs.
+
 For each relevant upstream change, trace the affected contract through yzma and all Kronk consumers, including locally maintained representations of upstream behavior or data. Verify that every affected consumer remains aligned; updating one representation or passing existing tests is not evidence that the others are complete. Identify any verification gaps in the report.
 
 Audit the complete upstream commit range, commit by commit; do not sample commits or rely only on release summaries. Review every llama.cpp commit between the exact old and proposed revisions against Kronk's actual llama, MTMD, speculative decoding/MTP, batching, cache, sampler, tokenizer, grammar and tool-calling, model-loading, multimodal, and backend usage. If yzma changes, perform the same commit-by-commit audit for its exact old-to-proposed range. For each commit, inspect the source diff and classify it as:
@@ -49,6 +51,7 @@ Keep the report concise and include:
 - A compatibility verdict: safe, blocked, or needs investigation.
 - Required changes, separated by llama.cpp, yzma, Kronk, and documentation.
 - Recommended API migrations or worthwhile opportunities.
+- Proposed updates to #1309: the build checked, remaining and new C++ container blockers, and the first supporting tag and yzma issue or release for each resolved entry. Report any verification gaps. Leave the issue unchanged during review.
 - Notable upstream changes that do not apply to Kronk, only when useful to rule out a concern.
 - A prioritized implementation order with affected files/symbols, rationale, risk, and focused validation needed after each step.
 - Evidence links for every required change and compatibility conclusion.

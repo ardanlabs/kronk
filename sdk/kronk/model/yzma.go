@@ -18,6 +18,8 @@ var (
 	modelNEmbdNextNFunc ffi.Fun
 
 	// https://github.com/hybridgroup/yzma/issues/580
+	modelNDevicesFunc              ffi.Fun
+	modelGetDeviceFunc             ffi.Fun
 	modelLazySizeFunc              ffi.Fun
 	getMemoryAvailableFunc         ffi.Fun
 	modelMoeCacheBorrowNTokensFunc ffi.Fun
@@ -45,6 +47,10 @@ func InitYzmaWorkarounds(path string) error {
 	modelNEmbdNextNFunc = prepYzma(lib, &ffi.TypeSint32, []*ffi.Type{ptr}, "llama_model_n_embd_nextn")
 
 	// llama-ext.h exports C++ symbols under the Itanium or MSVC ABI.
+	modelNDevicesFunc = prepYzma(lib, i32, []*ffi.Type{ptr}, "llama_model_n_devices",
+		"_Z21llama_model_n_devicesPK11llama_model", "?llama_model_n_devices@@YAHPEBUllama_model@@@Z")
+	modelGetDeviceFunc = prepYzma(lib, ptr, []*ffi.Type{ptr, i32}, "llama_model_get_device",
+		"_Z22llama_model_get_devicePK11llama_modeli", "?llama_model_get_device@@YAPEAUggml_backend_device@@PEBUllama_model@@H@Z")
 	modelLazySizeFunc = prepYzma(lib, &ffi.TypeUint64, []*ffi.Type{ptr}, "llama_model_lazy_size",
 		"_Z21llama_model_lazy_sizePK11llama_model", "?llama_model_lazy_size@@YA_KPEBUllama_model@@@Z")
 	getMemoryAvailableFunc = prepYzma(lib, &ffi.TypeUint64, nil, "llama_get_memory_available",
@@ -96,6 +102,24 @@ func modelNEmbdNextN(model llama.Model) int32 {
 	var result ffi.Arg
 	modelNEmbdNextNFunc.Call(&result, &model)
 	return int32(result)
+}
+
+// Only query devices selected by this model, not every registered backend.
+func modelDevices(model llama.Model) ([]llama.GGMLBackendDevice, bool) {
+	if model == 0 || modelNDevicesFunc.Cif == nil || modelGetDeviceFunc.Cif == nil {
+		return nil, false
+	}
+	var count ffi.Arg
+	modelNDevicesFunc.Call(&count, &model)
+	devices := make([]llama.GGMLBackendDevice, 0, int32(count))
+	for i := range int32(count) {
+		var dev llama.GGMLBackendDevice
+		modelGetDeviceFunc.Call(&dev, &model, &i)
+		if dev != 0 {
+			devices = append(devices, dev)
+		}
+	}
+	return devices, true
 }
 
 func modelLazySize(model llama.Model) (uint64, bool) {
