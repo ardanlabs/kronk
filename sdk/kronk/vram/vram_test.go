@@ -12,7 +12,38 @@ import (
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
+	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
 )
+
+func TestProjectorBatchOutput(t *testing.T) {
+	for _, tt := range []struct {
+		projector, weight string
+		want              int64
+	}{
+		{"gemma4v", "mm.input_projection.weight", 32 << 20},
+		{"internvl", "mm.model.mlp.3.weight", 32 << 20},
+		{"deepseekocr", "mm.model.fc.weight", 32 << 20},
+		{"deepseekocr2", "mm.model.fc.weight", 32 << 20},
+		{"gemma3", "mm.input_projection.weight", 0},
+	} {
+		t.Run(tt.projector, func(t *testing.T) {
+			metadata := map[string]string{"general.architecture": "clip", "clip.vision.projector_type": tt.projector}
+			data := deepseek41Header(t, metadata, []gguf.TensorInfo{{Name: tt.weight, Dims: []int64{768, 2048}}})
+			gpu, err := FromBytes(data, int64(len(data)), Config{Slots: 3})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cpu, err := FromBytes(data, int64(len(data)), Config{Slots: 3, GPULayers: -1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Three requests plus the metadata context, 8 MiB each.
+			if got := gpu.UnifiedFootprint() - cpu.UnifiedFootprint(); got != tt.want {
+				t.Errorf("output reservation: got %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestFromBytesSpeechMemory(t *testing.T) {
 	metadata := map[string]string{
@@ -684,7 +715,7 @@ func TestCalculateQwen4SelectionWorkspace(t *testing.T) {
 		{"whole group capacity covers shorter ubatches", 256, 16, 1, 254, false, false, 101388, 16576},
 		{"selection crosses 256 cells", 256, 1, 1, 256, false, false, 4252, 2476},
 		{"partitioned fallback", 256, 9, 3, 254, false, false, 34686, 16652},
-		{"unified reserve pools", 256, 9, 3, 254, true, false, 131996, 45836},
+		{"unified shared-cell peak", 256, 9, 3, 254, true, false, 131996, 45836},
 		{"non flash fallback", 256, 9, 1, 254, false, true, 92988, 14604},
 		{"long context keeps dense envelope", 8192, 9, 1, 254, false, false, 452430, 256012},
 	} {
@@ -1235,6 +1266,7 @@ func TestAssessFitRequiresCapacityForRequiredSystemRAM(t *testing.T) {
 }
 
 func TestCalculateWeightPlacement(t *testing.T) {
+	profile := arch.Resolve(map[string]string{"general.architecture": "aion"})
 	for _, tt := range []struct {
 		name             string
 		layers           int64
@@ -1258,7 +1290,7 @@ func TestCalculateWeightPlacement(t *testing.T) {
 				tensors = append(tensors, gguf.TensorInfo{Name: "output.weight", Bytes: 300})
 			}
 			weights := gguf.CategorizeWeights(tensors, 4)
-			result := Calculate(Input{ModelSizeBytes: weights.TotalBytes, BlockCount: 4, GPULayers: tt.layers, Weights: &weights, TiedOutputFallback: true})
+			result := Calculate(Input{ModelSizeBytes: weights.TotalBytes, BlockCount: 4, GPULayers: tt.layers, Weights: &weights, TiedOutputFallback: profile.TiedOutputFallback})
 			if result.ModelWeightsGPU != tt.wantGPU || result.ModelWeightsCPU != tt.wantCPU {
 				t.Fatalf("weights: got GPU/CPU %d/%d, want %d/%d", result.ModelWeightsGPU, result.ModelWeightsCPU, tt.wantGPU, tt.wantCPU)
 			}

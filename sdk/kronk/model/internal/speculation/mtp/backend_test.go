@@ -14,18 +14,17 @@ func TestMTPBackendForPlan(t *testing.T) {
 		wantName          string
 		wantSharedKV      bool
 		wantFixedPosition bool
-		wantWideEmbedding bool
 		wantErr           bool
 	}{
-		{"embedded Qwen35", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureQwen35OwnKV, MTPArtifact: speculation.MTPArtifactEmbedded}, "qwen35-own-kv", false, false, false, false},
-		{"companion Qwen35", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureQwen35OwnKV, MTPArtifact: speculation.MTPArtifactCompanion}, "qwen35-own-kv", false, false, false, false},
-		{"embedded Qwen4Exp", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureQwen4ExpOwnKV, MTPArtifact: speculation.MTPArtifactEmbedded}, "qwen4exp-own-kv", false, false, true, false},
-		{"companion Qwen4Exp", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureQwen4ExpOwnKV, MTPArtifact: speculation.MTPArtifactCompanion}, "qwen4exp-own-kv", false, false, true, false},
-		{"embedded Nemotron", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureNemotronOwnKV, MTPArtifact: speculation.MTPArtifactEmbedded}, "nemotron-own-kv", false, false, false, false},
-		{"companion Nemotron rejected", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureNemotronOwnKV, MTPArtifact: speculation.MTPArtifactCompanion}, "", false, false, false, true},
-		{"companion Gemma", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureGemmaSharedKV, MTPArtifact: speculation.MTPArtifactCompanion}, "gemma-shared-kv", true, true, false, false},
-		{"embedded Gemma rejected", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureGemmaSharedKV, MTPArtifact: speculation.MTPArtifactEmbedded}, "", false, false, false, true},
-		{"missing architecture rejected", speculation.Plan{MTPArtifact: speculation.MTPArtifactCompanion}, "", false, false, false, true},
+		{"embedded Qwen35", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureQwen35OwnKV, MTPArtifact: speculation.MTPArtifactEmbedded}, "qwen35-own-kv", false, false, false},
+		{"companion Qwen35", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureQwen35OwnKV, MTPArtifact: speculation.MTPArtifactCompanion}, "qwen35-own-kv", false, false, false},
+		{"embedded Qwen4Exp", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureQwen4ExpOwnKV, MTPArtifact: speculation.MTPArtifactEmbedded}, "qwen4exp-own-kv", false, false, false},
+		{"companion Qwen4Exp", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureQwen4ExpOwnKV, MTPArtifact: speculation.MTPArtifactCompanion}, "qwen4exp-own-kv", false, false, false},
+		{"embedded Nemotron", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureNemotronOwnKV, MTPArtifact: speculation.MTPArtifactEmbedded}, "nemotron-own-kv", false, false, false},
+		{"companion Nemotron rejected", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureNemotronOwnKV, MTPArtifact: speculation.MTPArtifactCompanion}, "", false, false, true},
+		{"companion Gemma", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureGemmaSharedKV, MTPArtifact: speculation.MTPArtifactCompanion}, "gemma-shared-kv", true, true, false},
+		{"embedded Gemma rejected", speculation.Plan{MTPArchitecture: speculation.MTPArchitectureGemmaSharedKV, MTPArtifact: speculation.MTPArtifactEmbedded}, "", false, false, true},
+		{"missing architecture rejected", speculation.Plan{MTPArtifact: speculation.MTPArtifactCompanion}, "", false, false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -41,9 +40,6 @@ func TestMTPBackendForPlan(t *testing.T) {
 			}
 			if backend.artifact != tt.plan.MTPArtifact {
 				t.Errorf("artifact = %s, want %s", backend.artifact, tt.plan.MTPArtifact)
-			}
-			if backend.wideEmbedding != tt.wantWideEmbedding {
-				t.Errorf("wideEmbedding = %t, want %t", backend.wideEmbedding, tt.wantWideEmbedding)
 			}
 			if got := backend.SharedKV(); got != tt.wantSharedKV {
 				t.Errorf("sharedKV = %t, want %t", got, tt.wantSharedKV)

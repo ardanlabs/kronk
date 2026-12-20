@@ -18,6 +18,9 @@ func ProposalLimit(target, draft map[string]string, tensors []gguf.TensorInfo, r
 	if profile.Architecture != "inkling2_loop" || draftProfile.Architecture != "dflash" {
 		return 0, fmt.Errorf("unsupported target/DFlash2 architectures %q/%q", profile.Architecture, draftProfile.Architecture)
 	}
+	if err := gguf.ValidateDFlashFeatureTap(draft); err != nil {
+		return 0, err
+	}
 	if err := profile.ValidateForAnalysis(); err != nil {
 		return 0, fmt.Errorf("DFlash2 target profile: %w", err)
 	}

@@ -11,10 +11,9 @@ import (
 // Artifact location is independent of runtime behavior: embedded and companion
 // Qwen heads both use own-KV synchronization.
 type Backend struct {
-	architecture  string
-	artifact      speculation.MTPArtifact
-	sharedKV      bool
-	wideEmbedding bool
+	architecture string
+	artifact     speculation.MTPArtifact
+	sharedKV     bool
 }
 
 // BackendForPlan resolves only supported architecture/artifact combinations.
@@ -28,7 +27,7 @@ func BackendForPlan(plan speculation.Plan) (Backend, error) {
 	case speculation.MTPArchitectureQwen4ExpOwnKV:
 		switch plan.MTPArtifact {
 		case speculation.MTPArtifactEmbedded, speculation.MTPArtifactCompanion:
-			return Backend{architecture: "qwen4exp", artifact: plan.MTPArtifact, wideEmbedding: true}, nil
+			return Backend{architecture: "qwen4exp", artifact: plan.MTPArtifact}, nil
 		}
 	case speculation.MTPArchitectureNemotronOwnKV:
 		if plan.MTPArtifact == speculation.MTPArtifactEmbedded {
@@ -55,13 +54,6 @@ func (b Backend) SharedKV() bool { return b.sharedKV }
 
 // FixedDraftPosition reports whether draft steps reuse the target KV position.
 func (b Backend) FixedDraftPosition() bool { return b.sharedKV }
-
-func (b Backend) embeddingWidth(model llama.Model) int {
-	if b.wideEmbedding {
-		return int(llama.ModelNEmbdOut(model))
-	}
-	return int(llama.ModelNEmbd(model))
-}
 
 // ownKVContextParams matches an own-KV MTP context to the target execution and
 // positional layout, with no recurrent rollback and one output per sequence.

@@ -18,6 +18,9 @@ func ProposalLimit(target, draft map[string]string, requested int) (int, error) 
 	if profile.Architecture != "inkling2_loop" || draftProfile.Architecture != "dflash" {
 		return 0, fmt.Errorf("unsupported target/DSpark architectures %q/%q; only Inkling2 loop with a Markov DFlash companion is qualified", profile.Architecture, draftProfile.Architecture)
 	}
+	if err := gguf.ValidateDFlashFeatureTap(draft); err != nil {
+		return 0, err
+	}
 	for key, want := range map[string]string{
 		"dflash.sample_from_anchor":  "false",
 		"dflash.has_markov_context":  "true",

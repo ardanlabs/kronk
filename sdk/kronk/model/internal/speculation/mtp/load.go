@@ -20,6 +20,7 @@ type LoadRequest struct {
 	TargetContext llama.Context
 	TargetModel   llama.Model
 	TargetParams  llama.ContextParams
+	NextNWidth    func(llama.Model) int32
 	NDraft        int
 	Configured    bool
 	DrafterFile   string
@@ -76,7 +77,7 @@ func (b Backend) Load(ctx context.Context, log applog.Logger, req LoadRequest) (
 		r.Model, r.ownsModel = model, true
 	}
 
-	nEmbd, err := b.validateDimensions(req.TargetModel, r.Model)
+	nEmbd, err := b.validateDimensions(req.TargetModel, r.Model, req.NextNWidth)
 	if err != nil {
 		return nil, err
 	}
@@ -143,9 +144,9 @@ func (b Backend) Load(ctx context.Context, log applog.Logger, req LoadRequest) (
 	return r, nil
 }
 
-func (b Backend) validateDimensions(target, draft llama.Model) (int, error) {
+func (b Backend) validateDimensions(target, draft llama.Model, nextNWidth func(llama.Model) int32) (int, error) {
 	if b.artifact == speculation.MTPArtifactEmbedded {
-		nEmbd := b.embeddingWidth(target)
+		nEmbd := int(nextNWidth(target))
 		if nEmbd <= 0 {
 			return 0, fmt.Errorf("invalid MTP embedding width %d from target model", nEmbd)
 		}
@@ -166,9 +167,9 @@ func (b Backend) validateDimensions(target, draft llama.Model) (int, error) {
 		}
 		return nEmbd, nil
 	}
-	nEmbd, draftNEmbd := int(llama.ModelNEmbdOut(target)), int(llama.ModelNEmbdOut(draft))
+	nEmbd, draftNEmbd := int(nextNWidth(target)), int(nextNWidth(draft))
 	if nEmbd <= 0 || draftNEmbd != nEmbd {
-		return 0, fmt.Errorf("mtp-separate output embedding width %d does not match target output embedding width %d", draftNEmbd, nEmbd)
+		return 0, fmt.Errorf("mtp-separate: incompatible NextN widths: draft %d, target %d", draftNEmbd, nEmbd)
 	}
 	return nEmbd, nil
 }

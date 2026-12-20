@@ -1413,6 +1413,10 @@ func TestAutoTuneSelectsTensorParallelForTwoROCmGPUs(t *testing.T) {
 		want        *model.SplitMode
 	}{
 		{"two ROCm GPUs", info, rocm, ModelConfig{}, new(model.SplitModeTensor)},
+		{"NemoChonk cannot split tensors", ModelInfo{
+			ID: "NemoChonk", Size: info.Size,
+			Metadata: map[string]string{"general.architecture": "nemochonk", "nemochonk.block_count": "24"},
+		}, rocm, ModelConfig{}, nil},
 		{"GLM cache replication needs explicit TP", glm, rocm, ModelConfig{}, nil},
 		{"explicit GLM TP remains a constraint", glm, rocm, ModelConfig{
 			PtrSplitMode: new(model.SplitModeTensor),

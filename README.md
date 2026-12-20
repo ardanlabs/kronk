@@ -95,6 +95,7 @@ the installed release.
 | macOS   | amd64, arm64      | Metal on arm64                                     |
 | Windows | amd64, arm64      | CUDA, Vulkan, and ROCm on amd64; arm64 is CPU-only |
 
+The llama.cpp b13548 release lacks a Linux ROCm bundle. Use Vulkan on Linux AMD GPUs.
 On macOS, the prebuilt llama.cpp bundles for Kronk 1.33.5 require Apple Silicon.
 Intel Macs can still run the CLI against a remote Kronk server.
 
@@ -118,7 +119,7 @@ Here are some of the known compatible versions:
 
 | kronk  | yzma    | llama.cpp | bucky  | whisper.cpp | malina | stable-diffusion.cpp |
 | ------ | ------- | --------- | ------ | ----------- | ------ | -------------------- |
-| 1.33.5 | v1.36.0 | b13372    | v1.1.7 | v1.9.6      | v1.2.8 | master-1254-25168e5  |
+| 1.33.5 | 1b3f72d | b13548    | v1.1.7 | v1.9.6      | v1.2.8 | master-1254-25168e5  |
 | 1.33.4 | 9ad828d | b13107    | v1.1.7 | v1.9.6      | v1.2.7 | master-1218-1f84309  |
 | 1.33.3 | fb277bd | b12675    | v1.1.7 | v1.9.6      | v1.2.5 | master-1122-3b12781  |
 | 1.33.2 | 7600f25 | b12283    | v1.1.5 | v1.9.5      | v1.2.1 | master-1088-32d516c  |

@@ -62,7 +62,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>func InitYzmaWorkarounds(path string) error</code>
               </pre>
-              <p className="doc-description">InitYzmaWorkarounds initializes Kronk-specific workarounds after llama.Load.</p>
+              <p className="doc-description">InitYzmaWorkarounds borrows the libraries already loaded by llama.Load and mtmd.Load. Only the temporary lookup handles are closed here.</p>
             </div>
 
             <div className="doc-section" id="func-recurrentstatecopies">

@@ -89,10 +89,10 @@ func Generic(metadata Metadata) modelprofile.Profile {
 		}
 	}
 
-	// These b11513 loaders duplicate token_embd for a missing output.
+	// These loaders duplicate token_embd for a missing output.
 	// Missing output.weight alone is not sufficient (for example, BERT).
 	switch strings.ToLower(arch) {
-	case "llama", "qwen2", "qwen3", "qwen3moe", "qwen35", "qwen35moe",
+	case "aion", "llama", "qwen2", "qwen3", "qwen3moe", "qwen35", "qwen35moe",
 		"gemma", "gemma2", "gemma3", "gemma4", "gemma-embedding", "phi3":
 		profile.TiedOutputFallback = true
 	}

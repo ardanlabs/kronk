@@ -134,6 +134,7 @@ func loadMTP(ctx context.Context, log applog.Logger, cfg Config, targetCtx llama
 		TargetContext: targetCtx,
 		TargetModel:   targetModel,
 		TargetParams:  targetParams,
+		NextNWidth:    modelNEmbdNextN,
 		NDraft:        mtpNDraft(cfg),
 		Configured:    cfg.PtrDraftModel != nil && !cfg.PtrDraftModel.IsSeparate(),
 		DrafterFile:   cfg.DrafterFile,

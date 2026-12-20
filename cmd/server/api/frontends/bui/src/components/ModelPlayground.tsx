@@ -142,15 +142,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
   const [modelVramInfo, setModelVramInfo] = useState<VRAM | null>(null);
   const isMoE = isMoeModel(modelVramInfo, modelMetadata);
 
-  // Speculative decoding: detect an auto-detected MTP head from GGUF metadata
-  // (<arch>.nextn_predict_layers > 0). The MTP nDraft override only applies
-  // when the target has a head and no separate draft model is configured.
-  const hasMtpHead = useMemo(() => {
-    if (!modelMetadata) return false;
-    return Object.entries(modelMetadata).some(
-      ([k, v]) => k.endsWith('nextn_predict_layers') && parseInt(v, 10) > 0,
-    );
-  }, [modelMetadata]);
+  const [hasMtpHead, setHasMtpHead] = useState(false);
   const hasSeparateDraft = !!catalogConfig?.['draft-model']?.['model-id'];
   const showMtpOverride = hasMtpHead && !hasSeparateDraft;
 
@@ -209,6 +201,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
 
         // Store metadata for context info.
         setModelMetadata(info.metadata);
+        setHasMtpHead(info.summary?.mtp_source === 'embedded');
 
         // Store the Go-calculated VRAM information for display.
         setModelVramInfo(info.vram || null);

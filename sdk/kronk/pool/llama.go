@@ -262,16 +262,32 @@ func (l *Llama) additionalMemory(plan *resman.PlanRequest, cfg model.Config, tar
 			Input:     vram.Input{ModelSizeBytes: info.Size()},
 			TotalVRAM: info.Size(), ModelWeightsGPU: info.Size(),
 		}
-		if target.Input.ComputeKind != modelprofile.ComputeGeneric {
+		switch {
+		case path == cfg.ProjFile:
+			data, err := gguf.ReadHeaderBytes(path)
+			if err != nil {
+				return fmt.Errorf("read projector %s: %w", path, err)
+			}
+			// Preserve file-size accounting for opaque companion files.
+			if !gguf.IsValidHeaderBytes(data) {
+				break
+			}
+			// Projector placement is independent of backbone offloading.
+			fileCfg := targetCfg
+			fileCfg.GPULayers = 0
+			if onCPU {
+				fileCfg.GPULayers = -1
+			}
+			result, err = vram.ProjectorFromBytes(data, info.Size(), fileCfg)
+			if err != nil {
+				return fmt.Errorf("projector %s: %w", path, err)
+			}
+
+		case target.Input.ComputeKind != modelprofile.ComputeGeneric:
 			fileCfg := targetCfg
 			placementCfg := cfg
 			placementCfg.Devices = names
 			fileCfg.WeightLoading = placementCfg.VRAMWeightLoading(devices.List(devices.WithIncludeMemory(false)))
-
-			// Projector placement is independent of backbone offloading.
-			if target.Input.Speech != nil && path == cfg.ProjFile {
-				fileCfg.GPULayers = 0
-			}
 
 			if onCPU {
 				fileCfg.GPULayers = -1
@@ -281,7 +297,7 @@ func (l *Llama) additionalMemory(plan *resman.PlanRequest, cfg model.Config, tar
 			fileCfg.RecurrentStateCopies = 1
 			fileCfg.EmbeddedMTPStateCopies = 1
 			fileCfg.MoECacheSize = 0
-			fileCfg.MTPContext = path == cfg.DrafterFile && (target.Input.ComputeKind == modelprofile.ComputeIndexed || target.Input.ComputeKind == modelprofile.ComputeQwen35)
+			fileCfg.MTPContext = target.Input.ComputeKind == modelprofile.ComputeIndexed || target.Input.ComputeKind == modelprofile.ComputeQwen35
 
 			result, err = vram.FromFiles([]string{path}, fileCfg)
 			if err != nil {

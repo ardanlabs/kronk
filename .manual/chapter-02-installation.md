@@ -439,7 +439,11 @@ The default location is:
 Examples include `darwin/arm64/metal` and `linux/amd64/cuda`. You can install
 several bundles side by side. Installing one does not make it the default.
 
-On macOS, llama.cpp b13372 provides CPU and Metal bundles for Apple Silicon
+The llama.cpp b13548 release has no Linux ROCm bundle. For AMD GPUs on Linux
+amd64, set `KRONK_PROCESSOR=vulkan` for installation and startup or use the
+`latest-vulkan` container. Windows amd64 still has a ROCm bundle.
+
+On macOS, llama.cpp b13548 provides CPU and Metal bundles for Apple Silicon
 only. On an Intel Mac, use the CLI with a remote Kronk server or supply a
 compatible local build as described below.
 
@@ -521,12 +525,12 @@ installation, and removal. The compatibility matrix is kept in the repository
 environment settings and their restart requirements are covered in
 [Chapter 3](https://www.kronkai.com/manual#native-backend-environment-settings).
 
-The 1.33.5 release candidate pins llama.cpp b13372. If you installed a newer
+The 1.33.5 release candidate pins llama.cpp b13548. If you installed a newer
 build and need to restore this release's pinned bundle, stop the server and
 run the following command while online, then restart the server:
 
 ```shell
-kronk libs --local --version=b13372@sha256:8cd89d22836e54b02eb902365a5eca12663c23bbcdd05cac097c685f0a98ac14
+kronk libs --local --version=b13548@sha256:09c416e5b2847801391bf36358a7f285367dc445ec3ce7012c9e95feaa187602
 ```
 
 Remove any conflicting `KRONK_LIB_VERSION` or automatic upgrade setting before
@@ -535,8 +539,8 @@ restarting. For other Kronk releases, use their matching native version.
 ##### Remote GPUs with RPC
 
 If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers
-alongside Kronk's native runtime. b13372 uses RPC protocol 12 and cannot connect
-to protocol 11 servers. Use b13372 on both ends. This does not change Kronk's
+alongside Kronk's native runtime. b13548 uses RPC protocol 12 and cannot connect
+to protocol 11 servers. Use b13548 on both ends. This does not change Kronk's
 HTTP API or affect inference using only local CPUs/GPUs.
 
 Check that your local bundle includes the RPC backend and the remote host has
@@ -606,14 +610,14 @@ Set `GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR` to reuse compiled models across
 starts. `GGML_OPENVINO_CACHE_DIR` controls a separate plugin cache. Neither
 cache stores conversation history or requires clearing Kronk's IMC.
 
-The b13372 runtime uses compiled-model cache revision 18. Use a new directory
+The b13548 runtime uses compiled-model cache revision 18. Use a new directory
 and keep the old one for rollback. To build the cache for an Intel NPU on
 Linux, stop the server and run:
 
 ```shell
 KRONK_PROCESSOR=openvino \
 GGML_OPENVINO_DEVICE=NPU \
-GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13372" \
+GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13548" \
 GGML_OPENVINO_SELF_CONTAINED_MMAP=0 \
 kronk server start
 ```
@@ -625,7 +629,7 @@ the compiled-model cache enabled, this setting fails if a required model is
 missing from the cache. Set it back to `0` to rebuild.
 
 For other device-specific settings and restrictions, see the
-[OpenVINO guide for b13372](https://github.com/ggml-org/llama.cpp/blob/b13372/docs/backend/OPENVINO.md).
+[OpenVINO guide for b13548](https://github.com/ggml-org/llama.cpp/blob/b13548/docs/backend/OPENVINO.md).
 
 #### Bucky and Malina libraries
 
