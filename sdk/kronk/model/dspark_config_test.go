@@ -102,6 +102,8 @@ func TestDSparkSelectionCompatibility(t *testing.T) {
 		wantErr            string
 	}{
 		{"terminal layer and default count", "", nil, 0, 3, ""},
+		{"layer input", "dflash.target_feature_tap", "layer_input", 0, 3, ""},
+		{"attention input", "dflash.target_feature_tap", "attn_input", 0, 0, "target_feature_tap"},
 		{"default capped at trained limit", "dflash.block_size", uint32(3), 0, 2, ""},
 		{"override below trained limit", "", nil, 2, 2, ""},
 		{"override above default", "", nil, 5, 5, ""},

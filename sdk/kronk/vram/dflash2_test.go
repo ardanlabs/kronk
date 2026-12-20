@@ -24,6 +24,12 @@ func TestDFlash2FromBytes(t *testing.T) {
 	data := deepseek41Header(t, metadata, tensors)
 	cfg := Config{ContextWindow: 128, Slots: 2, NBatch: 19, NUBatch: 3, BytesPerElement: 2,
 		RecurrentStateCopies: 9, ComputeContexts: 2, MTPContext: true, OutputRows: 1}
+	metadata["dflash.target_feature_tap"] = "unknown"
+	unsupported := deepseek41Header(t, metadata, tensors)
+	delete(metadata, "dflash.target_feature_tap")
+	if _, err := FromBytes(unsupported, int64(len(unsupported)), cfg); err == nil {
+		t.Error("accepted unknown DFlash feature tap")
+	}
 	gpu, err := FromBytes(data, int64(len(data)), cfg)
 	if err != nil {
 		t.Fatal(err)

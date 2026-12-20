@@ -358,7 +358,10 @@ func TestInstalledCompanionSelectionPaths(t *testing.T) {
 			target := filepath.Join(dir, "Inkling-2-Mini-Q8_0.gguf")
 			mtp := filepath.Join(dir, "mtp-Inkling-2-Mini-Q8_0.gguf")
 			companion := filepath.Join(dir, tt.file)
-			for _, file := range []string{target, mtp, companion} {
+			if err := os.WriteFile(target, mtpTestHeader(t, 0), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{mtp, companion} {
 				writeCatalogTestGGUF(t, file, nil)
 			}
 			if method == DraftMethodDFlash2 && tt.file == "custom-companion.gguf" {
@@ -397,7 +400,7 @@ func TestInstalledCompanionSelectionPaths(t *testing.T) {
 				t.Fatalf("companions became standalone models: %+v, %v", files, err)
 			}
 			for _, mode := range []model.SpeculationMode{model.SpeculationAuto, model.SpeculationDSpark, model.SpeculationDFlash2, model.SpeculationMTP} {
-				cfg, err := m.KronkResolvedConfig(id, map[string]ModelConfig{id: {Speculation: mode}})
+				cfg, err := m.KronkResolvedConfig(id, map[string]ModelConfig{id: {Speculation: mode, PtrNGpuLayers: new(-1)}})
 				want := companion
 				switch {
 				case mode == model.SpeculationMTP, mode == model.SpeculationAuto:
@@ -443,7 +446,10 @@ func TestInstalledCompanionAlternatives(t *testing.T) {
 			target := filepath.Join(dir, "Inkling-2-Mini-UD-Q8_K_XL.gguf")
 			dspark := filepath.Join(dir, "dspark-Inkling-2-Mini-UD-Q8_K_XL.gguf")
 			dflash2 := filepath.Join(dir, "dflash2-Inkling-2-Mini-UD-Q8_K_XL.gguf")
-			for _, file := range []string{target, dspark, dflash2} {
+			if err := os.WriteFile(target, mtpTestHeader(t, 0), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, file := range []string{dspark, dflash2} {
 				writeCatalogTestGGUF(t, file, nil)
 			}
 			selected := dspark
@@ -471,7 +477,7 @@ func TestInstalledCompanionAlternatives(t *testing.T) {
 			} {
 				// Profiles must not change catalog identity or the auto default.
 				profile := id + "/" + tt.mode.String()
-				cfg, err := m.KronkResolvedConfigWithBudget(profile, map[string]ModelConfig{profile: {Speculation: tt.mode}}, AutoTuneBudget{})
+				cfg, err := m.KronkResolvedConfigWithBudget(profile, map[string]ModelConfig{profile: {Speculation: tt.mode, PtrNGpuLayers: new(-1)}}, AutoTuneBudget{SystemRAMBytes: 8 << 30})
 				if err != nil || cfg.DrafterFile != tt.want || len(cfg.ModelFiles) != 1 || cfg.ModelFiles[0] != target {
 					t.Fatalf("%s: got paths %+v, error %v, want companion %q", tt.mode, cfg, err, tt.want)
 				}
@@ -532,7 +538,7 @@ func TestURLOnlyDraftOverride(t *testing.T) {
 func TestDraftOverridesRetainBothCompanions(t *testing.T) {
 	blockDraftTestNetwork(t)
 	g := &fakeGetter{contents: map[string][]byte{
-		"/target/repo/resolve/main/Inkling-2-Mini-UD-Q8_K_XL.gguf": []byte("tiny model"),
+		"/target/repo/resolve/main/Inkling-2-Mini-UD-Q8_K_XL.gguf": mtpTestHeader(t, 0),
 		"/other/drafts/resolve/main/spark.gguf":                    []byte("spark head"),
 		"/other/drafts/resolve/main/flash.gguf":                    []byte("flash head"),
 	}}
@@ -555,7 +561,7 @@ func TestDraftOverridesRetainBothCompanions(t *testing.T) {
 	}
 	const id = "target/Inkling-2-Mini-UD-Q8_K_XL"
 	for _, mode := range []model.SpeculationMode{model.SpeculationDSpark, model.SpeculationDFlash2, model.SpeculationAuto} {
-		cfg, err := m.KronkResolvedConfig(id, map[string]ModelConfig{id: {Speculation: mode}})
+		cfg, err := m.KronkResolvedConfig(id, map[string]ModelConfig{id: {Speculation: mode, PtrNGpuLayers: new(-1)}})
 		if err != nil {
 			t.Fatal(err)
 		}

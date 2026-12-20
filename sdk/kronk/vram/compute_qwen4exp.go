@@ -40,10 +40,9 @@ func qwen4expWorkspace(input Input) (gpu, cpu int64) {
 	slots := max(input.Slots, 1)
 	cells := ((max(input.ContextWindow, 1) + 255) / 256) * 256
 	ratio := input.IndexerCompression
-	// A unified cache's dense fallback spans the aggregate capacity;
-	// partitioned masks use one stream. The native full-reserve k-pool
-	// context bounds pools by cache size / ratio times n_seq_max, including
-	// for a unified cache (llama-memory-hybrid-idx.cpp).
+	// b13548 initially reserves one pool set per stream. A unified stream
+	// spans all slots and can grow to one set per sequence when cells are
+	// shared. Admission must cover that peak, not just the initial reserve.
 	if input.KVUnified {
 		cells *= slots
 	}

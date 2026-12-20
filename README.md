@@ -23,11 +23,9 @@ a separate model-serving stack:
 
 The Kronk model server exposes OpenAI-compatible APIs for Chat Completions,
 Responses, embeddings, reranking, and audio transcription, an Anthropic-compatible
-Messages API, and Decision endpoints at `/v1/systemone` and `/v1/decide`. It also
-includes a browser interface, model management, security, observability, and
-integrations with OpenWebUI, OpenCode, and Claude Code. Malina is currently SDK-only
-and is not integrated into the model server. Text-to-speech is also currently
-SDK-only; there is no HTTP speech-generation endpoint or BUI speech playground.
+Messages API, and Decision endpoints. It also includes a browser interface, model
+management, security, observability, and integrations with OpenWebUI, OpenCode,
+and Claude Code.
 
 Visit [kronkai.com](https://kronkai.com) or read the
 [manual](https://www.kronkai.com/manual) for complete documentation.
@@ -71,18 +69,6 @@ The model server is built on the same public SDKs available to Go applications.
 | No separate server process                     | Browser-based model management and testing          |
 | Application-specific caching and concurrency   | Authentication, rate limiting, metrics, and tracing |
 
-The Kronk SDK supports text generation, streaming, reasoning, tool calls, vision,
-embeddings, reranking, typed Decision questions, buffered text-to-speech, concurrent
-processing, and incremental message caching. Speech supports Chatterbox Turbo,
-Qwen3-TTS 1.7B Base, Kokoro, and Tiny-Voca.
-Non-Metal memory estimates are provisional. See [Text-to-Speech](.manual/chapter-11-multi-modal-models.md#119-text-to-speech)
-for model installation, configuration limits, and the public contract.
-Bucky supports file transcription, translation, channel-separated
-diarization, and live streaming transcription. Experimental Malina supports
-text-to-image, image-to-image, Canny ControlNet conditioning, ADetailer face refinement,
-AnimateDiff video generation, Real-ESRGAN upscaling, single-checkpoint and multi-file
-diffusion pipelines, and Motion-JPEG encoding.
-
 ## Platform Support
 
 Hardware acceleration depends on the operating system, architecture, inference
@@ -94,9 +80,6 @@ the installed release.
 | Linux   | amd64, arm64      | CUDA and Vulkan; ROCm on amd64                     |
 | macOS   | amd64, arm64      | Metal on arm64                                     |
 | Windows | amd64, arm64      | CUDA, Vulkan, and ROCm on amd64; arm64 is CPU-only |
-
-On macOS, the prebuilt llama.cpp bundles for Kronk 1.33.5 require Apple Silicon.
-Intel Macs can still run the CLI against a remote Kronk server.
 
 Not every backend is available for every SDK or architecture. Use the CLI or SDK
 library manager as the source of truth for combinations supported by your installed
@@ -118,17 +101,10 @@ Here are some of the known compatible versions:
 
 | kronk  | yzma    | llama.cpp | bucky  | whisper.cpp | malina | stable-diffusion.cpp |
 | ------ | ------- | --------- | ------ | ----------- | ------ | -------------------- |
-| 1.33.5 | v1.36.0 | b13372    | v1.1.7 | v1.9.6      | v1.2.8 | master-1254-25168e5  |
+| 1.33.5 | 1b3f72d | b13557    | v1.1.7 | v1.9.6      | v1.2.8 | master-1254-25168e5  |
 | 1.33.4 | 9ad828d | b13107    | v1.1.7 | v1.9.6      | v1.2.7 | master-1218-1f84309  |
 | 1.33.3 | fb277bd | b12675    | v1.1.7 | v1.9.6      | v1.2.5 | master-1122-3b12781  |
 | 1.33.2 | 7600f25 | b12283    | v1.1.5 | v1.9.5      | v1.2.1 | master-1088-32d516c  |
-| 1.33.1 | 18f0b31 | b11960    | v1.1.5 | v1.9.5      | v1.1.9 | master-1017-be48649  |
-
-Malina v1.2.8 pins the authenticated stable-diffusion.cpp release
-`master-1254-25168e5@sha256:882fbc09f316fc462d89ffba0e363154014b3681f5864a40653eb5c032464fa0`.
-Run `kronk malina libs --local` after upgrading and restart the server.
-For a user-managed library path, replace or rebuild the library yourself.
-A higher build number does not guarantee ABI compatibility.
 
 ## Documentation and Examples
 

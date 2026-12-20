@@ -65,6 +65,7 @@ type batchEngine struct {
 	// Reused across iterations; ordinary progress is applied only after a
 	// successful submission, before speculative synchronization and sampling.
 	stagedGeneration []stagedSlotProgress
+	stagedText       []stagedTextPrefill
 	textBatch        llama.Batch // Lazily allocated for output-free text prefill.
 
 	// Isolated media and IMC replay with draft handoff share this batch.
@@ -255,10 +256,9 @@ func (e *batchEngine) processLoop(ctx context.Context) {
 	}
 }
 
-// Pending prefill progress belongs to one tray. Generation rows use the
-// engine's reusable stagedGeneration buffer.
+// Pending prefill decisions belong to one tray. The engine reuses the
+// generation and text progress buffers across trays.
 type batchPrefill struct {
-	text          stagedTextPrefill
 	next          int
 	media         *stagedMediaContribution
 	mediaIdx      int
@@ -476,22 +476,17 @@ func (e *batchEngine) stageSingleToken(s *slot, mode string) {
 func (e *batchEngine) stageTextPrefill(p *batchPrefill, trackIMCSchedule bool) {
 	iteration := e.batchIteration
 	generationRows := e.batch.len()
-	// Continue ordinary text prefill from one slot. The cursor remains on that
-	// owner across decode iterations until its prompt is complete, minimizing
-	// time-to-first-token for one request without delaying output rows from slots
-	// already generating. Completion advances ownership to the next active
-	// prefilling slot. Speculation implementations receive each range as one
-	// contiguous contribution.
+	e.stagedText = e.stagedText[:0]
 	selectorStart := e.prefillNext
-	s, idx := e.nextPrefillSlot()
+	s, first := e.nextPrefillSlot()
 	logPrefill := s != nil && e.model.cfg.Log != nil
 	logIMC := trackIMCSchedule && e.diagnosticGenerationRows > 0 && e.model.cfg.Log != nil
 	var generationContributions string
 	if logPrefill || logIMC {
 		generationContributions = formatGenerationContributions(e.diagnosticGeneration)
 	}
-	var stagedPrefill stagedTextPrefill
-	selectorNext := selectorStart
+	p.logIMC, p.contributions = logIMC, generationContributions
+	p.next = selectorStart
 	e.diagnosticPrefillStart = selectorStart
 	if logPrefill && e.batch.len() >= e.model.cfg.EffectiveNBatch() {
 		e.model.log(s.job.ctx, "batch-engine", "status", "prefill-deferred",
@@ -500,59 +495,73 @@ func (e *batchEngine) stageTextPrefill(p *batchPrefill, trackIMCSchedule bool) {
 			"prefill_slots", fmt.Sprint(e.prefillSlotIDs()),
 			"generation_contributions", generationContributions,
 			"selector_start", selectorStart,
-			"selector_selected", idx,
+			"selector_selected", first,
 			"selector_next", e.prefillNext,
 			"generation_rows", generationRows,
 			"tray_tokens", e.batch.len(),
 			"nbatch", e.model.cfg.EffectiveNBatch(),
 			"nubatch", e.model.cfg.EffectiveNUBatch())
 	}
-	if s != nil && e.batch.len() < e.model.cfg.EffectiveNBatch() {
+	if s == nil || generationRows >= e.model.cfg.EffectiveNBatch() {
+		return
+	}
+
+	// Share one budget in cursor order. Completed prompts remain eligible
+	// until commit, so visit each slot at most once, even after wrapping.
+	decision := e.prefillDecision(s)
+	decision.capAt(e.model.cfg.EffectiveNBatch()-generationRows, "batch-capacity")
+	for offset := range e.slots {
+		idx := (first + offset) % len(e.slots)
+		s := e.slots[idx]
+		if !s.active || s.prefillTokens == nil {
+			continue
+		}
 		beforeSlot := e.batch.len()
 		s.recordPrefillSelection()
-		decision := e.prefillDecision(s)
-		decision.capAt(e.model.cfg.EffectiveNBatch()-beforeSlot, "batch-capacity")
-		var ok bool
-		stagedPrefill, ok = e.addPrefillChunk(s, decision.limit)
+		stagedPrefill, ok := e.addPrefillChunk(s, decision.limit)
 		if !ok {
 			if s.job != nil {
 				e.finishSlot(s, e.slotCancelError(s))
 			}
-		} else if e.batch.len() > beforeSlot {
-			e.diagnosticPrefillSelected = idx
-			prefillComplete := stagedPrefill.complete
-			if prefillComplete {
-				selectorNext = (idx + 1) % len(e.slots)
-			} else {
-				selectorNext = idx
-			}
-			if logPrefill {
-				e.model.log(s.job.ctx, "batch-engine", "status", "prefill-scheduled",
-					"iteration", iteration,
-					"id", s.job.id,
-					"slot", s.id,
-					"configured_chunk_limit", decision.configured, "effective_chunk_limit", decision.limit,
-					"chunk_limit_reason", decision.reason, "available_slots", decision.available,
-					"generating_slots", decision.generating, "preparing_slots", decision.preparing,
-					"prefill_slots", fmt.Sprint(e.prefillSlotIDs()),
-					"generation_contributions", generationContributions,
-					"chunk_tokens", e.batch.len()-beforeSlot,
-					"prefill_remaining", len(s.prefillTokens)-stagedPrefill.nextPrefilled,
-					"prefill_complete", prefillComplete,
-					"selector_start", selectorStart,
-					"selector_selected", idx,
-					"selector_next", selectorNext,
-					"next_slot", selectorNext,
-					"generation_rows", generationRows,
-					"tray_tokens", e.batch.len(),
-					"nbatch", e.model.cfg.EffectiveNBatch(),
-					"nubatch", e.model.cfg.EffectiveNUBatch())
-			}
+			continue
 		}
+		if stagedPrefill.slot == nil {
+			continue
+		}
+		e.stagedText = append(e.stagedText, stagedPrefill)
+		e.diagnosticPrefillSelected = idx
+		p.next = idx
+		if stagedPrefill.complete {
+			p.next = (idx + 1) % len(e.slots)
+		}
+		if logPrefill {
+			e.model.log(s.job.ctx, "batch-engine", "status", "prefill-scheduled",
+				"iteration", iteration,
+				"id", s.job.id,
+				"slot", s.id,
+				"configured_chunk_limit", decision.configured, "effective_chunk_limit", decision.limit,
+				"chunk_limit_reason", decision.reason, "available_slots", decision.available,
+				"generating_slots", decision.generating, "preparing_slots", decision.preparing,
+				"prefill_slots", fmt.Sprint(e.prefillSlotIDs()),
+				"generation_contributions", generationContributions,
+				"chunk_tokens", e.batch.len()-beforeSlot,
+				"prefill_remaining", len(s.prefillTokens)-stagedPrefill.nextPrefilled,
+				"prefill_complete", stagedPrefill.complete,
+				"selector_start", selectorStart,
+				"selector_selected", idx,
+				"selector_next", p.next,
+				"next_slot", p.next,
+				"generation_rows", generationRows,
+				"tray_tokens", e.batch.len(),
+				"nbatch", e.model.cfg.EffectiveNBatch(),
+				"nubatch", e.model.cfg.EffectiveNUBatch())
+		}
+		remaining := decision.limit - (e.batch.len() - beforeSlot)
+		if !stagedPrefill.complete || remaining == 0 {
+			break
+		}
+		decision.capAt(remaining, "remaining-budget")
 	}
-
-	p.text, p.next = stagedPrefill, selectorNext
-	p.logIMC, p.contributions = logIMC, generationContributions
 }
 
 func (e *batchEngine) stageMediaPrefill(p *batchPrefill) {
@@ -685,8 +694,12 @@ func (e *batchEngine) commitBatch(ctx context.Context, p *batchPrefill, decodeSt
 			progress.commit()
 		}
 	}
-	if p.text.slot != nil && p.text.slot.active {
-		p.text.commit()
+	for _, progress := range e.stagedText {
+		if progress.slot.active {
+			progress.commit()
+		}
+	}
+	if len(e.stagedText) > 0 {
 		e.prefillNext = p.next
 	}
 	if p.logIMC {

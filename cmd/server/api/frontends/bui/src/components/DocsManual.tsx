@@ -165,7 +165,7 @@ export default function DocsManual() {
           <p>Kronk selects a library bundle for your operating system, architecture, and detected hardware. If GPU detection is inconclusive or a library fails to load, Kronk may not switch to CPU. See <a href="#24-libraries">Section 2.4</a> to select CPU explicitly.</p>
           <p><strong>3. Download a starter model</strong></p>
           <pre className="code-block"><code className="language-shell">{`kronk model pull mradermacher/Qwopus3.5-4B-Coder.Q8_0 --local`}</code></pre>
-          <p>This coding model requires about 5.3 GB of disk space, including its multimodal projection. On memory-constrained or CPU-only systems, start with the smaller <code>unsloth/Qwen3-0.6B-Q8_0</code> instead, using that ID in both the pull command and the API examples below. Disk size is not the model's runtime memory requirement.</p>
+          <p>This coding model requires about 5.3 GB of disk space, including its multimodal projection. On memory-constrained or CPU-only systems, start with the smaller <code>unsloth/Qwen3-0.6B-Q8_0</code> instead, using that ID in both the pull command and the API examples below. Disk size is not the model's runtime memory requirement. For CPU-only inference, <a href="#24-libraries">configure CPU placement</a> for that model before starting the server. A smaller model still defaults to GPU placement.</p>
           <p><strong>4. Start the server in the background</strong></p>
           <pre className="code-block"><code className="language-shell">{`kronk server start --api-host=127.0.0.1:11435 -d`}</code></pre>
           <p>The explicit host keeps this unauthenticated quick-start server reachable only from the local machine. The API listens on <code>http://localhost:11435</code>. The Browser UI (BUI) is enabled by default at <code>http://localhost:11435/admin/</code>.</p>
@@ -308,7 +308,7 @@ kronk --help`}</code></pre>
   -p 127.0.0.1:11435:11435 \\
   -v kronk-data:/kronk \\
   ghcr.io/ardanlabs/kronk:latest`}</code></pre>
-          <p>Open <code>http://localhost:11435/admin/</code>, download a model from the catalog, and use <strong>Apps → Chat</strong> to test it.</p>
+          <p>Open <code>http://localhost:11435/admin/</code> and download a model from the catalog. Set <code>ngpu-layers: -1</code> for that model in <code>/kronk/models/model_config.yaml</code> as shown in <a href="#24-libraries">Section 2.4</a>. Run <code>docker restart kronk</code>, then use <strong>Apps → Chat</strong> to test it.</p>
           <p><strong>NVIDIA container</strong></p>
           <p>Install the <a href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html">NVIDIA Container Toolkit</a>, then add GPU access and use the CUDA image:</p>
           <pre className="code-block"><code className="language-shell">{`docker run -d \\
@@ -383,16 +383,23 @@ sudo chown -R 10001:10001 /srv/kronk`}</code></pre>
           <p>The default location is:</p>
           <pre className="code-block"><code className="language-text">{`~/.kronk/libraries/<os>/<arch>/<processor>/`}</code></pre>
           <p>Examples include <code>darwin/arm64/metal</code> and <code>linux/amd64/cuda</code>. You can install several bundles side by side. Installing one does not make it the default.</p>
-          <p>On macOS, llama.cpp b13372 provides CPU and Metal bundles for Apple Silicon only. On an Intel Mac, use the CLI with a remote Kronk server or supply a compatible local build as described below.</p>
+          <p>The llama.cpp b13557 release has no Linux ROCm bundle. For AMD GPUs on Linux amd64, set <code>KRONK_PROCESSOR=vulkan</code> for installation and startup or use the <code>latest-vulkan</code> container. Windows amd64 still has a ROCm bundle.</p>
+          <p>On macOS, llama.cpp b13557 provides CPU and Metal bundles for Apple Silicon only. On an Intel Mac, use the CLI with a remote Kronk server or supply a compatible local build as described below.</p>
           <p>Automatic selection favors a supported accelerator. CUDA 13 requires compute capability 7.5 or newer on every visible NVIDIA GPU. If any GPU is too old or <code>CUDA_VISIBLE_DEVICES</code> hides them all, Kronk prefers a supported ROCm or Vulkan runtime and otherwise selects CPU. If detection is inconclusive, Kronk retains CUDA.</p>
           <p>If the preferred accelerator bundle reports no device, the server can switch to another installed bundle of the same llama.cpp version that reports a working accelerator. It does not download alternatives or guarantee CPU fallback. Check the startup logs for the preferred and selected processors and the reason for the selection.</p>
           <p><code>KRONK_ARCH</code> and <code>KRONK_OS</code> select the bundle's target architecture and operating system. Set <code>KRONK_PROCESSOR</code> when automatic backend selection is not appropriate, such as deliberately running CPU inference on a GPU host. An explicit processor or library path disables the server's automatic runtime substitution; setting only the architecture or operating system does not.</p>
           <p>List the supported and installed bundles without a running server:</p>
           <pre className="code-block"><code className="language-shell">{`kronk libs --local --list-combinations
 kronk libs --local --list-installs`}</code></pre>
-          <p>To deliberately select CPU inference, apply the setting to both installation and server startup; setting it for one command does not persist it:</p>
+          <p>For CPU-only inference, select both the library and the model placement. <code>KRONK_PROCESSOR=cpu</code> selects the CPU library. It does not change the default GPU placement for language models. Set <code>ngpu-layers: -1</code> for each model you want to run on the CPU in <code>~/.kronk/models/model_config.yaml</code>.</p>
+          <p>For example, use this minimal file for the smaller quick-start model. If you already have a file, merge the setting into its existing <code>models:</code> section:</p>
+          <pre className="code-block"><code className="language-yaml">{`version: 2
+models:
+  unsloth/Qwen3-0.6B-Q8_0:
+    ngpu-layers: -1`}</code></pre>
+          <p>For a local install, select the CPU library for both commands. Setting the variable for one command does not persist it:</p>
           <pre className="code-block"><code className="language-shell">{`KRONK_PROCESSOR=cpu kronk libs --local
-KRONK_PROCESSOR=cpu kronk server start`}</code></pre>
+KRONK_PROCESSOR=cpu kronk server start --api-host=127.0.0.1:11435`}</code></pre>
           <p>Use <code>KRONK_LIB_PATH</code> or <code>--lib-path</code> to select a specific llama.cpp library directory. Restart the server after changing the processor or library path.</p>
           <p>Kronk treats a non-empty directory without <code>version.json</code> as a read-only, user-managed build. Default startup checks fail because the installation metadata is missing. For a trusted build you have verified yourself, start the server with both automatic downloads and managed verification disabled:</p>
           <pre className="code-block"><code className="language-shell">{`kronk server start --lib-path=/path/to/llama-libraries \\
@@ -404,11 +411,11 @@ KRONK_PROCESSOR=cpu kronk server start`}</code></pre>
           <p>Prefer the pinned build. <code>--upgrade</code> opts into the latest published llama.cpp build, which may be incompatible with the installed Kronk release:</p>
           <pre className="code-block"><code className="language-shell">{`kronk libs --local --upgrade`}</code></pre>
           <p>Use <code>kronk libs --help</code> for explicit version selection, cross-platform bundle installation, and removal. The compatibility matrix is kept in the repository <a href="https://github.com/ardanlabs/kronk#project-status">README</a>. Native backend environment settings and their restart requirements are covered in <a href="https://www.kronkai.com/manual#native-backend-environment-settings">Chapter 3</a>.</p>
-          <p>The 1.33.5 release candidate pins llama.cpp b13372. If you installed a newer build and need to restore this release's pinned bundle, stop the server and run the following command while online, then restart the server:</p>
-          <pre className="code-block"><code className="language-shell">{`kronk libs --local --version=b13372@sha256:8cd89d22836e54b02eb902365a5eca12663c23bbcdd05cac097c685f0a98ac14`}</code></pre>
+          <p>The 1.33.5 release candidate pins llama.cpp b13557. If you installed a newer build and need to restore this release's pinned bundle, stop the server and run the following command while online, then restart the server:</p>
+          <pre className="code-block"><code className="language-shell">{`kronk libs --local --version=b13557@sha256:4f01b99c0f137a66c6cfaf417281ef5b11095911728b145f1dc04a213318006b`}</code></pre>
           <p>Remove any conflicting <code>KRONK_LIB_VERSION</code> or automatic upgrade setting before restarting. For other Kronk releases, use their matching native version.</p>
           <h5>Remote GPUs with RPC</h5>
-          <p>If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers alongside Kronk's native runtime. b13372 uses RPC protocol 12 and cannot connect to protocol 11 servers. Use b13372 on both ends. This does not change Kronk's HTTP API or affect inference using only local CPUs/GPUs.</p>
+          <p>If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers alongside Kronk's native runtime. b13557 uses RPC protocol 12 and cannot connect to protocol 11 servers. Use b13557 on both ends. This does not change Kronk's HTTP API or affect inference using only local CPUs/GPUs.</p>
           <p>Check that your local bundle includes the RPC backend and the remote host has the RPC server. Availability varies by build. On Linux, check dependencies with <code>ldd /path/to/libggml-rpc.so</code>. On Debian/Ubuntu, install <code>libgomp1</code> for OpenMP. RDMA builds also require <code>libibverbs1</code>, <code>librdmacm1</code>, and compatible hardware, drivers, and networking. TCP-only builds do not need the RDMA packages.</p>
           <h4 id="openvino-preview-bundles">OpenVINO preview bundles</h4>
           <p>OpenVINO targets Intel CPUs, GPUs, and NPUs on Linux amd64 and Windows amd64. For AMD GPUs use ROCm or Vulkan. For NVIDIA GPUs use CUDA.</p>
@@ -433,14 +440,14 @@ kronk server start`}</code></pre>
           <p>On Linux and Windows, <code>GGML_OPENVINO_MEMORY_OPTIMIZE=1</code> can use temporary disk space during CPU or GPU model loading and compilation. Allow more free space than the model size on a writable disk. Use <code>GGML_OPENVINO_COMPILE_MEM_SPILL_DIR</code> to choose the directory or <code>GGML_OPENVINO_COMPILE_MEM_SPILL=0</code> to avoid these writes at the cost of potentially higher RAM use. Windows does not support the fractional RAM limit available on Linux 5.4 and newer.</p>
           <h5>Reusing compiled models after an upgrade</h5>
           <p>Set <code>GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR</code> to reuse compiled models across starts. <code>GGML_OPENVINO_CACHE_DIR</code> controls a separate plugin cache. Neither cache stores conversation history or requires clearing Kronk's IMC.</p>
-          <p>The b13372 runtime uses compiled-model cache revision 18. Use a new directory and keep the old one for rollback. To build the cache for an Intel NPU on Linux, stop the server and run:</p>
+          <p>The b13557 runtime uses compiled-model cache revision 18. Use a new directory and keep the old one for rollback. To build the cache for an Intel NPU on Linux, stop the server and run:</p>
           <pre className="code-block"><code className="language-shell">{`KRONK_PROCESSOR=openvino \\
 GGML_OPENVINO_DEVICE=NPU \\
-GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13372" \\
+GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13557" \\
 GGML_OPENVINO_SELF_CONTAINED_MMAP=0 \\
 kronk server start`}</code></pre>
           <p>Run each intended workload once. Keep the same model, device, context size, cache directory, and compilation settings on later starts. On NPU, you can then set <code>GGML_OPENVINO_SELF_CONTAINED_MMAP=1</code> to reduce peak RAM use. With the compiled-model cache enabled, this setting fails if a required model is missing from the cache. Set it back to <code>0</code> to rebuild.</p>
-          <p>For other device-specific settings and restrictions, see the <a href="https://github.com/ggml-org/llama.cpp/blob/b13372/docs/backend/OPENVINO.md">OpenVINO guide for b13372</a>.</p>
+          <p>For other device-specific settings and restrictions, see the <a href="https://github.com/ggml-org/llama.cpp/blob/b13557/docs/backend/OPENVINO.md">OpenVINO guide for b13557</a>.</p>
           <h4 id="bucky-and-malina-libraries">Bucky and Malina libraries</h4>
           <p>Speech-to-text and image generation use separate bundles. To install them explicitly without a running server:</p>
           <pre className="code-block"><code className="language-shell">{`kronk bucky libs --local
@@ -622,15 +629,65 @@ malina-models:
           <pre className="code-block"><code className="language-yaml">{`ornith-ai/Ornith-1.5-35B-Q8_0/AGENT:
   context-window: 262144
   nseq-max: 2`}</code></pre>
-          <p>Leave <code>cache-type-k</code> and <code>cache-type-v</code> out unless the workload requires a specific cache format. In this example, Kronk sizes the exact 262144-token, two-sequence configuration with <code>f16</code> first and then <code>q8_0</code> if necessary.</p>
-          <p>For omitted settings, the server's balanced recommendation follows these rules:</p>
+          <p>Leave <code>cache-type-k</code> and <code>cache-type-v</code> out unless the workload requires a specific cache format. In this example, Kronk sizes the exact 262144-token, two-sequence configuration with <code>f16</code> for both caches. If it cannot fit, Kronk rejects the load. To use <code>q8_0</code>, set each cache type you want to quantize.</p>
+          <h4 id="what-autotune-chooses">What AutoTune chooses</h4>
+          <p>AutoTune favors KV cache precision and full GPU placement over a longer context. The server's balanced recommendation uses these rules:</p>
+          <table className="flags-table">
+            <thead>
+              <tr>
+                <th>Setting</th>
+                <th>When omitted</th>
+                <th>When you set it</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>context-window</code></td>
+                <td>Largest standard size that fits, up to the training context or 128K tokens, whichever is smaller</td>
+                <td>A positive value fixes the per-sequence window.</td>
+              </tr>
+              <tr>
+                <td><code>nseq-max</code></td>
+                <td>One sequence</td>
+                <td>A positive value fixes concurrency.</td>
+              </tr>
+              <tr>
+                <td><code>cache-type-k</code>, <code>cache-type-v</code></td>
+                <td><code>f16</code> for each</td>
+                <td><code>auto</code> means <code>f16</code>. Setting one side leaves the other unchanged.</td>
+              </tr>
+              <tr>
+                <td><code>physical-batch-size</code></td>
+                <td>For eligible GPU generation, try smaller batches down to 512 tokens before shortening the context</td>
+                <td>AutoTune keeps the requested size. Image and other workload requirements can raise the effective capacity.</td>
+              </tr>
+              <tr>
+                <td><code>ngpu-layers</code></td>
+                <td>All offloadable layers on the GPU</td>
+                <td><code>0</code> means all, a positive count requests that many GPU layers, and <code>-1</code> selects CPU execution.</td>
+              </tr>
+              <tr>
+                <td><code>moe.mode</code></td>
+                <td>No automatic move of routed experts to the CPU to make the model fit</td>
+                <td>Your <a href="#moe-expert-placement">expert placement</a> applies separately from layer placement.</td>
+              </tr>
+              <tr>
+                <td><code>swa-full</code></td>
+                <td>Compact cache for sliding-window attention</td>
+                <td><code>true</code> requests the full cache, even under memory pressure.</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>Standard context sizes are 4K, 8K, 16K, 32K, 64K and 128K tokens. If the training context is unknown, AutoTune starts at 8K. If it is below 4K, AutoTune uses that smaller limit. Smaller batches can slow prompt processing but save working memory without reducing cache precision.</p>
+          <p>Kronk checks known RAM and VRAM budgets together on unified-memory systems and separately on discrete GPUs. Full GPU offload can still require host RAM. If analysis fails, a required GPU is unavailable or no configuration fits, Kronk stops before loading. An estimate cannot account for unknown memory limits or guarantee that a load will succeed.</p>
+          <h4 id="how-the-memory-budget-affects-your-choices">How the memory budget affects your choices</h4>
           <ul>
-            <li>Use one sequence. Favor the largest context that fits, up to the smaller of the training context and 128K tokens. If the training context is unknown, the starting limit is 8K. The usual minimum is 4K unless training used less.</li>
-            <li>Prefer <code>f16</code>. For eligible GPU generation, reduce the physical batch size before lowering cache precision. Try <code>q8_0</code> before reducing context. Tuning never selects a lower precision automatically. <code>auto</code> leaves each cache choice to Kronk.</li>
-            <li>Keep compact sliding-window attention unless <code>swa-full: true</code> is set. Tuning does not change that choice to fit memory.</li>
+            <li><strong>Everything fits.</strong> If a model trained for 32K tokens fits at 32K with the default settings, leave the settings out. You get one sequence, both caches at <code>f16</code> and all offloadable layers on the GPU.</li>
+            <li><strong>A longer context would require lower precision.</strong> If 32K fits with <code>f16</code> and 64K fits only with <code>q8_0</code>, AutoTune chooses 32K. Setting only <code>context-window: 65536</code> makes the load fail in this example. To try 64K, also set <code>cache-type-k: q8_0</code> and <code>cache-type-v: q8_0</code> on a supported backend.</li>
+            <li><strong>The weights alone exceed VRAM.</strong> Shortening the context cannot solve this. Choose a smaller model to keep full GPU offload, or explicitly accept slower inference with <a href="#model-layers">partial offload</a>. For example, on a discrete GPU with enough host RAM, this requests 20 GPU layers and keeps the remaining layers on the CPU:</li>
           </ul>
-          <p>Kronk checks known RAM and VRAM budgets, using the combined footprint on unified-memory systems. It cannot check a memory limit it cannot determine.</p>
-          <p>Automatic tuning estimates a configuration; it does not guarantee a successful load. A configuration that cannot fit the server's memory budget can be rejected before loading. AutoTune does not automatically turn an oversized full-GPU configuration into a CPU/GPU split: configure partial layer or expert placement explicitly when needed.</p>
+          <pre className="code-block"><code className="language-yaml">{`ornith-ai/Ornith-1.5-35B-Q8_0/AGENT:
+  ngpu-layers: 20`}</code></pre>
           <p>Embedded applications must opt into automatic tuning. Explicit application settings constrain the recommendation in the same way as server overrides.</p>
           <h3 id="33-core-runtime-settings">3.3 Core Runtime Settings</h3>
           <h4 id="context-window">Context window</h4>
@@ -950,7 +1007,7 @@ malina-models:
   prefill-batch-size: 2048
   prefill-batch-size-while-generating: 512`}</code></pre>
           <p>This limits each ordinary text prefill or text-only IMC preparation chunk to 512 tokens while another active slot is generating. Otherwise the normal 2048-token limit applies. Queued, prefilling, finished, and cancelled peers do not activate the smaller limit. With one slot, it has no effect. The setting must be positive; values above <code>prefill-batch-size</code> cannot increase the normal limit. When omitted, it follows <code>prefill-batch-size</code>, preserving existing behavior.</p>
-          <p>Smaller chunks trade prompt throughput and time to first token for more frequent generation opportunities; they do not guarantee a particular streaming latency. The limit applies per text chunk. It does not change compute capacity, media processing, cache storage, embedding, or reranking.</p>
+          <p>Smaller chunks trade prompt throughput and time to first token for more frequent generation opportunities; they do not guarantee a particular streaming latency. Ordinary text prompts share the limit across slots in each batch. Text-only IMC preparation has a separate chunk limit of the same size. Neither limit changes compute capacity, media processing, cache storage, embedding, or reranking.</p>
           <p><code>kronk config</code> asks for this setting for generation models. <code>kronk model show</code> reports its configured value. The browser playground exposes <strong>Prefill Batch Size While Generating</strong>; its session configuration JSON key is <code>prefill_batch_size_while_generating</code>.</p>
           <h4 id="embeddings-and-reranking">Embeddings and reranking</h4>
           <p><code>nseq-max</code> limits the number of complete inputs or query-document pairs in a batch. The batch is constrained independently by input count and by <code>prefill-batch-size</code> combined tokens. For example, <code>nseq-max: 8</code> with <code>prefill-batch-size: 2048</code> can evaluate eight 256-token sequences, four 512-token sequences, two 1024-token sequences, or one 2048-token sequence in a single batch. Kronk does not multiply the token capacity by <code>nseq-max</code>; larger aggregate batches require more compute memory. Increase <code>prefill-batch-size</code> explicitly when the expected embedding or reranking workload needs a larger aggregate batch.</p>
@@ -1041,7 +1098,7 @@ malina-models:
           <ol>
             <li>Reduce <code>context-window</code>.</li>
             <li>Reduce <code>nseq-max</code>.</li>
-            <li>Let automatic tuning use q8_0, or explicitly compare a quantized KV cache.</li>
+            <li>Set <code>cache-type-k</code> and <code>cache-type-v</code> to <code>q8_0</code> to compare a quantized KV cache.</li>
             <li>On discrete-GPU systems with sufficient host RAM, move the KV cache, model layers, or MoE experts to CPU to reduce VRAM pressure.</li>
             <li>Choose a smaller or more heavily quantized GGUF.</li>
           </ol>
@@ -1478,7 +1535,7 @@ models:
           </ol>
           <p>Time to first token includes both waits, preparation, processing the uncached prompt, and producing the first token. A request can therefore start slowly even if the rest of its response streams quickly.</p>
           <h3 id="44-prefill-generation-and-streaming">4.4 Prefill, Generation, and Streaming</h3>
-          <p><strong>Prefill</strong> is the work the model does to process prompt tokens it cannot reuse. A long prompt can delay another new prompt even when both requests have slots. Responses already streaming can continue during prefill, but clients may see longer pauses between tokens.</p>
+          <p><strong>Prefill</strong> is the work the model does to process prompt tokens it cannot reuse. A long prompt can delay another new prompt even when both requests have slots. Each text prompt keeps its turn until it finishes. The next waiting slot in rotation can use any remaining text prefill budget in the same batch. For example, with a 2048-token budget, a prompt that needs 300 more tokens leaves 1748 for other slots. Responses already streaming can continue during prefill, but clients may see longer pauses between tokens.</p>
           <p>By default, Kronk processes up to 2048 text prompt tokens at a time. If a long prompt interrupts the flow of another response, try these settings under the model's entry:</p>
           <pre className="code-block"><code className="language-yaml">{`prefill-batch-size: 2048
 prefill-batch-size-while-generating: 512`}</code></pre>
@@ -3062,7 +3119,7 @@ bucky-models:
 malina-models:
   sd-1.5:
     concurrency: 2`}</code></pre>
-          <p>Use <code>kronk model list</code> for language model IDs, <code>kronk bucky model list</code> for short audio IDs, and <code>kronk malina model list</code> for image bundle IDs. Automatic tuning respects positive <code>context-window</code> and <code>nseq-max</code> overrides even if they exceed available memory. See <a href="https://www.kronkai.com/manual#chapter-3-model-configuration">Chapter 3</a> for variants, tuning, and the model settings reference.</p>
+          <p>Use <code>kronk model list</code> for language model IDs, <code>kronk bucky model list</code> for short audio IDs, and <code>kronk malina model list</code> for image bundle IDs. In this example, both sequences must fit at 32768 tokens each. If the estimate exceeds the budget, the server rejects the model load before inference. It does not shorten the requested window, drop a sequence, quantize the caches or move layers to the CPU. Omit <code>context-window</code> to let <a href="https://www.kronkai.com/manual#32-automatic-tuning">AutoTune</a> choose a window while keeping <code>nseq-max: 2</code>.</p>
           <p>To use a different file, choose one of these equivalent commands:</p>
           <pre className="code-block"><code className="language-shell">{`kronk server start --model-config-file=./my-model_config.yaml`}</code></pre>
           <pre className="code-block"><code className="language-shell">{`KRONK_POOL_MODEL_CONFIG_FILE=./my-model_config.yaml kronk server start`}</code></pre>
@@ -3293,6 +3350,7 @@ models:
   -p 127.0.0.1:11435:11435 \\
   -v kronk-data:/kronk \\
   ghcr.io/ardanlabs/kronk:vX.Y.Z-cpu`}</code></pre>
+          <p>For this CPU container, set <code>ngpu-layers: -1</code> for each language model under <code>models:</code> in <code>/kronk/models/model_config.yaml</code> and run <code>docker restart kronk</code>. See <a href="https://www.kronkai.com/manual#24-libraries">Chapter 2</a> for a CPU example.</p>
           <p>Choose the processor-specific tag documented in Chapter 2. Terminate TLS at a reverse proxy or keep the service on a trusted private network. Read <a href="https://www.kronkai.com/manual#chapter-12-security-and-authentication">Chapter 12</a> before exposing an authenticated server remotely.</p>
           <p>The image sets the container API listener to <code>0.0.0.0:11435</code>, peer downloads off, and insecure logging off through environment variables. These override the corresponding YAML settings; host exposure is controlled separately by the published port above.</p>
           <p>On first initialization Kronk creates an administrator token at <code>/kronk/keys/master.jwt</code>. Capture it without printing it or enabling shell tracing:</p>
@@ -7959,6 +8017,31 @@ go tool trace kronk.trace`}</code></pre>
           <p>By default, Kronk omits sensitive prompts, responses and detailed model configuration. To include them temporarily on an isolated local server:</p>
           <pre className="code-block"><code className="language-shell">{`kronk server start --insecure-logging`}</code></pre>
           <p>The environment equivalent is <code>KRONK_INSECURE_LOGGING=true</code>. Keep it off in production and when forwarding logs to shared storage. Restart without the setting after debugging. Removing it does not erase previously collected logs. For llama.cpp diagnostics, <code>KRONK_LLAMA_LOG=1</code> enables separate backend logs.</p>
+          <h4 id="reading-model-memory-logs">Reading model memory logs</h4>
+          <p>After a language model loads, search for its <code>model_id</code> and compare these records from the same load. They describe memory at load time. They do not track peak usage during inference.</p>
+          <table className="flags-table">
+            <thead>
+              <tr>
+                <th>Record</th>
+                <th>What to look for</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>model-memory</code></td>
+                <td><code>tensor_bytes</code> describes the model weights. Compare <code>estimated_vram_bytes</code> and <code>estimated_slot_bytes</code> with your planned configuration. <code>available_ram_bytes</code> refers to host RAM.</td>
+              </tr>
+              <tr>
+                <td><code>context-memory</code></td>
+                <td>Use <code>context</code> to distinguish the target, drafter or individual pool contexts. <code>shared_model</code> indicates shared weights. <code>compute_shareable</code> indicates whether compute buffers can be shared, without confirming actual savings.</td>
+              </tr>
+              <tr>
+                <td><code>device-memory</code></td>
+                <td>For each device and context, <code>moe_borrow_bytes</code> and <code>moe_borrow_max_tokens</code> describe the MoE cache borrowing allowance. They do not measure cache hits.</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>Available fields vary by model and backend. A missing value does not mean zero. Do not subtract potential savings from the <a href="#1525-model-pool-and-memory-budgets">pool reservation</a>. Use OS and GPU monitoring tools to measure actual usage under load.</p>
           <h3 id="157-diagnosing-performance-and-availability">15.7 Diagnosing Performance and Availability</h3>
           <p>Compare the same model, workload and time interval across signals. Check whether the model was already loaded and how many requests ran concurrently.</p>
           <table className="flags-table">
@@ -8381,6 +8464,13 @@ kronk model list`}</code></pre>
           <p>The default catalog is <code>&lt;base&gt;/catalog/catalog.yaml</code>. Restore valid YAML from a backup before running catalog commands; those commands must parse the file and cannot repair malformed YAML. Do not use <code>catalog remove</code> as a syntax-repair tool because it also removes the selected model's downloaded files.</p>
           <p>Catalog administration is covered in <a href="https://www.kronkai.com/manual#86-catalog-operations">Chapter 8</a>.</p>
           <h3 id="174-memory-and-performance">17.4 Memory and Performance</h3>
+          <h4 id="autotune-rejects-the-model-before-loading">AutoTune rejects the model before loading</h4>
+          <p>Check the first <code>auto-tune</code> error in the <a href="https://www.kronkai.com/manual#156-logging">server logs</a>. The next step depends on what failed:</p>
+          <ul>
+            <li><code>no GPU available for offload</code>: If you expected a GPU, check the selected library and detected devices with <code>kronk diagnose --no-bench</code>. For CPU execution, <a href="https://www.kronkai.com/manual#24-libraries">select the CPU library</a> and set <code>ngpu-layers: -1</code> for the model. Choosing a smaller model alone does not change its placement.</li>
+            <li><code>does not fit</code>: Compare the reported context, slots and cache types with your model settings. Remove an unnecessary <code>context-window</code> override or reduce <code>nseq-max</code> first. Both options preserve cache precision. If the weights alone exceed VRAM, choose a smaller model or explicitly configure <a href="https://www.kronkai.com/manual#34-gpu-and-memory-placement">partial offload</a>.</li>
+          </ul>
+          <p>Restart the server after editing <code>model_config.yaml</code> and retry the same request. <a href="https://www.kronkai.com/manual#32-automatic-tuning">AutoTune</a> keeps explicit settings, so retrying an unchanged configuration against the same budget will produce the same rejection.</p>
           <h4 id="http-429-for-insufficient-memory-or-503-because-the-pool-is-busy">HTTP 429 for insufficient memory or 503 because the pool is busy</h4>
           <p>Check loaded models and the server's memory budget. For protected management add <code>-H "Authorization: Bearer $KRONK_TOKEN"</code> to the curl command.</p>
           <pre className="code-block"><code className="language-shell">{`kronk model ps

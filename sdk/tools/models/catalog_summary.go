@@ -302,9 +302,16 @@ func CapabilitiesForModel(metadata map[string]string, hasProjection bool, modelI
 		caps.Video = profile.Modalities.Video
 	}
 
-	caps.MTP = profile.Speculation.NextNPredictLayers > 0
+	caps.MTP = hasEmbeddedMTP(profile)
 
 	return caps.WithDraft(DraftMethod{})
+}
+
+func hasEmbeddedMTP(profile modelprofile.Profile) bool {
+	// Partial catalog headers can omit the architecture. When it is known,
+	// a NextN count alone does not establish a usable runtime.
+	return profile.Speculation.NextNPredictLayers > 0 &&
+		(profile.Architecture == "" || modelprofile.MTPEnabled(profile.Speculation.MTPArchitecture))
 }
 
 // MTPSourceFor reports how a model supplies its MTP drafter. A companion
@@ -314,7 +321,7 @@ func MTPSourceFor(metadata map[string]string, hasCompanion bool) MTPSource {
 	if hasCompanion {
 		return MTPSourceCompanion
 	}
-	if arch.Resolve(metadata).Speculation.NextNPredictLayers > 0 {
+	if hasEmbeddedMTP(arch.Resolve(metadata)) {
 		return MTPSourceEmbedded
 	}
 

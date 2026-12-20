@@ -197,28 +197,54 @@ ornith-ai/Ornith-1.5-35B-Q8_0/AGENT:
 
 Leave `cache-type-k` and `cache-type-v` out unless the workload requires a
 specific cache format. In this example, Kronk sizes the exact 262144-token,
-two-sequence configuration with `f16` first and then `q8_0` if necessary.
+two-sequence configuration with `f16` for both caches. If it cannot fit, Kronk
+rejects the load. To use `q8_0`, set each cache type you want to quantize.
 
-For omitted settings, the server's balanced recommendation follows these rules:
+#### What AutoTune chooses
 
-- Use one sequence. Favor the largest context that fits, up to the smaller
-  of the training context and 128K tokens. If the training context is unknown,
-  the starting limit is 8K. The usual minimum is 4K unless training used less.
-- Prefer `f16`. For eligible GPU generation, reduce the physical batch size
-  before lowering cache precision. Try `q8_0` before reducing context. Tuning
-  never selects a lower precision automatically. `auto` leaves each cache
-  choice to Kronk.
-- Keep compact sliding-window attention unless `swa-full: true` is set.
-  Tuning does not change that choice to fit memory.
+AutoTune favors KV cache precision and full GPU placement over a longer
+context. The server's balanced recommendation uses these rules:
 
-Kronk checks known RAM and VRAM budgets, using the combined footprint on
-unified-memory systems. It cannot check a memory limit it cannot determine.
+| Setting | When omitted | When you set it |
+| --- | --- | --- |
+| `context-window` | Largest standard size that fits, up to the training context or 128K tokens, whichever is smaller | A positive value fixes the per-sequence window. |
+| `nseq-max` | One sequence | A positive value fixes concurrency. |
+| `cache-type-k`, `cache-type-v` | `f16` for each | `auto` means `f16`. Setting one side leaves the other unchanged. |
+| `physical-batch-size` | For eligible GPU generation, try smaller batches down to 512 tokens before shortening the context | AutoTune keeps the requested size. Image and other workload requirements can raise the effective capacity. |
+| `ngpu-layers` | All offloadable layers on the GPU | `0` means all, a positive count requests that many GPU layers, and `-1` selects CPU execution. |
+| `moe.mode` | No automatic move of routed experts to the CPU to make the model fit | Your [expert placement](#moe-expert-placement) applies separately from layer placement. |
+| `swa-full` | Compact cache for sliding-window attention | `true` requests the full cache, even under memory pressure. |
 
-Automatic tuning estimates a configuration; it does not guarantee a successful
-load. A configuration that cannot fit the server's memory budget can be rejected
-before loading. AutoTune does not automatically turn an oversized full-GPU
-configuration into a CPU/GPU split: configure partial layer or expert placement
-explicitly when needed.
+Standard context sizes are 4K, 8K, 16K, 32K, 64K and 128K tokens. If the
+training context is unknown, AutoTune starts at 8K. If it is below 4K,
+AutoTune uses that smaller limit. Smaller batches can slow prompt processing
+but save working memory without reducing cache precision.
+
+Kronk checks known RAM and VRAM budgets together on unified-memory systems
+and separately on discrete GPUs. Full GPU offload can still require host RAM.
+If analysis fails, a required GPU is unavailable or no configuration fits,
+Kronk stops before loading. An estimate cannot account for unknown memory
+limits or guarantee that a load will succeed.
+
+#### How the memory budget affects your choices
+
+- **Everything fits.** If a model trained for 32K tokens fits at 32K with
+  the default settings, leave the settings out. You get one sequence, both
+  caches at `f16` and all offloadable layers on the GPU.
+- **A longer context would require lower precision.** If 32K fits with `f16`
+  and 64K fits only with `q8_0`, AutoTune chooses 32K. Setting only
+  `context-window: 65536` makes the load fail in this example. To try 64K,
+  also set `cache-type-k: q8_0` and `cache-type-v: q8_0` on a supported backend.
+- **The weights alone exceed VRAM.** Shortening the context cannot solve
+  this. Choose a smaller model to keep full GPU offload, or explicitly accept
+  slower inference with [partial offload](#model-layers). For example, on a
+  discrete GPU with enough host RAM, this requests 20 GPU layers and keeps
+  the remaining layers on the CPU:
+
+```yaml
+ornith-ai/Ornith-1.5-35B-Q8_0/AGENT:
+  ngpu-layers: 20
+```
 
 Embedded applications must opt into automatic tuning. Explicit application
 settings constrain the recommendation in the same way as server overrides.
@@ -648,8 +674,10 @@ limit. When omitted, it follows `prefill-batch-size`, preserving existing behavi
 
 Smaller chunks trade prompt throughput and time to first token for more frequent
 generation opportunities; they do not guarantee a particular streaming latency.
-The limit applies per text chunk. It does not change compute capacity, media
-processing, cache storage, embedding, or reranking.
+Ordinary text prompts share the limit across slots in each batch. Text-only
+IMC preparation has a separate chunk limit of the same size. Neither limit
+changes compute capacity, media processing, cache storage, embedding, or
+reranking.
 
 `kronk config` asks for this setting for generation models. `kronk model show` reports its
 configured value. The browser playground exposes **Prefill Batch Size While Generating**;
@@ -793,7 +821,7 @@ If a configuration does not fit, consider these changes one at a time:
 
 1. Reduce `context-window`.
 2. Reduce `nseq-max`.
-3. Let automatic tuning use q8_0, or explicitly compare a quantized KV cache.
+3. Set `cache-type-k` and `cache-type-v` to `q8_0` to compare a quantized KV cache.
 4. On discrete-GPU systems with sufficient host RAM, move the KV cache, model
    layers, or MoE experts to CPU to reduce VRAM pressure.
 5. Choose a smaller or more heavily quantized GGUF.

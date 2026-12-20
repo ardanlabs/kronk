@@ -481,10 +481,12 @@ func TestPlanLlamaProjectorWorkspace(t *testing.T) {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	var projectorSize int64
+	var projectorSize, batchSize int64
 	for name, metadata := range map[string]map[string]string{
 		"target":    {"general.architecture": "llama", "llama.block_count": "2", "llama.embedding_length": "64", "llama.attention.head_count": "1", "llama.attention.head_count_kv": "1"},
+		"generic":   {"general.architecture": "qwen3", "qwen3.block_count": "2", "qwen3.embedding_length": "2560", "qwen3.attention.head_count": "20", "qwen3.attention.head_count_kv": "4"},
 		"projector": {"general.architecture": "clip", "clip.projector_type": "ultravox"},
+		"batch":     {"general.architecture": "clip", "clip.vision.projector_type": "gemma4v"},
 	} {
 		var header bytes.Buffer
 		write := func(value any) {
@@ -501,12 +503,25 @@ func TestPlanLlamaProjectorWorkspace(t *testing.T) {
 		}
 		write(gguf.Magic)
 		write(uint32(3))
-		write(uint64(0))
+		var tensorCount uint64
+		if name == "batch" {
+			tensorCount = 1
+		}
+		write(tensorCount)
 		write(uint64(len(metadata)))
 		for key, value := range metadata {
 			writeString(key)
 			write(gguf.MetadataValueTypeString)
 			writeString(value)
+		}
+		if name == "batch" {
+			writeString("mm.input_projection.weight")
+			write(uint32(2))
+			write(uint64(768))
+			write(uint64(2560))
+			write(uint32(0)) // F32
+			write(uint64(0))
+			batchSize = int64(header.Len())
 		}
 		if err := os.WriteFile(filepath.Join(dir, name+".gguf"), header.Bytes(), 0600); err != nil {
 			t.Fatal(err)
@@ -540,6 +555,29 @@ func TestPlanLlamaProjectorWorkspace(t *testing.T) {
 	want := projectorSize + runtime + runtime/10
 	if got := withProjector.RAMBytes - base.RAMBytes; got != want {
 		t.Fatalf("projector unified reservation: got %d, want %d", got, want)
+	}
+
+	// A CPU backbone can still run its projector on the GPU. Three media
+	// slots and the metadata context each reserve 1024 F32 rows of width 2560.
+	cfg = model.Config{PtrContextWindow: new(256), PtrNSeqMax: new(3), PtrNGpuLayers: new(-1)}
+	base, err = l.Plan(t.Context(), loader.LoadRequest{Key: "model", ModelID: "test/generic", Prepared: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ProjFile = filepath.Join(dir, "batch.gguf")
+	for _, tt := range []struct {
+		onCPU  bool
+		output int64
+	}{{false, 40 << 20}, {true, 0}} {
+		cfg.PtrProjOnCPU = new(tt.onCPU)
+		plan, err := l.Plan(t.Context(), loader.LoadRequest{Key: "model", ModelID: "test/generic", Prepared: cfg})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := batchSize + runtime + runtime/10 + tt.output
+		if got := plan.RAMBytes - base.RAMBytes; got != want {
+			t.Errorf("projector on CPU %t: got %d, want %d", tt.onCPU, got, want)
+		}
 	}
 }
 

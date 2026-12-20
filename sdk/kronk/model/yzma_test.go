@@ -4,12 +4,182 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/tools/defaults"
 	"github.com/ardanlabs/kronk/sdk/tools/libs"
 	"github.com/hybridgroup/yzma/pkg/llama"
+	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
+
+func loadYzmaBindings(t *testing.T) {
+	t.Helper()
+	path := libs.Path(os.Getenv("KRONK_TEST_LIB_PATH"))
+	if err := llama.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := mtmd.Load(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := llama.Init(); err != nil {
+		t.Fatal(err)
+	}
+	if err := InitYzmaWorkarounds(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestYzmaWideNextN(t *testing.T) {
+	file := os.Getenv("KRONK_TEST_QWEN4EXP")
+	if file == "" {
+		t.Skip("set KRONK_TEST_QWEN4EXP to a Qwen4Exp GGUF with multiple residual streams")
+	}
+	loadYzmaBindings(t)
+	params := llama.ModelDefaultParams()
+	// The metadata-only pass cannot use mmap-backed Metal buffers.
+	params.LoadMode = llama.LoadModeNone
+	params.NoAlloc = 1
+	mdl, err := llama.ModelLoadFromFile(file, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := llama.ModelFree(mdl); err != nil {
+			t.Error(err)
+		}
+	}()
+	raw, _ := llama.ModelMetaValStr(mdl, "qwen4exp.hyper_connection.count")
+	streams, err := strconv.Atoi(raw)
+	if err != nil || streams < 2 {
+		t.Fatalf("expected multiple residual streams, got %q", raw)
+	}
+	width := llama.ModelNEmbd(mdl)
+	if got := llama.ModelNEmbdOut(mdl); got != width {
+		t.Errorf("ordinary output width: got %d, want %d", got, width)
+	}
+	if got, want := modelNEmbdNextN(mdl), width*int32(streams); got != want {
+		t.Errorf("NextN width: got %d, want %d", got, want)
+	}
+}
+
+func TestYzmaBatchBindings(t *testing.T) {
+	proj := os.Getenv("KRONK_TEST_MMPROJ")
+	if proj == "" {
+		t.Skip("set KRONK_TEST_MMPROJ and KRONK_TEST_MODEL to a matching Qwen3.5 vision pair")
+	}
+	loadYzmaBindings(t)
+	file := installedTestModel(t, "KRONK_TEST_MODEL", "Qwen3.5-0.8B-Q8_0.gguf")
+	mdl, err := llama.ModelLoadFromFile(file, llama.ModelDefaultParams())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := llama.ModelFree(mdl); err != nil {
+			t.Error(err)
+		}
+	}()
+	params := llama.ContextDefaultParams()
+	params.NCtx, params.NBatch, params.NUbatch = 512, 512, 512
+	ctx, err := llama.InitFromModel(mdl, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := llama.Free(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	if got, want := modelNEmbdNextN(mdl), llama.ModelNEmbd(mdl); got != want {
+		t.Errorf("NextN width: got %d, want %d", got, want)
+	}
+	dev := llama.GGMLBackendDeviceGet(0)
+	if _, ok := modelLazySize(mdl); !ok {
+		t.Error("missing lazy model size")
+	}
+	if _, ok := getMemoryAvailable(); !ok {
+		t.Error("missing available memory")
+	}
+	if n, ok := modelMoeCacheBorrowNTokens(mdl, dev); !ok || n != 0 {
+		t.Errorf("dense model borrowing threshold: got %d, available %t, want 0, true", n, ok)
+	}
+	if n, ok := getMoeCacheBorrowSize(ctx, dev); !ok || n != 0 {
+		t.Errorf("dense model borrowed bytes: got %d, available %t, want 0, true", n, ok)
+	}
+	if _, ok := getComputeShareable(ctx); !ok {
+		t.Error("missing compute sharing query")
+	}
+	if _, ok := usesKVRows(ctx); !ok {
+		t.Error("missing KV layout query")
+	}
+	if enabled, ok := setEmbeddingsLayerInpAttn(ctx, true); !ok || enabled {
+		t.Errorf("Qwen3.5 attention tap: got %t, available %t, want false, true", enabled, ok)
+	}
+
+	media, err := mtmd.InitFromFile(proj, mdl, mtmd.ContextParamsDefault())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := mtmd.Free(media); err != nil {
+			t.Error(err)
+		}
+	}()
+	bitmap := mtmd.BitmapInit(128, 128, make([]byte, 128*128*3))
+	defer mtmd.BitmapFree(bitmap)
+	chunks := mtmd.InputChunksInit()
+	defer mtmd.InputChunksFree(chunks)
+	if rc := mtmd.TokenizeFromParts(media, chunks, []*mtmd.InputPart{mtmd.NewInputBitmapPart(bitmap)}, false); rc != 0 {
+		t.Fatalf("tokenize image: %d", rc)
+	}
+	var image mtmd.InputChunk
+	for i := range mtmd.InputChunksSize(chunks) {
+		chunk := mtmd.InputChunksGet(chunks, i)
+		if mtmd.InputChunkGetType(chunk) == mtmd.InputChunkTypeImage {
+			image = chunk
+			break
+		}
+	}
+	if image == 0 || mtmd.InputChunkGetNTokens(image) < 3 {
+		t.Fatal("expected at least three image tokens")
+	}
+	batch, err := mtmd.BatchInit(media)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mtmd.BatchFree(batch)
+	if rc := mtmd.BatchAddChunk(batch, image); rc != mtmd.BatchAddSuccess {
+		t.Fatalf("add image: %d", rc)
+	}
+	if err := mtmd.BatchEncode(batch); err != nil {
+		t.Fatal(err)
+	}
+	dst, err := llama.BatchExtInit(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := llama.BatchExtFree(dst); err != nil {
+			t.Error(err)
+		}
+	}()
+	if got := mtmdBatchTransferOutput(batch, image, dst, 0, 7, 0, 2); got != 0 {
+		t.Fatalf("first transfer: got %d, want 0", got)
+	}
+	if got := mtmdBatchTransferOutput(batch, image, dst, 0, 7, int32(mtmd.InputChunkGetNTokens(image)), 1); got >= 0 {
+		t.Fatalf("out-of-range transfer: got %d, want negative", got)
+	}
+	if got := mtmdBatchTransferOutput(batch, image, dst, 0, 7, 2, 1); got != 2 {
+		t.Fatalf("second transfer: got %d, want 2", got)
+	}
+	var next llama.Pos
+	if rc := mtmdHelperDecodeBatchChunk(media, ctx, image, batch, 0, 0, 512, &next, 0, 0); rc != 0 || next != mtmd.InputChunkGetNPos(image) {
+		t.Fatalf("decode image: status %d, next %d, want 0, %d", rc, next, mtmd.InputChunkGetNPos(image))
+	}
+	if !mtmdBatchClear(batch) || mtmd.BatchAddChunk(batch, image) != mtmd.BatchAddSuccess {
+		t.Fatal("could not reuse the cleared batch")
+	}
+}
 
 func TestYzmaTokenizeNUL(t *testing.T) {
 	libPath := libs.Path(os.Getenv("KRONK_TEST_LIB_PATH"))

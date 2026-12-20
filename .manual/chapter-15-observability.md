@@ -499,6 +499,22 @@ production and when forwarding logs to shared storage. Restart without the
 setting after debugging. Removing it does not erase previously collected logs.
 For llama.cpp diagnostics, `KRONK_LLAMA_LOG=1` enables separate backend logs.
 
+#### Reading model memory logs
+
+After a language model loads, search for its `model_id` and compare these
+records from the same load. They describe memory at load time. They do not
+track peak usage during inference.
+
+| Record | What to look for |
+| --- | --- |
+| `model-memory` | `tensor_bytes` describes the model weights. Compare `estimated_vram_bytes` and `estimated_slot_bytes` with your planned configuration. `available_ram_bytes` refers to host RAM. |
+| `context-memory` | Use `context` to distinguish the target, drafter or individual pool contexts. `shared_model` indicates shared weights. `compute_shareable` indicates whether compute buffers can be shared, without confirming actual savings. |
+| `device-memory` | For each device and context, `moe_borrow_bytes` and `moe_borrow_max_tokens` describe the MoE cache borrowing allowance. They do not measure cache hits. |
+
+Available fields vary by model and backend. A missing value does not mean
+zero. Do not subtract potential savings from the [pool reservation](#1525-model-pool-and-memory-budgets).
+Use OS and GPU monitoring tools to measure actual usage under load.
+
 ### 15.7 Diagnosing Performance and Availability
 
 Compare the same model, workload and time interval across signals. Check

@@ -41,6 +41,8 @@ func TestDFlash2SelectionCompatibility(t *testing.T) {
 		wantErr           string
 	}{
 		{name: "default", want: 3},
+		{name: "layer input", key: "dflash.target_feature_tap", value: "layer_input", want: 3},
+		{name: "attention input", key: "dflash.target_feature_tap", value: "attn_input", wantErr: "target_feature_tap"},
 		{name: "override below default", requested: 2, want: 2},
 		{name: "override above default", requested: 5, want: 5},
 		{name: "trained bound", requested: 12, want: 7},

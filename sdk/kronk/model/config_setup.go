@@ -318,9 +318,8 @@ func adjustConfig(cfg Config, model llama.Model, pooled bool) Config {
 	}
 
 	// Logical batch size (n_batch) is the shared "tray" the batch engine fills.
-	// Generation models reserve output rows after one full prefill contribution.
-	// The scheduler serves one prefill owner at a time, so the prefill capacity
-	// is not multiplied by NSeqMax; only the per-slot reserve is. Non-MTP
+	// Generation models share one text prefill budget across slots. Only the
+	// per-slot generation reserve is multiplied by NSeqMax. Non-MTP
 	// leaves n_ubatch at the prefill capacity and may split the logical tray.
 	// MTP sizing is finalized after model loading, when MTP availability is
 	// known. Pooled embedding and reranking evaluation use n_ubatch directly

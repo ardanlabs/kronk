@@ -46,7 +46,7 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func AutoTuneConfig(ctx context.Context, cfg model.Config) model.Config</code>
               </pre>
-              <p className="doc-description">AutoTuneConfig seeds unset settings from a hardware-aware analysis of the model and returns the resulting Config. It uses the same shared models.AutoTune logic as the model pool so the SDK and pool seed defaults identically; the only SDK-specific part is preserving all settings outside AutoTune's ownership. On any failure the original cfg is returned unchanged so auto-tune never blocks a load. Speech models resolve supported runtime limits instead of hardware-derived recommendations; speech memory-aware tuning is not supported.</p>
+              <p className="doc-description">AutoTuneConfig seeds unset settings from a hardware-aware analysis of the model and returns the resulting Config. It uses the same shared models.AutoTune logic as the model pool so the SDK and pool seed defaults identically; the only SDK-specific part is preserving all settings outside AutoTune's ownership. On failure this preview returns cfg unchanged. New checks the error before loading. Speech models resolve supported runtime limits instead of hardware-derived recommendations; speech memory-aware tuning is not supported.</p>
             </div>
 
             <div className="doc-section" id="func-autotuneconfigwithbudget">
@@ -54,7 +54,7 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func AutoTuneConfigWithBudget(ctx context.Context, cfg model.Config, budget models.AutoTuneBudget) model.Config</code>
               </pre>
-              <p className="doc-description">AutoTuneConfigWithBudget seeds unset settings using a stable memory budget. Pool callers use this so custom loads honor the same resource-manager limits as catalog-driven loads. Speech models currently resolve fixed runtime limits without memory-budget tuning.</p>
+              <p className="doc-description">AutoTuneConfigWithBudget seeds unset settings using a stable memory budget. Like AutoTuneConfig, it returns cfg unchanged if analysis fails.</p>
             </div>
 
             <div className="doc-section" id="func-init">
@@ -71,6 +71,14 @@ export default function DocsSDKKronk() {
                 <code>func Initialized() bool</code>
               </pre>
               <p className="doc-description">Initialized reports whether the Kronk backend has been successfully initialized. This can be used to determine if the server is running in a degraded state due to missing libraries.</p>
+            </div>
+
+            <div className="doc-section" id="func-resolveautotuneconfig">
+              <h4>ResolveAutoTuneConfig</h4>
+              <pre className="code-block">
+                <code>func ResolveAutoTuneConfig(ctx context.Context, cfg model.Config, budget *models.AutoTuneBudget) (model.Config, error)</code>
+              </pre>
+              <p className="doc-description">ResolveAutoTuneConfig fills unset settings or returns an error before loading when analysis fails or the requested placement does not fit. A nil budget uses the current device snapshot.</p>
             </div>
 
             <div className="doc-section" id="func-setfmtloggertraceid">
@@ -602,6 +610,7 @@ export default function DocsSDKKronk() {
                 <li><a href="#func-autotuneconfigwithbudget">AutoTuneConfigWithBudget</a></li>
                 <li><a href="#func-init">Init</a></li>
                 <li><a href="#func-initialized">Initialized</a></li>
+                <li><a href="#func-resolveautotuneconfig">ResolveAutoTuneConfig</a></li>
                 <li><a href="#func-setfmtloggertraceid">SetFmtLoggerTraceID</a></li>
                 <li><a href="#func-new">New</a></li>
                 <li><a href="#func-newwithcontext">NewWithContext</a></li>

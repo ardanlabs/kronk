@@ -52,19 +52,29 @@ func ParseAttentionFacts(metadata map[string]string, arch string, blockCount int
 		a.SlidingWindow = v
 	}
 
-	pattern := metadata[arch+".attention.sliding_window_pattern"]
-	if pattern != "" {
-		a.SWAPattern = parseSWAPattern(pattern)
-		swaCount := CountSWALayers(pattern)
-		a.SlidingWindowLayers = swaCount
-		a.FullAttentionLayers = blockCount - swaCount
-	} else if a.SlidingWindow > 0 {
-		// If there's a sliding window but no pattern, assume all layers are SWA.
-		a.SlidingWindowLayers = blockCount
-		a.FullAttentionLayers = 0
-	} else {
-		a.FullAttentionLayers = blockCount
+	key := arch + ".attention.sliding_window_pattern"
+	a.SWAPattern = parseSWAPattern(metadata[key])
+	if arch == "exaone4" {
+		switch {
+		case a.SlidingWindow <= 0:
+			a.SWAPattern = nil
+		case len(a.SWAPattern) == 0 && blockCount > 0 && blockCount <= maxLayers:
+			// EXAONE4 defaults to every fourth layer full. Zero disables full layers.
+			period, err := ParseInt64(metadata, key)
+			if err != nil {
+				period = 4
+			}
+			a.SWAPattern = make([]bool, blockCount)
+			for i := range blockCount {
+				a.SWAPattern[i] = period == 0 || (i+1)%period != 0
+			}
+		}
 	}
+	a.SlidingWindowLayers = countSWALayers(a.SWAPattern)
+	if metadata[key] == "" && len(a.SWAPattern) == 0 && a.SlidingWindow > 0 {
+		a.SlidingWindowLayers = blockCount
+	}
+	a.FullAttentionLayers = blockCount - a.SlidingWindowLayers
 	a.SharedKVLayers, _ = ParseInt64(metadata, arch+".attention.shared_kv_layers")
 
 	a.FullKeyLength, a.FullValueLength, _ = ResolveKVLengths(metadata, arch)
@@ -77,8 +87,8 @@ func ParseAttentionFacts(metadata map[string]string, arch string, blockCount int
 		a.SWAValueLength = a.FullValueLength
 	}
 
-	a.FullHeadCountKV, a.SWAHeadCountKV = splitHeadCountKV(metadata, arch, pattern)
 	a.HeadCountKV, _ = ParseInt64OrArray(metadata, arch+".attention.head_count_kv")
+	a.FullHeadCountKV, a.SWAHeadCountKV = splitHeadCountKV(a.HeadCountKV, a.SWAPattern)
 
 	if v, err := ParseFloat64(metadata, arch+".final_logit_softcapping"); err == nil {
 		a.LogitSoftcapping = v
@@ -87,16 +97,11 @@ func ParseAttentionFacts(metadata map[string]string, arch string, blockCount int
 	return a
 }
 
-func splitHeadCountKV(metadata map[string]string, arch string, pattern string) (int64, int64) {
-	heads, err := ParseInt64OrArray(metadata, arch+".attention.head_count_kv")
-	if err != nil {
-		return 0, 0
-	}
+func splitHeadCountKV(heads []int64, layers []bool) (int64, int64) {
 	if len(heads) == 1 {
 		return heads[0], heads[0]
 	}
 
-	layers := parseSWAPattern(pattern)
 	if len(layers) != len(heads) {
 		avg := average(heads)
 		return avg, avg
@@ -145,8 +150,12 @@ func parseSWAPattern(pattern string) []bool {
 // CountSWALayers counts true values in a stringified bool array like
 // "[true true true true true false true ...]".
 func CountSWALayers(pattern string) int64 {
+	return countSWALayers(parseSWAPattern(pattern))
+}
+
+func countSWALayers(layers []bool) int64 {
 	var count int64
-	for _, isSWA := range parseSWAPattern(pattern) {
+	for _, isSWA := range layers {
 		if isSWA {
 			count++
 		}

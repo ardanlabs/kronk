@@ -67,10 +67,9 @@ version: 2
 #
 # KMS runs AutoTune by default. An explicit context-window or nseq-max is a
 # fixed sizing constraint and is never silently reduced. Leave cache-type-k and
-# cache-type-v unset to let AutoTune try f16 first, then q8_0 for that exact
-# context and concurrency. AutoTune never selects a cache type below q8_0. If
-# q8_0 still does not fit, the requested context and concurrency are retained
-# and the recommendation is reported as not fitting.
+# cache-type-v unset for f16. AutoTune requires full GPU offload unless you
+# explicitly choose another placement. If no configuration fits, loading
+# stops. Set ngpu-layers: -1 for CPU execution.
 #
 # example-model:
 #   # Fixed load-time LoRA adapters. Set exactly one of id or path per entry.
@@ -84,8 +83,8 @@ version: 2
 #
 #   admission-timeout: 3m                       # Maximum wait for an SDK admission permit (default: 3m)
 #   cache-min-tokens: 100                       # Min tokens before IMC caches a message (default: 100)
-#   cache-type-k: q8_0                          # Explicit KV key type; omit for AutoTune (f16, then q8_0)
-#   cache-type-v: q8_0                          # Explicit KV value type; omit for AutoTune (f16, then q8_0)
+#   cache-type-k: q8_0                          # Explicit KV key type; omit for f16
+#   cache-type-v: q8_0                          # Explicit KV value type; omit for f16
 #   chat-template-kwargs:                       # Model-level Jinja defaults; wire requests use chat_template_kwargs
 #   context-window: 8192                        # Per-sequence token capacity; explicit value is fixed
 #   devices: [CUDA0, CUDA1]                     # Devices to use (run `kronk devices` to list)

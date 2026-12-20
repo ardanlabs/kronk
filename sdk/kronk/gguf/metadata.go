@@ -6,6 +6,15 @@ import (
 	"strings"
 )
 
+// ValidateDFlashFeatureTap rejects companions trained on features other than
+// the layer inputs collected by Kronk. Legacy companions omit this key.
+func ValidateDFlashFeatureTap(metadata map[string]string) error {
+	if tap, ok := metadata["dflash.target_feature_tap"]; ok && tap != "layer_input" {
+		return fmt.Errorf("unsupported dflash.target_feature_tap=%q, require layer_input", tap)
+	}
+	return nil
+}
+
 // ParseFloat64 returns the named metadata value parsed as a 64-bit
 // float. Missing keys yield an error so callers can distinguish absent
 // metadata from explicitly-zero values.

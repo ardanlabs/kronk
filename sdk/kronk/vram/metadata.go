@@ -1,7 +1,9 @@
 package vram
 
 import (
+	"cmp"
 	"fmt"
+	"math"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
@@ -21,6 +23,24 @@ func FromBytes(data []byte, totalSize int64, cfg Config) (Result, error) {
 	return buildFromMetadata(metadata, [][]gguf.TensorInfo{tensors}, totalSize, cfg)
 }
 
+// ProjectorFromBytes estimates a configured projector from its GGUF header.
+// An unrecognized artifact contributes its file size, never a language model's
+// KV cache or activation workspace. Malformed GGUF headers still return errors.
+func ProjectorFromBytes(data []byte, totalSize int64, cfg Config) (Result, error) {
+	metadata, tensors, err := gguf.ParseHeaderAndTensors(data, totalSize)
+	if err != nil {
+		return Result{}, fmt.Errorf("projector-from-bytes: %w", err)
+	}
+	profile := arch.ResolveWithTensors(metadata, tensors)
+	if profile.Role != modelprofile.RoleVisionEncoder {
+		return Result{
+			Input:     Input{ModelSizeBytes: totalSize},
+			TotalVRAM: totalSize, ModelWeightsGPU: totalSize,
+		}, nil
+	}
+	return projectorResult(profile, metadata, tensors, totalSize, cfg)
+}
+
 // buildFromMetadata resolves architecture-specific facts once for both local
 // and remote inputs. Model profiles own architecture rules; Calculate owns math.
 func buildFromMetadata(metadata map[string]string, shards [][]gguf.TensorInfo, modelSizeBytes int64, cfg Config) (Result, error) {
@@ -30,12 +50,11 @@ func buildFromMetadata(metadata map[string]string, shards [][]gguf.TensorInfo, m
 	}
 
 	profile := arch.ResolveWithTensors(metadata, tensors)
-	if err := profile.ValidateForVRAM(); err != nil {
-		return Result{}, fmt.Errorf("build-from-metadata: %w", err)
-	}
-
 	if profile.Role == modelprofile.RoleVisionEncoder {
 		return projectorResult(profile, metadata, tensors, modelSizeBytes, cfg)
+	}
+	if err := profile.ValidateForVRAM(); err != nil {
+		return Result{}, fmt.Errorf("build-from-metadata: %w", err)
 	}
 
 	cfg, err := normalizeSpeechConfig(profile, cfg)
@@ -54,6 +73,9 @@ func buildFromMetadata(metadata map[string]string, shards [][]gguf.TensorInfo, m
 // projectorResult separates decoder-specific constructors from ordinary vision
 // projectors, which do not use language-model context normalization.
 func projectorResult(profile modelprofile.Profile, metadata map[string]string, tensors []gguf.TensorInfo, modelSizeBytes int64, cfg Config) (Result, error) {
+	if err := profile.ValidateForVRAM(); err != nil {
+		return Result{}, fmt.Errorf("build-from-metadata: %w", err)
+	}
 	if metadata["clip.has_gen_audio_encoder"] == "true" {
 		switch profile.ComputeKind {
 		case modelprofile.ComputeChatterboxTurboDecoder:
@@ -71,12 +93,46 @@ func projectorResult(profile modelprofile.Profile, metadata map[string]string, t
 	// A projector also reserves a compute arena. Retain the common
 	// small-model floor; image-dependent peaks remain approximate.
 	compute := EstimateComputeBuffer(Input{ModelSizeBytes: modelSizeBytes})
+	if cfg.GPULayers != -1 {
+		// MTMD reserves a separate F32 output buffer for the metadata
+		// context and each concurrent media request. Batch-capable graphs
+		// reserve at least the native default of 1024 output tokens.
+		width := projectorBatchWidth(metadata, tensors)
+		slots := max(cfg.Slots, 1)
+		if width > 0 {
+			if width > math.MaxInt32 || slots >= (math.MaxInt64-modelSizeBytes-compute)/(4*1024*width) {
+				return Result{}, fmt.Errorf("projector output reservation too large: width %d, slots %d", width, slots)
+			}
+			compute += 4 * 1024 * width * (slots + 1)
+		}
+	}
 	return Result{
 		Input:            Input{ModelSizeBytes: modelSizeBytes},
 		TotalVRAM:        modelSizeBytes + compute,
 		ModelWeightsGPU:  modelSizeBytes,
 		ComputeBufferEst: compute,
 	}, nil
+}
+
+// projectorBatchWidth follows b13548's support_batch and n_mmproj_embd.
+func projectorBatchWidth(metadata map[string]string, tensors []gguf.TensorInfo) int64 {
+	var name string
+	switch cmp.Or(metadata["clip.projector_type"], metadata["clip.vision.projector_type"]) {
+	case "gemma4v":
+		name = "mm.input_projection.weight"
+	case "internvl":
+		name = "mm.model.mlp.3.weight"
+	case "deepseekocr", "deepseekocr2":
+		name = "mm.model.fc.weight"
+	default:
+		return 0
+	}
+	for _, tensor := range tensors {
+		if tensor.Name == name && tensor.FitsRank(2) {
+			return tensor.Dims[1]
+		}
+	}
+	return 0
 }
 
 func tensorsByName(tensors []gguf.TensorInfo) map[string]gguf.TensorInfo {
@@ -258,6 +314,11 @@ func configureArchitectureInput(input *Input, profile modelprofile.Profile, meta
 		return fmt.Errorf("speech requires vocabulary and embedding dimensions")
 	}
 	configureLFM3(input, profile)
+	if input.Architecture == "dflash" {
+		if err := gguf.ValidateDFlashFeatureTap(metadata); err != nil {
+			return err
+		}
+	}
 	if err := configureDSpark(input, metadata, tensors); err != nil {
 		return err
 	}

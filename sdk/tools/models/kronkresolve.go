@@ -1,7 +1,6 @@
 package models
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -9,9 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
-	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
+	"github.com/ardanlabs/kronk/sdk/pool/engine/resman"
 	"github.com/ardanlabs/kronk/sdk/tools/devices"
 )
 
@@ -39,69 +37,63 @@ func (m *Models) KronkResolvedConfigWithBudget(modelID string, mc map[string]Mod
 // used by KronkResolvedConfigWithBudget before it is converted to model.Config.
 // The legacy nativeSWAFull argument is ignored; model settings control SWA.
 func (m *Models) ResolvedModelConfigWithBudget(modelID string, mc map[string]ModelConfig, budget AutoTuneBudget, nativeSWAFull ...bool) (ModelConfig, error) {
-	cfg, _, _, err := m.resolvedModelConfig(modelID, mc, &budget)
+	cfg, _, err := m.resolvedModelConfig(modelID, mc, &budget)
 	return cfg, err
 }
 
-func (m *Models) resolvedModelConfig(modelID string, mc map[string]ModelConfig, budget *AutoTuneBudget) (ModelConfig, bool, Path, error) {
+func (m *Models) resolvedModelConfig(modelID string, mc map[string]ModelConfig, budget *AutoTuneBudget) (ModelConfig, Path, error) {
 	// Confirm the model is on disk before resolving anything else.
 	fp, err := m.FullPath(modelID)
 	if err != nil {
-		return ModelConfig{}, false, Path{}, fmt.Errorf("kronk-resolved-config: unable to get model[%s] path: %w", modelID, err)
+		return ModelConfig{}, Path{}, fmt.Errorf("kronk-resolved-config: unable to get model[%s] path: %w", modelID, err)
 	}
 	fp.DraftFile, err = m.resolveDrafterFile(modelID, fp, mc[modelID].ToKronkConfig().SpeculationMode())
 	if err != nil {
-		return ModelConfig{}, false, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
+		return ModelConfig{}, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
 	}
 
-	// Speech has a fixed runtime envelope, not chat AutoTune recommendations.
-	// Resolve it before the fallback can introduce incompatible chat defaults.
 	info, err := m.ModelInformation(modelID)
-	if _, ok := errors.AsType[gguf.LayerCountError](err); ok {
-		return ModelConfig{}, false, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
+	if err != nil {
+		return ModelConfig{}, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
 	}
 
-	if err == nil && info.IsSpeechModel {
+	if info.IsSpeechModel {
 		cfg, err := resolveSpeechModelConfig(mc[modelID])
 		if err != nil {
-			return ModelConfig{}, false, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
+			return ModelConfig{}, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
 		}
 		if err := m.ResolveGrammar(&cfg.Sampling); err != nil {
-			return ModelConfig{}, false, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
+			return ModelConfig{}, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
 		}
-		return cfg, true, fp, nil
+		return cfg, fp, nil
 	}
 
 	// Layer 1: hardware-aware defaults derived from the GGUF file metadata.
 	// Memory-affecting user settings participate in the analysis so the
 	// recommendation is sized for the final overlaid configuration.
 	override := mc[modelID]
-	cfg := m.analysisDefaultsWithConfigAndBudget(modelID, override, budget)
-	sizing := cfg
-	if !autoTuneApplied(sizing) {
-		if info, err := m.ModelInformation(modelID); err == nil {
-			sizing = fallbackAutoTuneSizing(info, override)
-			cfg = sizing
-		}
+	var devs devices.Devices
+	if budget != nil {
+		devs = budget.Devices
+	} else {
+		devs = devices.List()
 	}
-	cfg.PtrSWAFull = override.PtrSWAFull
-
-	// Layer 3: user overrides from model_config.yaml.
-	if _, ok := mc[modelID]; ok {
-		MergeModelConfig(&cfg, override)
-		restoreAutoTunedSizing(&cfg, sizing)
+	cfg, err := autoTuneWithConfigAndBudget(info, devs, override, budget)
+	if err != nil {
+		return ModelConfig{}, Path{}, fmt.Errorf("kronk-resolved-config: model[%s]: %w", modelID, err)
 	}
+	MergeModelConfig(&cfg, override)
 
 	// Resolve grammar (.grm filename -> contents) before converting.
 	if err := m.ResolveGrammar(&cfg.Sampling); err != nil {
-		return ModelConfig{}, false, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
+		return ModelConfig{}, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
 	}
 
-	return cfg, autoTuneApplied(sizing), fp, nil
+	return cfg, fp, nil
 }
 
 func (m *Models) kronkResolvedConfig(modelID string, mc map[string]ModelConfig, budget *AutoTuneBudget) (model.Config, error) {
-	cfg, autoTuned, fp, err := m.resolvedModelConfig(modelID, mc, budget)
+	cfg, fp, err := m.resolvedModelConfig(modelID, mc, budget)
 	if err != nil {
 		return model.Config{}, err
 	}
@@ -110,7 +102,7 @@ func (m *Models) kronkResolvedConfig(modelID string, mc map[string]ModelConfig, 
 	out := cfg.ToKronkConfig()
 	out.BasePath = m.basePath
 	out.AutoTune = true
-	out.AutoTuned = autoTuned
+	out.AutoTuned = true
 	out.ModelFiles = fp.ModelFiles
 	out.ProjFile = fp.ProjFile
 
@@ -232,48 +224,6 @@ func resolveSpeechModelConfig(cfg ModelConfig) (ModelConfig, error) {
 	return cfg, nil
 }
 
-func autoTuneApplied(cfg ModelConfig) bool {
-	return cfg.PtrContextWindow != nil && cfg.PtrNSeqMax != nil
-}
-
-// fallbackAutoTuneSizing materializes the runtime's deterministic sizing
-// defaults when hardware analysis cannot recommend a configuration. This keeps
-// pool planning and loading on the same configuration without retrying AutoTune
-// against a fresh device snapshot during load.
-func fallbackAutoTuneSizing(info ModelInfo, constraints ModelConfig) ModelConfig {
-	trainingCtx := arch.Resolve(info.Metadata).Dimensions.ContextLength
-
-	cfg := ModelConfig{
-		PtrContextWindow: new(0),
-		PtrNSeqMax:       new(0),
-	}
-	if constraints.PtrContextWindow != nil {
-		cfg.PtrContextWindow = constraints.PtrContextWindow
-	}
-	if constraints.PtrNSeqMax != nil {
-		cfg.PtrNSeqMax = constraints.PtrNSeqMax
-	}
-
-	return normalizeAnalysisConfig(cfg, trainingCtx)
-}
-
-// restoreAutoTunedSizing ensures the resolved config uses the sizing values
-// included in the AutoTune memory calculation.
-func restoreAutoTunedSizing(cfg *ModelConfig, sizing ModelConfig) {
-	if sizing.PtrContextWindow != nil {
-		cfg.PtrContextWindow = sizing.PtrContextWindow
-	}
-	if sizing.PtrNSeqMax != nil {
-		cfg.PtrNSeqMax = sizing.PtrNSeqMax
-	}
-	if sizing.CacheTypeK != model.GGMLTypeAuto {
-		cfg.CacheTypeK = sizing.CacheTypeK
-	}
-	if sizing.CacheTypeV != model.GGMLTypeAuto {
-		cfg.CacheTypeV = sizing.CacheTypeV
-	}
-}
-
 // resolveAdapters converts user-facing adapter ids and paths into concrete
 // runtime paths. Adapter ids are local identifiers, not model catalog ids.
 func (m *Models) resolveAdapters(adapters []AdapterConfig) ([]model.AdapterConfig, error) {
@@ -384,6 +334,12 @@ func autoTuneWithConfigAndBudget(info ModelInfo, devs devices.Devices, constrain
 	}
 
 	rec := analysis.Recommended
+	if !rec.Fits {
+		if !analysis.System.SupportsGPUOffload && rec.NGPULayers != -1 {
+			return ModelConfig{}, fmt.Errorf("auto-tune: no GPU available for offload; select a GPU or set ngpu-layers: -1 for CPU execution: %w", resman.ErrNoCapacity)
+		}
+		return ModelConfig{}, fmt.Errorf("auto-tune: context[%d] slots[%d] cache[%s/%s] estimated VRAM[%d bytes] does not fit; reduce context or concurrency, or explicitly choose a smaller cache or partial offload: %w", rec.ContextWindow, rec.NSeqMax, rec.CacheTypeK, rec.CacheTypeV, rec.EstimatedVRAMBytes, resman.ErrNoCapacity)
+	}
 
 	var cfg ModelConfig
 
@@ -423,15 +379,7 @@ func autoTuneWithConfigAndBudget(info ModelInfo, devs devices.Devices, constrain
 		cfg.PtrSplitMode = new(model.SplitModeTensor)
 	}
 
-	// model.Config: PtrNGpuLayers nil = all on GPU, 0 = all on GPU, -1 = all on CPU.
-	// Preserve an explicit constraint, including pointer-to-zero. Otherwise only
-	// set the pointer when AutoTune explicitly recommends CPU-only execution.
-	if constraints.PtrNGpuLayers != nil {
-		cfg.PtrNGpuLayers = constraints.PtrNGpuLayers
-	} else if rec.NGPULayers < 0 {
-		n := int(rec.NGPULayers)
-		cfg.PtrNGpuLayers = &n
-	}
+	cfg.PtrNGpuLayers = constraints.PtrNGpuLayers
 
 	return cfg, nil
 }
@@ -447,23 +395,12 @@ func (m *Models) AnalysisDefaults(modelID string) ModelConfig {
 // AnalysisDefaultsWithConfig returns analysis-derived defaults while treating
 // explicitly configured context, concurrency, and cache types as constraints.
 func (m *Models) AnalysisDefaultsWithConfig(modelID string, constraints ModelConfig) ModelConfig {
-	return m.analysisDefaultsWithConfigAndBudget(modelID, constraints, nil)
-}
-
-func (m *Models) analysisDefaultsWithConfigAndBudget(modelID string, constraints ModelConfig, budget *AutoTuneBudget) ModelConfig {
 	info, err := m.ModelInformation(modelID)
 	if err != nil {
 		return ModelConfig{}
 	}
 
-	var devs devices.Devices
-	if budget == nil {
-		devs = devices.List()
-	} else {
-		devs = budget.Devices
-	}
-
-	cfg, err := autoTuneWithConfigAndBudget(info, devs, constraints, budget)
+	cfg, err := AutoTuneWithConfig(info, devices.List(), constraints)
 	if err != nil {
 		return ModelConfig{}
 	}

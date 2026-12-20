@@ -280,18 +280,19 @@ func NewModel(ctx context.Context, cfg Config) (_ *Model, err error) {
 	}
 
 	// Speech uses its own context and decoder, without a chat template.
+	var estimate *vram.Result
 	if m.modelInfo.IsSpeechModel {
 		if err := m.initSpeechModel(ctx); err != nil {
 			return nil, err
 		}
-		m.recordVRAM(ctx)
+		estimate = m.recordVRAM(ctx)
 		metrics.AddModelFileLoadTime(m.modelInfo.ID, loadDuration)
 	} else {
 		if err := m.configureRuntime(ctx); err != nil {
 			return nil, err
 		}
 		metrics.AddModelFileLoadTime(m.modelInfo.ID, loadDuration)
-		m.recordVRAM(ctx)
+		estimate = m.recordVRAM(ctx)
 
 		if err := m.resolveModelParameters(ctx); err != nil {
 			return nil, err
@@ -304,6 +305,7 @@ func NewModel(ctx context.Context, cfg Config) (_ *Model, err error) {
 		}
 	}
 
+	m.recordNativeMemory(ctx, estimate)
 	loaded = true
 
 	return &m, nil
@@ -343,7 +345,7 @@ func (m *Model) resolveModelCapabilities(ctx context.Context) error {
 	plan := m.cfg.speculationPlan
 	if plan.Source == speculationSourceMTP && plan.MTPArtifact == mtpArtifactEmbedded {
 		targetEmbeddingWidth := llama.ModelNEmbd(m.model)
-		mtpOutputWidth := llama.ModelNEmbdOut(m.model)
+		mtpOutputWidth := modelNEmbdNextN(m.model)
 		compatiblePlan, err := mtpengine.ResolveEmbeddedCompatibility(plan, targetEmbeddingWidth, mtpOutputWidth)
 		if err != nil {
 			return fmt.Errorf("resolve speculation compatibility: %w", err)
@@ -459,10 +461,13 @@ func (m *Model) configureRuntime(ctx context.Context) error {
 	return nil
 }
 
-func (m *Model) recordVRAM(ctx context.Context) {
+func (m *Model) recordVRAM(ctx context.Context) *vram.Result {
 	info := &m.modelInfo
-	var diag string
-	info.VRAMTotal, info.SlotMemory, diag = calculateVRAMDiag(m.cfg, *info)
+	estimate, diag := calculateVRAMDiag(m.cfg, *info)
+	info.VRAMTotal = int64(info.Size)
+	if estimate != nil {
+		info.VRAMTotal, info.SlotMemory = estimate.TotalVRAM, estimate.SlotMemory
+	}
 
 	// The SDK-side calculation can return slot-memory=0 for architectures
 	// whose head_count_kv is stored as a per-layer ARRAY (notably
@@ -470,13 +475,14 @@ func (m *Model) recordVRAM(ctx context.Context) {
 	// values so those keys never make it into modelInfo.Metadata. The pool
 	// (and the BUI display path it feeds) overlays a more accurate value
 	// using sdk/tools/models.CalculateVRAM in that case.
-	args := []any{"vram-total", humanBytes(info.VRAMTotal), "slot-memory", humanBytes(info.SlotMemory)}
+	args := []any{"model_id", info.ID, "vram-total", humanBytes(info.VRAMTotal), "slot-memory", humanBytes(info.SlotMemory)}
 	if !info.IsSpeechModel {
 		nativeSWALayers, swaErr := llama.ModelNLayerSWA(m.model)
 		args = append(args, "n-swa", info.NSWA, "native-swa-layers", nativeSWALayers, "native-swa-layers-available", swaErr == nil)
 	}
 	m.log(ctx, "calculate-vram", append(args, "diag", diag)...)
 	metrics.SetVRAM(info.ID, info.VRAMTotal, info.SlotMemory)
+	return estimate
 }
 
 func (m *Model) resolveModelParameters(ctx context.Context) error {
@@ -1695,7 +1701,7 @@ func (m *Model) sendErrorResponse(job *chatJob, err error, usage Usage) {
 }
 
 // calculateVRAMDiag computes the predicted VRAM and KV-cache slot memory
-// for a loaded model. The third return value is a short diagnostic
+// for a loaded model. The second return value is a short diagnostic
 // describing which branch produced the result, intended for inclusion in
 // the calling log line so unexpected zero-KV results can be traced.
 //
@@ -1709,9 +1715,9 @@ func (m *Model) sendErrorResponse(job *chatJob, err error, usage Usage) {
 // stored as a per-layer ARRAY: llama.cpp's gguf_kv_to_str silently
 // drops ARRAY values, so any path that reads from ModelInfo.Metadata
 // will lose them. The SDK's own GGUF parser preserves them.
-func calculateVRAMDiag(cfg Config, mi ModelInfo) (vramTotal int64, slotMemory int64, diag string) {
+func calculateVRAMDiag(cfg Config, mi ModelInfo) (*vram.Result, string) {
 	if len(cfg.ModelFiles) == 0 {
-		return int64(mi.Size), 0, "missing model files"
+		return nil, "missing model files"
 	}
 
 	vramCfg := vram.Config{
@@ -1744,17 +1750,17 @@ func calculateVRAMDiag(cfg Config, mi ModelInfo) (vramTotal int64, slotMemory in
 
 	result, err := vram.FromFiles(cfg.ModelFiles, vramCfg)
 	if err != nil {
-		return int64(mi.Size), 0, err.Error()
+		return nil, err.Error()
 	}
 
 	companion, err := CompanionMemory(cfg, vramCfg)
 	if err != nil {
-		return int64(mi.Size), 0, err.Error()
+		return nil, err.Error()
 	}
 	result.TotalVRAM += companion.TotalVRAM
 	result.SlotMemory += companion.SlotMemory
 
-	diag = fmt.Sprintf("ok arch[%s] block_count[%d] head_count_kv[%d] key_length[%d] value_length[%d] bytes_per_element[%d] context_window[%d] nseq[%d] n_swa[%d] swa_full[%t] swa_window_metadata[%d] swa_layers[%d] recurrent_layers[%d] recurrent_state_copies[%d] nextn_layers[%d]",
+	diag := fmt.Sprintf("ok arch[%s] block_count[%d] head_count_kv[%d] key_length[%d] value_length[%d] bytes_per_element[%d] context_window[%d] nseq[%d] n_swa[%d] swa_full[%t] swa_window_metadata[%d] swa_layers[%d] recurrent_layers[%d] recurrent_state_copies[%d] nextn_layers[%d]",
 		mi.profile.Architecture,
 		result.Input.BlockCount, result.Input.HeadCountKV,
 		result.Input.KeyLength, result.Input.ValueLength,
@@ -1764,7 +1770,7 @@ func calculateVRAMDiag(cfg Config, mi ModelInfo) (vramTotal int64, slotMemory in
 		result.Input.RecurrentStateCopies, result.Input.NextNPredictLayers,
 	)
 
-	return result.TotalVRAM, result.SlotMemory, diag
+	return &result, diag
 }
 
 // VRAMWeightLoading returns the native loading facts shared by planning,

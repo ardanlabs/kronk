@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.5](#v1335)
+  - [AutoTune Placement and Precision](#v1335-autotune-placement-and-precision)
   - [Automatic Drafter Selection](#v1335-automatic-drafter-selection)
   - [IMC Cache Hit Logs](#v1335-imc-cache-hit-logs)
   - [Chat Integer Parameters](#v1335-chat-integer-parameters)
@@ -88,6 +89,18 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.5
+
+### v1.33.5: AutoTune Placement and Precision
+
+KMS and SDK loads with AutoTune enabled now require full GPU offload by
+default. AutoTune keeps each unspecified KV cache at `f16`. It may choose a
+smaller context than before. If analysis fails or no configuration fits your
+constraints, the load returns an error before opening the model for inference.
+
+To keep a quantized cache, set `cache-type-k: q8_0` and `cache-type-v: q8_0`.
+For CPU-only execution, set `ngpu-layers: -1`. For partial offload, specify
+the number of GPU layers. SDK callers can use `model.WithCacheTypeK`,
+`model.WithCacheTypeV`, and `model.WithNGpuLayers`.
 
 ### v1.33.5: Automatic Drafter Selection
 

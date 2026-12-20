@@ -10,7 +10,7 @@ import (
 // BenchmarkPrefillOwnership compares CPU staging and the number of trays
 // until a short prompt behind a long prompt can sample. No native decode.
 func BenchmarkPrefillOwnership(b *testing.B) {
-	for _, policy := range []string{"single-owner", "round-robin"} {
+	for _, policy := range []string{"rotate-on-completion", "round-robin"} {
 		b.Run(policy, func(b *testing.B) {
 			const size = 512
 			cfg := Config{nBatch: size, PtrPrefillBatchSize: new(size)}
@@ -32,16 +32,19 @@ func BenchmarkPrefillOwnership(b *testing.B) {
 					e.batch.clear()
 					var p batchPrefill
 					e.stageTextPrefill(&p, false)
-					s := p.text.slot
-					if s == nil {
+					if len(e.stagedText) == 0 {
 						b.Fatal("no prefill progress")
 					}
-					s.nPrefilled, s.nPast = p.text.nextPrefilled, p.text.nextPast
 					e.prefillNext = p.next
-					if policy == "round-robin" {
-						e.prefillNext = (s.id + 1) % len(prompts)
-					}
-					if p.text.complete {
+					for _, progress := range e.stagedText {
+						s := progress.slot
+						s.nPrefilled, s.nPast = progress.nextPrefilled, progress.nextPast
+						if policy == "round-robin" {
+							e.prefillNext = (s.id + 1) % len(prompts)
+						}
+						if !progress.complete {
+							continue
+						}
 						s.prefillTokens = nil
 						remaining--
 						if s.id == 1 {

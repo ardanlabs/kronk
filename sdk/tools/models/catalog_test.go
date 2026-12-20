@@ -134,6 +134,11 @@ func TestCapabilitiesForSpecializedQwenModels(t *testing.T) {
 }
 
 func TestMTPMetadata(t *testing.T) {
+	nemo := map[string]string{"general.architecture": "nemochonk", "nemochonk.nextn_predict_layers": "1"}
+	if CapabilitiesFor(nemo, false).MTP || !MTPSourceFor(nemo, false).IsZero() {
+		t.Error("NemoChonk advertised unqualified embedded MTP")
+	}
+
 	metadata := map[string]string{"qwen35moe.nextn_predict_layers": "1"}
 
 	capabilities := CapabilitiesForModel(metadata, false, "")

@@ -38,6 +38,8 @@ func TestAutoTuneBudgetUsesStartupAvailability(t *testing.T) {
 		modelConfig: map[string]models.ModelConfig{
 			"selected":     {Devices: []string{"CUDA0"}},
 			"single":       {PtrSplitMode: new(model.SplitModeNone)},
+			"second":       {PtrSplitMode: new(model.SplitModeNone), PtrMainGPU: new(1)},
+			"reordered":    {PtrSplitMode: new(model.SplitModeNone), Devices: []string{"CUDA1", "CUDA0"}, PtrMainGPU: new(1)},
 			"equal-split":  {TensorSplit: []float32{0.5, 0.5}},
 			"device-split": {Devices: []string{"CUDA0", "CUDA1"}, TensorSplit: []float32{0.5, 0.5}},
 		},
@@ -50,7 +52,9 @@ func TestAutoTuneBudgetUsesStartupAvailability(t *testing.T) {
 	}{
 		{name: "automatic split", modelID: "unselected", wantGPUBytes: 1_275},
 		{name: "selected device", modelID: "selected", wantGPUBytes: 510},
-		{name: "split disabled", modelID: "single", wantGPUBytes: 850},
+		{name: "split disabled uses GPU zero", modelID: "single", wantGPUBytes: 510},
+		{name: "explicit main GPU", modelID: "second", wantGPUBytes: 850},
+		{name: "main GPU indexes selection", modelID: "reordered", wantGPUBytes: 510},
 		{name: "automatic devices with equal split", modelID: "equal-split", wantGPUBytes: 1_020},
 		{name: "selected devices with equal split", modelID: "device-split", wantGPUBytes: 1_020},
 	}

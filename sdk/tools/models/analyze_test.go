@@ -1,12 +1,14 @@
 package models
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 	"github.com/ardanlabs/kronk/sdk/kronk/vram"
+	"github.com/ardanlabs/kronk/sdk/pool/engine/resman"
 	"github.com/ardanlabs/kronk/sdk/tools/devices"
 )
 
@@ -484,8 +486,15 @@ func TestAnalyzeModelNoGPU(t *testing.T) {
 		t.Errorf("FlashAttention = %q, want %q", a.Recommended.FlashAttention, "disabled")
 	}
 
-	if a.Recommended.NGPULayers != -1 {
-		t.Errorf("NGPULayers = %d, want -1 (CPU only)", a.Recommended.NGPULayers)
+	if a.Recommended.NGPULayers != 0 || a.Recommended.Fits {
+		t.Errorf("without GPU: got %+v, want full offload and no fit", a.Recommended)
+	}
+	if _, err := AutoTune(info, devs); !errors.Is(err, resman.ErrNoCapacity) {
+		t.Errorf("automatic CPU fallback: got %v, want ErrNoCapacity", err)
+	}
+	cpu, err := AutoTuneWithConfig(info, devs, ModelConfig{PtrNGpuLayers: new(-1)})
+	if err != nil || cpu.ToKronkConfig().NGpuLayers() != -1 {
+		t.Errorf("explicit CPU placement: got %+v, %v", cpu, err)
 	}
 
 	found := false
@@ -502,7 +511,7 @@ func TestAnalyzeModelNoGPU(t *testing.T) {
 
 func TestAnalyzeModelTightMemory(t *testing.T) {
 
-	// A large model on a small GPU — should fall back to q8_0 cache.
+	// The weights alone exceed the automatic GPU budget.
 	info := ModelInfo{
 		ID:   "BigModel-70B-Q8_0",
 		Desc: "Big Model 70B",
@@ -542,7 +551,12 @@ func TestAnalyzeModelTightMemory(t *testing.T) {
 		t.Fatalf("analyzeModel failed: %v", err)
 	}
 
-	// With tight memory the recommendation should still produce a valid config.
+	if a.Recommended.Fits || a.Recommended.NGPULayers != 0 {
+		t.Fatalf("oversized model: got %+v, want full offload and no fit", a.Recommended)
+	}
+	if _, err := AutoTune(info, devs); !errors.Is(err, resman.ErrNoCapacity) {
+		t.Errorf("oversized model: got %v, want ErrNoCapacity", err)
+	}
 	if a.Recommended.ContextWindow < vram.ContextWindow4K {
 		t.Errorf("ContextWindow = %d, want >= %d", a.Recommended.ContextWindow, vram.ContextWindow4K)
 	}
@@ -560,8 +574,8 @@ func TestBuildProfileContextAndCachePriority(t *testing.T) {
 		wantCache   string
 	}{
 		{"f16 at target context", 3_000_000_000, vram.ContextWindow64K, "f16"},
-		{"q8 preserves target context", 2_200_000_000, vram.ContextWindow64K, "q8_0"},
-		{"q8 before reducing context again", 1_800_000_000, vram.ContextWindow32K, "q8_0"},
+		{"32K F16 over 64K Q8", 2_200_000_000, vram.ContextWindow32K, "f16"},
+		{"16K F16 over 32K Q8", 1_800_000_000, vram.ContextWindow16K, "f16"},
 	}
 
 	for _, tt := range tests {
@@ -613,8 +627,8 @@ func TestBuildProfileZeroGPUBudgetUsesFallback(t *testing.T) {
 	if rec.ContextWindow != vram.ContextWindow4K {
 		t.Errorf("ContextWindow: got %d, want %d", rec.ContextWindow, vram.ContextWindow4K)
 	}
-	if rec.CacheTypeK != "q8_0" || rec.CacheTypeV != "q8_0" {
-		t.Errorf("cache types: got %s/%s, want q8_0/q8_0", rec.CacheTypeK, rec.CacheTypeV)
+	if rec.CacheTypeK != "f16" || rec.CacheTypeV != "f16" {
+		t.Errorf("cache types: got %s/%s, want f16/f16", rec.CacheTypeK, rec.CacheTypeV)
 	}
 	if rec.Fits {
 		t.Error("Fits: got true, want false")
@@ -720,6 +734,8 @@ func TestBuildProfileExplicitConstraints(t *testing.T) {
 	}{
 		{
 			name:           "preserve explicit context with q8",
+			cacheTypeK:     model.GGMLTypeQ8_0,
+			cacheTypeV:     model.GGMLTypeQ8_0,
 			gpuBudget:      2_200_000_000,
 			contextWindow:  &context64K,
 			wantContext:    vram.ContextWindow64K,
@@ -730,12 +746,12 @@ func TestBuildProfileExplicitConstraints(t *testing.T) {
 		},
 		{
 			name:           "explicit context can exceed profile cap",
-			gpuBudget:      5_000_000_000,
+			gpuBudget:      8_000_000_000,
 			contextWindow:  &context256K,
 			wantContext:    vram.ContextWindow256K,
 			wantNSeqMax:    1,
-			wantCacheTypeK: "q8_0",
-			wantCacheTypeV: "q8_0",
+			wantCacheTypeK: "f16",
+			wantCacheTypeV: "f16",
 			wantFits:       true,
 		},
 		{
@@ -751,12 +767,13 @@ func TestBuildProfileExplicitConstraints(t *testing.T) {
 			wantFits:       false,
 		},
 		{
-			name:           "q8 is the quantization floor",
+			name:           "explicit V leaves K at F16 even without a fit",
+			cacheTypeV:     model.GGMLTypeQ8_0,
 			gpuBudget:      1_200_000_000,
 			contextWindow:  &context64K,
 			wantContext:    vram.ContextWindow64K,
 			wantNSeqMax:    1,
-			wantCacheTypeK: "q8_0",
+			wantCacheTypeK: "f16",
 			wantCacheTypeV: "q8_0",
 			wantFits:       false,
 		},
@@ -767,9 +784,9 @@ func TestBuildProfileExplicitConstraints(t *testing.T) {
 			nSeqMax:        &twoSlots,
 			wantContext:    vram.ContextWindow64K,
 			wantNSeqMax:    2,
-			wantCacheTypeK: "q8_0",
-			wantCacheTypeV: "q8_0",
-			wantFits:       true,
+			wantCacheTypeK: "f16",
+			wantCacheTypeV: "f16",
+			wantFits:       false,
 		},
 	}
 
@@ -931,18 +948,18 @@ func TestAutoTunePhysicalBatchFit(t *testing.T) {
 		{"preferred batch", 1700, 1, ModelConfig{}, 0, 8192, model.GGMLTypeF16},
 		{"F16 before Q8", 1500, 1, ModelConfig{}, 1024, 8192, model.GGMLTypeF16},
 		{"512 floor", 1450, 1, ModelConfig{}, 512, 8192, model.GGMLTypeF16},
-		{"Q8 before context", 1400, 1, ModelConfig{}, 512, 8192, model.GGMLTypeQ8_0},
-		{"context last", 1390, 1, ModelConfig{}, 512, 4096, model.GGMLTypeQ8_0},
-		{"no fit below floor", 1370, 1, ModelConfig{}, 512, 4096, model.GGMLTypeQ8_0},
-		{"unfittable explicit context", 1390, 1, ModelConfig{PtrContextWindow: new(8192)}, 512, 8192, model.GGMLTypeQ8_0},
-		{"explicit batch", 1500, 1, ModelConfig{PtrPhysicalBatchSize: new(2048)}, 2048, 4096, model.GGMLTypeQ8_0},
+		{"smaller F16 context", 1400, 1, ModelConfig{}, 512, 4096, model.GGMLTypeF16},
+		{"explicit Q8", 1400, 1, ModelConfig{CacheTypeK: model.GGMLTypeQ8_0, CacheTypeV: model.GGMLTypeQ8_0}, 512, 8192, model.GGMLTypeQ8_0},
+		{"no fit below floor", 1370, 1, ModelConfig{}, 0, 0, model.GGMLTypeAuto},
+		{"unfittable explicit context", 1400, 1, ModelConfig{PtrContextWindow: new(8192)}, 0, 0, model.GGMLTypeAuto},
+		{"unfittable explicit batch", 1500, 1, ModelConfig{PtrPhysicalBatchSize: new(2048)}, 0, 0, model.GGMLTypeAuto},
 		{"explicit below floor", 1400, 1, ModelConfig{PtrPhysicalBatchSize: new(256)}, 256, 8192, model.GGMLTypeF16},
 		{"explicit precision", 1400, 1, ModelConfig{CacheTypeK: model.GGMLTypeF16, CacheTypeV: model.GGMLTypeF16}, 512, 4096, model.GGMLTypeF16},
 		{"explicit context and concurrency", 1450, 1, ModelConfig{PtrContextWindow: new(8192), PtrNSeqMax: new(1)}, 512, 8192, model.GGMLTypeF16},
 		{"multi GPU starts at 512", 1700, 2, ModelConfig{PtrSplitMode: new(model.SplitModeTensor)}, 512, 8192, model.GGMLTypeF16},
 		{"multi GPU 512 floor", 1450, 2, ModelConfig{PtrSplitMode: new(model.SplitModeTensor)}, 512, 8192, model.GGMLTypeF16},
-		{"multi GPU Q8 before context", 1400, 2, ModelConfig{PtrSplitMode: new(model.SplitModeTensor)}, 512, 8192, model.GGMLTypeQ8_0},
-		{"multi GPU context last", 1390, 2, ModelConfig{PtrSplitMode: new(model.SplitModeTensor)}, 512, 4096, model.GGMLTypeQ8_0},
+		{"multi GPU smaller F16 context", 1400, 2, ModelConfig{PtrSplitMode: new(model.SplitModeTensor)}, 512, 4096, model.GGMLTypeF16},
+		{"multi GPU no fit", 1390, 2, ModelConfig{PtrSplitMode: new(model.SplitModeTensor)}, 0, 0, model.GGMLTypeAuto},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			devs := devices.Devices{GPUCount: tt.gpus, SupportsGPUOffload: true, SystemRAMBytes: 16 << 30}
@@ -951,6 +968,12 @@ func TestAutoTunePhysicalBatchFit(t *testing.T) {
 			}
 			budget := AutoTuneBudget{GPUBytes: tt.budgetMiB << 20, SystemRAMBytes: 16 << 30}
 			cfg, err := AutoTuneWithConfigAndBudget(info, devs, tt.constraints, budget)
+			if tt.wantContext == 0 {
+				if !errors.Is(err, resman.ErrNoCapacity) {
+					t.Fatalf("got %v, want ErrNoCapacity", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1014,6 +1037,12 @@ func TestAnalyzeInklingFitsWeightsButNeedsSmallerBatch(t *testing.T) {
 			cfg := constraints
 			cfg.DraftModel = tt.draft
 			tuned, err := AutoTuneWithConfig(info, devs, cfg)
+			if tt.draft.ModelID != "" {
+				if !errors.Is(err, resman.ErrNoCapacity) {
+					t.Fatalf("separate draft: got %v, want ErrNoCapacity", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1047,6 +1076,12 @@ func TestAnalyzeInklingFitsWeightsButNeedsSmallerBatch(t *testing.T) {
 				t.Fatalf("recommendation: got %+v, want fits %t and requested batch 512", a.Recommended, tt.wantFits)
 			}
 			tuned, err := AutoTuneWithConfig(info, devs, constraints)
+			if !tt.wantFits {
+				if !errors.Is(err, resman.ErrNoCapacity) {
+					t.Fatalf("image floor: got %v, want ErrNoCapacity", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1080,19 +1115,19 @@ func TestAnalyzeInklingFitsWeightsButNeedsSmallerBatch(t *testing.T) {
 		{"two slot preference", 1, 2, nil, nil, 512, 512, model.GGMLTypeF16},
 		{"explicit larger batch", 1, 2, new(1024), nil, 1024, 1024, model.GGMLTypeF16},
 		{"explicit smaller batch", 1, 2, new(256), nil, 256, 256, model.GGMLTypeF16},
-		{"multi GPU preference", 2, 1, nil, nil, 512, 512, model.GGMLTypeQ8_0},
-		{"multi GPU two slots", 2, 2, nil, nil, 512, 512, model.GGMLTypeQ8_0},
-		{"multi GPU explicit larger batch", 2, 1, new(1024), nil, 1024, 1024, model.GGMLTypeQ8_0},
+		{"multi GPU preference", 2, 1, nil, nil, 512, 512, model.GGMLTypeF16},
+		{"multi GPU two slots", 2, 2, nil, nil, 512, 512, model.GGMLTypeF16},
+		{"multi GPU explicit larger batch", 2, 1, new(1024), nil, 1024, 1024, model.GGMLTypeF16},
 		{"multi GPU explicit smaller batch", 2, 2, new(256), nil, 256, 256, model.GGMLTypeF16},
-		{"multi GPU image floor", 2, 1, nil, new(640), 512, 640, model.GGMLTypeQ8_0},
+		{"multi GPU image floor", 2, 1, nil, new(640), 512, 640, model.GGMLTypeF16},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			devs := devs
 			if tt.gpus == 2 {
 				devs.GPUCount = 2
 				devs.Devices = []devices.DeviceInfo{
-					{Name: "ROCm0", Type: "gpu_rocm", FreeBytes: 24 << 30, TotalBytes: 24 << 30},
-					{Name: "ROCm1", Type: "gpu_rocm", FreeBytes: 24 << 30, TotalBytes: 24 << 30},
+					{Name: "ROCm0", Type: "gpu_rocm", FreeBytes: 48 << 30, TotalBytes: 48 << 30},
+					{Name: "ROCm1", Type: "gpu_rocm", FreeBytes: 48 << 30, TotalBytes: 48 << 30},
 				}
 			}
 			constraints := constraints
@@ -1381,6 +1416,16 @@ func TestAutoTuneSelectsTensorParallelForTwoROCmGPUs(t *testing.T) {
 			"qwen3.attention.value_length":  "128",
 		},
 	}
+	moe := ModelInfo{
+		ID: "Qwen3-MoE", Size: info.Size,
+		Metadata: map[string]string{
+			"general.architecture":       "qwen3moe",
+			"qwen3moe.block_count":       "24",
+			"qwen3moe.expert_count":      "128",
+			"qwen3moe.expert_used_count": "8",
+		},
+	}
+	cache := &model.MoEConfig{Mode: model.MoEModeExpertsCPU, PtrCacheSize: new(int64(1 << 30))}
 	glm := ModelInfo{
 		ID: "GLM5-Next", Size: info.Size,
 		Metadata: map[string]string{
@@ -1413,6 +1458,14 @@ func TestAutoTuneSelectsTensorParallelForTwoROCmGPUs(t *testing.T) {
 		want        *model.SplitMode
 	}{
 		{"two ROCm GPUs", info, rocm, ModelConfig{}, new(model.SplitModeTensor)},
+		{"MoE cache requires layer split", moe, rocm, ModelConfig{MoE: cache}, nil},
+		{"MoE without cache", moe, rocm, ModelConfig{}, new(model.SplitModeTensor)},
+		{"dense ignores MoE cache", info, rocm, ModelConfig{MoE: cache}, new(model.SplitModeTensor)},
+		{"explicit tensor mode remains a constraint", moe, rocm, ModelConfig{MoE: cache, PtrSplitMode: new(model.SplitModeTensor)}, new(model.SplitModeTensor)},
+		{"NemoChonk cannot split tensors", ModelInfo{
+			ID: "NemoChonk", Size: info.Size,
+			Metadata: map[string]string{"general.architecture": "nemochonk", "nemochonk.block_count": "24"},
+		}, rocm, ModelConfig{}, nil},
 		{"GLM cache replication needs explicit TP", glm, rocm, ModelConfig{}, nil},
 		{"explicit GLM TP remains a constraint", glm, rocm, ModelConfig{
 			PtrSplitMode: new(model.SplitModeTensor),
@@ -1495,6 +1548,15 @@ func TestAnalyzeUsesSelectedDevices(t *testing.T) {
 	}
 	if analysis.System.GPUName != "CUDA0" || analysis.System.GPUFreeBytes != 8_000_000_000 {
 		t.Fatalf("selected GPU: got %s/%d, want CUDA0/8000000000", analysis.System.GPUName, analysis.System.GPUFreeBytes)
+	}
+
+	cfg := ModelConfig{Devices: []string{"CUDA1", "CUDA0"}, PtrSplitMode: new(model.SplitModeNone), PtrMainGPU: new(1)}
+	if _, err := AutoTuneWithConfig(info, devs, cfg); !errors.Is(err, resman.ErrNoCapacity) {
+		t.Fatalf("main GPU CUDA0: got %v, want insufficient capacity", err)
+	}
+	cfg.PtrMainGPU = new(0)
+	if _, err := AutoTuneWithConfig(info, devs, cfg); err != nil {
+		t.Fatalf("main GPU CUDA1: %v", err)
 	}
 }
 

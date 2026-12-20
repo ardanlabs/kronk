@@ -16,6 +16,7 @@ func TestSupportsTensorParallel(t *testing.T) {
 		{"supported dense architecture", "llama", true},
 		{"supported MoE architecture", "qwen3moe", true},
 		{"unsupported recurrent architecture", "mamba", false},
+		{"unsupported NemoChonk architecture", "NemoChonk", false},
 		{"unsupported MoE architecture", "deepseek2", false},
 		{"supported GLM5 Next architecture", "glm5-next", true},
 		{"mixed-case GLM5 Next architecture", "GLM5-NEXT", true},

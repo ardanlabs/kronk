@@ -262,16 +262,32 @@ func (l *Llama) additionalMemory(plan *resman.PlanRequest, cfg model.Config, tar
 			Input:     vram.Input{ModelSizeBytes: info.Size()},
 			TotalVRAM: info.Size(), ModelWeightsGPU: info.Size(),
 		}
-		if target.Input.ComputeKind != modelprofile.ComputeGeneric {
+		switch {
+		case path == cfg.ProjFile:
+			data, err := gguf.ReadHeaderBytes(path)
+			if err != nil {
+				return fmt.Errorf("read projector %s: %w", path, err)
+			}
+			// Preserve file-size accounting for opaque companion files.
+			if !gguf.IsValidHeaderBytes(data) {
+				break
+			}
+			// Projector placement is independent of backbone offloading.
+			fileCfg := targetCfg
+			fileCfg.GPULayers = 0
+			if onCPU {
+				fileCfg.GPULayers = -1
+			}
+			result, err = vram.ProjectorFromBytes(data, info.Size(), fileCfg)
+			if err != nil {
+				return fmt.Errorf("projector %s: %w", path, err)
+			}
+
+		case target.Input.ComputeKind != modelprofile.ComputeGeneric:
 			fileCfg := targetCfg
 			placementCfg := cfg
 			placementCfg.Devices = names
 			fileCfg.WeightLoading = placementCfg.VRAMWeightLoading(devices.List(devices.WithIncludeMemory(false)))
-
-			// Projector placement is independent of backbone offloading.
-			if target.Input.Speech != nil && path == cfg.ProjFile {
-				fileCfg.GPULayers = 0
-			}
 
 			if onCPU {
 				fileCfg.GPULayers = -1
@@ -281,7 +297,7 @@ func (l *Llama) additionalMemory(plan *resman.PlanRequest, cfg model.Config, tar
 			fileCfg.RecurrentStateCopies = 1
 			fileCfg.EmbeddedMTPStateCopies = 1
 			fileCfg.MoECacheSize = 0
-			fileCfg.MTPContext = path == cfg.DrafterFile && (target.Input.ComputeKind == modelprofile.ComputeIndexed || target.Input.ComputeKind == modelprofile.ComputeQwen35)
+			fileCfg.MTPContext = target.Input.ComputeKind == modelprofile.ComputeIndexed || target.Input.ComputeKind == modelprofile.ComputeQwen35
 
 			result, err = vram.FromFiles([]string{path}, fileCfg)
 			if err != nil {
@@ -672,6 +688,10 @@ func (l *Llama) configForRequest(req loader.LoadRequest) (model.Config, error) {
 }
 
 func (l *Llama) autoTuneBudget(modelID string) models.AutoTuneBudget {
+	return l.autoTuneBudgetFor(l.modelConfig[modelID].ToKronkConfig())
+}
+
+func (l *Llama) autoTuneBudgetFor(cfg model.Config) models.AutoTuneBudget {
 	usage := l.resman.Usage()
 	budget := models.AutoTuneBudget{
 		Devices: l.startupDevices,
@@ -681,7 +701,6 @@ func (l *Llama) autoTuneBudget(modelID string) models.AutoTuneBudget {
 			usage.RAMBudget,
 		)}
 
-	cfg := l.modelConfig[modelID]
 	selected := gpuDevices(cfg.Devices)
 	devicesInUse := usage.Devices
 	if len(selected) > 0 {
@@ -716,13 +735,20 @@ func (l *Llama) autoTuneBudget(modelID string) models.AutoTuneBudget {
 	return budget
 }
 
-func autoTuneGPUCapacity(cfg models.ModelConfig, devs []resman.DeviceUsage, budgets []int64) int64 {
+func autoTuneGPUCapacity(cfg model.Config, devs []resman.DeviceUsage, budgets []int64) int64 {
 	if len(budgets) == 0 {
 		return 0
 	}
 
-	if len(budgets) == 1 || len(gpuDevices(cfg.Devices)) == 0 && cfg.PtrSplitMode != nil && *cfg.PtrSplitMode == model.SplitModeNone {
-		return slices.Max(budgets)
+	if cfg.PtrSplitMode != nil && *cfg.PtrSplitMode == model.SplitModeNone {
+		main := cfg.MainGPU()
+		if main < 0 || main >= len(budgets) {
+			return 0
+		}
+		return budgets[main]
+	}
+	if len(budgets) == 1 {
+		return budgets[0]
 	}
 
 	weights := make([]float64, len(budgets))
@@ -740,18 +766,18 @@ func autoTuneGPUCapacity(cfg models.ModelConfig, devs []resman.DeviceUsage, budg
 		}
 	}
 
-	var capacity int64
+	capacity := int64(math.MaxInt64)
 	for i, weight := range weights {
 		if weight <= 0 {
 			continue
 		}
 
 		deviceCapacity := int64(float64(budgets[i]) * weightTotal / weight)
-		if capacity == 0 || deviceCapacity < capacity {
-			capacity = deviceCapacity
-		}
+		capacity = min(capacity, deviceCapacity)
 	}
-
+	if capacity == math.MaxInt64 {
+		return 0
+	}
 	return capacity
 }
 
