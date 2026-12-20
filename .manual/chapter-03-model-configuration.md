@@ -200,26 +200,51 @@ specific cache format. In this example, Kronk sizes the exact 262144-token,
 two-sequence configuration with `f16` for both caches. If it cannot fit, Kronk
 rejects the load. To use `q8_0`, set each cache type you want to quantize.
 
-For omitted settings, the server's balanced recommendation follows these rules:
+#### What AutoTune chooses
 
-- Use one sequence. Favor the largest context that fits, up to the smaller
-  of the training context and 128K tokens. If the training context is unknown,
-  the starting limit is 8K. The usual minimum is 4K unless training used less.
-- Use `f16` independently for each omitted or `auto` cache type. For eligible
-  GPU generation, try smaller physical batches down to 512 tokens before
-  reducing an unset context window. For example, Kronk chooses 32K with `f16`
-  even if 64K would fit with `q8_0`.
-- Keep compact sliding-window attention unless `swa-full: true` is set.
-  Tuning does not change that choice to fit memory.
+AutoTune favors KV cache precision and full GPU placement over a longer
+context. The server's balanced recommendation uses these rules:
 
-Kronk checks known RAM and VRAM budgets, using the combined footprint on
-unified-memory systems. It cannot check a memory limit it cannot determine.
+| Setting | When omitted | When you set it |
+| --- | --- | --- |
+| `context-window` | Largest standard size that fits, up to the training context or 128K tokens, whichever is smaller | A positive value fixes the per-sequence window. |
+| `nseq-max` | One sequence | A positive value fixes concurrency. |
+| `cache-type-k`, `cache-type-v` | `f16` for each | `auto` means `f16`. Setting one side leaves the other unchanged. |
+| `physical-batch-size` | For eligible GPU generation, try smaller batches down to 512 tokens before shortening the context | AutoTune keeps the requested size. Image and other workload requirements can raise the effective capacity. |
+| `ngpu-layers` | All offloadable layers on the GPU | `0` means all, a positive count requests that many GPU layers, and `-1` selects CPU execution. |
+| `moe.mode` | No automatic move of routed experts to the CPU to make the model fit | Your [expert placement](#moe-expert-placement) applies separately from layer placement. |
+| `swa-full` | Compact cache for sliding-window attention | `true` requests the full cache, even under memory pressure. |
 
-AutoTune requires all offloadable layers to fit on the GPU by default. Host
-allocations can still use RAM. If analysis fails, no GPU is available, or no
-candidate fits, Kronk stops before loading. A passing estimate cannot guarantee
-a successful load. Configure partial layer or expert placement explicitly if
-needed, or set `ngpu-layers: -1` for CPU execution.
+Standard context sizes are 4K, 8K, 16K, 32K, 64K and 128K tokens. If the
+training context is unknown, AutoTune starts at 8K. If it is below 4K,
+AutoTune uses that smaller limit. Smaller batches can slow prompt processing
+but save working memory without reducing cache precision.
+
+Kronk checks known RAM and VRAM budgets together on unified-memory systems
+and separately on discrete GPUs. Full GPU offload can still require host RAM.
+If analysis fails, a required GPU is unavailable or no configuration fits,
+Kronk stops before loading. An estimate cannot account for unknown memory
+limits or guarantee that a load will succeed.
+
+#### How the memory budget affects your choices
+
+- **Everything fits.** If a model trained for 32K tokens fits at 32K with
+  the default settings, leave the settings out. You get one sequence, both
+  caches at `f16` and all offloadable layers on the GPU.
+- **A longer context would require lower precision.** If 32K fits with `f16`
+  and 64K fits only with `q8_0`, AutoTune chooses 32K. Setting only
+  `context-window: 65536` makes the load fail in this example. To try 64K,
+  also set `cache-type-k: q8_0` and `cache-type-v: q8_0` on a supported backend.
+- **The weights alone exceed VRAM.** Shortening the context cannot solve
+  this. Choose a smaller model to keep full GPU offload, or explicitly accept
+  slower inference with [partial offload](#model-layers). For example, on a
+  discrete GPU with enough host RAM, this requests 20 GPU layers and keeps
+  the remaining layers on the CPU:
+
+```yaml
+ornith-ai/Ornith-1.5-35B-Q8_0/AGENT:
+  ngpu-layers: 20
+```
 
 Embedded applications must opt into automatic tuning. Explicit application
 settings constrain the recommendation in the same way as server overrides.

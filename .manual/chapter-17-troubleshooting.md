@@ -250,6 +250,27 @@ Catalog administration is covered in
 
 ### 17.4 Memory and Performance
 
+#### AutoTune rejects the model before loading
+
+Check the first `auto-tune` error in the [server logs](https://www.kronkai.com/manual#156-logging).
+The next step depends on what failed:
+
+- `no GPU available for offload`: If you expected a GPU, check the selected
+  library and detected devices with `kronk diagnose --no-bench`. For CPU
+  execution, [select the CPU library](https://www.kronkai.com/manual#24-libraries)
+  and set `ngpu-layers: -1` for the model. Choosing a smaller model alone
+  does not change its placement.
+- `does not fit`: Compare the reported context, slots and cache types with
+  your model settings. Remove an unnecessary `context-window` override or
+  reduce `nseq-max` first. Both options preserve cache precision. If the
+  weights alone exceed VRAM, choose a smaller model or explicitly configure
+  [partial offload](https://www.kronkai.com/manual#34-gpu-and-memory-placement).
+
+Restart the server after editing `model_config.yaml` and retry the same
+request. [AutoTune](https://www.kronkai.com/manual#32-automatic-tuning) keeps
+explicit settings, so retrying an unchanged configuration against the same
+budget will produce the same rejection.
+
 #### HTTP 429 for insufficient memory or 503 because the pool is busy
 
 Check loaded models and the server's memory budget. For protected management

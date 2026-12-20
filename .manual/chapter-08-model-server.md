@@ -405,9 +405,12 @@ malina-models:
 
 Use `kronk model list` for language model IDs, `kronk bucky model list` for
 short audio IDs, and `kronk malina model list` for image bundle IDs.
-Automatic tuning respects positive `context-window` and `nseq-max` overrides
-even if they exceed available memory. See [Chapter 3](https://www.kronkai.com/manual#chapter-3-model-configuration)
-for variants, tuning, and the model settings reference.
+In this example, both sequences must fit at 32768 tokens each. If the
+estimate exceeds the budget, the server rejects the model load before
+inference. It does not shorten the requested window, drop a sequence,
+quantize the caches or move layers to the CPU. Omit `context-window` to let
+[AutoTune](https://www.kronkai.com/manual#32-automatic-tuning) choose a window
+while keeping `nseq-max: 2`.
 
 To use a different file, choose one of these equivalent commands:
 
@@ -647,6 +650,10 @@ docker run -d \
   -v kronk-data:/kronk \
   ghcr.io/ardanlabs/kronk:vX.Y.Z-cpu
 ```
+
+For this CPU container, set `ngpu-layers: -1` for each language model under
+`models:` in `/kronk/models/model_config.yaml` and run `docker restart kronk`.
+See [Chapter 2](https://www.kronkai.com/manual#24-libraries) for a CPU example.
 
 Choose the processor-specific tag documented in Chapter 2. Terminate TLS at a
 reverse proxy or keep the service on a trusted private network. Read
