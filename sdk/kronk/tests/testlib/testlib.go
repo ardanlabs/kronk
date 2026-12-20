@@ -81,8 +81,6 @@ func Setup() {
 	resolveModel(mdls, "unsloth/mtp-Qwen3.6-35B-A3B-UD-Q2_K_XL", &MPMTP)
 	resolveModel(mdls, "unsloth/Qwen4-35B-A3B-UD-Q2_K_XL", &MPQwen4)
 	resolveModel(mdls, "unsloth/Qwen3-0.6B-Q8_0", &MPDraft)
-	resolveModel(mdls, "unsloth/Inkling-2-Mini-UD-Q8_K_XL", &MPDSpark, model.SpeculationDSpark)
-	resolveModel(mdls, "unsloth/Inkling-2-Mini-UD-Q8_K_XL", &MPDFlash2, model.SpeculationDFlash2)
 
 	printInfo(mdls)
 
@@ -101,6 +99,10 @@ func Setup() {
 	// After Init, never before: ggml enumerates its devices when the library
 	// loads, so this is the first moment the executing backend is knowable.
 	fmt.Println("processor        :", Processor())
+
+	// Selecting a specific drafter runs AutoTune, which needs the device list.
+	resolveModel(mdls, "unsloth/Inkling-2-Mini-UD-Q8_K_XL", &MPDSpark, model.SpeculationDSpark)
+	resolveModel(mdls, "unsloth/Inkling-2-Mini-UD-Q8_K_XL", &MPDFlash2, model.SpeculationDFlash2)
 
 	// A sequence sharing a llama_decode batch with another comes back with
 	// corrupted logits on HIP, breaking every suite that fans out below:
