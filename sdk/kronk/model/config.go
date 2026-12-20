@@ -247,8 +247,8 @@ type AdapterConfig struct {
 //
 // ModelFiles is the path to the model files. This is mandatory to provide.
 //
-// PrefillBatchSize is the maximum number of prompt tokens one prefill owner can
-// contribute to a decode iteration. The default is 2048. Larger values can
+// PrefillBatchSize limits the total text prompt tokens slots can contribute
+// to a decode iteration. The default is 2048. Larger values can
 // reduce the number of decode calls needed to reach generation, but each call
 // takes longer before already-generating slots can run again and requires
 // larger compute buffers. Kronk derives llama.cpp's logical and physical batch

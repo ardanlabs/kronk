@@ -3,12 +3,46 @@ package model
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/ardanlabs/kronk/sdk/applog"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	"github.com/hybridgroup/yzma/pkg/llama"
 	"go.opentelemetry.io/otel/trace"
 )
+
+func TestTextPrefillHandsOffRemainingBudgetInRotation(t *testing.T) {
+	cfg := Config{nBatch: 10, PtrPrefillBatchSize: new(8), PtrPrefillBatchSizeWhileGenerating: new(5)}
+	e := batchEngine{model: &Model{cfg: cfg}, batch: &extendedBatch{capacity: 10}, prefillNext: 3}
+	e.speculation = speculation.NewDisabled(&e)
+	for i, tokens := range [][]llama.Token{{11, 12}, nil, {21, 22, 23, 24}, {31}} {
+		e.slots = append(e.slots, &slot{
+			id: i, active: true, job: &chatJob{ctx: t.Context()}, span: trace.SpanFromContext(t.Context()),
+			seqIDs: []llama.SeqId{llama.SeqId(i)}, prefillTokens: tokens, prefillDone: i == 1, iBatch: -1,
+		})
+	}
+	if _, err := e.batch.addToken(99, 7, []llama.SeqId{1}, extendedBatchOutputLogits); err != nil {
+		t.Fatal(err)
+	}
+
+	var p batchPrefill
+	e.stageTextPrefill(&p, false)
+	if e.batch.len() != 6 || e.prefillNext != 3 || e.slots[3].nPast != 0 || e.slots[2].nPrefilled != 0 {
+		t.Fatalf("expected one generation row and five staged text rows without committed progress, got %d rows, cursor %d", e.batch.len(), e.prefillNext)
+	}
+	e.commitBatch(t.Context(), &p, time.Now())
+	if e.slots[3].iBatch != 1 || e.slots[0].iBatch != 3 || e.slots[2].iBatch != -1 || e.slots[2].nPrefilled != 2 || e.prefillNext != 2 {
+		t.Fatalf("logits rows: got %d/%d/%d, want 1/3/-1; slot 2 progress %d, cursor %d, want 2 and 2", e.slots[3].iBatch, e.slots[0].iBatch, e.slots[2].iBatch, e.slots[2].nPrefilled, e.prefillNext)
+	}
+
+	e.batch.clear()
+	p = batchPrefill{}
+	e.stageTextPrefill(&p, false)
+	e.commitBatch(t.Context(), &p, time.Now())
+	if e.batch.len() != 2 || e.slots[2].nPast != 4 || e.slots[2].iBatch != 1 || e.prefillNext != 3 {
+		t.Fatalf("expected slot 2 to finish once and rotate to 3, got %d rows, cursor %d", e.batch.len(), e.prefillNext)
+	}
+}
 
 func TestNextPrefillSlotStartsAtCursorAndSkipsIneligibleSlots(t *testing.T) {
 	e := batchEngine{

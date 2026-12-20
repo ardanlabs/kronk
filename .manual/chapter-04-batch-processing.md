@@ -110,8 +110,11 @@ even if the rest of its response streams quickly.
 
 **Prefill** is the work the model does to process prompt tokens it cannot
 reuse. A long prompt can delay another new prompt even when both requests
-have slots. Responses already streaming can continue during prefill, but
-clients may see longer pauses between tokens.
+have slots. Each text prompt keeps its turn until it finishes. The next
+waiting slot in rotation can use any remaining text prefill budget in the
+same batch. For example, with a 2048-token budget, a prompt that needs 300
+more tokens leaves 1748 for other slots. Responses already streaming can
+continue during prefill, but clients may see longer pauses between tokens.
 
 By default, Kronk processes up to 2048 text prompt tokens at a time. If a
 long prompt interrupts the flow of another response, try these settings

@@ -674,8 +674,10 @@ limit. When omitted, it follows `prefill-batch-size`, preserving existing behavi
 
 Smaller chunks trade prompt throughput and time to first token for more frequent
 generation opportunities; they do not guarantee a particular streaming latency.
-The limit applies per text chunk. It does not change compute capacity, media
-processing, cache storage, embedding, or reranking.
+Ordinary text prompts share the limit across slots in each batch. Text-only
+IMC preparation has a separate chunk limit of the same size. Neither limit
+changes compute capacity, media processing, cache storage, embedding, or
+reranking.
 
 `kronk config` asks for this setting for generation models. `kronk model show` reports its
 configured value. The browser playground exposes **Prefill Batch Size While Generating**;
