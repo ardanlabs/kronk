@@ -30,6 +30,7 @@ type Kronk struct {
 	activeStreams atomic.Int32
 	shutdown      sync.Mutex
 	shutdownFlag  bool
+	unloadFailed  bool
 	modelInfo     model.ModelInfo
 }
 
@@ -209,6 +210,10 @@ func (krn *Kronk) BatchEngineSnapshot() (model.BatchEngineSnapshot, bool) {
 // Unload will close down the loaded model. You should call this only when you
 // are completely done using Kronk.
 func (krn *Kronk) Unload(ctx context.Context) error {
+	return krn.unload(ctx, krn.model.Unload)
+}
+
+func (krn *Kronk) unload(ctx context.Context, unloadModel func(context.Context) error) error {
 	if _, exists := ctx.Deadline(); !exists {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
@@ -221,7 +226,7 @@ func (krn *Kronk) Unload(ctx context.Context) error {
 		krn.shutdown.Lock()
 		defer krn.shutdown.Unlock()
 
-		if krn.shutdownFlag {
+		if krn.shutdownFlag && !krn.unloadFailed {
 			return fmt.Errorf("unload: already unloaded")
 		}
 
@@ -235,6 +240,7 @@ func (krn *Kronk) Unload(ctx context.Context) error {
 		}
 
 		krn.shutdownFlag = true
+		krn.unloadFailed = false
 		return nil
 	}()
 
@@ -244,7 +250,12 @@ func (krn *Kronk) Unload(ctx context.Context) error {
 
 	// -------------------------------------------------------------------------
 
-	if err := krn.model.Unload(ctx); err != nil {
+	if err := unloadModel(ctx); err != nil {
+		krn.shutdown.Lock()
+		defer krn.shutdown.Unlock()
+
+		krn.unloadFailed = true
+
 		return fmt.Errorf("unload: failed to unload model, model-id[%s]: %w", krn.model.ModelInfo().ID, err)
 	}
 
