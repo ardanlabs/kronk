@@ -1,6 +1,7 @@
 package kronk
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -14,31 +15,35 @@ import (
 // returns the resulting Config. It uses the same shared models.AutoTune logic as
 // the model pool so the SDK and pool seed defaults identically; the only
 // SDK-specific part is preserving all settings outside AutoTune's ownership.
-// On any failure the original cfg is returned unchanged so auto-tune never
-// blocks a load. Speech models resolve supported runtime limits instead of
+// On failure this preview returns cfg unchanged. New checks the error before
+// loading. Speech models resolve supported runtime limits instead of
 // hardware-derived recommendations; speech memory-aware tuning is not supported.
 func AutoTuneConfig(ctx context.Context, cfg model.Config) model.Config {
-	return autoTuneConfig(ctx, cfg, nil)
+	return previewAutoTuneConfig(ctx, cfg, nil)
 }
 
 // AutoTuneConfigWithBudget seeds unset settings using a stable memory budget.
-// Pool callers use this so custom loads honor the same resource-manager limits
-// as catalog-driven loads. Speech models currently resolve fixed runtime limits
-// without memory-budget tuning.
+// Like AutoTuneConfig, it returns cfg unchanged if analysis fails.
 func AutoTuneConfigWithBudget(ctx context.Context, cfg model.Config, budget models.AutoTuneBudget) model.Config {
-	return autoTuneConfig(ctx, cfg, &budget)
+	return previewAutoTuneConfig(ctx, cfg, &budget)
 }
 
-func autoTuneConfig(ctx context.Context, cfg model.Config, budget *models.AutoTuneBudget) model.Config {
-	if len(cfg.ModelFiles) == 0 {
-		logAutoTune(ctx, cfg.Log, "status", "skipped", "reason", "no model files configured")
+func previewAutoTuneConfig(ctx context.Context, cfg model.Config, budget *models.AutoTuneBudget) model.Config {
+	tuned, err := ResolveAutoTuneConfig(ctx, cfg, budget)
+	if err != nil {
+		logAutoTune(ctx, cfg.Log, "status", "skipped", "error", err.Error())
 		return cfg
 	}
+	return tuned
+}
 
+// ResolveAutoTuneConfig fills unset settings or returns an error before loading
+// when analysis fails or the requested placement does not fit. A nil budget
+// uses the current device snapshot.
+func ResolveAutoTuneConfig(ctx context.Context, cfg model.Config, budget *models.AutoTuneBudget) (model.Config, error) {
 	info, err := models.ModelInfoFromPath("", cfg.ModelFiles, cfg.ProjFile, cfg.DrafterFile)
 	if err != nil {
-		logAutoTune(ctx, cfg.Log, "status", "skipped", "error", fmt.Sprintf("model-info: %v", err))
-		return cfg
+		return model.Config{}, fmt.Errorf("auto-tune: model-info: %w", err)
 	}
 
 	// Speech currently resolves fixed supported limits, not hardware-derived
@@ -46,17 +51,21 @@ func autoTuneConfig(ctx context.Context, cfg model.Config, budget *models.AutoTu
 	if info.IsSpeechModel {
 		resolved, err := model.ResolveSpeechConfig(cfg)
 		if err != nil {
-			logAutoTune(ctx, cfg.Log, "status", "skipped", "error", err.Error())
-			return cfg
+			return model.Config{}, err
 		}
 		resolved.AutoTune = true
 		resolved.AutoTuned = true
 		logAutoTune(ctx, cfg.Log, "status", "resolved", "reason", "speech runtime limits")
-		return resolved
+		return resolved, nil
 	}
 
 	constraints := models.ModelConfig{
 		Devices:                    cfg.Devices,
+		MoE:                        cfg.PtrMoE,
+		PtrLazyMode:                &cfg.LazyMode,
+		PtrLoadMode:                &cfg.LoadMode,
+		PtrMainGPU:                 cfg.PtrMainGPU,
+		TensorSplit:                cfg.TensorSplit,
 		PtrContextWindow:           cfg.PtrContextWindow,
 		PtrPrefillBatchSize:        cfg.PtrPrefillBatchSize,
 		PtrPhysicalBatchSize:       cfg.PtrPhysicalBatchSize,
@@ -87,8 +96,7 @@ func autoTuneConfig(ctx context.Context, cfg model.Config, budget *models.AutoTu
 		base, err = models.AutoTuneWithConfigAndBudget(info, budget.Devices, constraints, *budget)
 	}
 	if err != nil {
-		logAutoTune(ctx, cfg.Log, "status", "skipped", "error", err.Error())
-		return cfg
+		return model.Config{}, err
 	}
 
 	// Preserve every setting outside AutoTune's ownership, then copy the exact
@@ -113,21 +121,18 @@ func autoTuneConfig(ctx context.Context, cfg model.Config, budget *models.AutoTu
 		"constraints", constrained,
 	)
 
-	return tuned
+	return tuned, nil
 }
 
-// restoreAutoTunedFields ensures the runtime uses the exact values included in
-// the AutoTune recommendation and its explicit constraints.
+// Only fill fields the caller left to AutoTune, including explicit auto caches.
 func restoreAutoTunedFields(tuned *model.Config, recommended model.Config) {
-	tuned.PtrContextWindow = recommended.PtrContextWindow
-	tuned.PtrNSeqMax = recommended.PtrNSeqMax
-	tuned.CacheTypeK = recommended.CacheTypeK
-	tuned.CacheTypeV = recommended.CacheTypeV
-	tuned.PtrFlashAttention = recommended.PtrFlashAttention
-	tuned.PtrSplitMode = recommended.PtrSplitMode
-	tuned.PtrNGpuLayers = recommended.PtrNGpuLayers
-	tuned.PtrPhysicalBatchSize = recommended.PtrPhysicalBatchSize
-	tuned.PtrSWAFull = recommended.PtrSWAFull
+	tuned.PtrContextWindow = cmp.Or(tuned.PtrContextWindow, recommended.PtrContextWindow)
+	tuned.PtrNSeqMax = cmp.Or(tuned.PtrNSeqMax, recommended.PtrNSeqMax)
+	tuned.CacheTypeK = cmp.Or(tuned.CacheTypeK, recommended.CacheTypeK)
+	tuned.CacheTypeV = cmp.Or(tuned.CacheTypeV, recommended.CacheTypeV)
+	tuned.PtrFlashAttention = cmp.Or(tuned.PtrFlashAttention, recommended.PtrFlashAttention)
+	tuned.PtrSplitMode = cmp.Or(tuned.PtrSplitMode, recommended.PtrSplitMode)
+	tuned.PtrPhysicalBatchSize = cmp.Or(tuned.PtrPhysicalBatchSize, recommended.PtrPhysicalBatchSize)
 }
 
 func autoTuneLogValues(cfg model.Config, constraints models.ModelConfig) ([]string, []string) {

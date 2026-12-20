@@ -688,6 +688,10 @@ func (l *Llama) configForRequest(req loader.LoadRequest) (model.Config, error) {
 }
 
 func (l *Llama) autoTuneBudget(modelID string) models.AutoTuneBudget {
+	return l.autoTuneBudgetFor(l.modelConfig[modelID].ToKronkConfig())
+}
+
+func (l *Llama) autoTuneBudgetFor(cfg model.Config) models.AutoTuneBudget {
 	usage := l.resman.Usage()
 	budget := models.AutoTuneBudget{
 		Devices: l.startupDevices,
@@ -697,7 +701,6 @@ func (l *Llama) autoTuneBudget(modelID string) models.AutoTuneBudget {
 			usage.RAMBudget,
 		)}
 
-	cfg := l.modelConfig[modelID]
 	selected := gpuDevices(cfg.Devices)
 	devicesInUse := usage.Devices
 	if len(selected) > 0 {
@@ -732,13 +735,20 @@ func (l *Llama) autoTuneBudget(modelID string) models.AutoTuneBudget {
 	return budget
 }
 
-func autoTuneGPUCapacity(cfg models.ModelConfig, devs []resman.DeviceUsage, budgets []int64) int64 {
+func autoTuneGPUCapacity(cfg model.Config, devs []resman.DeviceUsage, budgets []int64) int64 {
 	if len(budgets) == 0 {
 		return 0
 	}
 
-	if len(budgets) == 1 || len(gpuDevices(cfg.Devices)) == 0 && cfg.PtrSplitMode != nil && *cfg.PtrSplitMode == model.SplitModeNone {
-		return slices.Max(budgets)
+	if cfg.PtrSplitMode != nil && *cfg.PtrSplitMode == model.SplitModeNone {
+		main := cfg.MainGPU()
+		if main < 0 || main >= len(budgets) {
+			return 0
+		}
+		return budgets[main]
+	}
+	if len(budgets) == 1 {
+		return budgets[0]
 	}
 
 	weights := make([]float64, len(budgets))
@@ -756,18 +766,18 @@ func autoTuneGPUCapacity(cfg models.ModelConfig, devs []resman.DeviceUsage, budg
 		}
 	}
 
-	var capacity int64
+	capacity := int64(math.MaxInt64)
 	for i, weight := range weights {
 		if weight <= 0 {
 			continue
 		}
 
 		deviceCapacity := int64(float64(budgets[i]) * weightTotal / weight)
-		if capacity == 0 || deviceCapacity < capacity {
-			capacity = deviceCapacity
-		}
+		capacity = min(capacity, deviceCapacity)
 	}
-
+	if capacity == math.MaxInt64 {
+		return 0
+	}
 	return capacity
 }
 

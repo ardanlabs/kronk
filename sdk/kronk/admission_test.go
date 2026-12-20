@@ -103,11 +103,8 @@ func TestRestoreAutoTunedSizing(t *testing.T) {
 
 	restoreAutoTunedFields(&tuned, recommended)
 
-	if tuned.ContextWindow() != recommended.ContextWindow() {
-		t.Errorf("ContextWindow: got %d, want %d", tuned.ContextWindow(), recommended.ContextWindow())
-	}
-	if tuned.NSeqMax() != recommended.NSeqMax() {
-		t.Errorf("NSeqMax: got %d, want %d", tuned.NSeqMax(), recommended.NSeqMax())
+	if tuned.ContextWindow() != 8192 || tuned.NSeqMax() != 8 {
+		t.Errorf("context/slots: got %d/%d, want 8192/8", tuned.ContextWindow(), tuned.NSeqMax())
 	}
 	if tuned.CacheTypeK != recommended.CacheTypeK {
 		t.Errorf("CacheTypeK: got %s, want %s", tuned.CacheTypeK, recommended.CacheTypeK)
@@ -115,14 +112,8 @@ func TestRestoreAutoTunedSizing(t *testing.T) {
 	if tuned.CacheTypeV != recommended.CacheTypeV {
 		t.Errorf("CacheTypeV: got %s, want %s", tuned.CacheTypeV, recommended.CacheTypeV)
 	}
-	if tuned.FlashAttention() != recommended.FlashAttention() {
-		t.Errorf("FlashAttention: got %s, want %s", tuned.FlashAttention(), recommended.FlashAttention())
-	}
-	if tuned.PtrSplitMode == nil || *tuned.PtrSplitMode != *recommended.PtrSplitMode {
-		t.Errorf("PtrSplitMode: got %v, want %v", tuned.PtrSplitMode, recommended.PtrSplitMode)
-	}
-	if tuned.PtrNGpuLayers == nil || *tuned.PtrNGpuLayers != *recommended.PtrNGpuLayers {
-		t.Errorf("PtrNGpuLayers: got %v, want %v", tuned.PtrNGpuLayers, recommended.PtrNGpuLayers)
+	if tuned.FlashAttention() != model.FlashAttentionDisabled || tuned.PtrSplitMode == nil || *tuned.PtrSplitMode != model.SplitModeRow || tuned.NGpuLayers() != 17 {
+		t.Errorf("overwrote explicit execution settings: %s", tuned)
 	}
 }
 

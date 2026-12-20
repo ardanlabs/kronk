@@ -197,28 +197,29 @@ ornith-ai/Ornith-1.5-35B-Q8_0/AGENT:
 
 Leave `cache-type-k` and `cache-type-v` out unless the workload requires a
 specific cache format. In this example, Kronk sizes the exact 262144-token,
-two-sequence configuration with `f16` first and then `q8_0` if necessary.
+two-sequence configuration with `f16` for both caches. If it cannot fit, Kronk
+rejects the load. To use `q8_0`, set each cache type you want to quantize.
 
 For omitted settings, the server's balanced recommendation follows these rules:
 
 - Use one sequence. Favor the largest context that fits, up to the smaller
   of the training context and 128K tokens. If the training context is unknown,
   the starting limit is 8K. The usual minimum is 4K unless training used less.
-- Prefer `f16`. For eligible GPU generation, reduce the physical batch size
-  before lowering cache precision. Try `q8_0` before reducing context. Tuning
-  never selects a lower precision automatically. `auto` leaves each cache
-  choice to Kronk.
+- Use `f16` independently for each omitted or `auto` cache type. For eligible
+  GPU generation, try smaller physical batches down to 512 tokens before
+  reducing an unset context window. For example, Kronk chooses 32K with `f16`
+  even if 64K would fit with `q8_0`.
 - Keep compact sliding-window attention unless `swa-full: true` is set.
   Tuning does not change that choice to fit memory.
 
 Kronk checks known RAM and VRAM budgets, using the combined footprint on
 unified-memory systems. It cannot check a memory limit it cannot determine.
 
-Automatic tuning estimates a configuration; it does not guarantee a successful
-load. A configuration that cannot fit the server's memory budget can be rejected
-before loading. AutoTune does not automatically turn an oversized full-GPU
-configuration into a CPU/GPU split: configure partial layer or expert placement
-explicitly when needed.
+AutoTune requires all offloadable layers to fit on the GPU by default. Host
+allocations can still use RAM. If analysis fails, no GPU is available, or no
+candidate fits, Kronk stops before loading. A passing estimate cannot guarantee
+a successful load. Configure partial layer or expert placement explicitly if
+needed, or set `ngpu-layers: -1` for CPU execution.
 
 Embedded applications must opt into automatic tuning. Explicit application
 settings constrain the recommendation in the same way as server overrides.
@@ -793,7 +794,7 @@ If a configuration does not fit, consider these changes one at a time:
 
 1. Reduce `context-window`.
 2. Reduce `nseq-max`.
-3. Let automatic tuning use q8_0, or explicitly compare a quantized KV cache.
+3. Set `cache-type-k` and `cache-type-v` to `q8_0` to compare a quantized KV cache.
 4. On discrete-GPU systems with sufficient host RAM, move the KV cache, model
    layers, or MoE experts to CPU to reduce VRAM pressure.
 5. Choose a smaller or more heavily quantized GGUF.

@@ -623,15 +623,15 @@ malina-models:
           <pre className="code-block"><code className="language-yaml">{`ornith-ai/Ornith-1.5-35B-Q8_0/AGENT:
   context-window: 262144
   nseq-max: 2`}</code></pre>
-          <p>Leave <code>cache-type-k</code> and <code>cache-type-v</code> out unless the workload requires a specific cache format. In this example, Kronk sizes the exact 262144-token, two-sequence configuration with <code>f16</code> first and then <code>q8_0</code> if necessary.</p>
+          <p>Leave <code>cache-type-k</code> and <code>cache-type-v</code> out unless the workload requires a specific cache format. In this example, Kronk sizes the exact 262144-token, two-sequence configuration with <code>f16</code> for both caches. If it cannot fit, Kronk rejects the load. To use <code>q8_0</code>, set each cache type you want to quantize.</p>
           <p>For omitted settings, the server's balanced recommendation follows these rules:</p>
           <ul>
             <li>Use one sequence. Favor the largest context that fits, up to the smaller of the training context and 128K tokens. If the training context is unknown, the starting limit is 8K. The usual minimum is 4K unless training used less.</li>
-            <li>Prefer <code>f16</code>. For eligible GPU generation, reduce the physical batch size before lowering cache precision. Try <code>q8_0</code> before reducing context. Tuning never selects a lower precision automatically. <code>auto</code> leaves each cache choice to Kronk.</li>
+            <li>Use <code>f16</code> independently for each omitted or <code>auto</code> cache type. For eligible GPU generation, try smaller physical batches down to 512 tokens before reducing an unset context window. For example, Kronk chooses 32K with <code>f16</code> even if 64K would fit with <code>q8_0</code>.</li>
             <li>Keep compact sliding-window attention unless <code>swa-full: true</code> is set. Tuning does not change that choice to fit memory.</li>
           </ul>
           <p>Kronk checks known RAM and VRAM budgets, using the combined footprint on unified-memory systems. It cannot check a memory limit it cannot determine.</p>
-          <p>Automatic tuning estimates a configuration; it does not guarantee a successful load. A configuration that cannot fit the server's memory budget can be rejected before loading. AutoTune does not automatically turn an oversized full-GPU configuration into a CPU/GPU split: configure partial layer or expert placement explicitly when needed.</p>
+          <p>AutoTune requires all offloadable layers to fit on the GPU by default. Host allocations can still use RAM. If analysis fails, no GPU is available, or no candidate fits, Kronk stops before loading. A passing estimate cannot guarantee a successful load. Configure partial layer or expert placement explicitly if needed, or set <code>ngpu-layers: -1</code> for CPU execution.</p>
           <p>Embedded applications must opt into automatic tuning. Explicit application settings constrain the recommendation in the same way as server overrides.</p>
           <h3 id="33-core-runtime-settings">3.3 Core Runtime Settings</h3>
           <h4 id="context-window">Context window</h4>
@@ -1042,7 +1042,7 @@ malina-models:
           <ol>
             <li>Reduce <code>context-window</code>.</li>
             <li>Reduce <code>nseq-max</code>.</li>
-            <li>Let automatic tuning use q8_0, or explicitly compare a quantized KV cache.</li>
+            <li>Set <code>cache-type-k</code> and <code>cache-type-v</code> to <code>q8_0</code> to compare a quantized KV cache.</li>
             <li>On discrete-GPU systems with sufficient host RAM, move the KV cache, model layers, or MoE experts to CPU to reduce VRAM pressure.</li>
             <li>Choose a smaller or more heavily quantized GGUF.</li>
           </ol>

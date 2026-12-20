@@ -253,7 +253,7 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 	// -------------------------------------------------------------------------
 	// System facts.
 
-	sf := buildSystemFacts(devs)
+	sf := buildSystemFacts(devs, runtimeCfg)
 
 	// -------------------------------------------------------------------------
 	// Memory estimates.
@@ -318,7 +318,7 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 		hasGPU:              sf.SupportsGPUOffload,
 		unifiedMemory:       devs.UnifiedMemory,
 		gpuCount:            devs.GPUCount,
-		tensorParallel:      autoTensorParallel(profile, devs, cfg),
+		tensorParallel:      autoTensorParallel(profile, devs, runtimeCfg),
 		attn:                attn,
 		contextWindow:       cfg.PtrContextWindow,
 		nSeqMax:             cfg.PtrNSeqMax,
@@ -354,8 +354,8 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 
 	warnings := slices.Clone(profile.Warnings)
 
-	if !sf.SupportsGPUOffload {
-		warnings = append(warnings, "No GPU offload support detected; inference will use CPU only")
+	if !sf.SupportsGPUOffload && runtimeCfg.NGpuLayers() != -1 {
+		warnings = append(warnings, "No GPU offload support detected; set ngpu-layers: -1 to explicitly use CPU only")
 	}
 
 	if !fullGPUFit && sf.SupportsGPUOffload {
@@ -449,14 +449,6 @@ type profileInput struct {
 	swaFull             bool
 }
 
-type cacheRecommendation struct {
-	typeK           string
-	typeV           string
-	ggmlTypeK       int32
-	ggmlTypeV       int32
-	bytesPerElement int64
-}
-
 // buildProfile creates a RuntimeRecommendation for a given profile strategy.
 //
 // overrideSlots > 0 forces a specific slot count (used by max_context).
@@ -495,8 +487,6 @@ func buildProfile(name string, p profileInput, overrideSlots int64, overrideConc
 		rec.NSeqMax = overrideSlots
 	case overrideConcurrency > 0:
 		rec.NSeqMax = 8
-	case p.class == "embedding" || p.class == "rerank" || p.class == "vision":
-		rec.NSeqMax = 1
 	default:
 		rec.NSeqMax = 1
 	}
@@ -519,29 +509,25 @@ func buildProfile(name string, p profileInput, overrideSlots int64, overrideConc
 		ctxCap = int64(*p.contextWindow)
 	}
 
-	// Select the largest context bucket that fits within the GPU budget. An
-	// explicit context is the only candidate: cache precision may be reduced to
-	// preserve it, but AutoTune must not silently reduce a requested context.
-	// Prefer f16 at each context length, reducing the physical batch before
-	// trying q8_0. Only then reduce context. Explicit batch sizes and contexts
-	// remain constraints; SWA mode is never changed by the search.
+	// Cache precision is fixed throughout the search. Each unset side uses F16.
+	if p.cacheTypeK == model.GGMLTypeAuto {
+		p.cacheTypeK = model.GGMLTypeF16
+	}
+	if p.cacheTypeV == model.GGMLTypeAuto {
+		p.cacheTypeV = model.GGMLTypeF16
+	}
+	rec.CacheTypeK = p.cacheTypeK.String()
+	rec.CacheTypeV = p.cacheTypeV.String()
+
+	// An explicit context is the only candidate, even when it cannot fit.
 	buckets := []int64{
 		vram.ContextWindow4K, vram.ContextWindow8K, vram.ContextWindow16K,
 		vram.ContextWindow32K, vram.ContextWindow64K, vram.ContextWindow128K, vram.ContextWindow256K,
 	}
-	if p.contextWindow != nil {
-		buckets = []int64{int64(*p.contextWindow)}
+	if p.contextWindow != nil || ctxCap < vram.ContextWindow4K {
+		buckets = []int64{ctxCap}
 	}
-
-	cacheTypes := cacheRecommendations(p.cacheTypeK, p.cacheTypeV)
-	fallback := cacheTypes[len(cacheTypes)-1]
-	bestCtx := min(ctxCap, vram.ContextWindow4K)
-	if p.contextWindow != nil {
-		bestCtx = int64(*p.contextWindow)
-	}
-	selectedCache := fallback
-	rec.CacheTypeK = fallback.typeK
-	rec.CacheTypeV = fallback.typeV
+	bestCtx := buckets[0]
 
 	// Smaller physical batches trade prefill throughput for workspace without
 	// quantizing KV. GenerationBatchSizes retains configured image-capacity
@@ -570,22 +556,14 @@ search:
 			continue
 		}
 
-		for _, cacheType := range cacheTypes {
-			for _, batch := range batches {
-				p.batchConfig.PtrPhysicalBatchSize = nil
-				if batch > 0 {
-					p.batchConfig.PtrPhysicalBatchSize = new(int(batch))
-				}
-				rec.PhysicalBatchSize = batch
-				result := calculateProfile(p, bucket, rec.NSeqMax, cacheType)
-				if !profileFits(p, result) {
-					continue
-				}
-
+		for _, batch := range batches {
+			p.batchConfig.PtrPhysicalBatchSize = nil
+			if batch > 0 {
+				p.batchConfig.PtrPhysicalBatchSize = new(int(batch))
+			}
+			rec.PhysicalBatchSize = batch
+			if profileFits(p, calculateProfile(p, bucket, rec.NSeqMax)) {
 				bestCtx = bucket
-				selectedCache = cacheType
-				rec.CacheTypeK = cacheType.typeK
-				rec.CacheTypeV = cacheType.typeV
 				break search
 			}
 		}
@@ -598,7 +576,7 @@ search:
 	if overrideConcurrency > 0 && p.nSeqMax == nil {
 		rec.NSeqMax = 1
 		for slots := int64(8); slots > 1; slots-- {
-			if profileFits(p, calculateProfile(p, bestCtx, slots, selectedCache)) {
+			if profileFits(p, calculateProfile(p, bestCtx, slots)) {
 				rec.NSeqMax = slots
 				break
 			}
@@ -608,30 +586,32 @@ search:
 	// GPU layers: model.Config uses 0 = all on GPU, -1 = all on CPU.
 	if p.nGpuLayers != nil {
 		rec.NGPULayers = int64(*p.nGpuLayers)
-	} else if p.hasGPU {
-		rec.NGPULayers = 0
-	} else {
-		rec.NGPULayers = -1
 	}
 
 	// Estimate VRAM for the chosen configuration using the same hybrid-SWA,
 	// KV-placement, and layer-placement calculator as admission planning.
-	result := calculateProfile(p, bestCtx, rec.NSeqMax, selectedCache)
+	result := calculateProfile(p, bestCtx, rec.NSeqMax)
 	rec.EstimatedVRAMBytes = result.TotalVRAM
 	rec.Fits = profileFits(p, result)
 
 	// Build a human-readable reason.
-	rec.Reason = buildReason(name, rec, p)
+	rec.Reason = buildReason(name, rec)
 
 	return rec
 }
 
 func profileFits(p profileInput, result vram.Result) bool {
+	usesGPU := p.nGpuLayers == nil || *p.nGpuLayers != -1
+	if usesGPU && !p.hasGPU {
+		return false
+	}
 	if p.unifiedMemory {
+		if !usesGPU {
+			return p.ramBudget <= 0 || result.UnifiedFootprint() <= p.ramBudget
+		}
 		return result.UnifiedFootprint() <= p.gpuBudget
 	}
 
-	usesGPU := p.hasGPU && (p.nGpuLayers == nil || *p.nGpuLayers != -1)
 	if usesGPU && result.TotalVRAM > p.gpuBudget {
 		return false
 	}
@@ -648,21 +628,19 @@ func analysisDevices(devs devices.Devices, selected []string) devices.Devices {
 		return devs
 	}
 
-	wanted := make(map[string]struct{}, len(selected))
-	for _, name := range selected {
-		wanted[name] = struct{}{}
-	}
-
 	filtered := devices.Devices{
 		SystemRAMBytes: devs.SystemRAMBytes,
 		MaxDevices:     devs.MaxDevices,
 		UnifiedMemory:  devs.UnifiedMemory,
 		MMapSupported:  devs.MMapSupported,
 	}
-	for _, device := range devs.Devices {
-		if _, ok := wanted[device.Name]; !ok {
+	// MainGPU indexes the caller's selection in the order supplied.
+	for _, name := range selected {
+		idx := slices.IndexFunc(devs.Devices, func(d devices.DeviceInfo) bool { return d.Name == name })
+		if idx < 0 {
 			continue
 		}
+		device := devs.Devices[idx]
 		filtered.Devices = append(filtered.Devices, device)
 		if strings.HasPrefix(device.Type, "gpu_") {
 			filtered.GPUCount++
@@ -673,8 +651,13 @@ func analysisDevices(devs devices.Devices, selected []string) devices.Devices {
 	return filtered
 }
 
-func autoTensorParallel(profile modelprofile.Profile, devs devices.Devices, cfg ModelConfig) bool {
+func autoTensorParallel(profile modelprofile.Profile, devs devices.Devices, cfg model.Config) bool {
 	if !profile.SupportsTensorParallel || cfg.PtrSplitMode != nil || devs.GPUCount != 2 {
+		return false
+	}
+	// llama.cpp rejects tensor splitting with an expert cache. Dense models
+	// ignore the cache setting at load time.
+	if profile.MoE.IsMoE && cfg.MoECacheSize() > 0 {
 		return false
 	}
 	// Native GLM5 Next TP mirrors MLA/indexer caches on every device.
@@ -682,10 +665,7 @@ func autoTensorParallel(profile modelprofile.Profile, devs devices.Devices, cfg 
 	if profile.Architecture == "glm5-next" {
 		return false
 	}
-	if cfg.FlashAttention != nil && *cfg.FlashAttention == model.FlashAttentionDisabled {
-		return false
-	}
-	if cfg.PtrNGpuLayers != nil && *cfg.PtrNGpuLayers == -1 {
+	if cfg.FlashAttention() == model.FlashAttentionDisabled || cfg.NGpuLayers() == -1 {
 		return false
 	}
 
@@ -699,7 +679,7 @@ func autoTensorParallel(profile modelprofile.Profile, devs devices.Devices, cfg 
 	return count == 2
 }
 
-func calculateProfile(p profileInput, contextWindow, slots int64, cache cacheRecommendation) vram.Result {
+func calculateProfile(p profileInput, contextWindow, slots int64) vram.Result {
 	batchCfg := p.batchConfig
 	batchCfg.PtrNSeqMax = new(int(slots))
 	logical, physical := batchCfg.GenerationBatchSizes(p.generationRows, p.singlePhysicalBatch)
@@ -733,10 +713,9 @@ func calculateProfile(p profileInput, contextWindow, slots int64, cache cacheRec
 	gpuLayers := int64(0)
 	if p.nGpuLayers != nil {
 		gpuLayers = int64(*p.nGpuLayers)
-	} else if !p.hasGPU {
-		gpuLayers = -1
 	}
 
+	k, v := p.cacheTypeK.ToVRAMType(), p.cacheTypeV.ToVRAMType()
 	return vram.Calculate(vram.Input{
 		WeightLoading:               p.weightLoading,
 		LazyTable:                   p.lazyTable,
@@ -775,9 +754,9 @@ func calculateProfile(p profileInput, contextWindow, slots int64, cache cacheRec
 		SWAKeyLength:                p.attn.SWAKeyLength,
 		SWAValueLength:              p.attn.SWAValueLength,
 		HeadCountKVByLayer:          p.attn.HeadCountKVByLayer,
-		BytesPerElement:             cache.bytesPerElement,
-		TypeK:                       cache.ggmlTypeK,
-		TypeV:                       cache.ggmlTypeV,
+		BytesPerElement:             gguf.MaxBytesPerElement(k, v),
+		TypeK:                       k,
+		TypeV:                       v,
 		Slots:                       slots,
 		SlidingWindow:               p.attn.SlidingWindow,
 		SlidingWindowLayers:         p.attn.SlidingWindowLayers,
@@ -811,39 +790,7 @@ func profileVTransposed(p profileInput) bool {
 	return !p.hasGPU
 }
 
-// cacheRecommendations returns cache candidates in quality order while
-// preserving either cache type explicitly selected by the user.
-func cacheRecommendations(typeK, typeV model.GGMLType) []cacheRecommendation {
-	build := func(defaultType model.GGMLType) cacheRecommendation {
-		k := typeK
-		if k == model.GGMLTypeAuto {
-			k = defaultType
-		}
-
-		v := typeV
-		if v == model.GGMLTypeAuto {
-			v = defaultType
-		}
-
-		return cacheRecommendation{
-			typeK:           k.String(),
-			typeV:           v.String(),
-			ggmlTypeK:       k.ToVRAMType(),
-			ggmlTypeV:       v.ToVRAMType(),
-			bytesPerElement: gguf.MaxBytesPerElement(k.ToVRAMType(), v.ToVRAMType()),
-		}
-	}
-
-	f16 := build(model.GGMLTypeF16)
-	q8 := build(model.GGMLTypeQ8_0)
-	if f16.typeK == q8.typeK && f16.typeV == q8.typeV {
-		return []cacheRecommendation{f16}
-	}
-
-	return []cacheRecommendation{f16, q8}
-}
-
-func buildReason(name string, rec RuntimeRecommendation, p profileInput) string {
+func buildReason(name string, rec RuntimeRecommendation) string {
 	var parts []string
 
 	switch name {
@@ -856,7 +803,7 @@ func buildReason(name string, rec RuntimeRecommendation, p profileInput) string 
 	}
 
 	if !rec.Fits {
-		parts = append(parts, "WARNING: exceeds estimated GPU budget")
+		parts = append(parts, "WARNING: requested placement unavailable or exceeds memory budget")
 	}
 
 	return strings.Join(parts, "; ")
@@ -922,18 +869,24 @@ func attentionFactsFromGGUF(a gguf.AttentionFacts) AttentionFacts {
 	}
 }
 
-func buildSystemFacts(devs devices.Devices) SystemFacts {
+func buildSystemFacts(devs devices.Devices, cfg model.Config) SystemFacts {
 	sf := SystemFacts{
 		SystemRAMBytes:     devs.SystemRAMBytes,
 		SupportsGPUOffload: devs.SupportsGPUOffload,
 	}
 
-	// Find the primary GPU (largest free memory).
+	// Without splitting, only the main GPU can hold the model.
+	single := cfg.PtrSplitMode != nil && *cfg.PtrSplitMode == model.SplitModeNone
+	gpu := 0
 	for _, d := range devs.Devices {
 		if !strings.HasPrefix(d.Type, "gpu_") {
 			continue
 		}
 
+		gpu++
+		if single && gpu-1 != cfg.MainGPU() {
+			continue
+		}
 		if sf.GPUName == "" || d.FreeBytes > sf.GPUFreeBytes {
 			sf.GPUName = d.Name
 			sf.GPUType = d.Type

@@ -2,10 +2,10 @@ package pool_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -22,8 +22,10 @@ const MiB int64 = 1 << 20
 // come from the global testModels initialized by initKronk.
 func newSyntheticPool(t *testing.T, snap resman.Snapshot, modelConfigFile string) *pool.Pool {
 	t.Helper()
+	// Keep hardware fixed across the probe and eviction scenarios. Only the
+	// pool quota changes, so AutoTune's 85% hardware limit stays constant.
 	startup := devices.Devices{
-		SystemRAMBytes: uint64(max(snap.RAMBytes, 0)),
+		SystemRAMBytes: uint64(probeRAMBudget),
 		UnifiedMemory:  snap.UnifiedMemory,
 	}
 	for i, device := range snap.Devices {
@@ -39,7 +41,7 @@ func newSyntheticPool(t *testing.T, snap resman.Snapshot, modelConfigFile string
 		startup.SupportsGPUOffload = true
 	}
 	if snap.UnifiedMemory && len(startup.Devices) == 0 {
-		memory := uint64(max(snap.RAMBytes, 0))
+		memory := startup.SystemRAMBytes
 		startup.Devices = []devices.DeviceInfo{{
 			Name:       "Metal",
 			Type:       "gpu_metal",
@@ -231,7 +233,7 @@ func evictsOnSecondLoad(t *testing.T, modelConfigFile, modelA, modelB string, si
 }
 
 // rejectsInfeasibleRequest gives the pool a budget smaller than the
-// model's predicted footprint. checkRequestFitsBudget must reject the
+// model's predicted footprint. Admission must reject the
 // request up front; no eviction should run because there is no
 // reservation that could free enough budget.
 func rejectsInfeasibleRequest(t *testing.T, modelConfigFile, modelA string) {
@@ -240,14 +242,8 @@ func rejectsInfeasibleRequest(t *testing.T, modelConfigFile, modelA string) {
 	defer mgr.Shutdown(context.Background())
 
 	_, err := mgr.AquireModel(context.Background(), modelA)
-	if err == nil {
-		t.Fatal("expected error for infeasible request, got nil")
-	}
-	// checkRequestFitsBudget produces "...max ram budget is..." for RAM
-	// rejections. We assert on the substring to stay resilient to
-	// future wrapping changes.
-	if !strings.Contains(err.Error(), "ram budget") {
-		t.Errorf("unexpected error: %v", err)
+	if !errors.Is(err, pool.ErrNoCapacity) {
+		t.Fatalf("got %v, want ErrNoCapacity", err)
 	}
 
 	if got := numReservations(mgr); got != 0 {

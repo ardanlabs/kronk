@@ -50,7 +50,9 @@ func TestKronkResolvedConfigBasePath(t *testing.T) {
 	}
 
 	modelFile := filepath.Join(m.Path(), "model-Q8_0.gguf")
-	writeCatalogTestGGUF(t, modelFile, nil)
+	if err := os.WriteFile(modelFile, mtpTestHeader(t, 0), 0600); err != nil {
+		t.Fatal(err)
+	}
 	data, err := yaml.Marshal(map[string]Path{
 		"example/model-Q8_0": {ModelFiles: []string{modelFile}},
 	})
@@ -61,7 +63,11 @@ func TestKronkResolvedConfigBasePath(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	cfg, err := m.KronkResolvedConfig("example/model-Q8_0", nil)
+	const id = "example/model-Q8_0"
+	if _, err := m.KronkResolvedConfigWithBudget(id, nil, AutoTuneBudget{}); err == nil {
+		t.Fatal("resolved automatic placement with no GPU")
+	}
+	cfg, err := m.KronkResolvedConfig(id, map[string]ModelConfig{id: {PtrNGpuLayers: new(-1)}})
 	if err != nil {
 		t.Fatalf("KronkResolvedConfig: %v", err)
 	}
@@ -70,13 +76,16 @@ func TestKronkResolvedConfigBasePath(t *testing.T) {
 	}
 	for _, full := range []*bool{nil, new(false), new(true)} {
 		cfg, err := m.KronkResolvedConfig("example/model-Q8_0", map[string]ModelConfig{
-			"example/model-Q8_0": {PtrSWAFull: full},
+			id: {PtrSWAFull: full, PtrNGpuLayers: new(-1), PtrContextWindow: new(4096), PtrNSeqMax: new(2), CacheTypeK: model.GGMLTypeQ8_0},
 		}, true)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if want := full != nil && *full; cfg.SWAFull() != want {
 			t.Errorf("SWAFull: got %t, want %t", cfg.SWAFull(), want)
+		}
+		if cfg.NGpuLayers() != -1 || cfg.ContextWindow() != 4096 || cfg.NSeqMax() != 2 || cfg.CacheTypeK != model.GGMLTypeQ8_0 || cfg.CacheTypeV != model.GGMLTypeF16 {
+			t.Errorf("explicit constraints changed: %s", cfg)
 		}
 	}
 }
@@ -698,139 +707,5 @@ func TestSamplingConfigWithDefaultsLeavesReasoningEffortUnset(t *testing.T) {
 	got = (SamplingConfig{ReasoningEffort: model.ReasoningEffortLow}).WithDefaults()
 	if got.ReasoningEffort != model.ReasoningEffortLow {
 		t.Errorf("explicit ReasoningEffort: got %q, want %q", got.ReasoningEffort, model.ReasoningEffortLow)
-	}
-}
-
-func TestRestoreAutoTunedSizing(t *testing.T) {
-	contextWindow := 131072
-	nSeqMax := 2
-	sizing := ModelConfig{
-		PtrContextWindow: &contextWindow,
-		PtrNSeqMax:       &nSeqMax,
-		CacheTypeK:       model.GGMLTypeQ8_0,
-		CacheTypeV:       model.GGMLTypeQ8_0,
-	}
-	cfg := ModelConfig{
-		PtrContextWindow: new(0),
-		PtrNSeqMax:       new(0),
-		CacheTypeK:       model.GGMLTypeAuto,
-		CacheTypeV:       model.GGMLTypeAuto,
-	}
-
-	restoreAutoTunedSizing(&cfg, sizing)
-
-	if cfg.PtrContextWindow == nil || *cfg.PtrContextWindow != contextWindow {
-		t.Errorf("PtrContextWindow: got %v, want %d", cfg.PtrContextWindow, contextWindow)
-	}
-	if cfg.PtrNSeqMax == nil || *cfg.PtrNSeqMax != nSeqMax {
-		t.Errorf("PtrNSeqMax: got %v, want %d", cfg.PtrNSeqMax, nSeqMax)
-	}
-	if cfg.CacheTypeK != model.GGMLTypeQ8_0 {
-		t.Errorf("CacheTypeK: got %s, want q8_0", cfg.CacheTypeK)
-	}
-	if cfg.CacheTypeV != model.GGMLTypeQ8_0 {
-		t.Errorf("CacheTypeV: got %s, want q8_0", cfg.CacheTypeV)
-	}
-}
-
-func TestRestoreAutoTunedSizingEmpty(t *testing.T) {
-	contextWindow := 131072
-	nSeqMax := 2
-	cfg := ModelConfig{
-		PtrContextWindow: &contextWindow,
-		PtrNSeqMax:       &nSeqMax,
-		CacheTypeK:       model.GGMLTypeQ8_0,
-		CacheTypeV:       model.GGMLTypeQ8_0,
-	}
-
-	restoreAutoTunedSizing(&cfg, ModelConfig{})
-
-	if cfg.PtrContextWindow == nil || *cfg.PtrContextWindow != contextWindow {
-		t.Errorf("PtrContextWindow: got %v, want %d", cfg.PtrContextWindow, contextWindow)
-	}
-	if cfg.PtrNSeqMax == nil || *cfg.PtrNSeqMax != nSeqMax {
-		t.Errorf("PtrNSeqMax: got %v, want %d", cfg.PtrNSeqMax, nSeqMax)
-	}
-	if cfg.CacheTypeK != model.GGMLTypeQ8_0 {
-		t.Errorf("CacheTypeK: got %s, want q8_0", cfg.CacheTypeK)
-	}
-	if cfg.CacheTypeV != model.GGMLTypeQ8_0 {
-		t.Errorf("CacheTypeV: got %s, want q8_0", cfg.CacheTypeV)
-	}
-}
-
-func TestFallbackAutoTuneSizing(t *testing.T) {
-	contextWindow := 16_384
-	nSeqMax := 2
-
-	tests := []struct {
-		name        string
-		metadata    map[string]string
-		constraints ModelConfig
-		wantContext int
-		wantNSeqMax int
-	}{
-		{
-			name: "trained context below default cap",
-			metadata: map[string]string{
-				"general.architecture": "test",
-				"test.context_length":  "4096",
-			},
-			wantContext: 4096,
-			wantNSeqMax: 1,
-		},
-		{
-			name: "missing training context uses default cap",
-			metadata: map[string]string{
-				"general.architecture": "test",
-			},
-			wantContext: 8192,
-			wantNSeqMax: 1,
-		},
-		{
-			name: "explicit sizing is preserved",
-			constraints: ModelConfig{
-				PtrContextWindow: &contextWindow,
-				PtrNSeqMax:       &nSeqMax,
-			},
-			wantContext: contextWindow,
-			wantNSeqMax: nSeqMax,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := fallbackAutoTuneSizing(ModelInfo{Metadata: tt.metadata}, tt.constraints)
-
-			if cfg.PtrContextWindow == nil || *cfg.PtrContextWindow != tt.wantContext {
-				t.Errorf("PtrContextWindow: got %v, want %d", cfg.PtrContextWindow, tt.wantContext)
-			}
-			if cfg.PtrNSeqMax == nil || *cfg.PtrNSeqMax != tt.wantNSeqMax {
-				t.Errorf("PtrNSeqMax: got %v, want %d", cfg.PtrNSeqMax, tt.wantNSeqMax)
-			}
-		})
-	}
-}
-
-func TestAutoTuneApplied(t *testing.T) {
-	contextWindow := 131072
-	nSeqMax := 2
-
-	tests := []struct {
-		name string
-		cfg  ModelConfig
-		want bool
-	}{
-		{"empty analysis", ModelConfig{}, false},
-		{"context only", ModelConfig{PtrContextWindow: &contextWindow}, false},
-		{"complete recommendation", ModelConfig{PtrContextWindow: &contextWindow, PtrNSeqMax: &nSeqMax}, true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := autoTuneApplied(tt.cfg); got != tt.want {
-				t.Errorf("autoTuneApplied: got %t, want %t", got, tt.want)
-			}
-		})
 	}
 }
