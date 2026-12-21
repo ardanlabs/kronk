@@ -29,9 +29,18 @@ type Kronk struct {
 	admissionCh   chan struct{}
 	activeStreams atomic.Int32
 	shutdown      sync.Mutex
-	shutdownFlag  bool
+	state         shutdownState // Guarded by shutdown.
 	modelInfo     model.ModelInfo
 }
+
+type shutdownState uint8
+
+const (
+	modelReady shutdownState = iota
+	modelUnloading
+	modelUnloadFailed
+	modelUnloaded
+)
 
 // New provides the ability to use models in a concurrently safe way.
 func New(opts ...model.Option) (*Kronk, error) {
@@ -175,7 +184,7 @@ func (krn *Kronk) IMCSessions() []model.IMCSessionDetail {
 	krn.shutdown.Lock()
 	defer krn.shutdown.Unlock()
 
-	if krn.shutdownFlag {
+	if krn.state != modelReady {
 		return nil
 	}
 
@@ -187,7 +196,7 @@ func (krn *Kronk) IMCSystemCaches() []model.IMCSystemCacheDetail {
 	krn.shutdown.Lock()
 	defer krn.shutdown.Unlock()
 
-	if krn.shutdownFlag {
+	if krn.state != modelReady {
 		return nil
 	}
 
@@ -200,16 +209,22 @@ func (krn *Kronk) BatchEngineSnapshot() (model.BatchEngineSnapshot, bool) {
 	krn.shutdown.Lock()
 	defer krn.shutdown.Unlock()
 
-	if krn.shutdownFlag {
+	if krn.state != modelReady {
 		return model.BatchEngineSnapshot{}, false
 	}
 
 	return krn.model.BatchEngineSnapshot()
 }
 
-// Unload will close down the loaded model. You should call this only when you
-// are completely done using Kronk.
+// Unload waits for active requests to finish and releases the model. If the
+// wait times out, the handle remains usable. Once model shutdown starts, the
+// handle rejects new requests. If shutdown fails, retry Unload with a fresh
+// context to finish cleanup.
 func (krn *Kronk) Unload(ctx context.Context) error {
+	return krn.unload(ctx, krn.model.Unload)
+}
+
+func (krn *Kronk) unload(ctx context.Context, unloadModel func(context.Context) error) error {
 	if _, exists := ctx.Deadline(); !exists {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
@@ -222,7 +237,7 @@ func (krn *Kronk) Unload(ctx context.Context) error {
 		krn.shutdown.Lock()
 		defer krn.shutdown.Unlock()
 
-		if krn.shutdownFlag {
+		if krn.state == modelUnloading || krn.state == modelUnloaded {
 			return fmt.Errorf("unload: already unloaded")
 		}
 
@@ -235,7 +250,7 @@ func (krn *Kronk) Unload(ctx context.Context) error {
 			}
 		}
 
-		krn.shutdownFlag = true
+		krn.state = modelUnloading
 		return nil
 	}()
 
@@ -245,9 +260,18 @@ func (krn *Kronk) Unload(ctx context.Context) error {
 
 	// -------------------------------------------------------------------------
 
-	if err := krn.model.Unload(ctx); err != nil {
-		return fmt.Errorf("unload: failed to unload model, model-id[%s]: %w", krn.model.ModelInfo().ID, err)
+	// The engine may have stopped accepting work even if cleanup times out.
+	// Allow another cleanup attempt without reopening admission.
+	err = unloadModel(ctx)
+
+	krn.shutdown.Lock()
+	defer krn.shutdown.Unlock()
+
+	if err != nil {
+		krn.state = modelUnloadFailed
+		return fmt.Errorf("unload: failed to unload model, model-id[%s]: %w", krn.modelInfo.ID, err)
 	}
 
+	krn.state = modelUnloaded
 	return nil
 }

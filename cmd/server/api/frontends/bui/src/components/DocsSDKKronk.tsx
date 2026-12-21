@@ -540,7 +540,7 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func (krn *Kronk) Unload(ctx context.Context) error</code>
               </pre>
-              <p className="doc-description">Unload will close down the loaded model. You should call this only when you are completely done using Kronk.</p>
+              <p className="doc-description">Unload waits for active requests to finish and releases the model. If the wait times out, the handle remains usable. Once model shutdown starts, the handle rejects new requests. If shutdown fails, retry Unload with a fresh context to finish cleanup.</p>
             </div>
           </div>
 
