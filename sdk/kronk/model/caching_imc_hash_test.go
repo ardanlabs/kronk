@@ -118,7 +118,7 @@ func TestIMCPrefixHashCollision(t *testing.T) {
 			if media {
 				full := mediaPlan(append(slices.Clone(plan.units), promptUnit{token: 3})...)
 				full.mediaBytes = plan.mediaBytes
-				result = m.processIMCMediaPlans(context.Background(), d, d, full, plan, []llama.Token{3}, nil, time.Now())
+				result = m.processIMCMediaPlans(context.Background(), d, full, plan, []llama.Token{3}, nil, time.Now())
 			} else {
 				result = m.processIMCTokenPlan(context.Background(), d, actual, stable, nil, time.Now())
 			}

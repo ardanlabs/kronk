@@ -235,7 +235,7 @@ func TestIMCStorageRoundTrip(t *testing.T) {
 				stable := promptPlan{units: []promptUnit{{token: 10}, {isMedia: true, media: sha256.Sum256([]byte("image one"))}, {token: 20}, {token: 30}}, textTokens: 3, mediaCount: 1, mediaBytes: [][]byte{[]byte("image one")}}
 				actual := stable
 				actual.units = append(slices.Clone(stable.units), promptUnit{token: 40})
-				result = m.processIMCMediaPlans(t.Context(), d, d, actual, stable, []llama.Token{40}, nil, time.Now())
+				result = m.processIMCMediaPlans(t.Context(), d, actual, stable, []llama.Token{40}, nil, time.Now())
 			} else {
 				result = m.processIMCTokenPlan(t.Context(), d, []llama.Token{10, 20, 30, 40}, []llama.Token{10, 20, 30}, nil, time.Now())
 			}
@@ -375,7 +375,7 @@ func TestIMCStorageDifferentMediaRebuilds(t *testing.T) {
 	stable := promptPlan{units: []promptUnit{{token: 10}, {isMedia: true, media: sha256.Sum256([]byte("image one"))}, {token: 20}}, textTokens: 2, mediaCount: 1, mediaBytes: [][]byte{[]byte("image two")}}
 	actual := stable
 	actual.units = append(slices.Clone(stable.units), promptUnit{token: 40})
-	result := m.processIMCMediaPlans(t.Context(), d, d, actual, stable, []llama.Token{40}, nil, time.Now())
+	result := m.processIMCMediaPlans(t.Context(), d, actual, stable, []llama.Token{40}, nil, time.Now())
 	if result.err != nil || result.cacheIdx != 0 || !result.imcMediaBuild {
 		t.Fatalf("different payload reused a stored image checkpoint: %+v", result)
 	}

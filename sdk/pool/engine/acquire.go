@@ -59,13 +59,17 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 	// Use singleflight to prevent concurrent loads of the same key. The shared
 	// load has a pool-owned lifetime; each caller independently stops waiting
 	// when its request context is canceled.
-	sfStart := time.Now()
-	resultC := c.loadGroup.DoChan(req.Key, func() (any, error) {
+	load := func() (any, error) {
+		req := req // Prepared configuration belongs to this load attempt.
 		loadCtx, finishLoad, err := c.beginLoad(ctx)
 		if err != nil {
 			return zero, err
 		}
 		defer finishLoad()
+
+		if err := c.unloadRejected(loadCtx, req.Key); err != nil {
+			return zero, fmt.Errorf("acquire: %w", err)
+		}
 
 		// Snapshot the ticket before checking the cache so a restoration
 		// between the two can't leave us waiting on a fresh ticket. Only
@@ -125,6 +129,7 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		h, err := c.loader.Load(loadCtx, req)
 		if err != nil {
 			c.resman.Release(ticket)
+			c.releaseSlot()
 			c.log(loadCtx, "acquire",
 				"status", "load-failed-reservation-released",
 				"key", req.Key,
@@ -137,20 +142,24 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 
 		if validator, ok := c.loader.(loader.Validator[H]); ok {
 			if err := validator.Validate(loadCtx, req, h); err != nil {
-				unloadErr := h.Unload(context.WithoutCancel(loadCtx))
-				c.resman.Release(ticket)
+				c.ticketsMu.Lock()
+				c.rejected[req.Key] = rejectedLoad{handle: h, reservation: ticket}
+				c.ticketsMu.Unlock()
+
+				unloadErr := c.unloadRejected(context.WithoutCancel(loadCtx), req.Key)
+				status := "validation-failed-reservation-released"
+				if unloadErr != nil {
+					status = "validation-failed-cleanup-pending"
+				}
 				c.log(loadCtx, "acquire",
-					"status", "validation-failed-reservation-released",
+					"status", status,
 					"key", req.Key,
 					"ERROR", err,
 					"unload-error", unloadErr,
 				)
 				c.LogResmanUsage(loadCtx, "post-failed-validation", "key", req.Key)
 				metrics.AddPoolLoadFailure("validate")
-				if unloadErr != nil {
-					return zero, fmt.Errorf("acquire: validate loaded handle: %w", errors.Join(err, fmt.Errorf("unload: %w", unloadErr)))
-				}
-				return zero, fmt.Errorf("acquire: validate loaded handle: %w", err)
+				return zero, fmt.Errorf("acquire: validate loaded handle: %w", errors.Join(err, unloadErr))
 			}
 		}
 
@@ -169,18 +178,35 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		}
 
 		return h, nil
-	})
+	}
 
+	sfStart := time.Now()
 	var result any
 	var err error
 	var shared bool
-	select {
-	case <-ctx.Done():
-		err = ctx.Err()
-	case sfResult := <-resultC:
-		result = sfResult.Val
-		err = sfResult.Err
-		shared = sfResult.Shared
+	for range 2 {
+		resultC := c.loadGroup.DoChan(req.Key, load)
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case r := <-resultC:
+			result, err = r.Val, r.Err
+			shared = shared || r.Shared
+		}
+		if err != nil || !shared {
+			break
+		}
+
+		// A caller can join after eviction but before the flight returns.
+		// Use the current entry, or retry once if it was removed.
+		if entry, ok := c.cache.GetEntryQuietly(req.Key); ok {
+			result = entry.Value
+			break
+		}
+		if err = ctx.Err(); err != nil {
+			break
+		}
+		err = ErrServerBusy
 	}
 
 	if shared {
@@ -220,7 +246,8 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 // resource manager, evicting idle entries to free either the budget or
 // the items-in-pool cap when necessary.
 //
-// On success it returns the ticket and the resolved plan. On failure
+// On success it returns the ticket and the resolved plan, and the caller
+// also holds an item slot (see tryReserveSlot). On failure
 // it returns ErrServerBusy if no idle victims remain, or a wrapped
 // error from the resource manager / context.
 func (c *Pool[H]) reserveWithEviction(ctx context.Context, newKey string, req resman.PlanRequest) (resman.Ticket, resman.LoadPlan, error) {
@@ -255,12 +282,22 @@ func (c *Pool[H]) reserveWithEviction(ctx context.Context, newKey string, req re
 		return resman.Ticket{}, resman.LoadPlan{}, fmt.Errorf("reserve: %w", err)
 	}
 
+	var hasSlot, reserved bool
+	defer func() {
+		if hasSlot && !reserved {
+			c.releaseSlot()
+		}
+	}()
+
 	for attempt := range maxAttempts {
 
 		// Enforce the items-in-pool cap before attempting to reserve.
 		// Even when budget allows, the cap bounds how many distinct
-		// entries we keep in memory.
-		if int(c.itemsInPool.Load()) >= c.maxItems {
+		// entries we keep in memory, including those still loading.
+		if !hasSlot {
+			hasSlot = c.tryReserveSlot()
+		}
+		if !hasSlot {
 			c.log(ctx, "reserve",
 				"status", "cap-hit",
 				"key", newKey,
@@ -287,6 +324,7 @@ func (c *Pool[H]) reserveWithEviction(ctx context.Context, newKey string, req re
 				"key", newKey,
 				"attempt", attempt,
 			)
+			reserved = true
 			return ticket, plan, nil
 		}
 

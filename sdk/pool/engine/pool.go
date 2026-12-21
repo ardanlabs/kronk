@@ -90,9 +90,17 @@ type Pool[H loader.Handle] struct {
 	cancelLoads  context.CancelFunc
 	loads        sync.WaitGroup
 	shuttingDown bool
+	shutdownMu   sync.Mutex // Serializes rejected handle cleanup across Shutdown calls.
 	ticketsMu    sync.Mutex
 	tickets      map[string]*poolTicket
+	pendingLoads int // Slots held by loads in progress or awaiting cleanup; guarded by ticketsMu.
+	rejected     map[string]rejectedLoad
 	evictionErrs map[string]error
+}
+
+type rejectedLoad struct {
+	handle      loader.Handle
+	reservation resman.Ticket
 }
 
 // A ticket's done channel identifies one eviction attempt. A failed attempt
@@ -140,6 +148,7 @@ func New[H loader.Handle](cfg Config, l loader.Loader[H]) (*Pool[H], error) {
 		loadsCtx:     loadsCtx,
 		cancelLoads:  cancelLoads,
 		tickets:      make(map[string]*poolTicket),
+		rejected:     make(map[string]rejectedLoad),
 		evictionErrs: make(map[string]error),
 	}
 
@@ -226,8 +235,8 @@ func (c *Pool[H]) InvalidateSync(ctx context.Context, key string) error {
 	}
 }
 
-// Shutdown invalidates every entry and waits for all eviction
-// callbacks to drain. Honors the supplied context deadline; if none is
+// Shutdown invalidates every entry, retries rejected loads' cleanup and waits
+// for eviction callbacks to drain. Honors the supplied context deadline; if none is
 // set, defaults to a 45s timeout to match prior behavior.
 func (c *Pool[H]) Shutdown(ctx context.Context) error {
 	if _, exists := ctx.Deadline(); !exists {
@@ -244,22 +253,38 @@ func (c *Pool[H]) Shutdown(ctx context.Context) error {
 	c.clearEvictionErrors()
 	c.cache.InvalidateAll()
 
-	loadsDone := make(chan struct{})
+	loadsDone := make(chan error, 1)
 	go func() {
 		c.loads.Wait()
-		close(loadsDone)
+
+		// Catch handles that completed loading as shutdown began.
+		c.cache.InvalidateAll()
+
+		// No load can modify rejected now. A previous Shutdown may still
+		// be unloading a handle after its caller timed out.
+		c.shutdownMu.Lock()
+		defer c.shutdownMu.Unlock()
+		var errs []error
+		for key := range c.rejected {
+			if ctx.Err() != nil {
+				loadsDone <- ctx.Err()
+				return
+			}
+			if err := c.unloadRejected(ctx, key); err != nil {
+				errs = append(errs, err)
+			}
+		}
+		loadsDone <- errors.Join(errs...)
 	}()
 
 	select {
-	case <-loadsDone:
+	case err := <-loadsDone:
+		if err != nil {
+			return fmt.Errorf("shutdown: %w", err)
+		}
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-
-	// Catch handles that completed loading as shutdown began. Such loads are
-	// never returned to callers, but are briefly cached so normal eviction owns
-	// their unload and reservation cleanup.
-	c.cache.InvalidateAll()
 
 	for c.itemsInPool.Load() > 0 {
 		if key, err := c.firstEvictionError(); err != nil {
@@ -299,8 +324,50 @@ func (c *Pool[H]) beginLoad(parent context.Context) (context.Context, func(), er
 	return ctx, done, nil
 }
 
-// storeLoaded commits a newly loaded handle and reports whether the pool is
-// still accepting acquisitions. During shutdown the handle is stored only so
+// tryReserveSlot claims room under the items-in-pool cap for a new load.
+// A load holds its slot until publication or successful cleanup.
+func (c *Pool[H]) tryReserveSlot() bool {
+	c.ticketsMu.Lock()
+	defer c.ticketsMu.Unlock()
+
+	if int(c.itemsInPool.Load())+c.pendingLoads >= c.maxItems {
+		return false
+	}
+	c.pendingLoads++
+
+	return true
+}
+
+func (c *Pool[H]) releaseSlot() {
+	c.ticketsMu.Lock()
+	defer c.ticketsMu.Unlock()
+	c.pendingLoads--
+}
+
+// unloadRejected runs in the key's singleflight or after all loads drain.
+// Never publish an unvalidated handle, even when unloading it fails.
+func (c *Pool[H]) unloadRejected(ctx context.Context, key string) error {
+	c.ticketsMu.Lock()
+	r, ok := c.rejected[key]
+	c.ticketsMu.Unlock()
+	if !ok {
+		return nil
+	}
+
+	if err := r.handle.Unload(ctx); err != nil {
+		return fmt.Errorf("unload rejected key[%s]: %w", key, err)
+	}
+
+	c.ticketsMu.Lock()
+	defer c.ticketsMu.Unlock()
+	c.resman.Release(r.reservation)
+	c.pendingLoads--
+	delete(c.rejected, key)
+	return nil
+}
+
+// storeLoaded commits a newly loaded handle, consuming the slot held for its
+// load, and reports whether the pool is still accepting acquisitions. During shutdown the handle is stored only so
 // the regular eviction path can unload it and release its reservation.
 func (c *Pool[H]) storeLoaded(key string, ticket resman.Ticket, h H) bool {
 	c.lifecycleMu.Lock()
@@ -311,6 +378,7 @@ func (c *Pool[H]) storeLoaded(key string, ticket resman.Ticket, h H) bool {
 	c.tickets[key] = &poolTicket{reservation: ticket, done: make(chan struct{})}
 	c.cache.Set(key, h)
 	c.itemsInPool.Add(1)
+	c.pendingLoads--
 
 	return !c.shuttingDown
 }

@@ -29,7 +29,7 @@ func (krn *Kronk) acquireAdmission(ctx context.Context) (*model.Model, error) {
 		krn.shutdown.Lock()
 		defer krn.shutdown.Unlock()
 
-		if krn.shutdownFlag {
+		if krn.state != modelReady {
 			return fmt.Errorf("acquire-admission: kronk has been unloaded")
 		}
 

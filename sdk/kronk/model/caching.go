@@ -59,9 +59,9 @@ type cacheResult struct {
 
 	// IMC media cache build — deferred to startSlot because media decoding
 	// requires the mtmd pipeline (projection model + embedding decode).
-	imcMediaBuild    bool  // True if cache build requires the mtmd pipeline (images/audio in cached messages)
-	imcMediaCacheD   D     // Document with cacheable messages + tools for media cache build
-	imcMediaKVCounts []int // Media KV position counts to preserve during text-only media extend
+	imcMediaBuild    bool           // True if cache build requires the mtmd pipeline (images/audio in cached messages)
+	imcMediaPrompt   renderedPrompt // Stable render paired with imcPromptPlan.mediaBytes
+	imcMediaKVCounts []int          // Media KV position counts to preserve during text-only media extend
 }
 
 // imcExpectation travels unchanged from planning to slot startup. The render

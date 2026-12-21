@@ -255,10 +255,16 @@ func TestIMCMediaAppendAfterTextGrowth(t *testing.T) {
 			name = "cached"
 		}
 		t.Run(name, func(t *testing.T) {
+			var renders atomic.Int32
 			krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithProjFile(path.ProjFile),
 				model.WithContextWindow(8192), model.WithNSeqMax(1), model.WithQueueDepth(1), model.WithIMCSessionCapacity(1),
 				model.WithPrefillBatchSize(256), model.WithIncrementalCache(caching), model.WithCacheMinTokens(1),
 				model.WithJinjaScript(template),
+				model.WithLog(func(ctx context.Context, msg string, args ...any) {
+					if msg == "applyJinjaTemplate" {
+						renders.Add(1)
+					}
+				}),
 				model.WithSpeculationMode(model.MustParseSpeculationMode("disabled")))
 			if err != nil {
 				t.Fatal(err)
@@ -301,6 +307,11 @@ func TestIMCMediaAppendAfterTextGrowth(t *testing.T) {
 				if !caching {
 					coldPromptTokens[i] = response.Usage.PromptTokens
 					continue
+				}
+				// A third render can change a time-dependent template after
+				// IMC has validated the stable prefix against the actual prompt.
+				if got := renders.Swap(0); got != 2 {
+					t.Errorf("%s: got %d template renders, want only actual and stable", step.name, got)
 				}
 				if got, want := response.Usage.PromptTokens, coldPromptTokens[i]; got != want {
 					t.Errorf("%s prompt tokens: got %d, want uncached %d", step.name, got, want)

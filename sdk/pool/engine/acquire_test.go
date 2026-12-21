@@ -162,6 +162,80 @@ func TestAcquireValidationFailureUnloadsAndReleases(t *testing.T) {
 	if _, exists := p.cache.GetIfPresent("model"); exists {
 		t.Error("cache contains handle after validation failure")
 	}
+
+	pl.validateErr = nil
+	if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "other", Key: "other"}); err != nil {
+		t.Fatalf("Acquire after validation failure: %v", err)
+	}
+	if err := p.InvalidateSync(t.Context(), "other"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRejectedHandleCleanup(t *testing.T) {
+	validateErr := errors.New("validation failed")
+	unloadErr := errors.New("unload failed")
+	req := loader.LoadRequest{ModelID: "model", Key: "model"}
+
+	for _, retry := range []string{"acquire", "shutdown"} {
+		t.Run(retry, func(t *testing.T) {
+			first := &preparedHandle{unloadErr: unloadErr}
+			pl := &preparedLoader{firstHandle: first, validateErr: validateErr, ramBytes: 100}
+			rm := newTestResourceManager(t)
+			p, err := New(Config{
+				Log:      func(context.Context, string, ...any) {},
+				Resman:   rm,
+				MaxItems: 1,
+			}, pl)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			h, err := p.Acquire(t.Context(), req)
+			if h != nil || !errors.Is(err, validateErr) || !errors.Is(err, unloadErr) {
+				t.Fatalf("Acquire: got %v, %v, want no handle and both errors", h, err)
+			}
+			if _, ok := p.GetExisting(req.Key); ok {
+				t.Fatal("rejected handle published")
+			}
+			if got := rm.Usage().RAMUsed; got != 100 {
+				t.Errorf("RAM after rejection: got %d, want 100", got)
+			}
+
+			pl.validateErr = nil
+			// There is enough RAM for another load, but no free item slot.
+			if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "other", Key: "other"}); !errors.Is(err, ErrServerBusy) {
+				t.Fatalf("other key: got %v, want ErrServerBusy", err)
+			}
+
+			switch retry {
+			case "acquire":
+				h, err = p.Acquire(t.Context(), req)
+			case "shutdown":
+				err = p.Shutdown(t.Context())
+			}
+			if h != nil || !errors.Is(err, unloadErr) || first.unloadCalls.Load() != 2 {
+				t.Fatalf("retry: got %v, %v, unloads %d, want no handle and second unload failure", h, err, first.unloadCalls.Load())
+			}
+			if got := rm.Usage().RAMUsed; got != 100 {
+				t.Fatalf("RAM after failed retry: got %d, want 100", got)
+			}
+
+			first.unloadErr = nil
+			if retry == "acquire" {
+				h, err = p.Acquire(t.Context(), req)
+				if err != nil || h == nil || h == first || first.unloadCalls.Load() != 3 {
+					t.Fatalf("Acquire: got %v, %v, want replacement after successful cleanup", h, err)
+				}
+			}
+			if err := p.Shutdown(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := rm.Usage().RAMUsed; got != 0 || first.unloadCalls.Load() != 3 {
+				t.Errorf("shutdown: got RAM %d, unloads %d, want 0 and 3", got, first.unloadCalls.Load())
+			}
+		})
+	}
 }
 
 func newUnloadPool(t *testing.T, pl *preparedLoader, ttl time.Duration) (*Pool[*preparedHandle], loader.LoadRequest) {
@@ -251,6 +325,98 @@ func TestAcquireDuringUnload(t *testing.T) {
 				}
 				if u := p.ResourceManager().Usage(); len(u.Reservations) != items || u.RAMUsed != int64(items) || p.ItemsInPool() != items {
 					t.Errorf("got %d items and usage %+v, want %d resident models", p.ItemsInPool(), u, items)
+				}
+			})
+		})
+	}
+}
+
+func TestAcquireAfterInvalidatedFlight(t *testing.T) {
+	loadErr := errors.New("replacement failed validation")
+	for _, tt := range []struct {
+		name            string
+		validateErr     error
+		invalidateAgain bool
+		wantErr         error
+		wantItems       int
+	}{
+		{name: "shared replacement", wantItems: 1},
+		{name: "replacement fails", validateErr: loadErr, wantErr: loadErr},
+		{name: "replacement invalidated", invalidateAgain: true, wantErr: ErrServerBusy},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// Pause after publication, before singleflight delivers the handle.
+				resume := make(chan struct{})
+				log := func(_ context.Context, event string, args ...any) {
+					if event == "acquire" && len(args) >= 2 && args[1] == "cache-set" {
+						<-resume
+					}
+				}
+				old := &preparedHandle{}
+				pl := &preparedLoader{firstHandle: old}
+				rm := newTestResourceManager(t)
+				p, err := New(Config{Log: log, Resman: rm, MaxItems: 1}, pl)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				ctx := t.Context()
+				req := loader.LoadRequest{ModelID: "a", Key: "a"}
+				type result struct {
+					h   *preparedHandle
+					err error
+				}
+				results := make(chan result, 3)
+				acquire := func() {
+					h, err := p.Acquire(ctx, req)
+					results <- result{h, err}
+				}
+				go acquire()
+				synctest.Wait()
+				if err := p.InvalidateSync(ctx, req.Key); err != nil {
+					t.Fatal(err)
+				}
+				if old.unloadCalls.Load() != 1 || len(results) != 0 {
+					t.Fatal("expected the first handle unloaded before Acquire returned")
+				}
+
+				// Both new callers join the old flight. Hold the replacement open
+				// until all waiters have had a chance to join it as well.
+				pl.validateErr = tt.validateErr
+				pl.releaseLoad = make(chan struct{})
+				go acquire()
+				go acquire()
+				synctest.Wait()
+				resume <- struct{}{}
+				synctest.Wait()
+				close(pl.releaseLoad)
+				if tt.invalidateAgain {
+					synctest.Wait()
+					if err := p.InvalidateSync(ctx, req.Key); err != nil {
+						t.Fatal(err)
+					}
+				}
+				close(resume)
+
+				for range 3 {
+					got := <-results
+					if !errors.Is(got.err, tt.wantErr) {
+						t.Fatalf("Acquire: got %v, want %v", got.err, tt.wantErr)
+					}
+					current, ok := p.GetExisting(req.Key)
+					if got.h == old || got.h != current || ok != (tt.wantErr == nil) {
+						t.Fatalf("Acquire: got %p, current %p, unloaded %p", got.h, current, old)
+					}
+				}
+				if pl.prepareCalls != 2 {
+					t.Errorf("preparations: got %d, want 2", pl.prepareCalls)
+				}
+				if got := len(rm.Usage().Reservations); got != tt.wantItems || p.ItemsInPool() != tt.wantItems {
+					t.Errorf("got %d reservations and %d items, want %d each", got, p.ItemsInPool(), tt.wantItems)
+				}
+				if err := p.Shutdown(ctx); err != nil {
+					t.Fatal(err)
 				}
 			})
 		})
@@ -353,6 +519,13 @@ func TestAcquireForeignReservation(t *testing.T) {
 	}
 	if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "a", Key: "a"}); !errors.Is(err, resman.ErrDuplicateKey) {
 		t.Fatalf("Acquire: got %v, want ErrDuplicateKey", err)
+	}
+
+	if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "b", Key: "b"}); err != nil {
+		t.Fatalf("Acquire after reservation failure: %v", err)
+	}
+	if err := p.InvalidateSync(t.Context(), "b"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -540,6 +713,168 @@ func TestInvalidateSyncRestoresActiveHandle(t *testing.T) {
 	if err := p.InvalidateSync(ctx, key); err != nil {
 		t.Fatalf("second InvalidateSync: %v", err)
 	}
+}
+
+// gatedLoader holds every load open until gate is closed.
+type gatedLoader struct {
+	started atomic.Int32
+	gate    chan struct{}
+	loadErr error
+}
+
+func (*gatedLoader) Plan(_ context.Context, req loader.LoadRequest) (resman.PlanRequest, error) {
+	return resman.PlanRequest{Key: req.Key, RAMBytes: 1}, nil
+}
+
+func (gl *gatedLoader) Load(context.Context, loader.LoadRequest) (*preparedHandle, error) {
+	gl.started.Add(1)
+	<-gl.gate
+	if gl.loadErr != nil {
+		return nil, gl.loadErr
+	}
+	return &preparedHandle{}, nil
+}
+
+func (*gatedLoader) Display(*preparedHandle, string) loader.Display {
+	return loader.Display{}
+}
+
+// Loads still in progress must count against the items-in-pool cap, and a
+// load that fails must give its slot back.
+func TestAcquireConcurrentLoadsRespectMaxItems(t *testing.T) {
+	loadErr := errors.New("load failed")
+
+	for _, tt := range []struct {
+		name      string
+		loadErr   error
+		wantItems int
+	}{
+		{name: "loads succeed", wantItems: 2},
+		{name: "loads fail", loadErr: loadErr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				gl := &gatedLoader{gate: make(chan struct{}), loadErr: tt.loadErr}
+				p, err := New(Config{
+					Log:      func(context.Context, string, ...any) {},
+					Resman:   newTestResourceManager(t),
+					MaxItems: 2,
+				}, gl)
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+
+				keys := []string{"a", "b", "c"}
+				errs := make(chan error, len(keys))
+				for _, key := range keys {
+					go func() {
+						_, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: key, Key: key})
+						errs <- err
+					}()
+				}
+				synctest.Wait()
+
+				if got := gl.started.Load(); got != 2 {
+					t.Errorf("loads in progress: got %d, want 2", got)
+				}
+				close(gl.gate)
+
+				var busy int
+				for range keys {
+					switch err := <-errs; {
+					case errors.Is(err, ErrServerBusy):
+						busy++
+					case !errors.Is(err, tt.loadErr):
+						t.Errorf("Acquire: got %v, want %v", err, tt.loadErr)
+					}
+				}
+				if busy != 1 {
+					t.Errorf("server busy errors: got %d, want 1", busy)
+				}
+				if got := p.ItemsInPool(); got != tt.wantItems {
+					t.Errorf("ItemsInPool: got %d, want %d", got, tt.wantItems)
+				}
+
+				// Failed loads must give their slots back.
+				gl.loadErr = nil
+				for _, key := range []string{"d", "e"} {
+					if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: key, Key: key}); err != nil {
+						t.Fatalf("Acquire %s: %v", key, err)
+					}
+				}
+				synctest.Wait()
+				if got := p.ItemsInPool(); got != 2 {
+					t.Errorf("ItemsInPool after more loads: got %d, want 2", got)
+				}
+
+				if err := p.Shutdown(t.Context()); err != nil {
+					t.Fatalf("Shutdown: %v", err)
+				}
+			})
+		})
+	}
+}
+
+func TestAcquireResidentAndLoadingRespectMaxItems(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gl := &gatedLoader{gate: make(chan struct{})}
+		close(gl.gate)
+		p, err := New(Config{
+			Log:      func(context.Context, string, ...any) {},
+			Resman:   newTestResourceManager(t),
+			MaxItems: 2,
+		}, gl)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ctx := t.Context()
+		a, err := p.Acquire(ctx, loader.LoadRequest{ModelID: "a", Key: "a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.activeStreams.Store(1)
+
+		// Keep B loading while C competes for the last slot. A is not evictable.
+		gl.gate = make(chan struct{})
+		acquire := func(key string) <-chan error {
+			result := make(chan error, 1)
+			go func() {
+				_, err := p.Acquire(ctx, loader.LoadRequest{ModelID: key, Key: key})
+				result <- err
+			}()
+			synctest.Wait()
+			return result
+		}
+		b := acquire("b")
+		c := acquire("c")
+		if got := p.ItemsInPool(); got != 1 {
+			t.Errorf("ItemsInPool while loading b: got %d, want 1", got)
+		}
+		if got := gl.started.Load(); got != 2 {
+			t.Errorf("loads started: got %d, want 2", got)
+		}
+		select {
+		case err := <-c:
+			if !errors.Is(err, ErrServerBusy) {
+				t.Errorf("Acquire c: got %v, want ErrServerBusy", err)
+			}
+		default:
+			t.Error("Acquire c blocked instead of returning ErrServerBusy")
+		}
+
+		close(gl.gate)
+		if err := <-b; err != nil {
+			t.Errorf("Acquire b: %v", err)
+		}
+		if got := p.ItemsInPool(); got != 2 {
+			t.Errorf("ItemsInPool after loading b: got %d, want 2", got)
+		}
+		a.activeStreams.Store(0)
+		if err := p.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestNewTTL(t *testing.T) {

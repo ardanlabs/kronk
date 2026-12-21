@@ -64,8 +64,9 @@ type Preparer interface {
 }
 
 // Validator is an optional loader extension for checking a fully initialized
-// handle before the pool publishes it. The pool unloads the handle and releases
-// its reservation when validation fails.
+// handle before the pool publishes it. A rejected handle keeps its reservation
+// until unload succeeds. The pool retries cleanup on the next acquisition of
+// the same key or at shutdown.
 type Validator[H Handle] interface {
 	Validate(ctx context.Context, req LoadRequest, h H) error
 }

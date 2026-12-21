@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ardanlabs/bucky/pkg/audio"
@@ -441,6 +442,7 @@ type Stream struct {
 	doneC  chan struct{}
 
 	closeOnce sync.Once
+	resetPCM  atomic.Bool // The worker signals a session boundary to the producer.
 
 	// Worker-owned; only touched on the run goroutine.
 	buf          []float32
@@ -628,6 +630,13 @@ func (s *Stream) FeedPCM(ctx context.Context, raw []byte, f AudioFormat) error {
 // state (resampler, partial-frame remainder) and must only be called
 // from the single producer goroutine.
 func (s *Stream) convert(raw []byte, f AudioFormat) []float32 {
+	if s.resetPCM.Swap(false) {
+		s.pcmRem = s.pcmRem[:0]
+		if s.resampler != nil {
+			s.resampler.Reset()
+		}
+	}
+
 	if f.Channels < 1 {
 		f.Channels = 1
 	}
@@ -937,6 +946,7 @@ func (s *Stream) doReset(rc ResetConfig) error {
 		s.baseMs = 0
 	}
 
+	s.resetPCM.Store(true)
 	if s.cfg.EmitResetEvent {
 		s.emitEvent(Event{Kind: EventReset, StartMs: s.baseMs, EndMs: s.baseMs})
 	}

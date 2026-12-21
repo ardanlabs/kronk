@@ -8,7 +8,7 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
-func (m *Model) processIMCMediaTokenPlan(ctx context.Context, d, stableD D, actualPrompt, stablePrompt renderedPrompt, actualMedia, stableMedia [][]byte, system []llama.Token, requestStart time.Time) cacheResult {
+func (m *Model) processIMCMediaTokenPlan(ctx context.Context, d D, actualPrompt, stablePrompt renderedPrompt, actualMedia, stableMedia [][]byte, system []llama.Token, requestStart time.Time) cacheResult {
 	result := cacheResult{modifiedD: d}
 	actual, err := buildPromptPlan(m.vocab, actualPrompt, actualMedia)
 	if err != nil {
@@ -25,16 +25,22 @@ func (m *Model) processIMCMediaTokenPlan(ctx context.Context, d, stableD D, actu
 		m.log(ctx, "imc-media-cache", "status", "plan-fallback", "cache_mode", "token-v2", "reason", "non-text-or-empty-tail")
 		return result
 	}
-	return m.processIMCMediaPlans(ctx, d, stableD, actual, stable, tail, system, requestStart)
+
+	// Native preparation must use the same render as the validated plan.
+	// A time-dependent template can change even within a single request.
+	result = m.processIMCMediaPlans(ctx, d, actual, stable, tail, system, requestStart)
+	result.imcMediaPrompt = stablePrompt
+	return result
 }
 
-func (m *Model) processIMCMediaPlans(ctx context.Context, d, stableD D, actual, stable promptPlan, defaultTail, system []llama.Token, requestStart time.Time) cacheResult {
-	result := cacheResult{modifiedD: d,
+func (m *Model) processIMCMediaPlans(ctx context.Context, d D, actual, stable promptPlan, defaultTail, system []llama.Token, requestStart time.Time) cacheResult {
+	result := cacheResult{
+		modifiedD:            d,
 		imcTokenPlan:         true,
 		imcTailTokens:        slices.Clone(defaultTail),
 		imcPromptPlan:        stable,
 		imcNewCachedMsgCount: messageCount(d),
-		imcMediaCacheD:       stableD}
+	}
 	if len(system) >= len(stable.units) || !stable.hasTextPrefix(system) {
 		m.log(ctx, "imc", "status", "system-cache-skipped", "reason", "render-not-prefix-compatible")
 		system = nil

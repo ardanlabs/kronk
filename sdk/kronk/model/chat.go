@@ -368,7 +368,7 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 
 		if object == ObjectChatMedia {
 			system := m.imcSystemTokens(ctx, stableD)
-			cache = m.processIMCMediaTokenPlan(ctx, d, stableD, actualPrompt, stablePrompt, actualMedia, stableMedia, system, requestStart)
+			cache = m.processIMCMediaTokenPlan(ctx, d, actualPrompt, stablePrompt, actualMedia, stableMedia, system, requestStart)
 		} else {
 			actual := llama.Tokenize(m.vocab, actualPrompt.text, m.addBOSToken, true)
 			stable := actual
@@ -483,7 +483,7 @@ func (m *Model) submitToBatchEngine(ctx context.Context, ch chan ChatResponse, i
 		imcClearSeq:           cache.imcClearSeq,
 		imcNewCachedTokens:    cache.imcNewCachedTokens,
 		imcMediaBuild:         cache.imcMediaBuild,
-		imcMediaCacheD:        cache.imcMediaCacheD,
+		imcMediaPrompt:        cache.imcMediaPrompt,
 		imcMediaKVCounts:      cache.imcMediaKVCounts,
 		imcMediaSamplerTokens: cache.imcMediaSamplerTokens,
 	}

@@ -81,7 +81,7 @@ type chatJob struct {
 
 	// IMC media cache build — deferred media decode using mtmd pipeline.
 	imcMediaBuild         bool            // True if cache build requires the mtmd pipeline (images/audio)
-	imcMediaCacheD        D               // Document with cacheable messages + tools for media cache build
+	imcMediaPrompt        renderedPrompt  // Stable render paired with imcPromptPlan.mediaBytes
 	imcMediaKVCounts      []int           // Media KV position counts to preserve during text-only media extend
 	imcMediaSamplerTokens []llama.Token   // Authoritative mtmd text tokens in the stable media cache prefix.
 	imcMediaNativeChunks  []imcMediaChunk // Authoritative mtmd chunk stream for validating a media append.

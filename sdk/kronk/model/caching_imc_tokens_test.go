@@ -734,7 +734,7 @@ func TestIMCPlannerSessionSelection(t *testing.T) {
 					}
 					var result cacheResult
 					if media {
-						result = m.processIMCMediaPlans(ctx, d, d, actual, stable, []llama.Token{9}, nil, time.Now())
+						result = m.processIMCMediaPlans(ctx, d, actual, stable, []llama.Token{9}, nil, time.Now())
 					} else {
 						result = m.processIMCTokenPlan(ctx, d, actualTokens, stableTokens, nil, time.Now())
 					}
