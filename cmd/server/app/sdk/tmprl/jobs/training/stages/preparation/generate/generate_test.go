@@ -868,6 +868,61 @@ func TestDocumentQuestionCap(t *testing.T) {
 	}
 }
 
+func TestMidpointSelectionAfterReview(t *testing.T) {
+	sequential := []int{0, 1, 2, 3, 4, 5, 6, 7}
+	for _, tc := range []struct {
+		name  string
+		limit int
+		want  []int
+	}{
+		{"three remaining", 6, []int{1, 3, 6, 0, 4, 7, 2, 5}},
+		{"one remaining", 4, []int{4, 5, 6, 7, 0, 1, 2, 3}},
+		{"review fills cap", 3, sequential},
+		{"unlimited", 0, sequential},
+		{"more slots than passages", 20, sequential},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input, initial := evaluationInput(t)
+			input.Preparation.Input.Request.MaxQuestions = tc.limit
+			if err := input.Workspace.Remove(checkpoint.File); err != nil {
+				t.Fatal(err)
+			}
+			state, _, err := checkpoint.Load(t.Context(), input, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, r := range initial.Records[:8] {
+				state.Units = append(state.Units, preparation.SourceUnit{Reference: fmt.Sprintf("harbor-%d", i), Evidence: r.Evidence, Targets: []string{r.Target}})
+			}
+			if err := tmprl.WriteJSON(input.Workspace, checkpoint.File, state); err != nil {
+				t.Fatal(err)
+			}
+
+			// Stop after the review is saved, before the first model call.
+			stopped := errors.New("stopped")
+			input.SafePoint = func(context.Context, string) error { return stopped }
+			input.Preparation.Completer = completer{}
+			for attempt := range 2 {
+				if _, err := (generate.Step{Verify: verify.Batch}).Execute(t.Context(), input); !errors.Is(err, stopped) {
+					t.Fatalf("expected stop: %v", err)
+				}
+				saved := savedState(t, input)
+				if !slices.Equal(saved.Records, input.Review.Records) || len(saved.Units) != len(tc.want) {
+					t.Fatal("lost approved records or passages")
+				}
+				for i, index := range tc.want {
+					if !reflect.DeepEqual(saved.Units[i], state.Units[index]) {
+						t.Fatalf("attempt %d, passage %d: got %s, want %s", attempt, i, saved.Units[i].Reference, state.Units[index].Reference)
+					}
+				}
+				if attempt == 0 {
+					reopen(t, &input)
+				}
+			}
+		})
+	}
+}
+
 func TestFiveQuestionCapWithReviewedPassage(t *testing.T) {
 	input, state := evaluationInput(t)
 	input.Preparation.Input.Request.MaxQuestions = 5

@@ -641,10 +641,13 @@ func testPreparationOnlySavedDataset(t *testing.T, db *moxiedb.DB) {
 		content string
 		limit   int
 		added   int
+		skipped int
 	}{
-		{"replace all initial duplicates", content + "\n", 5, 5},
-		{"replace partial overlap", content + "\n\n", 8, 8},
-		{"no unused facts", exhausted.String(), 5, 0},
+		{"replace all initial duplicates", content + "\n", 5, 5, 5},
+		// With five slots after preview, the midpoints differ from the
+		// original two (devices 05 and 15). Only the three previews overlap.
+		{"replace partial overlap", content + "\n\n", 8, 8, 3},
+		{"no unused facts", exhausted.String(), 5, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			destination, err := service.Create(ctx, tc.name)
@@ -697,7 +700,7 @@ func testPreparationOnlySavedDataset(t *testing.T, db *moxiedb.DB) {
 			if repeated.Status != tmprl.StatusCompleted || prepared == nil || prepared.SavedRecordCount != 6+tc.added || prepared.SavedVersion != destination.Version+1 || head.Version != prepared.SavedVersion || state.FailureReason != "" || state.DatasetRecordCount != len(saved) {
 				t.Fatalf("overlap did not replace the missing contribution: %+v state %+v", prepared, state)
 			}
-			if prepared.SavedSkippedRecords != 5 || state.SkippedRecordCount != 5 || optimization.ValidateRecords(saved) != nil {
+			if prepared.SavedSkippedRecords != tc.skipped || state.SkippedRecordCount != tc.skipped || optimization.ValidateRecords(saved) != nil {
 				t.Fatalf("duplicates were not excluded and counted: %+v, %+v", prepared, saved)
 			}
 			for _, record := range saved[6:] {
