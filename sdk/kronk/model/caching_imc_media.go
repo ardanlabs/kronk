@@ -127,10 +127,10 @@ func (p *imcMediaPreparation) free() {
 	p.span.End()
 }
 
-// newIMCMediaPreparation tokenizes the cache document but does not encode or
+// newIMCMediaPreparation tokenizes the stable prompt but does not encode or
 // prefill it. The caller owns the returned native resources until completion
 // or slot teardown.
-func (m *Model) newIMCMediaPreparation(ctx context.Context, cacheD D, seqID llama.SeqId, mtmdCtx mtmd.Context) (*imcMediaPreparation, error) {
+func (m *Model) newIMCMediaPreparation(ctx context.Context, prompt renderedPrompt, media [][]byte, seqID llama.SeqId, mtmdCtx mtmd.Context) (*imcMediaPreparation, error) {
 	ctx, span := otel.AddSpan(ctx, "imc-media-cache-build",
 		attribute.Int("seq", int(seqID)),
 	)
@@ -142,16 +142,10 @@ func (m *Model) newIMCMediaPreparation(ctx context.Context, cacheD D, seqID llam
 		}
 	}()
 
-	// Step 1: Create prompt and extract media bytes from the cache document.
-	prompt, media, err := m.createPrompt(ctx, cacheD)
-	if err != nil {
-		return nil, fmt.Errorf("imc-media-cache: unable to create prompt: %w", err)
-	}
-
 	m.log(ctx, "imc-media-cache", "status", "prompt-created", "seq", seqID,
 		"prompt_len", len(prompt.text), "media_count", len(media))
 
-	// Step 2: Create bitmaps from raw media bytes. Images are decoded in Go
+	// Step 1: Create bitmaps from raw media bytes. Images are decoded in Go
 	// (newMediaBitmap) and built via the stable mtmd_bitmap_init core API;
 	// audio still goes through the mtmd-helper. Reject any payload that fails
 	// to decode so we surface a precise error instead of a generic tokenization
@@ -171,7 +165,7 @@ func (m *Model) newIMCMediaPreparation(ctx context.Context, cacheD D, seqID llam
 		p.bitmaps[i] = bmp
 	}
 
-	// Step 3: Tokenize the rendered prompt as explicit ordered text and bitmap
+	// Step 2: Tokenize the rendered prompt as explicit ordered text and bitmap
 	// parts, producing the same interleaved chunk stream used for generation.
 	if err := ctx.Err(); err != nil {
 		return nil, err

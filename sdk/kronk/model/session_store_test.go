@@ -150,7 +150,7 @@ func TestIMCReclaimsOversizedBuffersOnlyOnShorterRebuild(t *testing.T) {
 					if media {
 						stable := mediaPlan(promptUnit{token: 1}, promptUnit{isMedia: true})
 						actual := mediaPlan(promptUnit{token: 1}, promptUnit{isMedia: true}, promptUnit{token: 9})
-						result = m.processIMCMediaPlans(ctx, d, d, actual, stable, []llama.Token{9}, nil, time.Now())
+						result = m.processIMCMediaPlans(ctx, d, actual, stable, []llama.Token{9}, nil, time.Now())
 					} else {
 						result = m.processIMCTokenPlan(ctx, d, []llama.Token{1, 2, 9}, []llama.Token{1, 2}, nil, time.Now())
 					}

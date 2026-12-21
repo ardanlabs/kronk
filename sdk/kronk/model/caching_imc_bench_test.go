@@ -218,7 +218,7 @@ func BenchmarkIMCMediaPlan(b *testing.B) {
 			ctx := b.Context()
 			b.ReportAllocs()
 			for b.Loop() {
-				plan := m.processIMCMediaPlans(ctx, d, d, actual, stable, []llama.Token{3}, nil, time.Now())
+				plan := m.processIMCMediaPlans(ctx, d, actual, stable, []llama.Token{3}, nil, time.Now())
 				if plan.err != nil || plan.imcMatchKind != "exact" || plan.cacheIdx != 258 {
 					b.Fatalf("media plan: got %s/%d, %v; want exact/258", plan.imcMatchKind, plan.cacheIdx, plan.err)
 				}

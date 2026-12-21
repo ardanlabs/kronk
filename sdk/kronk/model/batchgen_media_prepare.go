@@ -42,7 +42,7 @@ func (e *batchEngine) queueMediaSetup(s *slot) {
 		if job.imcMediaBuild || job.imcMediaAppend {
 			// Position and cached-prefix selection belong to the batch loop,
 			// after restore. Tokenization does not need either of them.
-			setup.media, setup.err = e.model.newIMCMediaPreparation(ctx, job.imcMediaCacheD, seqID, mtmdCtx)
+			setup.media, setup.err = e.model.newIMCMediaPreparation(ctx, job.imcMediaPrompt, job.imcPromptPlan.mediaBytes, seqID, mtmdCtx)
 			return
 		}
 		setup.err = setup.prepare(ctx, mtmdCtx, job.prompt, job.media)

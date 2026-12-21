@@ -88,7 +88,7 @@ func TestProcessIMCMediaPlansMatches(t *testing.T) {
 			publishTestIMCPrefixes(m)
 			d := D{"messages": []D{{"role": "user", "content": "test"}}}
 			session.cache.cachedRenderInputHash, _ = m.imcRenderFingerprint(d, dMessages(d))
-			result := m.processIMCMediaPlans(context.Background(), d, d, tt.actual, tt.stable, []llama.Token{9}, nil, time.Now())
+			result := m.processIMCMediaPlans(context.Background(), d, tt.actual, tt.stable, []llama.Token{9}, nil, time.Now())
 			if result.imcMatchKind != tt.wantMatch {
 				t.Fatalf("imcMatchKind = %q, want %q", result.imcMatchKind, tt.wantMatch)
 			}
@@ -145,7 +145,7 @@ func TestProcessIMCMediaAnchorPlanningIsImmutableAndUsesLogicalPosition(t *testi
 	publishTestIMCPrefixes(m)
 	d := D{"messages": []D{{"role": "user", "content": "test"}}}
 
-	result := m.processIMCMediaPlans(context.Background(), d, d, actual, stable, []llama.Token{4}, nil, time.Now())
+	result := m.processIMCMediaPlans(context.Background(), d, actual, stable, []llama.Token{4}, nil, time.Now())
 
 	if result.imcSession != session || result.imcSessionID != session.id || !session.reserved || !other.reserved {
 		t.Fatalf("media binding: got session %p/%d reservations %t/%t, want %p/%d true/true", result.imcSession, result.imcSessionID, session.reserved, other.reserved, session, session.id)
@@ -223,7 +223,7 @@ func TestIMCCommitMediaAdvanceAndReuse(t *testing.T) {
 	other := &imcSession{cache: &imcPrefix{totalTokensCached: 1}, lastUsed: time.Now().Add(-time.Minute)}
 	m.imcSessions = append(m.imcSessions, other)
 	exactActual := mediaPlan(append(append([]promptUnit{}, advanced.units...), promptUnit{token: 9})...)
-	exact := m.processIMCMediaPlans(context.Background(), d, d, exactActual, advanced, []llama.Token{9}, nil, time.Now())
+	exact := m.processIMCMediaPlans(context.Background(), d, exactActual, advanced, []llama.Token{9}, nil, time.Now())
 	if exact.imcMatchKind != "exact" {
 		t.Fatalf("advanced exact match = %q, want exact", exact.imcMatchKind)
 	}
@@ -233,7 +233,7 @@ func TestIMCCommitMediaAdvanceAndReuse(t *testing.T) {
 	}
 
 	nextActual := mediaPlan(append(append([]promptUnit{}, next.units...), promptUnit{token: 9})...)
-	appendResult := m.processIMCMediaPlans(context.Background(), d, d, nextActual, next, []llama.Token{9}, nil, time.Now())
+	appendResult := m.processIMCMediaPlans(context.Background(), d, nextActual, next, []llama.Token{9}, nil, time.Now())
 	if appendResult.imcMatchKind != "anchor" || !reflect.DeepEqual(appendResult.imcNewCacheTokens, []llama.Token{4}) {
 		t.Fatalf("next append = kind %q tokens %v, want anchor [4]", appendResult.imcMatchKind, appendResult.imcNewCacheTokens)
 	}
@@ -265,7 +265,7 @@ func TestProcessIMCMediaPlansRebuildsExactPlanWhenRenderFingerprintChanges(t *te
 	publishTestIMCPrefixes(m)
 	session.cache.cachedRenderInputHash, _ = m.imcRenderFingerprint(priorD, dMessages(priorD))
 
-	result := m.processIMCMediaPlans(context.Background(), currentD, currentD, actual, stable, []llama.Token{9}, nil, time.Now())
+	result := m.processIMCMediaPlans(context.Background(), currentD, actual, stable, []llama.Token{9}, nil, time.Now())
 	if result.imcMatchKind != "rebuild" {
 		t.Errorf("imcMatchKind: got %q, want %q", result.imcMatchKind, "rebuild")
 	}
@@ -448,7 +448,7 @@ func TestProcessIMCMediaPlansReusesTextSessionForFirstMedia(t *testing.T) {
 	publishTestIMCPrefixes(m)
 	d := D{"messages": []D{{"role": "user", "content": "test"}}}
 
-	result := m.processIMCMediaPlans(context.Background(), d, d, actual, stable, []llama.Token{9}, nil, time.Now())
+	result := m.processIMCMediaPlans(context.Background(), d, actual, stable, []llama.Token{9}, nil, time.Now())
 
 	if result.imcMatchKind != "media-append" || result.imcSession != session || result.cacheIdx != 2 {
 		t.Fatalf("text-to-media result = kind %q, session %p, cache index %d; want media-append, %p, 2", result.imcMatchKind, result.imcSession, result.cacheIdx, session)
@@ -539,7 +539,7 @@ func TestMediaPlannerRebuildsIncompatibleSessions(t *testing.T) {
 			m := Model{log: func(context.Context, string, ...any) {}, imcSessions: []*imcSession{session}}
 			publishTestIMCPrefixes(&m)
 			d := D{"messages": []D{{"role": "user", "content": "private media"}}}
-			result := m.processIMCMediaPlans(context.Background(), d, d, actual, stable, []llama.Token{9}, nil, time.Now())
+			result := m.processIMCMediaPlans(context.Background(), d, actual, stable, []llama.Token{9}, nil, time.Now())
 			if result.err != nil || result.imcMatchKind != "rebuild" || result.cacheIdx != 0 || !result.imcMediaBuild || !session.reserved {
 				t.Errorf("incompatible plan: got error %v kind %s prefix %d build %t reserved %t, want nil/rebuild/0/true/true", result.err, result.imcMatchKind, result.cacheIdx, result.imcMediaBuild, session.reserved)
 			}
