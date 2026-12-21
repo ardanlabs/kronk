@@ -409,7 +409,7 @@ type AdapterConfig struct {
 //
 // Set model-id to use a separate draft GGUF (classic speculative decoding;
 // requires nseq-max: 1). Omit model-id and set only ndraft to override the
-// draft-token count for an automatically selected MTP, DSpark, or DFlash2
+// draft-token count for an automatically selected MTP, DFlash2, or DSpark
 // drafter (defaults to 3 when unset).
 type DraftModelConfig struct {
 	Devices       []string  `yaml:"devices,omitempty"`

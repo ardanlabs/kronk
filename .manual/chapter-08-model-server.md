@@ -564,11 +564,11 @@ target's repository and revision. Use `url` for a different source. Optional
 `size` gives the byte count. Set `draft_checked: true` for an explicit choice.
 
 For new or unchecked entries, Kronk prefers a matching MTP companion, then
-DSpark, then DFlash2. A confirmed supported embedded MTP head can avoid an
-automatic MTP download. An explicit companion takes precedence. For DSpark
-and DFlash2, automatic discovery looks beside the target for matching
-`dspark-` or `dflash2-` files ending in `.gguf` or `.gguf_file`. Quantizations
-can differ; Kronk prefers Q8_0 companions. Use an explicit source for another
+DFlash2, then DSpark. A confirmed supported embedded MTP head can avoid an
+automatic MTP download. An explicit companion takes precedence. For DFlash2
+and DSpark, automatic discovery looks beside the target for matching
+`dflash2-` or `dspark-` files ending in `.gguf` or `.gguf_file`. Quantizations
+can differ; Kronk prefers Q8_0 within each method. Use an explicit source for another
 directory or repository. To request a rescan during catalog reconciliation,
 remove any explicit `draft` block and set `draft_checked: false`. This does
 not delete installed files.
@@ -583,7 +583,7 @@ kronk model pull ggml-org/Inkling-2-Mini-Q8_0 \
   --draft https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf
 ```
 
-Methods are `mtp`, `dspark`, `dflash2`, and `conventional`. Overrides install
+Methods are `mtp`, `dflash2`, `dspark`, and `conventional`. Overrides install
 as `<method>-<target-model-id>.gguf`. With a catalog ID, a draft override
 preserves the catalog projector unless you also set `--proj`. With a direct
 model URL and explicit overrides, only the supplied companions download.

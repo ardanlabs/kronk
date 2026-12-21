@@ -29,7 +29,6 @@ type Host interface {
 
 // GenerationInput borrows proposal resources and describes request limits.
 type GenerationInput struct {
-	Temperature        float32
 	SamplingCompatible bool
 	HasMedia           bool
 	MaxDraft           int
@@ -52,17 +51,20 @@ type Controller struct {
 	timings   []Timings
 }
 
-// Timings records elapsed generation work, excluding prefill. TargetDecode
-// includes the entire shared batch, so it must not be summed across peers.
+// Timings records elapsed generation work, excluding prefill. TargetDecode and
+// Injection include shared batches, so neither can be summed across peers.
 // Proposal excludes Selector. Native calls include their synchronization.
 type Timings struct {
-	Rounds       int
-	TargetDecode time.Duration
-	Proposal     time.Duration
-	Selector     time.Duration
-	Verify       time.Duration
-	Injection    time.Duration
-	Rollback     time.Duration
+	Rounds                int
+	TargetDecode          time.Duration
+	Proposal              time.Duration
+	Selector              time.Duration
+	Verify                time.Duration
+	Injection             time.Duration
+	Rollback              time.Duration
+	BatchedInjections     int
+	BatchedInjectionRows  int
+	InjectionDecodesSaved int
 }
 
 // Timings returns the current request's totals for the slot summary.
@@ -205,14 +207,15 @@ func (c *Controller) syncVerified(input SyncInput) {
 		return
 	}
 	captureErr := input.capture()
+	verified := input.Sequences[:0]
 	for i, seq := range input.Sequences {
 		if !c.host.SlotActive(seq.Slot) {
 			continue
 		}
-		one := input
-		one.Sequences = input.Sequences[i : i+1]
 		if !c.host.HasSpeculativeRound(seq.Slot) {
-			c.record("ordinary", synchronizeCaptured(one, captureErr))
+			one := input
+			one.Sequences = input.Sequences[i : i+1]
+			c.record("ordinary", one.synchronize(captureErr, nil, input.Resources.inject))
 			continue
 		}
 		plan, ok := c.host.SpeculativeFinalizePlan(seq.Slot)
@@ -225,16 +228,14 @@ func (c *Controller) syncVerified(input SyncInput) {
 		if seq.RowError == nil {
 			seq.Rows = seq.Rows[:1+plan.Accepted]
 		}
-		one.Sequences[0] = seq
+		verified = append(verified, seq)
 		t := &c.timings[seq.Slot]
 		t.Rounds++
 		t.TargetDecode += input.TargetDecode
-		started := time.Now()
-		results := synchronizeCaptured(one, captureErr)
-		t.Injection += time.Since(started)
-		c.record("finalize", results)
 		c.pending = append(c.pending, pendingFinalize{slot: seq.Slot, plan: plan})
 	}
+	input.Sequences = verified
+	c.record("finalize", input.synchronize(captureErr, c.timings, input.Resources.inject))
 }
 
 var _ speculation.Controller = (*Controller)(nil)

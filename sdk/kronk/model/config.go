@@ -91,15 +91,15 @@ func float32Or(p *float32, def float32) float32 {
 //     that shares the target's vocabulary (same tokenizer).
 //
 //  2. Companion/embedded nDraft override (ModelFiles empty): this block sets
-//     the proposal count for MTP, DSpark, or DFlash2 without supplying a classic
-//     draft model. All default to 3; DSpark and DFlash2 cap the count at their
+//     the proposal count for MTP, DFlash2, or DSpark without supplying a classic
+//     draft model. All default to 3; DFlash2 and DSpark cap the count at their
 //     trained block size minus the anchor.
 //
 // A model can have at most one drafter. If ModelFiles is set, the
 // separate-GGUF drafter wins even on a target that also has an MTP head.
 type DraftModelConfig struct {
 	ModelFiles    []string  // Path to classic draft GGUF file(s); empty means companion/embedded nDraft override
-	NDraft        int       // Proposal count (classic default 5, MTP/DSpark/DFlash2 default 3)
+	NDraft        int       // Proposal count (classic default 5, MTP/DFlash2/DSpark default 3)
 	PtrNGpuLayers *int      // GPU layers for draft model (nil = all layers on GPU)
 	Devices       []string  // Devices for draft model (e.g., ["CUDA0"])
 	PtrMainGPU    *int      // Primary GPU index for draft model
@@ -315,11 +315,11 @@ type AdapterConfig struct {
 // based models like vision and audio.
 //
 // DrafterFile is the path to the selected companion drafter GGUF. Its metadata
-// identifies the drafting algorithm; Speculation can require MTP, DSpark, or
-// DFlash2.
+// identifies the drafting algorithm; Speculation can require MTP, DFlash2, or
+// DSpark.
 // Only one companion is selected, and disabled ignores it. Conventional
 // separate-model drafting is configured through PtrDraftModel instead.
-// DSpark and DFlash2 propose tokens for greedy or sampled text requests. Unsupported
+// DFlash2 and DSpark propose tokens for greedy or sampled text requests. Unsupported
 // sampling, media, or unavailable cached prefixes use target-only generation.
 //
 // ProjOnCPU forces the multimodal projector (mmproj) to run on the CPU. When

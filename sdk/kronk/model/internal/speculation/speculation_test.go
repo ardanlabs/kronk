@@ -149,21 +149,27 @@ func TestResolveDSpark(t *testing.T) {
 	}
 }
 
-func TestAutoWithoutUsableMTP(t *testing.T) {
+func TestAutoCompanionPriority(t *testing.T) {
 	cfg := Config{
 		Mode: ModeAuto, EmbeddedMTPArchitecture: MTPArchitectureQwen35OwnKV,
 		MTPArchitectureEnabled: true,
 		DSparkConfigured:       true, DSparkAvailable: true,
 		DFlash2Configured: true, DFlash2Available: true,
 	}
-	if plan, err := Resolve(cfg); err != nil || plan.Source != SourceDSpark || !plan.Active() {
-		t.Fatalf("unavailable MTP: got %+v, %v, want DSpark", plan, err)
+	if plan, err := Resolve(cfg); err != nil || plan.Source != SourceDFlash2 || !plan.Active() {
+		t.Fatalf("unavailable MTP: got %+v, %v, want DFlash2", plan, err)
 	}
-	cfg.DSparkConfigured = false
 	cfg.MTPAvailable = true
+	if plan, err := Resolve(cfg); err != nil || plan.Source != SourceMTP || !plan.Active() {
+		t.Fatalf("available MTP: got %+v, %v, want MTP", plan, err)
+	}
 	cfg.MTPArchitectureEnabled = false
 	if plan, err := Resolve(cfg); err != nil || plan.Source != SourceDFlash2 || !plan.Active() {
 		t.Fatalf("unsupported MTP: got %+v, %v, want DFlash2", plan, err)
+	}
+	cfg.DFlash2Configured = false
+	if plan, err := Resolve(cfg); err != nil || plan.Source != SourceDSpark || !plan.Active() {
+		t.Fatalf("no DFlash2: got %+v, %v, want DSpark", plan, err)
 	}
 }
 

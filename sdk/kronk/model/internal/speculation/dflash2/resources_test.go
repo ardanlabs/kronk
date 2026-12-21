@@ -49,7 +49,7 @@ func TestCaptureLayers(t *testing.T) {
 					t.Fatalf("capture: got %v with %d rows, want %q with no usable rows", err, r.rows, tt.wantErr)
 				}
 				input := SyncInput{Resources: &r, Sequences: []SequenceInput{{Rows: []FeatureRow{{Row: 0}}}}}
-				if got := synchronizeCaptured(input, err); len(got) != 1 || !errors.Is(got[0].Err, err) || !r.sequences[0].disabled {
+				if got := input.synchronize(err, nil, r.inject); len(got) != 1 || !errors.Is(got[0].Err, err) || !r.sequences[0].disabled {
 					t.Fatalf("partial batch: got %+v, want disabled sequence with capture error", got)
 				}
 				return
@@ -77,8 +77,9 @@ func TestSynchronizeRejectsIncompleteCoverage(t *testing.T) {
 			// No native handles: the entire contribution must be validated before
 			// any injection, even when its first row is valid.
 			r := Resources{rows: 2, sequences: []sequence{{}, {next: 7}}}
-			if err := r.Synchronize(tt.rows); err == nil {
-				t.Fatal("invalid accepted coverage: got nil error")
+			input := SyncInput{Resources: &r, Sequences: []SequenceInput{{Rows: tt.rows}}}
+			if got := input.synchronize(nil, nil, r.inject); len(got) != 1 || !r.sequences[0].disabled {
+				t.Fatalf("invalid accepted coverage: got %+v, want disabled sequence", got)
 			}
 			if got := r.NextPosition(0); got != 0 {
 				t.Errorf("failed contribution advanced coverage: got %d, want 0", got)
@@ -87,10 +88,117 @@ func TestSynchronizeRejectsIncompleteCoverage(t *testing.T) {
 				t.Errorf("other sequence coverage: got %d, want 7", got)
 			}
 			// A later valid-looking suffix must not recover ambiguous KV.
-			if err := r.Synchronize([]FeatureRow{{Row: 0, Position: 0}}); err == nil {
-				t.Error("failed sequence accepted another contribution without reset")
+			input.Sequences[0].Rows = []FeatureRow{{Row: 0, Position: 0}}
+			if got := input.synchronize(nil, nil, r.inject); len(got) != 0 || r.NextPosition(0) != 0 {
+				t.Error("failed sequence retried another contribution without reset")
 			}
 		})
+	}
+}
+
+func TestAcceptedInjectionGroups(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		limit     int
+		failFirst bool
+		want      []int
+		wantSaved int
+	}{
+		{"one submission", 10, false, []int{10}, 3},
+		{"two full groups", 5, false, []int{5, 5}, 2},
+		{"partial native failure", 5, true, []int{5, 5}, 1},
+		{"individual and shared", 4, false, []int{4, 3, 3}, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := Resources{chunk: tt.limit, rows: 16, sequences: make([]sequence, 4)}
+			input := SyncInput{Resources: &r}
+			for i, indices := range [][]int{{0, 4, 8, 12}, {1}, {2, 6}, {3, 7, 11}} {
+				id := llama.SeqId(3 - i)
+				r.sequences[id].next = llama.Pos(10 * i)
+				seq := SequenceInput{Slot: i, Sequence: id}
+				for j, row := range indices {
+					seq.Rows = append(seq.Rows, FeatureRow{Row: row, Sequence: id, Position: llama.Pos(10*i + j)})
+				}
+				input.Sequences = append(input.Sequences, seq)
+			}
+			var calls, indices []int
+			var timings [4]Timings
+			failure := errors.New("partial KV write")
+			results := input.synchronize(nil, timings[:], func(group []SequenceInput) error {
+				start := len(indices)
+				for _, seq := range group {
+					if r.NextPosition(seq.Sequence) != llama.Pos(10*seq.Slot) {
+						t.Fatal("coverage advanced before injection")
+					}
+					for _, row := range seq.Rows {
+						indices = append(indices, row.Row)
+					}
+				}
+				calls = append(calls, len(indices)-start)
+				if tt.failFirst && len(calls) == 1 {
+					return failure
+				}
+				return nil
+			})
+			if !slices.Equal(calls, tt.want) || !slices.Equal(indices, []int{0, 4, 8, 12, 1, 2, 6, 3, 7, 11}) {
+				t.Fatalf("submissions: got %v with rows %v, want %v in sequence order", calls, indices, tt.want)
+			}
+			var saved, failed int
+			for i, count := range []int{4, 1, 2, 3} {
+				s := r.sequences[3-i]
+				if tt.failFirst && i < 2 {
+					failed++
+					if !s.disabled || s.next != llama.Pos(10*i) || timings[i] != (Timings{}) || len(results) <= i || results[i].Slot != i || !errors.Is(results[i].Err, failure) {
+						t.Fatalf("failed slot %d: got %+v, %+v, %+v", i, s, timings[i], results)
+					}
+					continue
+				}
+				if s.disabled || s.next != llama.Pos(10*i+count) {
+					t.Errorf("slot %d: got %+v, want coverage %d", i, s, 10*i+count)
+				}
+				saved += timings[i].InjectionDecodesSaved
+				if tt.limit != 4 && (timings[i].BatchedInjections != 1 || timings[i].BatchedInjectionRows != count) {
+					t.Errorf("slot %d: got %+v, want one group with %d rows", i, timings[i], count)
+				}
+			}
+			if len(results) != failed || saved != tt.wantSaved {
+				t.Errorf("failures/saved submissions: got %d/%d, want %d/%d", len(results), saved, failed, tt.wantSaved)
+			}
+		})
+	}
+}
+
+func TestInvalidPrefixDoesNotDisablePeers(t *testing.T) {
+	r := Resources{chunk: 2, rows: 3, sequences: make([]sequence, 3)}
+	input := SyncInput{Resources: &r, Sequences: []SequenceInput{
+		{Slot: 0, Sequence: 0, Rows: []FeatureRow{{Row: 0}}},
+		{Slot: 1, Sequence: 1, Rows: []FeatureRow{{Row: 1, Sequence: 1, Position: 5}}},
+		{Slot: 2, Sequence: 2, Rows: []FeatureRow{{Row: 2, Sequence: 2}}},
+	}}
+	results := input.synchronize(nil, nil, func(group []SequenceInput) error {
+		if len(group) != 2 || group[0].Sequence != 0 || group[1].Sequence != 2 {
+			t.Fatalf("submission: got %+v, want sequences 0 and 2", group)
+		}
+		return nil
+	})
+	if len(results) != 1 || results[0].Slot != 1 || !slices.Equal(r.sequences, []sequence{{next: 1}, {disabled: true}, {next: 1}}) {
+		t.Fatalf("got %+v, %+v, want only slot 1 disabled", results, r.sequences)
+	}
+}
+
+func TestPartialPrefillInjection(t *testing.T) {
+	r := Resources{chunk: 2, rows: 3, sequences: make([]sequence, 1)}
+	input := SyncInput{Resources: &r, Sequences: []SequenceInput{{Rows: []FeatureRow{{}, {Row: 1, Position: 1}, {Row: 2, Position: 2}}}}}
+	var sizes []int
+	results := input.synchronize(nil, nil, func(group []SequenceInput) error {
+		sizes = append(sizes, len(group[0].Rows))
+		if len(sizes) == 2 {
+			return errors.New("last chunk failed")
+		}
+		return nil
+	})
+	if !slices.Equal(sizes, []int{2, 1}) || len(results) != 1 || !r.sequences[0].disabled || r.NextPosition(0) != 0 {
+		t.Fatalf("partial prefill: got %v, %+v, %+v", sizes, results, r.sequences[0])
 	}
 }
 

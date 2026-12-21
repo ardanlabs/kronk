@@ -735,7 +735,7 @@ type SpeculationMode = internalspec.Mode
 
 var (
 	// SpeculationAuto prefers a configured classic drafter, then companion or
-	// embedded MTP, then a compatible DSpark or DFlash2 companion.
+	// embedded MTP, then a compatible DFlash2 or DSpark companion.
 	SpeculationAuto = internalspec.ModeAuto
 	// SpeculationDisabled runs target-only generation.
 	SpeculationDisabled = internalspec.ModeDisabled
@@ -743,11 +743,10 @@ var (
 	SpeculationClassic = internalspec.ModeClassic
 	// SpeculationMTP requires a companion or embedded MTP implementation.
 	SpeculationMTP = internalspec.ModeMTP
+	// SpeculationDFlash2 requires a compatible DFlash2 companion implementation.
+	SpeculationDFlash2 = internalspec.ModeDFlash2
 	// SpeculationDSpark requires a compatible DSpark companion implementation.
 	SpeculationDSpark = internalspec.ModeDSpark
-	// SpeculationDFlash2 requires a compatible DFlash2 companion implementation.
-	// Execution is not yet available; explicit selection returns an error.
-	SpeculationDFlash2 = internalspec.ModeDFlash2
 )
 
 // ParseSpeculationMode parses a known speculation mode or an unset value.

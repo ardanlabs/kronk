@@ -481,8 +481,8 @@ export default function ModelPull() {
                   disabled={isDownloading}
                 >
                   <option value="mtp">MTP</option>
-                  <option value="dspark">DSpark</option>
                   <option value="dflash2">DFlash2</option>
+                  <option value="dspark">DSpark</option>
                   <option value="conventional">Conventional</option>
                 </select>
               </div>

@@ -14,8 +14,8 @@ export const BOOLEAN_CAPABILITY_LABELS = {
 
 export const DRAFT_CAPABILITY_LABELS = {
   mtp: 'MTP',
-  dspark: 'DSpark',
   dflash2: 'DFlash2',
+  dspark: 'DSpark',
   conventional: 'Conventional',
 } as const satisfies Record<NonNullable<CatalogCapabilities['draft']>, string>;
 

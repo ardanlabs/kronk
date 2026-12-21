@@ -149,10 +149,10 @@ func validateConfig(ctx context.Context, cfg Config, log applog.Logger) error {
 	}
 
 	switch cfg.SpeculationMode() {
-	case SpeculationAuto, SpeculationDisabled, SpeculationClassic, SpeculationMTP, SpeculationDSpark, SpeculationDFlash2:
+	case SpeculationAuto, SpeculationDisabled, SpeculationClassic, SpeculationMTP, SpeculationDFlash2, SpeculationDSpark:
 		// valid
 	default:
-		return fmt.Errorf("validate-config: unknown speculation mode %q (valid: auto, disabled, classic, mtp, dspark, dflash2)", cfg.Speculation)
+		return fmt.Errorf("validate-config: unknown speculation mode %q (valid: auto, disabled, classic, mtp, dflash2, dspark)", cfg.Speculation)
 	}
 
 	if cfg.SpeculationMode() != SpeculationDisabled && cfg.PtrDraftModel != nil {

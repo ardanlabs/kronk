@@ -13,9 +13,9 @@ func (e *batchEngine) DFlash2GenerationInput(slotID int) dflash2engine.Generatio
 	s := e.slots[slotID]
 	d := e.model.draft.(*dflash2Drafter)
 	return dflash2engine.GenerationInput{
-		Temperature: s.job.params.Temperature, SamplingCompatible: independentDraftSamplingSupported(s.job.params),
-		HasMedia: len(s.job.media) > 0 || s.job.imcSessionMedia,
-		MaxDraft: e.maxDraftForSlot(s, d.c.nDraft),
+		SamplingCompatible: independentDraftSamplingSupported(s.job.params),
+		HasMedia:           len(s.job.media) > 0 || s.job.imcSessionMedia,
+		MaxDraft:           e.maxDraftForSlot(s, d.c.nDraft),
 		Generate: func(count int) (dflash2engine.Proposal, error) {
 			proposal, err := d.r.Generate(s.seqID, s.sampled, s.nPast, count, s.job.params.Temperature, s.specRNG.Float64)
 			if err == nil {

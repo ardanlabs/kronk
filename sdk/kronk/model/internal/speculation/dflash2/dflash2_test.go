@@ -14,19 +14,17 @@ import (
 func TestControllerGenerationPolicy(t *testing.T) {
 	for _, tt := range []struct {
 		name, reason string
-		temperature  float32
 		media        bool
 		incompatible bool
 		limit        int
 	}{
-		{name: "greedy", limit: 2},
+		{name: "compatible", limit: 2},
 		{name: "media", media: true, limit: 2, reason: "unsupported-media"},
 		{name: "sampler", incompatible: true, limit: 2, reason: "unsupported-sampling"},
-		{name: "sampled", temperature: 0.7, limit: 2},
 		{name: "no room"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			h := controllerHost{input: GenerationInput{Temperature: tt.temperature, HasMedia: tt.media,
+			h := controllerHost{input: GenerationInput{HasMedia: tt.media,
 				SamplingCompatible: !tt.incompatible, MaxDraft: tt.limit}}
 			h.input.Generate = func(count int) (Proposal, error) {
 				if count != 2 || tt.reason != "" {
@@ -47,7 +45,7 @@ func TestControllerGenerationPolicy(t *testing.T) {
 				t.Fatalf("proposal: got %+v/%v reason %q, want %v reason %q", generation, err, c.DisableReason(0), want, tt.reason)
 			}
 			// Slot reuse must clear fallback policy without retaining proposals.
-			h.input.Temperature, h.input.HasMedia, h.input.SamplingCompatible, h.input.MaxDraft = 0, false, true, 0
+			h.input.HasMedia, h.input.SamplingCompatible, h.input.MaxDraft = false, true, 0
 			if err := c.StartRequest(0); err != nil || c.DisableReason(0) != "" {
 				t.Fatalf("request reset: got %v/%q", err, c.DisableReason(0))
 			}
@@ -165,7 +163,7 @@ func TestControllerDistributionVerification(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			h := controllerHost{rejectAt: tt.rejectAt, stop: tt.stop,
 				results: make([]speculation.MatchResult, 3), output: make([][]llama.Token, 3),
-				input: GenerationInput{Temperature: 0.7, SamplingCompatible: true, MaxDraft: 3,
+				input: GenerationInput{SamplingCompatible: true, MaxDraft: 3,
 					Generate: func(int) (Proposal, error) {
 						return Proposal{Candidates: []llama.Token{2, 3, 4}, Distributions: [][]llama.DraftCandidate{
 							{{Tok: 0, Prob: 0.25}, {Tok: 2, Prob: 0.75}},

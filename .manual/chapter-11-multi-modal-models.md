@@ -278,7 +278,7 @@ Larger images, longer recordings, and more concurrent requests can increase
 memory use and delay other answers. Use the BUI VRAM Calculator and leave
 space for the projector and media. See [Chapter 3](https://www.kronkai.com/manual#image-preprocessing-and-token-budgets)
 for sizing and [Chapter 4](https://www.kronkai.com/manual#chapter-4-batch-processing)
-for concurrency. Classic, DSpark, and DFlash2 use the target model alone on
+for concurrency. Classic, DFlash2, and DSpark use the target model alone on
 media requests. See [Chapter 6 §6.6](https://www.kronkai.com/manual#66-sampling-media-and-message-caching).
 
 ### 11.7 Message Caching

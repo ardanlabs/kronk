@@ -169,44 +169,33 @@ func (r *Resources) captureLayers(rows int, read func(llama.Context, uint32, int
 	return nil
 }
 
-// Synchronize injects accepted rows at their actual sequence positions.
-// Missing prefixes are errors, not permission to inject a suffix as a prefix.
-// No Markov output or algorithm-state vector is retained by DFlash2.
-func (r *Resources) Synchronize(rows []FeatureRow) (err error) {
-	if len(rows) == 0 {
-		return nil
-	}
-	seq := rows[0].Sequence
-	if seq < 0 || int(seq) >= len(r.sequences) {
-		return fmt.Errorf("DFlash2 sync: invalid sequence %d", seq)
-	}
+// Validate the complete prefix before staging any of its rows.
+func (r *Resources) validateRows(seq llama.SeqId, rows []FeatureRow) error {
 	s := &r.sequences[seq]
-	defer func() {
-		if err != nil {
-			s.disabled = true
-		}
-	}()
-	if s.disabled {
-		return fmt.Errorf("DFlash2 sync: sequence %d requires reset", seq)
-	}
 	for i, row := range rows {
 		if row.Sequence != seq || row.Row < 0 || row.Row >= r.rows || row.Position != s.next+llama.Pos(i) {
 			return fmt.Errorf("DFlash2 sync: row %d sequence %d position %d does not extend sequence %d at %d", row.Row, row.Sequence, row.Position, seq, s.next+llama.Pos(i))
 		}
 	}
+	return nil
+}
+
+// Stage each sequence contiguously while preserving the original target row
+// indices. The target buffer cannot be reused until this reader has drained.
+func (r *Resources) inject(group []SequenceInput) error {
+	if err := llama.BatchExtClear(r.batch); err != nil {
+		return fmt.Errorf("DFlash2 injection batch: %w", err)
+	}
 	width := len(r.layers) * r.width
-	for start := 0; start < len(rows); start += r.chunk {
-		chunk := rows[start:min(start+r.chunk, len(rows))]
-		if err := llama.BatchExtClear(r.batch); err != nil {
-			return fmt.Errorf("DFlash2 injection batch: %w", err)
-		}
-		for _, row := range chunk {
+	for _, seq := range group {
+		for _, row := range seq.Rows {
 			var idx int32
+			var err error
 			if r.deviceRows {
-				idx, err = llama.BatchExtAddEmbdRow(r.batch, seq, int32(row.Row))
+				idx, err = llama.BatchExtAddEmbdRow(r.batch, seq.Sequence, int32(row.Row))
 			} else {
 				values := r.features[row.Row*width : (row.Row+1)*width]
-				idx, err = llama.BatchExtAddEmbd(r.batch, seq, values, width)
+				idx, err = llama.BatchExtAddEmbd(r.batch, seq.Sequence, values, width)
 			}
 			if err != nil {
 				return fmt.Errorf("DFlash2 feature row %d: %w", row.Row, err)
@@ -215,13 +204,12 @@ func (r *Resources) Synchronize(rows []FeatureRow) (err error) {
 				return fmt.Errorf("DFlash2 feature position %d: %w", row.Position, err)
 			}
 		}
-		if err := r.submit("injection"); err != nil {
-			return err
-		}
-		if err := llama.Synchronize(r.Context); err != nil {
-			return fmt.Errorf("DFlash2 injection synchronize: %w", err)
-		}
-		s.next = chunk[len(chunk)-1].Position + 1
+	}
+	if err := r.submit("injection"); err != nil {
+		return err
+	}
+	if err := llama.Synchronize(r.Context); err != nil {
+		return fmt.Errorf("DFlash2 injection synchronize: %w", err)
 	}
 	return nil
 }

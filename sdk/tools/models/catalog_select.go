@@ -77,7 +77,7 @@ func extractQuantTag(modelID string) string {
 //   - mmproj: pick a sibling matching mmproj*F16*.gguf for the chosen
 //     model; preferred in this order: same directory + matching base id,
 //     same directory, any matching F16 mmproj, any F16 mmproj.
-//   - draft: pick a matching MTP companion, or a same-directory DSpark/DFlash2
+//   - draft: pick a matching MTP companion, or a same-directory DFlash2/DSpark
 //     companion when no MTP companion matches (see pickDraftCompanion).
 //
 // repo is the HuggingFace repo segment; it is used to decide whether a
@@ -198,9 +198,9 @@ func fileMatchesTag(file, tag string) bool {
 // sides so unrelated names containing "mmproj" inside another word do
 // not get misclassified.
 //
-// Leading "mtp-", "dspark-", and "dflash2-" files are draft companions, not model
+// Leading "mtp-", "dflash2-", and "dspark-" files are draft companions, not model
 // candidates, unless explicitly requested as standalone models. Dedicated
-// MTP repositories retain their existing standalone behavior. DSpark/DFlash2 also
+// MTP repositories retain their existing standalone behavior. DFlash2/DSpark also
 // accept the upstream .gguf_file extension, only as a companion artifact.
 func classifySiblings(siblings []string, repo, modelID string) (gguf, proj, drafts []string) {
 	mtpStandalone := mtpStandaloneContext(repo, modelID)
@@ -231,7 +231,7 @@ func classifySiblings(siblings []string, repo, modelID string) (gguf, proj, draf
 	return gguf, proj, drafts
 }
 
-// pickDraftCompanion preserves MTP selection, then looks for a DSpark/DFlash2
+// pickDraftCompanion preserves MTP selection, then looks for a DFlash2/DSpark
 // companion in the target's directory with the same family. Directory matching
 // prevents mixing mainline and vendor-specific drafter formats. Q8_0 is
 // preferred within each method; remaining ties use upstream path order.
@@ -247,7 +247,7 @@ func pickDraftCompanion(drafts []string, repo string, files []string) CatalogDra
 // artifacts require catalog metadata; filenames do not qualify native execution.
 func prefixedDraftMethod(file string) DraftMethod {
 	name := strings.ToLower(path.Base(file))
-	for _, method := range []DraftMethod{DraftMethodDSpark, DraftMethodDFlash2} {
+	for _, method := range []DraftMethod{DraftMethodDFlash2, DraftMethodDSpark} {
 		if strings.HasPrefix(name, method.String()+"-") {
 			return method
 		}
@@ -256,7 +256,7 @@ func prefixedDraftMethod(file string) DraftMethod {
 }
 
 // pickPrefixedCompanion selects a same-directory, same-family companion,
-// preserving DSpark preference before DFlash2. The catalog overrides discovery.
+// preferring DFlash2 over DSpark. The catalog overrides discovery.
 func pickPrefixedCompanion(drafts []string, repo string, files []string) CatalogDraft {
 	target := files[0]
 	family := stripQuantSuffix(siblingModelID(target))
@@ -276,9 +276,9 @@ func pickPrefixedCompanion(drafts []string, repo string, files []string) Catalog
 	}
 	slices.Sort(matches)
 	chosen := matches[0]
-	// Keep an existing DSpark choice when both methods are available.
+	// Method takes priority over quantization and filename order.
 	for _, file := range matches {
-		if prefixedDraftMethod(file) == DraftMethodDSpark {
+		if prefixedDraftMethod(file) == DraftMethodDFlash2 {
 			chosen = file
 			break
 		}

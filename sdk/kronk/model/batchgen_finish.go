@@ -231,6 +231,8 @@ func (e *batchEngine) releaseSlot(s *slot, err error, delivered bool, elapsed ti
 		if df, ok := e.speculation.(*dflash2engine.Controller); ok && draftTokens > 0 {
 			t := df.Timings(slotID)
 			args = append(args, "dflash2_rounds", t.Rounds,
+				"dflash2_batched_injections", t.BatchedInjections, "dflash2_batched_injection_rows", t.BatchedInjectionRows,
+				"dflash2_injection_decodes_saved", t.InjectionDecodesSaved,
 				"dflash2_target_decode", t.TargetDecode.String(), "dflash2_proposal", t.Proposal.String(),
 				"dflash2_selector", t.Selector.String(), "dflash2_verify", t.Verify.String(),
 				"dflash2_injection", t.Injection.String(), "dflash2_rollback", t.Rollback.String())

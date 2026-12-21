@@ -187,8 +187,9 @@ func (r *Resources) selectRow(tokens, scores []float32, temperature float32, ran
 	if draw < 0 || draw >= 1 || math.IsNaN(draw) {
 		return 0, nil, fmt.Errorf("invalid uniform draw %g", draw)
 	}
-	// Use the same sparse law handed to verification. As in the native
-	// reference, a rounding overshoot retains the supported argmax.
+	// Match the native draw: a shortfall in rounded mass falls back to the
+	// original argmax; excess mass is clipped at one. Verification receives
+	// the rounded probabilities without adjusting either interval.
 	for _, candidate := range q {
 		draw -= float64(candidate.Prob)
 		if draw < 0 {
