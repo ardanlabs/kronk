@@ -3,6 +3,7 @@ package dflash2
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
@@ -33,6 +34,9 @@ func TestControllerGenerationPolicy(t *testing.T) {
 				return Proposal{Candidates: []llama.Token{7, 2}}, nil
 			}
 			c := New(&h)
+			if err := c.StartRequest(0); err != nil || c.DisableReason(0) != tt.reason {
+				t.Fatalf("before prefill: got %v/%q, want reason %q", err, c.DisableReason(0), tt.reason)
+			}
 			generation, err := c.PlanGeneration(0)
 			var want []llama.Token
 			if tt.reason == "" && tt.limit > 0 {
@@ -87,6 +91,36 @@ func TestControllerSharedVerification(t *testing.T) {
 	}
 }
 
+func TestControllerIncompleteAcceptedRows(t *testing.T) {
+	h := controllerHost{target: []llama.Token{2, 3, 9}, shortRows: true,
+		results: make([]speculation.MatchResult, 2), output: make([][]llama.Token, 2)}
+	c := New(&h)
+	c.AfterTargetDecode(nil)
+	if !slices.Equal(h.output[1], []llama.Token{2, 3, 9}) || c.DisableReason(1) != "accepted-prefix-unavailable" {
+		t.Fatalf("finalize: got %v/%q, want target output with drafting disabled", h.output[1], c.DisableReason(1))
+	}
+	if !slices.Equal(h.phases, []string{"ordinary", "finalize"}) {
+		t.Fatalf("sync failures: got %v, want ordinary and finalize", h.phases)
+	}
+	if got := h.failures[1]; got.Slot != 1 || got.Sequence != 1 || got.Rows != 2 || !strings.Contains(got.Err.Error(), "got 2 rows for 2 accepted tokens") {
+		t.Errorf("missing accepted row diagnostic: %+v", got)
+	}
+}
+
+func TestControllerPrefillFallback(t *testing.T) {
+	h := controllerHost{input: GenerationInput{SamplingCompatible: false}}
+	c := New(&h)
+	if err := c.StartRequest(0); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AfterPrefill(0, speculation.Prefill{Start: 1, Count: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(h.phases, []string{"prefill"}) || h.failures[0].Rows != 2 || c.DisableReason(0) != "unsupported-sampling" {
+		t.Fatalf("checkpoint failure: got %v/%v/%q, want prefill failure without losing sampler reason", h.phases, h.failures, c.DisableReason(0))
+	}
+}
+
 func TestControllerDistributionVerification(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
@@ -132,13 +166,16 @@ func TestControllerDistributionVerification(t *testing.T) {
 // Unused host operations deliberately panic through the embedded interface.
 type controllerHost struct {
 	Host
-	input    GenerationInput
-	target   []llama.Token
-	stop     int
-	rejectAt int
-	mutated  bool
-	results  []speculation.MatchResult
-	output   [][]llama.Token
+	input     GenerationInput
+	target    []llama.Token
+	stop      int
+	rejectAt  int
+	mutated   bool
+	results   []speculation.MatchResult
+	output    [][]llama.Token
+	shortRows bool
+	phases    []string
+	failures  []SyncResult
 }
 
 func (h *controllerHost) SlotCount() int {
@@ -151,13 +188,22 @@ func (*controllerHost) HasSpeculativeRound(slot int) bool            { return sl
 func (*controllerHost) HasPendingFinalize(slot int) bool             { return slot > 0 }
 func (h *controllerHost) ProcessOrdinary(int, []byte)                { h.mutated = true }
 
-func (h *controllerHost) WithDFlash2Target(consume func(SyncInput) []SyncResult) {
+func (h *controllerHost) LogDFlash2Sync(phase string, result SyncResult) {
+	h.phases = append(h.phases, phase)
+	h.failures = append(h.failures, result)
+}
+
+func (h *controllerHost) WithDFlash2Target(consume func(SyncInput)) {
 	// Missing extraction storage forces a safe capture failure before native
 	// calls. Target verification must still finish and report fallback.
 	r := Resources{sequences: make([]sequence, h.SlotCount())}
 	input := SyncInput{Resources: &r, RowCount: 9}
 	for slot := range h.SlotCount() {
 		rows := make([]FeatureRow, 4)
+		if h.shortRows && slot == 1 {
+			// Backing storage has room for stale rows beyond this contribution.
+			rows = rows[:2]
+		}
 		for i := range rows {
 			rows[i] = FeatureRow{Row: i, Sequence: llama.SeqId(slot), Position: llama.Pos(i)}
 		}

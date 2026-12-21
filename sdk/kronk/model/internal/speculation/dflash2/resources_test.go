@@ -1,10 +1,49 @@
 package dflash2
 
 import (
+	"errors"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
+
+func TestCaptureLayers(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		first, last []float32
+		wantErr     string
+	}{
+		{"missing first", nil, nil, "layer 5: got 0 values, want 2 rows"},
+		{"missing later", []float32{1, 2, 3, 4}, nil, "layer 48: got 0 values, want 2 rows"},
+		{"short later", []float32{1, 2, 3, 4}, []float32{5, 6}, "layer 48: got 2 values, want 2 rows"},
+		{"complete", []float32{1, 2, 3, 4}, []float32{5, 6, 7, 8}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := Resources{width: 2, layers: []int32{5, 48}, features: make([]float32, 8), sequences: make([]sequence, 1)}
+			err := r.captureLayers(2, func(_ llama.Context, layer uint32, _, _ int) ([]float32, error) {
+				if layer == 5 {
+					return tt.first, nil
+				}
+				return tt.last, nil
+			})
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || r.rows != 0 {
+					t.Fatalf("capture: got %v with %d rows, want %q with no usable rows", err, r.rows, tt.wantErr)
+				}
+				input := SyncInput{Resources: &r, Sequences: []SequenceInput{{Rows: []FeatureRow{{Row: 0}}}}}
+				if got := synchronizeCaptured(input, err); len(got) != 1 || !errors.Is(got[0].Err, err) || !r.sequences[0].disabled {
+					t.Fatalf("partial batch: got %+v, want disabled sequence with capture error", got)
+				}
+				return
+			}
+			if err != nil || r.rows != 2 || !slices.Equal(r.features, []float32{1, 2, 5, 6, 3, 4, 7, 8}) {
+				t.Fatalf("capture: got %v, %d rows, %v, want two interleaved rows", err, r.rows, r.features)
+			}
+		})
+	}
+}
 
 func TestSynchronizeRejectsIncompleteCoverage(t *testing.T) {
 	for _, tt := range []struct {
@@ -55,6 +94,12 @@ func TestSynchronizeTargetCaptureFailureIsolation(t *testing.T) {
 	}
 	if results := SynchronizeTarget(input); len(results) != 0 {
 		t.Errorf("disabled sequence retried: got %+v, want no handoffs", results)
+	}
+	// Only the disabled sequence has rows. The invalid extraction storage
+	// would fail again if the idle peer caused another capture.
+	r.rows = 2
+	if err := input.capture(); err != nil || r.rows != 0 {
+		t.Fatalf("unused capture: got %v with %d usable rows, want nil and no stale rows", err, r.rows)
 	}
 }
 

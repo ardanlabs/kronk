@@ -1,6 +1,10 @@
 package dflash2
 
-import "github.com/hybridgroup/yzma/pkg/llama"
+import (
+	"errors"
+
+	"github.com/hybridgroup/yzma/pkg/llama"
+)
 
 // SyncInput borrows a completed target batch's mapping and resource owner.
 type SyncInput struct {
@@ -32,7 +36,20 @@ func SynchronizeTarget(input SyncInput) []SyncResult {
 	if input.RowCount == 0 {
 		return nil
 	}
-	return synchronizeCaptured(input, input.Resources.Capture(input.RowCount))
+	return synchronizeCaptured(input, input.capture())
+}
+
+// An active slot may have no rows in this decode. Mapping failures still
+// need reporting, but only usable contributions need native layer outputs.
+func (input SyncInput) capture() error {
+	r := input.Resources
+	for _, seq := range input.Sequences {
+		if len(seq.Rows) > 0 && seq.RowError == nil && !r.sequences[seq.Sequence].disabled {
+			return r.Capture(input.RowCount)
+		}
+	}
+	r.rows = 0
+	return nil
 }
 
 func synchronizeCaptured(input SyncInput, captureErr error) []SyncResult {
@@ -42,10 +59,7 @@ func synchronizeCaptured(input SyncInput, captureErr error) []SyncResult {
 		if r.sequences[seq.Sequence].disabled || len(seq.Rows) == 0 && seq.RowError == nil {
 			continue
 		}
-		err := captureErr
-		if err == nil {
-			err = seq.RowError
-		}
+		err := errors.Join(captureErr, seq.RowError)
 		if err == nil {
 			err = r.Synchronize(seq.Rows)
 		}

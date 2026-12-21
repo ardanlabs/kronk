@@ -9,6 +9,7 @@ import (
 
 	"github.com/ardanlabs/kronk/sdk/applog"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/dflash2"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/dspark"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/mtp"
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -19,7 +20,12 @@ import (
 type speculativeFinishHost struct {
 	*batchEngine
 	stopErr  error
+	peerErr  error
 	peerRead bool
+}
+
+func (*speculativeFinishHost) WithDFlash2Target(consume func(dflash2.SyncInput)) {
+	consume(dflash2.SyncInput{})
 }
 
 func (*speculativeFinishHost) WithDSparkTarget(consume func(dspark.SyncInput)) {
@@ -40,7 +46,7 @@ func (h *speculativeFinishHost) MatchVerifyInput(id int, _ []byte) mtp.VerifyInp
 			if id == 1 {
 				first := h.slots[0]
 				h.peerRead = !first.active && !h.slotAvailable(first) && first.job != nil && len(first.mtp.PendingHidden) == 1
-				err = nil
+				err = h.peerErr
 			}
 			s.processingSpecToken = true
 			h.finishSlot(s, err)
@@ -50,8 +56,12 @@ func (h *speculativeFinishHost) MatchVerifyInput(id int, _ []byte) mtp.VerifyInp
 }
 
 func TestSpeculativeFinishWaitsForPeerVerification(t *testing.T) {
-	for _, method := range []string{"mtp", "dspark"} {
-		for _, mode := range []string{"ordinary", "accepted-stop", "error", "cancel"} {
+	for _, method := range []string{"mtp", "dspark", "dflash2"} {
+		modes := []string{"error", "cancel"}
+		if method != "dflash2" {
+			modes = append(modes, "ordinary", "accepted-stop")
+		}
+		for _, mode := range modes {
 			t.Run(method+"/"+mode, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
@@ -64,9 +74,16 @@ func TestSpeculativeFinishWaitsForPeerVerification(t *testing.T) {
 					s.mtp.PendingHidden = []float32{11}
 					e.slots = append(e.slots, s)
 				}
-				e.speculation = mtp.New(&h)
-				if method == "dspark" {
+				switch method {
+				case "mtp":
+					e.speculation = mtp.New(&h)
+				case "dspark":
 					e.speculation = dspark.New(&h)
+				case "dflash2":
+					// Successful stops require native prefix finalization. Fail
+					// the peer after its read to exercise only the error path.
+					e.speculation = dflash2.New(&h)
+					h.peerErr = errors.New("peer logprob extraction failed")
 				}
 				first := e.slots[0]
 				switch mode {

@@ -11,7 +11,8 @@ import (
 // controller owns selector policy and accepted-feature synchronization.
 type Host interface {
 	speculation.Host
-	WithDFlash2Target(consume func(SyncInput) []SyncResult)
+	WithDFlash2Target(consume func(SyncInput))
+	LogDFlash2Sync(phase string, result SyncResult)
 	DFlash2GenerationInput(slot int) GenerationInput
 	CommitSpeculative(slot int, candidates []llama.Token, targetRange speculation.TargetRange) error
 	HasSpeculativeRound(slot int) bool
@@ -55,32 +56,29 @@ func (*Controller) BeginBatch()                                   {}
 func (*Controller) Prepare()                                      {}
 func (*Controller) TargetRowsStaged(int, speculation.TargetRange) {}
 
-// StartRequest clears request bookkeeping. Native sequence reset is host-owned
-// and runs under the decode lock before this request starts.
+// StartRequest establishes eligibility before shared prefill. A one-token
+// request can finish without ever reaching PlanGeneration.
 func (c *Controller) StartRequest(slot int) error {
-	c.reasons[slot] = ""
 	c.proposals[slot] = Proposal{}
-	return nil
-}
-
-func (c *Controller) generationInput(slot int) GenerationInput {
 	input := c.host.DFlash2GenerationInput(slot)
-	if c.reasons[slot] != "" {
-		return input
-	}
 	switch {
 	case input.HasMedia:
 		c.reasons[slot] = "unsupported-media"
 	case !input.SamplingCompatible:
 		c.reasons[slot] = "unsupported-sampling"
+	default:
+		c.reasons[slot] = ""
 	}
-	return input
+	return nil
 }
 
 // PlanGeneration leaves unsupported requests on the observable target-only path.
 func (c *Controller) PlanGeneration(slot int) (speculation.Generation, error) {
-	input := c.generationInput(slot)
-	if c.reasons[slot] != "" || input.MaxDraft <= 0 {
+	if c.reasons[slot] != "" {
+		return speculation.Generation{}, nil
+	}
+	input := c.host.DFlash2GenerationInput(slot)
+	if input.MaxDraft <= 0 {
 		return speculation.Generation{}, nil
 	}
 	proposal, err := input.Generate(input.MaxDraft)
@@ -95,13 +93,13 @@ func (c *Controller) CommitGeneration(slot int, candidates []llama.Token, target
 	return c.host.CommitSpeculative(slot, candidates, targetRange)
 }
 
-// AfterPrefill consumes accepted rows without sampling or emitting tokens.
+// AfterPrefill keeps text IMC checkpoints usable by a later eligible request
+// even when this request's sampler cannot use DFlash2.
 func (c *Controller) AfterPrefill(slot int, prefill speculation.Prefill) error {
-	c.generationInput(slot)
-	if c.reasons[slot] != "" {
+	if reason := c.reasons[slot]; reason != "" && reason != "unsupported-sampling" {
 		return nil
 	}
-	c.host.WithDFlash2Target(func(input SyncInput) []SyncResult {
+	c.host.WithDFlash2Target(func(input SyncInput) {
 		for _, seq := range input.Sequences {
 			if seq.Slot != slot {
 				continue
@@ -114,9 +112,9 @@ func (c *Controller) AfterPrefill(slot int, prefill speculation.Prefill) error {
 			}
 			seq.Rows = rows
 			input.Sequences = []SequenceInput{seq}
-			return c.record(SynchronizeTarget(input))
+			c.record("prefill", SynchronizeTarget(input))
+			return
 		}
-		return nil
 	})
 	return nil
 }
@@ -124,13 +122,13 @@ func (c *Controller) AfterPrefill(slot int, prefill speculation.Prefill) error {
 // DisableReason reports why this request uses target-only generation.
 func (c *Controller) DisableReason(slot int) string { return c.reasons[slot] }
 
-func (c *Controller) record(results []SyncResult) []SyncResult {
+func (c *Controller) record(phase string, results []SyncResult) {
 	for _, result := range results {
 		if c.reasons[result.Slot] == "" {
 			c.reasons[result.Slot] = "accepted-prefix-unavailable"
 		}
+		c.host.LogDFlash2Sync(phase, result)
 	}
-	return results
 }
 
 // AfterTargetDecode copies features before verification can trigger recovery.
@@ -138,20 +136,20 @@ func (c *Controller) record(results []SyncResult) []SyncResult {
 func (c *Controller) AfterTargetDecode(buf []byte) {
 	var captured SyncInput
 	var captureErr error
-	c.host.WithDFlash2Target(func(input SyncInput) []SyncResult {
+	c.host.WithDFlash2Target(func(input SyncInput) {
 		captured = input
-		if input.RowCount == 0 {
-			return nil
+		if input.RowCount == 0 || len(input.Sequences) == 0 {
+			return
 		}
-		captureErr = input.Resources.Capture(input.RowCount)
+		captureErr = input.capture()
 		ordinary := input
 		ordinary.Sequences = nil
 		for _, seq := range input.Sequences {
-			if !c.host.HasSpeculativeRound(seq.Slot) && c.reasons[seq.Slot] == "" {
+			if !c.host.HasSpeculativeRound(seq.Slot) {
 				ordinary.Sequences = append(ordinary.Sequences, seq)
 			}
 		}
-		return c.record(synchronizeCaptured(ordinary, captureErr))
+		c.record("ordinary", synchronizeCaptured(ordinary, captureErr))
 	})
 	for slot := range c.host.SlotCount() {
 		if c.host.SlotActive(slot) && c.host.HasSpeculativeRound(slot) {
@@ -187,10 +185,15 @@ func (c *Controller) AfterTargetDecode(buf []byte) {
 			c.host.Fail(seq.Slot, err)
 			continue
 		}
-		seq.Rows = seq.Rows[:1+plan.Accepted]
+		if seq.RowError == nil && len(seq.Rows) < 1+plan.Accepted {
+			seq.RowError = fmt.Errorf("DFlash2 finalize: got %d rows for %d accepted tokens", len(seq.Rows), plan.Accepted)
+		}
+		if seq.RowError == nil {
+			seq.Rows = seq.Rows[:1+plan.Accepted]
+		}
 		accepted := captured
 		accepted.Sequences = []SequenceInput{seq}
-		c.record(synchronizeCaptured(accepted, captureErr))
+		c.record("finalize", synchronizeCaptured(accepted, captureErr))
 		c.host.CompleteSpeculativeFinalize(seq.Slot, buf, plan, restored)
 	}
 }

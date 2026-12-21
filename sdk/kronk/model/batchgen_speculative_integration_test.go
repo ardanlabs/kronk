@@ -909,6 +909,23 @@ func TestDFlash2CachedConversation(t *testing.T) {
 		if name == "repeat" {
 			messages = append(messages, model.TextMessage(model.RoleAssistant, "COPPER VIOLET"),
 				model.TextMessage(model.RoleUser, "Again, reply with exactly these words and nothing else: COPPER VIOLET"))
+			// This turn never plans a proposal. The following eligible append
+			// must still be able to restore the extended prompt's draft KV.
+			t.Run("unsupported sampling", func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+				defer cancel()
+				response, err := krn.Chat(ctx, model.D{"messages": messages, "temperature": 0, "seed": 77,
+					"frequency_penalty": 0.5, "max_tokens": 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if u := response.Usage; u == nil || u.DraftDisableReason != "unsupported-sampling" || u.DraftTokens != 0 {
+					t.Fatalf("one-token request: got %+v, want unsupported-sampling without proposals", u)
+				}
+				resumeMu.Lock()
+				resumes = resumes[:0]
+				resumeMu.Unlock()
+			})
 		}
 	}
 }

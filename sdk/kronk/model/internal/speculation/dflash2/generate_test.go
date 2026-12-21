@@ -5,8 +5,44 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
+
+func testSelector(width, topK int, vocab int32) *Resources {
+	r := Resources{width: width, topK: topK, nVocab: vocab, blocks: make([]Proposal, 2), weights: make([]float64, topK)}
+	return &r
+}
+
+func BenchmarkSelectLattice(b *testing.B) {
+	const count, width, topK = 3, 2304, 16
+	lattice := make([]float32, (count+1)*width)
+	for i := range count {
+		row := lattice[(i+1)*width:]
+		for k := range topK {
+			row[k] = float32((k*7+3)%topK + 1)
+			for j := range topK {
+				row[topK+j*topK+k] = float32((k+j+i)%topK) / 4
+			}
+		}
+	}
+	for _, tt := range []struct {
+		name        string
+		temperature float32
+	}{{"greedy", 0}, {"sampled", 0.7}} {
+		b.Run(tt.name, func(b *testing.B) {
+			r := testSelector(width, topK, 200058)
+			r.eog = []llama.Token{100, 101}
+			b.ReportAllocs()
+			for b.Loop() {
+				got, err := r.selectLattice(0, lattice, count, tt.temperature, func() float64 { return 0.37 })
+				if err != nil || len(got.Candidates) != count {
+					b.Fatalf("proposal: got %v/%v, want %d tokens", got, err, count)
+				}
+			}
+		})
+	}
+}
 
 func TestGreedyLattice(t *testing.T) {
 	// The anchor is not a proposal. Row 2 must follow candidate index 1
@@ -18,13 +54,54 @@ func TestGreedyLattice(t *testing.T) {
 		4, 0, 0, 50, 9, 9, 99, 99,
 	}
 	want := []llama.Token{2, 1, 4}
-	got, err := selectLattice(lattice, 3, 8, 2, 8, 0, nil)
+	got, err := testSelector(8, 2, 8).selectLattice(0, lattice, 3, 0, nil)
 	if err != nil || !slices.Equal(got.Candidates, want) || got.Distributions != nil {
 		t.Fatalf("conditional proposal: got %v/%v, want %v", got, err, want)
 	}
 	clear(lattice)
 	if !slices.Equal(got.Candidates, want) {
 		t.Errorf("copied proposal: got %v, want %v", got, want)
+	}
+}
+
+func TestSelectorEOGAndSequenceReuse(t *testing.T) {
+	r := testSelector(6, 2, 8)
+	r.eog = []llama.Token{6}
+	lattice := []float32{
+		0, 0, 0, 0, 0, 0,
+		6, 2, 1, 0, 0, 0,
+		7, 1, 1, 0, 0, 1,
+	}
+	draws := 0
+	sampled, err := r.selectLattice(0, lattice, 2, 1, func() float64 { draws++; return 0.9 })
+	if err != nil || draws != 2 || !slices.Equal(sampled.Candidates, []llama.Token{6, 7}) || len(sampled.Distributions) != 2 {
+		t.Fatalf("sampled EOG: got %+v/%v with %d draws, want both rows", sampled, err, draws)
+	}
+	first := slices.Clone(sampled.Distributions[0])
+	other, err := r.selectLattice(1, lattice[:12], 1, 0.5, func() float64 { return 0 })
+	if err != nil || !slices.Equal(other.Candidates, []llama.Token{2}) || !slices.Equal(sampled.Distributions[0], first) || sampled.Candidates[0] != 6 {
+		t.Fatalf("second sequence: got %+v/%v, first proposal now %+v", other, err, sampled)
+	}
+	greedy, err := r.selectLattice(0, lattice, 2, 0, nil)
+	if err != nil || !slices.Equal(greedy.Candidates, []llama.Token{6}) || greedy.Distributions != nil {
+		t.Fatalf("greedy EOG: got %+v/%v, want only the terminal candidate", greedy, err)
+	}
+	for _, target := range []llama.Token{6, 3} {
+		got := speculation.VerifyMatches(speculation.MatchInput{Candidates: greedy.Candidates,
+			Sample: func(int) llama.Token { return target },
+			Accept: func(_ int, token llama.Token) bool { return token != 6 },
+		})
+		want := speculation.MatchResult{Drafted: 1, Accepted: 1}
+		if target != 6 {
+			want = speculation.MatchResult{Drafted: 1, Complete: true, Bonus: target}
+		}
+		if got != want {
+			t.Errorf("target %d: got %+v, want %+v", target, got, want)
+		}
+	}
+	short, err := r.selectLattice(0, lattice[:12], 1, math.SmallestNonzeroFloat32, func() float64 { return 0 })
+	if err != nil || len(short.Distributions) != 1 || !slices.Equal(short.Distributions[0], []llama.DraftCandidate{{Tok: 6, Prob: 1}}) {
+		t.Fatalf("reused distribution: got %+v/%v, want only token 6", short, err)
 	}
 }
 
@@ -43,15 +120,15 @@ func TestGreedyLatticeRejectsMalformedOutput(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			lattice := []float32{0, 0, 0, 0, 0, 0, 3, 5, 2, 1, 2, 1}
 			lattice[tt.index] = tt.value
-			if got, err := selectLattice(lattice, 1, 6, 2, 8, 0, nil); err == nil || got.Candidates != nil || got.Distributions != nil {
+			if got, err := testSelector(6, 2, 8).selectLattice(0, lattice, 1, 0, nil); err == nil || got.Candidates != nil || got.Distributions != nil {
 				t.Errorf("malformed output: got %v/%v, want nil/error", got, err)
 			}
 		})
 	}
-	if _, err := selectLattice(nil, 1, 6, 2, 8, 0, nil); err == nil {
+	if _, err := testSelector(6, 2, 8).selectLattice(0, nil, 1, 0, nil); err == nil {
 		t.Error("missing lattice: got nil error")
 	}
-	if _, err := selectLattice(make([]float32, 10), 1, 5, 2, 8, 0, nil); err == nil {
+	if _, err := testSelector(5, 2, 8).selectLattice(0, make([]float32, 10), 1, 0, nil); err == nil {
 		t.Error("short stride: got nil error")
 	}
 }
@@ -73,7 +150,7 @@ func TestProposalCount(t *testing.T) {
 		{"negative", -1, 7, 256, 256, 1024, 24, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := proposalCount(tt.requested, tt.limit, tt.batch, tt.ubatch, tt.context, tt.position); got != tt.want {
+			if got := proposalCount(tt.requested, tt.limit, min(tt.batch, tt.ubatch), tt.context, tt.position); got != tt.want {
 				t.Errorf("proposal count: got %d, want %d", got, tt.want)
 			}
 		})
@@ -123,7 +200,7 @@ func TestSampledLattice(t *testing.T) {
 				7, 1, float32(math.Log(9)), 0, 0, float32(math.Log(3)),
 			}
 			draws := 0
-			got, err := selectLattice(lattice, 2, 6, 2, 8, tt.temperature, func() float64 {
+			got, err := testSelector(6, 2, 8).selectLattice(0, lattice, 2, tt.temperature, func() float64 {
 				draws++
 				if draws == 1 {
 					return tt.firstDraw
@@ -152,6 +229,37 @@ func TestSampledLattice(t *testing.T) {
 	}
 }
 
+func TestSelectorRoundedMass(t *testing.T) {
+	// Inkling's 16 candidates round to either side of one. The native walk
+	// keeps the original argmax if the draw falls beyond the last interval.
+	tokens := []float32{9, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16}
+	for _, tt := range []struct {
+		name  string
+		score float32
+		want  llama.Token
+	}{
+		{"below one keeps argmax", 2, 9},
+		{"above one reaches last token", 1, 16},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			scores := make([]float32, len(tokens))
+			scores[0] = tt.score
+			r := testSelector(2304, len(tokens), 200058)
+			token, q, err := r.selectRow(tokens, scores, 1, func() float64 { return math.Nextafter(1, 0) }, nil)
+			if err != nil || token != tt.want || len(q) != len(tokens) {
+				t.Fatalf("draw: got %d/%v with %d entries, want %d with 16 entries", token, err, len(q), tt.want)
+			}
+			var total float64
+			for _, candidate := range q {
+				total += float64(candidate.Prob)
+			}
+			if tt.want == 9 && total >= 1 || tt.want == 16 && total <= 1 {
+				t.Errorf("unexpected rounding direction: total %g", total)
+			}
+		})
+	}
+}
+
 func TestSampledLatticeBoundaries(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -166,7 +274,7 @@ func TestSampledLatticeBoundaries(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			lattice := []float32{0, 0, 0, 0, 0, 0, 6, 2, 1000, 1000, 0, 0}
-			got, err := selectLattice(lattice, 1, 6, 2, 8, 0.7, func() float64 { return tt.draw })
+			got, err := testSelector(6, 2, 8).selectLattice(0, lattice, 1, 0.7, func() float64 { return tt.draw })
 			if err != nil || !slices.Equal(got.Candidates, []llama.Token{tt.want}) {
 				t.Fatalf("boundary proposal: got %+v/%v, want %d", got, err, tt.want)
 			}
@@ -174,13 +282,14 @@ func TestSampledLatticeBoundaries(t *testing.T) {
 	}
 	// Subtraction must not overflow float32, and underflowed mass is omitted.
 	lattice := []float32{0, 0, 0, 0, 0, 0, 6, 2, -math.MaxFloat32, math.MaxFloat32, 0, 0}
-	got, err := selectLattice(lattice, 1, 6, 2, 8, math.SmallestNonzeroFloat32, func() float64 { return 0 })
+	r := testSelector(6, 2, 8)
+	got, err := r.selectLattice(0, lattice, 1, math.SmallestNonzeroFloat32, func() float64 { return 0 })
 	if err != nil || !slices.Equal(got.Candidates, []llama.Token{2}) || len(got.Distributions) != 1 ||
 		!slices.Equal(got.Distributions[0], []llama.DraftCandidate{{Tok: 2, Prob: 1}}) {
 		t.Fatalf("underflow: got %+v/%v, want token 2 with mass one", got, err)
 	}
 	for _, draw := range []float64{-0.1, 1, math.NaN(), math.Inf(1)} {
-		if _, err := selectLattice(lattice, 1, 6, 2, 8, 1, func() float64 { return draw }); err == nil {
+		if _, err := r.selectLattice(0, lattice, 1, 1, func() float64 { return draw }); err == nil {
 			t.Errorf("invalid draw %g: got nil error", draw)
 		}
 	}

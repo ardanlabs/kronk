@@ -18,9 +18,10 @@ type Proposal struct {
 	Distributions [][]llama.DraftCandidate
 }
 
-// Generate proposes a block after anchor. Accepted KV must end at
-// position-1. The caller serializes native access; provisional KV is removed
-// before return, including on failure. Failed sequences require Reset.
+// Generate returns a proposal borrowed until the next Generate for this sequence.
+// Accepted KV must end at position-1. The caller serializes native access.
+// Provisional KV is removed before return, including on failure. Failed
+// sequences require Reset.
 // Positive temperature requires request-scoped uniform draws in [0, 1).
 func (r *Resources) Generate(seq llama.SeqId, anchor llama.Token, position llama.Pos, count int, temperature float32, random func() float64) (proposal Proposal, err error) {
 	if seq < 0 || int(seq) >= len(r.sequences) {
@@ -46,12 +47,11 @@ func (r *Resources) Generate(seq llama.SeqId, anchor llama.Token, position llama
 	if last != position-1 {
 		return Proposal{}, fmt.Errorf("DFlash2 generate: native prefix ends at %d, want %d", last, position-1)
 	}
-	count = proposalCount(count, r.proposals, int(llama.NBatch(r.Context)), int(llama.NUBatch(r.Context)), int(llama.NCtxSeq(r.Context)), position)
+	count = proposalCount(count, r.proposals, r.chunk, r.nCtxSeq, position)
 	if count == 0 {
 		return Proposal{}, nil
 	}
-	vocabulary := llama.VocabNTokens(llama.ModelGetVocab(r.Model))
-	if anchor < 0 || int32(anchor) >= vocabulary {
+	if anchor < 0 || int32(anchor) >= r.nVocab {
 		return Proposal{}, fmt.Errorf("DFlash2 generate: anchor %d outside vocabulary", anchor)
 	}
 	if err := llama.BatchExtClear(r.batch); err != nil {
@@ -72,9 +72,6 @@ func (r *Resources) Generate(seq llama.SeqId, anchor llama.Token, position llama
 	}
 	// Decode may mutate KV even on failure. Never remove accepted positions.
 	defer func() {
-		if syncErr := llama.Synchronize(r.Context); syncErr != nil {
-			err = errors.Join(err, fmt.Errorf("DFlash2 block synchronize: %w", syncErr))
-		}
 		removed, cleanupErr := llama.MemorySeqRm(r.Memory, seq, position, -1)
 		if cleanupErr != nil {
 			err = errors.Join(err, fmt.Errorf("DFlash2 block cleanup: %w", cleanupErr))
@@ -83,34 +80,33 @@ func (r *Resources) Generate(seq llama.SeqId, anchor llama.Token, position llama
 			err = errors.Join(err, fmt.Errorf("DFlash2 block cleanup: native suffix removal failed"))
 		}
 	}()
-	code, err := llama.Process(r.Context, llama.ProcessTypeDecode, r.batch)
-	if err != nil {
-		return Proposal{}, fmt.Errorf("DFlash2 block decode: %w", err)
-	}
-	if code != 0 {
-		return Proposal{}, fmt.Errorf("DFlash2 block decode returned %d", code)
-	}
-	if err := llama.Synchronize(r.Context); err != nil {
-		return Proposal{}, fmt.Errorf("DFlash2 block synchronize: %w", err)
+	if err := r.decode("block"); err != nil {
+		return Proposal{}, err
 	}
 	// The loader validates the native stride, and the unsplit token block has
 	// exactly count+1 NextN rows. The borrowed slice cannot certify its size.
 	lattice := yzmaspec.GetEmbeddingsNextN(r.Context, count+1, r.width)
-	return selectLattice(lattice, count, r.width, r.topK, vocabulary, temperature, random)
+	return r.selectLattice(seq, lattice, count, temperature, random)
 }
 
-func proposalCount(requested, limit, batch, ubatch, context int, position llama.Pos) int {
+func proposalCount(requested, limit, chunk, context int, position llama.Pos) int {
 	// Reserve one anchor row and keep each noncausal block in one microbatch.
-	return max(0, min(requested, limit, batch-1, ubatch-1, context-int(position)-1))
+	return max(0, min(requested, limit, chunk-1, context-int(position)-1))
 }
 
-func selectLattice(lattice []float32, count, width, topK int, vocabulary int32, temperature float32, random func() float64) (Proposal, error) {
+func (r *Resources) selectLattice(seq llama.SeqId, lattice []float32, count int, temperature float32, random func() float64) (Proposal, error) {
+	width, topK := r.width, r.topK
 	if count <= 0 || topK <= 0 || topK > width/(topK+1) || width <= 0 || len(lattice) != (count+1)*width {
 		return Proposal{}, fmt.Errorf("DFlash2 block: missing or invalid selector lattice")
 	}
-	proposal := Proposal{Candidates: make([]llama.Token, 0, count)}
+	// Sequences share softmax scratch, but each proposal must survive until
+	// target verification, including while another sequence drafts.
+	block := &r.blocks[seq]
+	block.Candidates = slices.Grow(block.Candidates[:0], count)
+	proposal := Proposal{Candidates: block.Candidates}
 	if temperature > 0 {
-		proposal.Distributions = make([][]llama.DraftCandidate, 0, count)
+		block.Distributions = slices.Grow(block.Distributions[:0], count)[:count]
+		proposal.Distributions = block.Distributions
 	}
 	predecessor := 0
 	for i := 1; i <= count; i++ {
@@ -118,7 +114,7 @@ func selectLattice(lattice []float32, count, width, topK int, vocabulary int32, 
 		scores := row[topK+predecessor*topK : topK+(predecessor+1)*topK]
 		for k := range topK {
 			value := float64(row[k])
-			if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value >= float64(vocabulary) || math.Trunc(value) != value {
+			if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value >= float64(r.nVocab) || math.Trunc(value) != value {
 				return Proposal{}, fmt.Errorf("DFlash2 selector row %d: invalid token ID %g", i, value)
 			}
 			for j := range k {
@@ -127,13 +123,21 @@ func selectLattice(lattice []float32, count, width, topK int, vocabulary int32, 
 				}
 			}
 		}
-		token, q, err := selectRow(row[:topK], scores, temperature, random)
+		var q []llama.DraftCandidate
+		if temperature > 0 {
+			q = proposal.Distributions[i-1]
+		}
+		token, q, err := r.selectRow(row[:topK], scores, temperature, random, q)
 		if err != nil {
 			return Proposal{}, fmt.Errorf("DFlash2 selector row %d: %w", i, err)
 		}
 		proposal.Candidates = append(proposal.Candidates, token)
 		if temperature > 0 {
-			proposal.Distributions = append(proposal.Distributions, q)
+			proposal.Distributions[i-1] = q
+		} else if slices.Contains(r.eog, token) {
+			// Verify the greedy EOG itself. Whether accepted or rejected, no
+			// later row can contribute. Sampled blocks retain every draw.
+			break
 		}
 		// Token-ID ordering stabilizes sampling, but the next conditional row
 		// is indexed by the selected candidate's original lattice position.
@@ -147,7 +151,7 @@ func selectLattice(lattice []float32, count, width, topK int, vocabulary int32, 
 	return proposal, nil
 }
 
-func selectRow(tokens, scores []float32, temperature float32, random func() float64) (llama.Token, []llama.DraftCandidate, error) {
+func (r *Resources) selectRow(tokens, scores []float32, temperature float32, random func() float64, q []llama.DraftCandidate) (llama.Token, []llama.DraftCandidate, error) {
 	best := 0
 	for k, score := range scores {
 		if math.IsNaN(float64(score)) || math.IsInf(float64(score), 0) {
@@ -161,13 +165,13 @@ func selectRow(tokens, scores []float32, temperature float32, random func() floa
 	if temperature == 0 {
 		return token, nil, nil
 	}
-	weights := make([]float64, len(scores))
+	weights := r.weights
 	var sum float64
 	for k, score := range scores {
 		weights[k] = math.Exp((float64(score) - float64(scores[best])) / float64(temperature))
 		sum += weights[k]
 	}
-	q := make([]llama.DraftCandidate, 0, len(tokens))
+	q = slices.Grow(q[:0], len(tokens))
 	for k, weight := range weights {
 		if probability := float32(weight / sum); probability > 0 {
 			q = append(q, llama.DraftCandidate{Tok: llama.Token(tokens[k]), Prob: probability})
@@ -187,6 +191,5 @@ func selectRow(tokens, scores []float32, temperature float32, random func() floa
 			break
 		}
 	}
-	// Do not truncate sampled EOG proposals: that would condition the law.
 	return token, q, nil
 }

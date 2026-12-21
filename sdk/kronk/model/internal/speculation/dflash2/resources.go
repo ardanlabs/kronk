@@ -19,12 +19,17 @@ type Resources struct {
 	layers    []int32
 	width     int
 	chunk     int
+	nCtxSeq   int
+	nVocab    int32
+	eog       []llama.Token
 	features  []float32
 	rows      int
 	sequences []sequence
 	mask      llama.Token
 	proposals int
 	topK      int
+	weights   []float64
+	blocks    []Proposal
 }
 
 type sequence struct {
@@ -122,20 +127,26 @@ type FeatureRow struct {
 	Position llama.Pos
 }
 
-// Capture copies all extraction layers in metadata order. The caller keeps the
-// target decode lock until these borrowed native rows have been copied.
+// Capture copies all extraction layers in metadata order. The caller synchronizes
+// the target decode and holds its lock until these borrowed rows have been copied.
 func (r *Resources) Capture(rows int) error {
 	r.rows = 0
 	if rows <= 0 || r.width <= 0 || len(r.layers) == 0 || rows > len(r.features)/len(r.layers)/r.width {
 		return fmt.Errorf("DFlash2 capture: invalid target row count %d", rows)
 	}
-	if err := llama.Synchronize(r.target); err != nil {
-		return fmt.Errorf("DFlash2 synchronize target: %w", err)
-	}
+	return r.captureLayers(rows, llama.GetEmbeddingsLayerInp)
+}
+
+// Publish the batch only after every borrowed layer has been copied. Yzma
+// returns a nil slice without an error when a native output is missing.
+func (r *Resources) captureLayers(rows int, read func(llama.Context, uint32, int, int) ([]float32, error)) error {
 	for k, layer := range r.layers {
-		values, err := llama.GetEmbeddingsLayerInp(r.target, uint32(layer), rows, r.width)
+		values, err := read(r.target, uint32(layer), rows, r.width)
 		if err != nil {
 			return fmt.Errorf("DFlash2 capture layer %d: %w", layer, err)
+		}
+		if len(values) != rows*r.width {
+			return fmt.Errorf("DFlash2 capture layer %d: got %d values, want %d rows of width %d", layer, len(values), rows, r.width)
 		}
 		for row := range rows {
 			copy(r.features[(row*len(r.layers)+k)*r.width:], values[row*r.width:(row+1)*r.width])
@@ -186,17 +197,27 @@ func (r *Resources) Synchronize(rows []FeatureRow) (err error) {
 				return fmt.Errorf("DFlash2 feature position %d: %w", row.Position, err)
 			}
 		}
-		code, err := llama.Process(r.Context, llama.ProcessTypeDecode, r.batch)
-		if err != nil {
-			return fmt.Errorf("DFlash2 injection decode: %w", err)
-		}
-		if code != 0 {
-			return fmt.Errorf("DFlash2 injection decode returned %d", code)
-		}
-		if err := llama.Synchronize(r.Context); err != nil {
-			return fmt.Errorf("DFlash2 synchronize injection: %w", err)
+		if err := r.decode("injection"); err != nil {
+			return err
 		}
 		s.next = chunk[len(chunk)-1].Position + 1
+	}
+	return nil
+}
+
+// Drain even a partial submission before reading the lattice, reusing the
+// injection batch or removing provisional KV.
+func (r *Resources) decode(phase string) error {
+	code, err := llama.Process(r.Context, llama.ProcessTypeDecode, r.batch)
+	syncErr := llama.Synchronize(r.Context)
+	if err != nil {
+		return fmt.Errorf("DFlash2 %s decode: %w", phase, errors.Join(err, syncErr))
+	}
+	if code != 0 {
+		return errors.Join(fmt.Errorf("DFlash2 %s decode returned %d", phase, code), syncErr)
+	}
+	if syncErr != nil {
+		return fmt.Errorf("DFlash2 %s synchronize: %w", phase, syncErr)
 	}
 	return nil
 }
