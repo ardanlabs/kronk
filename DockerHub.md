@@ -44,8 +44,11 @@ Models download automatically on first use.
 | `latest-cpu`    | CPU-only (smallest image, runs everywhere)        | `linux/amd64`, `linux/arm64` |
 | `latest-cuda`   | NVIDIA CUDA                                       | `linux/amd64`, `linux/arm64` |
 | `latest-vulkan` | Vulkan (works on AMD, Intel, NVIDIA)              | `linux/amd64`, `linux/arm64` |
-| `latest-rocm`   | AMD ROCm                                          | `linux/amd64`                |
-| `latest-all`    | All backends bundled (CPU, CUDA, Vulkan, ROCm)    | `linux/amd64`, `linux/arm64` |
+| `latest-all`    | CPU, CUDA and Vulkan                              | `linux/amd64`, `linux/arm64` |
+
+ROCm builds are paused because llama.cpp b13557 lacks an Ubuntu ROCm bundle.
+The `latest-rocm` tag may still point to an older release. Use `latest-vulkan`
+for AMD GPUs until ROCm builds resume.
 
 Standard images use Ubuntu 26.04, providing glibc 2.43 for Malina's Linux
 amd64 CPU/Vulkan bundles. This is a container userspace requirement, not a
@@ -57,7 +60,7 @@ compatible host drivers. The optional Jetson build retains its L4T base.
 - `latest-<variant>` (e.g. `latest-cuda`) floats to the newest release of that
   variant. `latest` is an alias of `latest-cpu`.
 - `latest` is the **CPU** image — for GPU acceleration use the matching
-  `latest-cuda` / `latest-vulkan` / `latest-rocm` tag.
+  `latest-cuda` or `latest-vulkan` tag.
 - Every variant also has an immutable per-release tag, `<version>-<variant>`
   (e.g. `1.28.8-cuda`). **Pin these in production** so restarts are
   reproducible.
@@ -80,7 +83,6 @@ in [`ardanlabs/kronk-main-signatures`](https://hub.docker.com/r/ardanlabs/kronk-
 | Host OS         | GPU       | Image             | Backend | Status                                                 |
 | --------------- | --------- | ----------------- | ------- | ------------------------------------------------------ |
 | **Linux**       | NVIDIA    | `:latest-cuda`    | CUDA    | ✅ Fully supported                                     |
-| **Linux**       | AMD       | `:latest-rocm`    | ROCm    | ✅ Fully supported                                     |
 | **Linux**       | AMD       | `:latest-vulkan`  | Vulkan  | ✅ Fully supported                                     |
 | **Linux**       | Intel     | `:latest-vulkan`  | Vulkan  | ✅ Fully supported                                     |
 | **Linux**       | NVIDIA    | `:latest-vulkan`  | Vulkan  | ✅ Fully supported                                     |
@@ -127,7 +129,7 @@ Specific GPUs by UUID:
 docker run --rm --runtime=nvidia --gpus '"device=GPU-3a1f...,GPU-9b2e..."' -p 11435:11435 -v kronk-data:/kronk ghcr.io/ardanlabs/kronk:latest-cuda
 ```
 
-### AMD GPU (ROCm)
+### AMD GPU (older ROCm images only)
 
 Requires `/dev/kfd` and `/dev/dri` access. The user running Docker must be in the `render` and `video` groups.
 
