@@ -2,15 +2,17 @@ package dflash2
 
 import (
 	"errors"
+	"time"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
 // SyncInput borrows a completed target batch's mapping and resource owner.
 type SyncInput struct {
-	Resources *Resources
-	RowCount  int
-	Sequences []SequenceInput
+	Resources    *Resources
+	RowCount     int
+	Sequences    []SequenceInput
+	TargetDecode time.Duration
 }
 
 // SequenceInput describes one active slot's accepted contribution to the batch.

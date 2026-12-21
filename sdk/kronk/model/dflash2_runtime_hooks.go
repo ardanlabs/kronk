@@ -37,6 +37,9 @@ func (e *batchEngine) WithDFlash2Target(consume func(dflash2engine.SyncInput)) {
 	}
 	d := e.model.draft.(*dflash2Drafter)
 	input := dflash2engine.SyncInput{Resources: d.r, RowCount: batch.len()}
+	if e.decodedPrefill == nil {
+		input.TargetDecode = e.targetDecode
+	}
 	for _, s := range e.slots {
 		if !s.active || e.decodedPrefill == nil && e.speculation.DisableReason(s.id) != "" {
 			continue

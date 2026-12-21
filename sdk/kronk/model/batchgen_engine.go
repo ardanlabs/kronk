@@ -49,6 +49,7 @@ type batchEngine struct {
 	mediaNext            int
 	diagnostics          atomic.Pointer[BatchEngineSnapshot]
 	speculation          speculation.Controller
+	targetDecode         time.Duration     // Shared generation batch, including native synchronization.
 	decodedPrefill       *extendedBatch    // Borrowed only during AfterPrefill, under decodeMu.
 	specTargetRollbacks  map[string]uint64 // Successful target recoveries over this engine's lifetime
 
@@ -631,6 +632,10 @@ func (e *batchEngine) decodeBatch(ctx context.Context, stagedMedia *stagedMediaC
 	// Lock to prevent concurrent decode with cache population.
 	decodeStarted := time.Now()
 	e.model.decodeMu.Lock()
+	var nativeStarted time.Time
+	if e.model.draft != nil && e.diagnosticGenerationRows > 0 {
+		nativeStarted = time.Now()
+	}
 	// Only ordinary, output-free text can remain in flight. A loaded projector
 	// does not consume target outputs; draft contexts can consume them even
 	// when no logits were requested.
@@ -648,6 +653,10 @@ func (e *batchEngine) decodeBatch(ctx context.Context, stagedMedia *stagedMediaC
 	// flight. Complete it before diagnostics and sequence cleanup.
 	if err != nil || ret != 0 || !deferCompletion {
 		err = errors.Join(err, e.model.synchronizeDecode())
+	}
+	e.targetDecode = 0
+	if !nativeStarted.IsZero() {
+		e.targetDecode = time.Since(nativeStarted)
 	}
 	if err == nil && ret == 0 {
 		if stagedMedia != nil && stagedMedia.slot.active {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"time"
 
 	yzmaspec "github.com/hybridgroup/yzma/exp/speculative"
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -16,6 +17,7 @@ import (
 type Proposal struct {
 	Candidates    []llama.Token
 	Distributions [][]llama.DraftCandidate
+	selectorTime  time.Duration
 }
 
 // Generate returns a proposal borrowed until the next Generate for this sequence.
@@ -85,8 +87,11 @@ func (r *Resources) Generate(seq llama.SeqId, anchor llama.Token, position llama
 	}
 	// The loader validates the native stride, and the unsplit token block has
 	// exactly count+1 NextN rows. The borrowed slice cannot certify its size.
+	started := time.Now()
 	lattice := yzmaspec.GetEmbeddingsNextN(r.Context, count+1, r.width)
-	return r.selectLattice(seq, lattice, count, temperature, random)
+	proposal, err = r.selectLattice(seq, lattice, count, temperature, random)
+	proposal.selectorTime = time.Since(started)
+	return proposal, err
 }
 
 func proposalCount(requested, limit, chunk, context int, position llama.Pos) int {

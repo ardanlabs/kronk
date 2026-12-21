@@ -2,6 +2,7 @@ package dflash2
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -37,7 +38,8 @@ type GenerationInput struct {
 
 // New constructs a selector controller with request-local fallback bookkeeping.
 func New(host Host) *Controller {
-	c := Controller{host: host, reasons: make([]string, host.SlotCount()), proposals: make([]Proposal, host.SlotCount())}
+	n := host.SlotCount()
+	c := Controller{host: host, reasons: make([]string, n), proposals: make([]Proposal, n), timings: make([]Timings, n)}
 	return &c
 }
 
@@ -47,7 +49,24 @@ type Controller struct {
 	reasons   []string
 	proposals []Proposal
 	pending   []pendingFinalize
+	timings   []Timings
 }
+
+// Timings records elapsed generation work, excluding prefill. TargetDecode
+// includes the entire shared batch, so it must not be summed across peers.
+// Proposal excludes Selector. Native calls include their synchronization.
+type Timings struct {
+	Rounds       int
+	TargetDecode time.Duration
+	Proposal     time.Duration
+	Selector     time.Duration
+	Verify       time.Duration
+	Injection    time.Duration
+	Rollback     time.Duration
+}
+
+// Timings returns the current request's totals for the slot summary.
+func (c *Controller) Timings(slot int) Timings { return c.timings[slot] }
 
 type pendingFinalize struct {
 	slot int
@@ -65,6 +84,7 @@ func (*Controller) TargetRowsStaged(int, speculation.TargetRange) {}
 // request can finish without ever reaching PlanGeneration.
 func (c *Controller) StartRequest(slot int) error {
 	c.proposals[slot] = Proposal{}
+	c.timings[slot] = Timings{}
 	input := c.host.DFlash2GenerationInput(slot)
 	switch {
 	case input.HasMedia:
@@ -86,7 +106,10 @@ func (c *Controller) PlanGeneration(slot int) (speculation.Generation, error) {
 	if input.MaxDraft <= 0 {
 		return speculation.Generation{}, nil
 	}
+	started := time.Now()
 	proposal, err := input.Generate(input.MaxDraft)
+	c.timings[slot].Proposal += time.Since(started) - proposal.selectorTime
+	c.timings[slot].Selector += proposal.selectorTime
 	if err != nil {
 		return speculation.Generation{}, fmt.Errorf("generating DFlash2 block: %w", err)
 	}
@@ -141,6 +164,7 @@ func (c *Controller) record(phase string, results []SyncResult) {
 func (c *Controller) AfterTargetDecode(buf []byte) {
 	for slot := range c.host.SlotCount() {
 		if c.host.SlotActive(slot) && c.host.HasSpeculativeRound(slot) {
+			started := time.Now()
 			proposal := c.proposals[slot]
 			switch {
 			case proposal.Distributions != nil:
@@ -150,6 +174,7 @@ func (c *Controller) AfterTargetDecode(buf []byte) {
 				input := c.host.MatchVerifyInput(slot, buf)
 				c.host.CommitMatchVerify(slot, buf, speculation.VerifyMatches(input))
 			}
+			c.timings[slot].Verify += time.Since(started)
 			c.proposals[slot] = Proposal{}
 		}
 	}
@@ -162,7 +187,9 @@ func (c *Controller) AfterTargetDecode(buf []byte) {
 		}
 	}
 	for _, p := range c.pending {
+		started := time.Now()
 		restored, err := c.host.RollbackSpeculativeTarget(p.slot, p.plan)
+		c.timings[p.slot].Rollback += time.Since(started)
 		if err != nil {
 			c.host.Fail(p.slot, err)
 			continue
@@ -199,7 +226,13 @@ func (c *Controller) syncVerified(input SyncInput) {
 			seq.Rows = seq.Rows[:1+plan.Accepted]
 		}
 		one.Sequences[0] = seq
-		c.record("finalize", synchronizeCaptured(one, captureErr))
+		t := &c.timings[seq.Slot]
+		t.Rounds++
+		t.TargetDecode += input.TargetDecode
+		started := time.Now()
+		results := synchronizeCaptured(one, captureErr)
+		t.Injection += time.Since(started)
+		c.record("finalize", results)
 		c.pending = append(c.pending, pendingFinalize{slot: seq.Slot, plan: plan})
 	}
 }

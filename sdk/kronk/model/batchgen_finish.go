@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	dflash2engine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/dflash2"
 	dsparkengine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/dspark"
 	"github.com/ardanlabs/kronk/sdk/kronk/observ/metrics"
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -226,6 +227,13 @@ func (e *batchEngine) releaseSlot(s *slot, err error, delivered bool, elapsed ti
 		if ds, ok := e.speculation.(*dsparkengine.Controller); ok {
 			groups, rows := ds.BatchedInjections(slotID)
 			args = append(args, "dspark_batched_injections", groups, "dspark_batched_injection_rows", rows)
+		}
+		if df, ok := e.speculation.(*dflash2engine.Controller); ok && draftTokens > 0 {
+			t := df.Timings(slotID)
+			args = append(args, "dflash2_rounds", t.Rounds,
+				"dflash2_target_decode", t.TargetDecode.String(), "dflash2_proposal", t.Proposal.String(),
+				"dflash2_selector", t.Selector.String(), "dflash2_verify", t.Verify.String(),
+				"dflash2_injection", t.Injection.String(), "dflash2_rollback", t.Rollback.String())
 		}
 		if disableReason != "" {
 			args = append(args, "draft_disable_reason", disableReason)

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -94,6 +95,26 @@ func TestControllerSharedVerification(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestControllerRequestTimings(t *testing.T) {
+	h := controllerHost{target: []llama.Token{9}, results: make([]speculation.MatchResult, 3), output: make([][]llama.Token, 3)}
+	c := New(&h)
+	c.AfterTargetDecode(nil)
+	h.mutated = false
+	c.AfterTargetDecode(nil)
+	if got := c.Timings(0); got != (Timings{}) {
+		t.Errorf("ordinary slot: got %+v, want no speculative timings", got)
+	}
+	if err := c.StartRequest(1); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Timings(1); got != (Timings{}) {
+		t.Errorf("reused slot: got %+v, want reset timings", got)
+	}
+	if got := c.Timings(2); got.Rounds != 2 || got.TargetDecode != 14*time.Millisecond {
+		t.Errorf("peer: got %+v, want two 7ms target decodes", got)
 	}
 }
 
@@ -204,7 +225,7 @@ func (h *controllerHost) WithDFlash2Target(consume func(SyncInput)) {
 	// Missing extraction storage forces a safe capture failure before native
 	// calls. Target verification must still finish and report fallback.
 	r := Resources{sequences: make([]sequence, h.SlotCount())}
-	input := SyncInput{Resources: &r, RowCount: 9}
+	input := SyncInput{Resources: &r, RowCount: 9, TargetDecode: 7 * time.Millisecond}
 	for slot := range h.SlotCount() {
 		rows := make([]FeatureRow, 4)
 		if h.shortRows && slot == 1 {

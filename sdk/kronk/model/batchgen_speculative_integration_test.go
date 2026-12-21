@@ -848,15 +848,32 @@ func TestDFlash2CachedConversation(t *testing.T) {
 			return
 		}
 		var status, source string
+		var rounds, drafted int
+		var stages int
 		for i := 0; i+1 < len(args); i += 2 {
 			switch args[i] {
 			case "status":
 				status, _ = args[i+1].(string)
 			case "draft_resume_source":
 				source, _ = args[i+1].(string)
+			case "draft_tokens":
+				drafted, _ = args[i+1].(int)
+			case "dflash2_rounds":
+				rounds, _ = args[i+1].(int)
+			case "dflash2_target_decode", "dflash2_proposal", "dflash2_selector", "dflash2_verify", "dflash2_injection", "dflash2_rollback":
+				value, _ := args[i+1].(string)
+				elapsed, err := time.ParseDuration(value)
+				if err != nil || elapsed < 0 || elapsed == 0 && args[i] != "dflash2_rollback" {
+					t.Errorf("%s: invalid timing %q", args[i], value)
+				}
+				stages++
 			}
 		}
 		if status == "slot-finished" {
+			if drafted > 0 && (rounds <= 0 || rounds > drafted || stages != 6) || drafted == 0 && (rounds != 0 || stages != 0) {
+				t.Errorf("DFlash2 timings: drafted=%d rounds=%d stages=%d", drafted, rounds, stages)
+			}
+			t.Logf("DFlash2 summary: %v", args)
 			resumeMu.Lock()
 			resumes = append(resumes, source)
 			resumeMu.Unlock()
