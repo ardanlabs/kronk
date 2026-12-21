@@ -92,7 +92,7 @@ type filterState struct {
 //
 // Performance: finds an enabled top-K via min-heap and uses an adaptive
 // candidate prefix for top-P when top-K is disabled. If truncation is disabled,
-// it computes the distribution without ordering the vocabulary.
+// it overwrites the entire distribution and returns nil for dense support.
 func applySamplerFilters(logits, probs []float32, suppressTokens []llama.Token, temperature, topP, minP float32, topK int32, indices []int, fs *filterState) []int {
 	maskSuppressTokenLogits(logits, suppressTokens)
 	n := len(logits)
@@ -100,10 +100,41 @@ func applySamplerFilters(logits, probs []float32, suppressTokens []llama.Token, 
 		return indices[:0]
 	}
 
-	// The returned indices are the non-zero entries from the previous call.
-	// Clear only those entries before reusing the buffer for this row.
-	for _, idx := range indices {
-		probs[idx] = 0
+	invT := 1.0
+	if temperature > 0 && temperature != 1.0 {
+		invT = 1.0 / float64(temperature)
+	}
+	if topK <= 0 && topP >= 1 && minP <= 0 {
+		// Keep the same token order and rounding as the filtered path without
+		// building, clearing and walking a vocabulary-sized identity index.
+		peak := logits[0]
+		for _, v := range logits[1:] {
+			if v > peak {
+				peak = v
+			}
+		}
+		var sum float64
+		for i, v := range logits {
+			p := math.Exp(float64(v-peak) * invT)
+			probs[i] = float32(p)
+			sum += p
+		}
+		if sum > 0 {
+			invSum := float32(1.0 / sum)
+			for i := range n {
+				probs[i] *= invSum
+			}
+		}
+		return nil
+	}
+
+	// A previous unfiltered row can have mass anywhere in the buffer.
+	if indices == nil {
+		clear(probs)
+	} else {
+		for _, idx := range indices {
+			probs[idx] = 0
+		}
 	}
 	indices = indices[:0]
 
@@ -184,11 +215,6 @@ func applySamplerFilters(logits, probs []float32, suppressTokens []llama.Token, 
 	}
 
 	// Compute temperature-scaled probabilities for survivors only.
-	var invT = 1.0
-	if temperature > 0 && temperature != 1.0 {
-		invT = 1.0 / float64(temperature)
-	}
-
 	var tempSum float64
 	for _, idx := range indices {
 		p := math.Exp(float64(logits[idx]-maxLogit) * invT)

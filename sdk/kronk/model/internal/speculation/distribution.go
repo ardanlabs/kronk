@@ -1,6 +1,7 @@
 package speculation
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -155,6 +156,25 @@ func (target DistributionTarget) weights(draft []llama.DraftCandidate, yield fun
 		if delta > 0 && !yield(entry.Tok, delta) {
 			return
 		}
+	}
+	// With token-ordered proposals, walk the gaps between draft IDs instead
+	// of searching the draft for every token in a dense target. Never reorder
+	// an unordered proposal: its residuals must retain their original order.
+	if indices == nil && slices.IsSortedFunc(draft, func(a, b llama.DraftCandidate) int { return cmp.Compare(a.Tok, b.Tok) }) {
+		start := 0
+		for gap := range len(draft) + 1 {
+			end := len(p)
+			if gap < len(draft) {
+				end = int(draft[gap].Tok)
+			}
+			for i := start; i < end; i++ {
+				if p[i] > 0 && !yield(llama.Token(i), float64(p[i])) {
+					return
+				}
+			}
+			start = end + 1
+		}
+		return
 	}
 	n := len(p)
 	if indices != nil {

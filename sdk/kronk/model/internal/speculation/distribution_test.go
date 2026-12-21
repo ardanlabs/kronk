@@ -25,6 +25,50 @@ func BenchmarkResidualDraw(b *testing.B) {
 	}
 }
 
+func BenchmarkDenseResidualDraw(b *testing.B) {
+	p := make([]float32, 200058)
+	for i := range p {
+		p[i] = 1 / float32(len(p))
+	}
+	q := make([]llama.DraftCandidate, 16)
+	for i := range q {
+		q[i] = llama.DraftCandidate{Tok: llama.Token(i * 12000), Prob: 1.0 / 16}
+	}
+	target := DistributionTarget{Probabilities: p}
+	input := DistributionInput{Random: func() float64 { return 0.5 }}
+	for b.Loop() {
+		sampleProbabilities(input, target, q)
+	}
+}
+
+func TestDenseResidualOrder(t *testing.T) {
+	// Rejection of token 3 leaves five equal masses: two inside the draft
+	// in proposal order, then three in the gaps in token order.
+	for _, order := range [][]llama.Token{{1, 4}, {4, 1}} {
+		q := []llama.DraftCandidate{{Tok: order[0], Prob: 0.125}, {Tok: 3, Prob: 0.75}, {Tok: order[1], Prob: 0.125}}
+		for i, want := range []llama.Token{order[0], order[1], 0, 2, 5} {
+			draws := 0
+			got := VerifyDistribution(DistributionInput{
+				Candidates: []llama.Token{3}, Distributions: [][]llama.DraftCandidate{q},
+				Target: func(int) DistributionTarget {
+					return DistributionTarget{Probabilities: []float32{0.125, 0.25, 0.125, 0.125, 0.25, 0.125}}
+				},
+				Accept: func(int, llama.Token, bool) bool { t.Fatal("unexpected acceptance"); return false },
+				Random: func() float64 {
+					draws++
+					if draws == 1 {
+						return 0.9
+					}
+					return (float64(i) + 0.5) / 5
+				},
+			})
+			if !got.Complete || got.Bonus != want || draws != 2 {
+				t.Errorf("order %v cell %d: got %+v and %d draws, want token %d and two draws", order, i, got, draws, want)
+			}
+		}
+	}
+}
+
 func TestVerifyDistributionTargetPrecision(t *testing.T) {
 	// Each middle token has less than half a float32 ULP at 0.5.
 	p := make([]float32, 65538)

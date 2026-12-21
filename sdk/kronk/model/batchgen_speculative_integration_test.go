@@ -843,21 +843,65 @@ func TestDFlash2CachedConversation(t *testing.T) {
 	}
 	var resumeMu sync.Mutex
 	var resumes []string
+	var batched, saved int
+	var lastPrefill uint64
+	var sharedPrefill bool
 	log := func(_ context.Context, msg string, args ...any) {
 		if msg != "batch-engine" {
 			return
 		}
 		var status, source string
+		var iteration uint64
+		var complete bool
+		var rounds, drafted int
+		var groups, rows, avoided int
+		var stages int
 		for i := 0; i+1 < len(args); i += 2 {
 			switch args[i] {
 			case "status":
 				status, _ = args[i+1].(string)
+			case "iteration":
+				iteration, _ = args[i+1].(uint64)
+			case "prefill_complete":
+				complete, _ = args[i+1].(bool)
 			case "draft_resume_source":
 				source, _ = args[i+1].(string)
+			case "draft_tokens":
+				drafted, _ = args[i+1].(int)
+			case "dflash2_rounds":
+				rounds, _ = args[i+1].(int)
+			case "dflash2_batched_injections":
+				groups, _ = args[i+1].(int)
+			case "dflash2_batched_injection_rows":
+				rows, _ = args[i+1].(int)
+			case "dflash2_injection_decodes_saved":
+				avoided, _ = args[i+1].(int)
+			case "dflash2_target_decode", "dflash2_proposal", "dflash2_selector", "dflash2_verify", "dflash2_injection", "dflash2_rollback":
+				value, _ := args[i+1].(string)
+				elapsed, err := time.ParseDuration(value)
+				if err != nil || elapsed < 0 || elapsed == 0 && args[i] != "dflash2_rollback" {
+					t.Errorf("%s: invalid timing %q", args[i], value)
+				}
+				stages++
 			}
 		}
-		if status == "slot-finished" {
+		if status == "prefill-scheduled" && complete {
 			resumeMu.Lock()
+			sharedPrefill = iteration == lastPrefill
+			lastPrefill = iteration
+			resumeMu.Unlock()
+		}
+		if status == "slot-finished" {
+			if drafted > 0 && (rounds <= 0 || rounds > drafted || stages != 6) || drafted == 0 && (rounds != 0 || stages != 0) {
+				t.Errorf("DFlash2 timings: drafted=%d rounds=%d stages=%d", drafted, rounds, stages)
+			}
+			t.Logf("DFlash2 summary: %v", args)
+			if groups > rounds || rows < groups || rows > 4*groups || avoided > groups {
+				t.Errorf("invalid injection counts: rounds=%d groups=%d rows=%d saved=%d", rounds, groups, rows, avoided)
+			}
+			resumeMu.Lock()
+			batched += groups
+			saved += avoided
 			resumes = append(resumes, source)
 			resumeMu.Unlock()
 		}
@@ -909,6 +953,57 @@ func TestDFlash2CachedConversation(t *testing.T) {
 		if name == "repeat" {
 			messages = append(messages, model.TextMessage(model.RoleAssistant, "COPPER VIOLET"),
 				model.TextMessage(model.RoleUser, "Again, reply with exactly these words and nothing else: COPPER VIOLET"))
+			// This turn never plans a proposal. The following eligible append
+			// must still be able to restore the extended prompt's draft KV.
+			t.Run("unsupported sampling", func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+				defer cancel()
+				response, err := krn.Chat(ctx, model.D{"messages": messages, "temperature": 0, "seed": 77,
+					"frequency_penalty": 0.5, "max_tokens": 1})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if u := response.Usage; u == nil || u.DraftDisableReason != "unsupported-sampling" || u.DraftTokens != 0 {
+					t.Fatalf("one-token request: got %+v, want unsupported-sampling without proposals", u)
+				}
+				resumeMu.Lock()
+				resumes = resumes[:0]
+				resumeMu.Unlock()
+			})
 		}
 	}
+	t.Run("concurrent injection", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		defer cancel()
+		var wg sync.WaitGroup
+		for _, words := range []string{"COPPER VIOLET", "SILVER GREEN"} {
+			wg.Go(func() {
+				prompt := model.Messages(model.TextMessage(model.RoleUser, "Reply with exactly these words and nothing else: "+words))
+				response, err := krn.Chat(ctx, model.D{"messages": prompt, "imc_ignore": true, "temperature": 0, "seed": 77, "max_tokens": 256})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if len(response.Choices) != 1 || response.Choices[0].Message == nil {
+					t.Errorf("missing response for %s: %+v", words, response.Choices)
+				} else if got := strings.TrimSpace(response.Choices[0].Message.Content); got != words {
+					t.Errorf("response: got %q, want %q", got, words)
+				}
+				if u := response.Usage; u == nil || u.DraftTokens == 0 || u.DraftDisableReason != "" {
+					t.Errorf("inactive DFlash2 for %s: %+v", words, u)
+				}
+			})
+		}
+		wg.Wait()
+		resumeMu.Lock()
+		defer resumeMu.Unlock()
+		// Concurrent callers can run serially. Only a shared final prefill
+		// guarantees both prompts are ready for the same generation round.
+		if sharedPrefill && saved == 0 {
+			t.Error("both prompts finished prefill together but never shared an injection")
+		}
+		if batched != 2*saved {
+			t.Errorf("two-slot injection: got %d participations and %d saved decodes, want two participants per saved decode", batched, saved)
+		}
+	})
 }

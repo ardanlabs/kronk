@@ -73,11 +73,11 @@ func Resolve(cfg Config) (Plan, error) {
 		if cfg.MTPAvailable && cfg.MTPArchitectureEnabled && (cfg.CompanionMTPArchitecture != MTPArchitectureNone || cfg.EmbeddedMTPArchitecture != MTPArchitectureNone) {
 			break
 		}
-		if cfg.DSparkConfigured {
-			return Plan{Mode: cfg.Mode, Source: SourceDSpark, NDraft: cfg.DSparkNDraft, Available: cfg.DSparkAvailable}, nil
-		}
 		if cfg.DFlash2Configured {
 			return Plan{Mode: cfg.Mode, Source: SourceDFlash2, NDraft: cfg.DFlash2NDraft, Available: cfg.DFlash2Available}, nil
+		}
+		if cfg.DSparkConfigured {
+			return Plan{Mode: cfg.Mode, Source: SourceDSpark, NDraft: cfg.DSparkNDraft, Available: cfg.DSparkAvailable}, nil
 		}
 
 	default:

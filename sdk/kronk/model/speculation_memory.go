@@ -7,9 +7,10 @@ import (
 )
 
 // CompanionMemory estimates independently shaped companion allocations in
-// addition to target-context accounting. This covers DSpark/DFlash2 independent
-// contexts and feature storage; target-shaped MTP contexts are accounted through
-// SpeculativeContextCount. Disabled or unselected companions contribute nothing.
+// addition to target-context accounting. SpeculativeContextCount accounts for
+// target-shaped MTP contexts. CompanionMemory covers independent contexts and
+// feature storage for DFlash2 and DSpark. Disabled or unselected companions
+// contribute nothing.
 func CompanionMemory(cfg Config, target vram.Config) (vram.Result, error) {
 	if (cfg.SpeculationMode() != SpeculationAuto && cfg.SpeculationMode() != SpeculationDSpark && cfg.SpeculationMode() != SpeculationDFlash2) || cfg.DrafterFile == "" ||
 		cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate() {
@@ -22,6 +23,7 @@ func CompanionMemory(cfg Config, target vram.Config) (vram.Result, error) {
 		if !cfg.speculationPlan.Active() {
 			return vram.Result{}, nil
 		}
+		target.OutputRows = int64(cfg.speculationPlan.RowsPerSequence()) * max(target.Slots, 1)
 	default:
 		if _, err := dsparkProposalLimit(cfg); err != nil {
 			return vram.Result{}, nil

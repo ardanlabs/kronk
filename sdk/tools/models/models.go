@@ -263,9 +263,8 @@ func (m *Models) buildIndex(ctx context.Context, log applog.Logger, summary *Ind
 						mp.MTPFile = ""
 					}
 				}
-				// Retain MTP alongside the selected DSpark/DFlash2 companion.
-				// Catalog identity wins; uncataloged discovery preserves DSpark
-				// preference before DFlash2, as in the runtime resolver.
+				// Retain MTP alongside the selected DFlash2/DSpark companion.
+				// Only discover alternatives when the catalog hasn't picked one.
 				if entry.Draft.File == "" || entry.Draft.isMTP() {
 					if draft := pickPrefixedCompanion(pendingDrafts, modelFamily, files); draft.File != "" {
 						mp.DraftFile = draft.Original

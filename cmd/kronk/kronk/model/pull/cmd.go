@@ -31,7 +31,7 @@ Complete installed files are reused by default. Use --update to check upstream
 for changed model files and companions and download verified replacements.
 
 Use --proj <URL> to pin a projection file. Use --draft <URL> with
---draft-method <mtp|dspark|dflash2|conventional> to pin a draft companion.
+--draft-method <mtp|dflash2|dspark|conventional> to pin a draft companion.
 Companions are installed as <method>-<target-model-id>.gguf. Companion download
 support does not establish compatibility: inference requires a qualified matching
 target and companion. Compatible companions activate in speculation auto mode;
@@ -60,7 +60,7 @@ func init() {
 	Cmd.Flags().Bool("update", false, "Check upstream and download changed model files and companions")
 	Cmd.Flags().String("proj", "", "Fully qualified projection (mmproj) URL to pin")
 	Cmd.Flags().String("draft", "", "Fully qualified draft companion URL to pin (requires --draft-method)")
-	Cmd.Flags().String("draft-method", "", "Draft companion method: mtp, dspark, dflash2, or conventional (requires --draft)")
+	Cmd.Flags().String("draft-method", "", "Draft companion method: mtp, dflash2, dspark, or conventional (requires --draft)")
 }
 
 func run(cmd *cobra.Command, args []string) error {

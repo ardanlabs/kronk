@@ -47,23 +47,34 @@ func TestDFlash2FromBytes(t *testing.T) {
 		t.Errorf("own weights: got %d, want %d without borrowed target weights", got, len(data))
 	}
 	// Compare against the ordinary graph at the minimum unsplit block capacity.
-	// The 21,244 bytes cover three feature slabs, unmasked output, one copied
-	// lattice, sparse laws, verifier, bookkeeping, and bounded host logits.
+	// Two host feature slabs, NextN, twelve sparse proposals, sequence state,
+	// shared selector and verifier scratch, and fourteen host logits rows.
 	graph := in
 	graph.NUBatch = 7
 	base := llamaComputeMemory(graph)
-	if got := gpu.ComputeMemory.WorkspaceCPU - base.WorkspaceCPU; got != 21244 {
-		t.Errorf("host allocations: got %d, want 21244", got)
+	if got := gpu.ComputeMemory.WorkspaceCPU - base.WorkspaceCPU; got != 15364 {
+		t.Errorf("host allocations: got %d, want 15364", got)
 	}
-	// A logical-batch increase adds 12×72 feature bytes and 4×24 output bytes,
-	// not a physical-batch-sized or Markov-ring allocation.
+	// A logical row adds two host feature rows, one device row and NextN.
 	cfg.NBatch = 20
 	more, err := FromBytes(data, int64(len(data)), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := more.ComputeMemory.WorkspaceCPU - gpu.ComputeMemory.WorkspaceCPU; got != 960 {
-		t.Errorf("logical row allocation: got %d, want 960", got)
+	if got := more.ComputeMemory.WorkspaceCPU - gpu.ComputeMemory.WorkspaceCPU; got != 672 {
+		t.Errorf("host row allocation: got %d, want 672", got)
+	}
+	if got := more.ComputeMemory.WorkspaceGPU - gpu.ComputeMemory.WorkspaceGPU; got != 288 {
+		t.Errorf("device row allocation: got %d, want 288", got)
+	}
+	// With logits larger than attention, shrinking the proposal limit must
+	// still leave the entire physical graph reservation intact.
+	graph.NUBatch, graph.VocabularySize = 19, 1024
+	full := dflash2ComputeMemory(graph)
+	graph.OutputRows, graph.dflash2.BlockSize = 8, 4
+	limited := dflash2ComputeMemory(graph)
+	if got := full.WorkspaceCPU - limited.WorkspaceCPU; got != 6*(4096+52) || full.WorkspaceGPU != limited.WorkspaceGPU {
+		t.Errorf("six fewer proposals: got host/device savings %d/%d, want 24888/0", got, full.WorkspaceGPU-limited.WorkspaceGPU)
 	}
 	cfg.NBatch, cfg.GPULayers = 19, -1
 	cpu, err := FromBytes(data, int64(len(data)), cfg)

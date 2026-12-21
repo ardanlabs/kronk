@@ -3,6 +3,8 @@ package dflash2
 import (
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	yzmaspec "github.com/hybridgroup/yzma/exp/speculative"
@@ -67,20 +69,20 @@ func Load(req LoadRequest) (_ *Resources, err error) {
 			return nil, fmt.Errorf("DFlash2 load: invalid native extraction layer %d", layer)
 		}
 	}
-	if err := validateVocab(req, r.Model); err != nil {
+	if err := r.loadVocab(req); err != nil {
 		return nil, err
 	}
 	topK, err := gguf.ParseInt64(req.DraftMetadata, "dflash.selector_top_k")
-	if err != nil || int64(llama.ModelDFlashSelectorTopK(r.Model)) != topK || topK > int64(llama.VocabNTokens(llama.ModelGetVocab(r.Model))) {
+	if err != nil || int64(llama.ModelDFlashSelectorTopK(r.Model)) != topK || topK > int64(r.nVocab) {
 		return nil, fmt.Errorf("DFlash2 load: invalid native selector candidate count")
 	}
-	r.mask = llama.VocabMASK(llama.ModelGetVocab(r.Model))
 	r.proposals, r.topK = limit, int(topK)
 	r.Context, err = llama.InitFromModel(r.Model, params)
 	if err != nil {
 		return nil, fmt.Errorf("DFlash2 context: %w", err)
 	}
 	r.chunk = min(int(llama.NUBatch(r.Context)), int(llama.NBatch(r.Context)))
+	r.nCtxSeq = int(llama.NCtxSeq(r.Context))
 	if r.chunk < limit+1 {
 		return nil, fmt.Errorf("DFlash2 context: physical batch %d cannot hold a %d-row proposal block", r.chunk, limit+1)
 	}
@@ -98,13 +100,27 @@ func Load(req LoadRequest) (_ *Resources, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("DFlash2 injection batch: %w", err)
 	}
-	r.features = make([]float32, int(llama.NBatch(req.TargetContext))*r.width*len(layers))
+	r.targetBatch = int(llama.NBatch(req.TargetContext))
 	r.sequences = make([]sequence, int(llama.NSeqMax(r.Context)))
+	r.blocks = make([]Proposal, len(r.sequences))
+	r.weights = make([]float64, r.topK)
 	for _, layer := range layers {
 		if err := llama.SetEmbeddingsLayerInp(r.target, uint32(layer), true); err != nil {
 			return nil, fmt.Errorf("DFlash2 register target layer %d: %w", layer, err)
 		}
 		r.layers = append(r.layers, layer)
+	}
+	// Native rows concatenate layers in ascending order. ProposalLimit
+	// rejects duplicates, but the host path also supports unordered IDs.
+	if slices.IsSorted(r.layers) && os.Getenv("LLAMA_DFLASH_DEV") != "0" {
+		llama.SetEmbeddingsLayerInpDev(r.target, true)
+		r.deviceRows = llama.SupportsEmbdRow(r.Context)
+		if !r.deviceRows {
+			llama.SetEmbeddingsLayerInpDev(r.target, false)
+		}
+	}
+	if !r.deviceRows {
+		r.features = make([]float32, r.targetBatch*r.width*len(layers))
 	}
 	loaded = true
 	return &r, nil
@@ -128,8 +144,8 @@ func contextParams(target llama.ContextParams, targetCtx llama.Context, block ui
 	return params, nil
 }
 
-func validateVocab(req LoadRequest, model llama.Model) error {
-	target, draft := llama.ModelGetVocab(req.TargetModel), llama.ModelGetVocab(model)
+func (r *Resources) loadVocab(req LoadRequest) error {
+	target, draft := llama.ModelGetVocab(req.TargetModel), llama.ModelGetVocab(r.Model)
 	n := llama.VocabNTokens(target)
 	if n <= 0 || llama.VocabNTokens(draft) != n {
 		return fmt.Errorf("DFlash2 load: target/sidecar public vocabulary sizes differ")
@@ -154,6 +170,11 @@ func validateVocab(req LoadRequest, model llama.Model) error {
 		if llama.VocabGetText(target, llama.Token(token)) != llama.VocabGetText(draft, llama.Token(token)) {
 			return fmt.Errorf("DFlash2 load: public vocabulary token %d differs from target", token)
 		}
+		// The target decides which tokens terminate verification.
+		if llama.VocabIsEOG(target, llama.Token(token)) {
+			r.eog = append(r.eog, llama.Token(token))
+		}
 	}
+	r.nVocab, r.mask = n, mask
 	return nil
 }

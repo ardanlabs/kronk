@@ -11,7 +11,7 @@ var modes = make(map[string]Mode)
 
 var (
 	// ModeAuto prefers a configured classic drafter, then companion or embedded
-	// MTP, then a compatible DSpark or DFlash2 companion.
+	// MTP, then a compatible DFlash2 or DSpark companion.
 	ModeAuto = newMode("auto")
 
 	// ModeDisabled runs target-only generation.
@@ -23,11 +23,11 @@ var (
 	// ModeMTP requires a companion or embedded MTP implementation.
 	ModeMTP = newMode("mtp")
 
-	// ModeDSpark requires a compatible DSpark companion implementation.
-	ModeDSpark = newMode("dspark")
-
 	// ModeDFlash2 requires a compatible DFlash2 companion implementation.
 	ModeDFlash2 = newMode("dflash2")
+
+	// ModeDSpark requires a compatible DSpark companion implementation.
+	ModeDSpark = newMode("dspark")
 )
 
 func newMode(value string) Mode {

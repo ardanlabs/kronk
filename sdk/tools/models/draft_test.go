@@ -85,13 +85,13 @@ func TestCompanionDiscoveryAndDownload(t *testing.T) {
 			name: "DFlash2 different directory", companions: []string{"nested/dflash2-Inkling-2-Mini-BF16.gguf"},
 		},
 		{
-			name:       "DFlash2 preserves DSpark preference",
-			companions: []string{"dflash2-Inkling-2-Mini-Q8_0.gguf", "dspark-Inkling-2-Mini-BF16.gguf"},
-			method:     DraftMethodDSpark, original: "dspark-Inkling-2-Mini-BF16.gguf",
+			name:       "DFlash2 before DSpark even when DSpark has Q8",
+			companions: []string{"dspark-Inkling-2-Mini-Q8_0.gguf", "dflash2-Inkling-2-Mini-BF16.gguf"},
+			method:     DraftMethodDFlash2, original: "dflash2-Inkling-2-Mini-BF16.gguf",
 		},
 		{
 			name:       "DFlash2 preserves MTP preference",
-			companions: []string{"dflash2-Inkling-2-Mini-BF16.gguf", "mtp-Inkling-2-Mini-Q8_0.gguf"},
+			companions: []string{"dspark-Inkling-2-Mini-Q8_0.gguf", "dflash2-Inkling-2-Mini-BF16.gguf", "mtp-Inkling-2-Mini-Q8_0.gguf"},
 			method:     DraftMethodMTP, original: "mtp-Inkling-2-Mini-Q8_0.gguf",
 		},
 		{
@@ -435,8 +435,8 @@ func TestInstalledCompanionSelectionPaths(t *testing.T) {
 }
 
 func TestInstalledCompanionAlternatives(t *testing.T) {
-	for _, method := range []DraftMethod{DraftMethodDSpark, DraftMethodDFlash2} {
-		t.Run(method.String(), func(t *testing.T) {
+	for _, method := range []DraftMethod{{}, DraftMethodDFlash2, DraftMethodDSpark} {
+		t.Run("catalog="+method.String(), func(t *testing.T) {
 			m := newTestModels(t)
 			const id = "owner/Inkling-2-Mini-UD-Q8_K_XL"
 			dir := filepath.Join(m.Path(), "owner", "repo")
@@ -452,14 +452,18 @@ func TestInstalledCompanionAlternatives(t *testing.T) {
 			for _, file := range []string{dspark, dflash2} {
 				writeCatalogTestGGUF(t, file, nil)
 			}
-			selected := dspark
-			if method == DraftMethodDFlash2 {
-				selected = dflash2
+			selected := dflash2
+			if method == DraftMethodDSpark {
+				selected = dspark
+			}
+			var draft CatalogDraft
+			if !method.IsZero() {
+				draft = CatalogDraft{Method: method, File: filepath.Base(selected)}
 			}
 			r := NewResolver(m, filepath.Join(m.BasePath(), "catalog", "catalog.yaml"))
 			if err := r.Save(Catalog{Version: catalogVersion, Models: map[string]CatalogEntry{id: {
 				Provider: "owner", Family: "repo", Files: []string{filepath.Base(target)},
-				Draft: CatalogDraft{Method: method, File: filepath.Base(selected)}, DraftChecked: true,
+				Draft: draft, DraftChecked: true,
 			}}}); err != nil {
 				t.Fatal(err)
 			}

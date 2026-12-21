@@ -190,7 +190,7 @@ continuation is over time. Both fields are request-only.
 
 #### Effect on speculative decoding
 
-Classic, DSpark, and DFlash2 use the target model alone when a request uses
+Classic, DFlash2, and DSpark use the target model alone when a request uses
 grammar constraints, Adaptive-P, DRY, XTC, nonzero frequency or presence
 penalties, or a `repeat_penalty` other than `1.0`. Check inherited values as
 well as explicit request fields. Disabling a history window does not reset

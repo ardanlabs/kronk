@@ -898,7 +898,7 @@ accept per-request adapter changes.
 #### Speculative decoding and MTP
 
 Kronk supports a separate draft GGUF, Multi-Token Prediction (MTP), and matching
-DSpark or DFlash2 sidecars. MTP may
+DFlash2 or DSpark sidecars. MTP may
 be embedded in the target GGUF or supplied as a model-specific companion file
 that Kronk's catalog and download flow associates with the target. A separate
 classic draft must already be downloaded, must have a compatible vocabulary,
@@ -912,9 +912,9 @@ some-provider/target-model:
     ndraft: 5
 ```
 
-MTP, DSpark, and DFlash2 are selected automatically from the downloaded target
+MTP, DFlash2, and DSpark are selected automatically from the downloaded target
 and its selected companion. All three request three proposals by default.
-DSpark and DFlash2 cap both the default and explicit counts at the companion's
+DFlash2 and DSpark cap both the default and explicit counts at the companion's
 trained limit. A separate classic draft defaults to five proposals. To change
 only the proposal count for an embedded or companion drafter, omit `model-id`:
 
@@ -928,17 +928,17 @@ Use `speculation` to select the implementation for a model:
 
 ```yaml
 some-provider/mtp-target-model:
-  speculation: disabled # auto, disabled, classic, mtp, dspark, or dflash2
+  speculation: disabled # auto, disabled, classic, mtp, dflash2, or dspark
 ```
 
-`auto` uses a configured separate drafter first; otherwise it uses the selected
-compatible companion, then embedded MTP, and can fall back to target-only
-generation. `disabled` runs target-only and
-does not load draft resources. `classic` requires `draft-model.model-id`.
+`auto` prefers a configured separate drafter, then companion MTP, embedded
+MTP, and finally the selected DFlash2 or DSpark companion. If none is usable,
+Kronk can run the target alone. `disabled` runs only the target and does not
+load draft resources. `classic` requires `draft-model.model-id`.
 `mtp` requires a supported, compatible embedded head or companion assistant and
 a native library that provides MTP; explicitly requiring unavailable MTP fails
 model loading instead of silently disabling it. Do not combine `mtp` with a
-separate `draft-model.model-id`. Likewise, `dspark` and `dflash2` require their
+separate `draft-model.model-id`. Likewise, `dflash2` and `dspark` require their
 respective compatible sidecars and fail model loading if unavailable; neither
 can use the other's sidecar. The shipped Inkling-2 catalog entries select
 DFlash2 automatically, so no explicit mode or draft-count override is needed.
@@ -1095,8 +1095,8 @@ refer to nested YAML fields. Hardware-dependent defaults follow
 | `swa-full`                                                                | Boolean, default `false`                                                                  | Full or compact SWA cache                                                                                                     |
 | `incremental-cache`                                                       | Boolean, default `true` for ordinary generation                                           | Incremental Message Cache                                                                                                     |
 | `adapters`                                                                | List of `id` or absolute `path`, plus optional `scale`                                    | Fixed load-time LoRA adapters                                                                                                 |
-| `draft-model`                                                             | Mapping                                                                                   | Separate drafter or MTP/DSpark/DFlash2 draft-count override                                                                   |
-| `speculation`                                                             | `auto`, `disabled`, `classic`, `mtp`, `dspark`, `dflash2`                                 | Select speculative-decoding implementation                                                                                    |
+| `draft-model`                                                             | Mapping                                                                                   | Separate drafter or MTP/DFlash2/DSpark draft-count override                                                                   |
+| `speculation`                                                             | `auto`, `disabled`, `classic`, `mtp`, `dflash2`, `dspark`                                 | Select speculative-decoding implementation                                                                                    |
 | `rope-scaling-type`                                                       | `none` (default), `linear`, `yarn`                                                        | Leave model scaling unchanged or select extended-context scaling                                                              |
 | `rope-freq-base`, `rope-freq-scale`                                       | Numeric overrides                                                                         | RoPE frequency base and scale; omit to use model defaults                                                                     |
 | `yarn-orig-ctx`                                                           | Token count                                                                               | Original context length for [YaRN](https://www.kronkai.com/manual#chapter-7-yarn-extended-context)                            |

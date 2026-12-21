@@ -26,8 +26,10 @@ func TestDFlash2SelectionCompatibility(t *testing.T) {
 	}
 	draftMetadata := map[string]any{
 		"general.architecture": "dflash", "dflash.embedding_length": uint32(2304),
-		"dflash.block_size": uint32(8), "dflash.target_layers": "[5 23 41 48]",
-		"dflash.selector_rank": uint32(256), "dflash.selector_top_k": uint32(16),
+		"dflash.block_count": uint32(3), "dflash.attention.head_count": uint32(18),
+		"dflash.attention.head_count_kv": uint32(2),
+		"dflash.block_size":              uint32(8), "dflash.target_layers": "[5 23 41 48]",
+		"dflash.selector_rank": uint32(256), "dflash.selector_top_k": uint32(3),
 		"dflash.conv_kernel_size": uint32(2), "dflash.conv_group_size": uint32(16),
 		"dflash.selector_softcap_after_correction": "true",
 		"tokenizer.ggml.model":                     "bpe", "tokenizer.ggml.tokens": "[alpha beta gamma]",
@@ -60,6 +62,7 @@ func TestDFlash2SelectionCompatibility(t *testing.T) {
 		{name: "causal graph", key: "dflash.attention.causal", value: "true", wantErr: "attention.causal"},
 		{name: "wrong softcap order", key: "dflash.selector_softcap_after_correction", value: "false", wantErr: "softcap"},
 		{name: "missing selector top-k", key: "dflash.selector_top_k", wantErr: "selector_top_k"},
+		{name: "top-k exceeds codebook", key: "dflash.selector_top_k", value: uint32(4), wantErr: "codebooks"},
 		{name: "lattice exceeds stride", key: "dflash.selector_top_k", value: uint32(48), wantErr: "dimensions"},
 		{name: "invalid convolution group", key: "dflash.conv_group_size", value: uint32(17), wantErr: "dimensions"},
 		{name: "anchor-only block", key: "dflash.block_size", value: uint32(1), wantErr: "dimensions"},
@@ -110,6 +113,11 @@ func TestDFlash2SelectionCompatibility(t *testing.T) {
 			if tt.wantErr == "" {
 				if plan.NDraft != tt.want {
 					t.Errorf("proposal bound: got %d, want %d", plan.NDraft, tt.want)
+				}
+				cfg.speculationPlan = plan
+				active, err := CompanionMemory(cfg, vram.Config{ContextWindow: 128, Slots: 2, OutputRows: 2})
+				if err != nil || active.Input.OutputRows != int64(2*wantRows) {
+					t.Errorf("companion output rows: got %d, %v, want %d", active.Input.OutputRows, err, 2*wantRows)
 				}
 				inactive := plan
 				inactive.Available = false

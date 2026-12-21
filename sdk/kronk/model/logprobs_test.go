@@ -171,7 +171,7 @@ func TestApplySamplerFiltersDisabledTopK(t *testing.T) {
 		minP        float32
 		wantIndices []int
 	}{
-		{name: "no truncation", topP: 1, wantIndices: []int{0, 1, 2, 3}},
+		{name: "no truncation", topP: 1, wantIndices: nil},
 		{name: "nucleus", topP: 0.8, wantIndices: []int{3, 2}},
 		{name: "minimum probability", topP: 1, minP: 0.2, wantIndices: []int{2, 3}},
 	}

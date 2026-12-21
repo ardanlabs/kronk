@@ -105,9 +105,10 @@ the number of GPU layers. SDK callers can use `model.WithCacheTypeK`,
 ### v1.33.5: Automatic Drafter Selection
 
 With `speculation: auto`, Kronk now prefers companion or embedded MTP over
-DSpark and DFlash2. A configured classic draft still takes priority. To keep
-using an installed DSpark or DFlash2 companion when MTP is also available,
-set `speculation: dspark` or `speculation: dflash2` on the model.
+DFlash2 and DSpark. A configured classic draft still takes priority. When
+both companions match and the catalog has not selected one, automatic
+discovery now prefers DFlash2 over DSpark. To keep using a specific installed
+companion, set `speculation: dflash2` or `speculation: dspark` on the model.
 
 ### v1.33.5: IMC Cache Hit Logs
 

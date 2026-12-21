@@ -1123,20 +1123,20 @@ malina-models:
           <p>Each entry must set exactly one of <code>id</code> or <code>path</code>. The file must exist, be a regular file, and have a <code>.gguf</code> extension. The optional <code>scale</code> must be a finite, non-negative number and defaults to <code>1.0</code>; an explicit <code>0</code> disables that adapter's contribution while keeping the configured set unchanged. Multiple adapters compose additively using their configured scales. Two entries cannot resolve to the same file path, even if they specify different scales.</p>
           <p>Adapter files and scales are fixed for the lifetime of the loaded model. After changing the YAML, restart the server. If only the adapter file changed, unload and reload the model. Kronk does not download adapters, resolve them through the model catalog, or accept per-request adapter changes.</p>
           <h4 id="speculative-decoding-and-mtp">Speculative decoding and MTP</h4>
-          <p>Kronk supports a separate draft GGUF, Multi-Token Prediction (MTP), and matching DSpark or DFlash2 sidecars. MTP may be embedded in the target GGUF or supplied as a model-specific companion file that Kronk's catalog and download flow associates with the target. A separate classic draft must already be downloaded, must have a compatible vocabulary, and requires <code>nseq-max: 1</code>:</p>
+          <p>Kronk supports a separate draft GGUF, Multi-Token Prediction (MTP), and matching DFlash2 or DSpark sidecars. MTP may be embedded in the target GGUF or supplied as a model-specific companion file that Kronk's catalog and download flow associates with the target. A separate classic draft must already be downloaded, must have a compatible vocabulary, and requires <code>nseq-max: 1</code>:</p>
           <pre className="code-block"><code className="language-yaml">{`some-provider/target-model:
   nseq-max: 1
   draft-model:
     model-id: some-provider/compatible-draft-model
     ndraft: 5`}</code></pre>
-          <p>MTP, DSpark, and DFlash2 are selected automatically from the downloaded target and its selected companion. All three request three proposals by default. DSpark and DFlash2 cap both the default and explicit counts at the companion's trained limit. A separate classic draft defaults to five proposals. To change only the proposal count for an embedded or companion drafter, omit <code>model-id</code>:</p>
+          <p>MTP, DFlash2, and DSpark are selected automatically from the downloaded target and its selected companion. All three request three proposals by default. DFlash2 and DSpark cap both the default and explicit counts at the companion's trained limit. A separate classic draft defaults to five proposals. To change only the proposal count for an embedded or companion drafter, omit <code>model-id</code>:</p>
           <pre className="code-block"><code className="language-yaml">{`some-provider/mtp-target-model:
   draft-model:
     ndraft: 6`}</code></pre>
           <p>Use <code>speculation</code> to select the implementation for a model:</p>
           <pre className="code-block"><code className="language-yaml">{`some-provider/mtp-target-model:
-  speculation: disabled # auto, disabled, classic, mtp, dspark, or dflash2`}</code></pre>
-          <p><code>auto</code> uses a configured separate drafter first; otherwise it uses the selected compatible companion, then embedded MTP, and can fall back to target-only generation. <code>disabled</code> runs target-only and does not load draft resources. <code>classic</code> requires <code>draft-model.model-id</code>. <code>mtp</code> requires a supported, compatible embedded head or companion assistant and a native library that provides MTP; explicitly requiring unavailable MTP fails model loading instead of silently disabling it. Do not combine <code>mtp</code> with a separate <code>draft-model.model-id</code>. Likewise, <code>dspark</code> and <code>dflash2</code> require their respective compatible sidecars and fail model loading if unavailable; neither can use the other's sidecar. The shipped Inkling-2 catalog entries select DFlash2 automatically, so no explicit mode or draft-count override is needed.</p>
+  speculation: disabled # auto, disabled, classic, mtp, dflash2, or dspark`}</code></pre>
+          <p><code>auto</code> prefers a configured separate drafter, then companion MTP, embedded MTP, and finally the selected DFlash2 or DSpark companion. If none is usable, Kronk can run the target alone. <code>disabled</code> runs only the target and does not load draft resources. <code>classic</code> requires <code>draft-model.model-id</code>. <code>mtp</code> requires a supported, compatible embedded head or companion assistant and a native library that provides MTP; explicitly requiring unavailable MTP fails model loading instead of silently disabling it. Do not combine <code>mtp</code> with a separate <code>draft-model.model-id</code>. Likewise, <code>dflash2</code> and <code>dspark</code> require their respective compatible sidecars and fail model loading if unavailable; neither can use the other's sidecar. The shipped Inkling-2 catalog entries select DFlash2 automatically, so no explicit mode or draft-count override is needed.</p>
           <p>Do not use model names or benchmark results as universal draft-selection rules. Measure acceptance and throughput on the actual workload. See <a href="https://www.kronkai.com/manual#chapter-6-speculative-decoding-and-mtp">Chapter 6</a> for drafter selection, adaptive throttling, observability, and limitations.</p>
           <h4 id="extended-context-with-yarn">Extended context with YaRN</h4>
           <p>Do not add RoPE scaling merely because a large <code>context-window</code> fits in memory. Scaling must match the model and its native training context. Configuration uses <code>rope-scaling-type</code> and the <code>yarn-*</code> keys described in <a href="https://www.kronkai.com/manual#chapter-7-yarn-extended-context">Chapter 7</a>.</p>
@@ -1424,11 +1424,11 @@ models:
               <tr>
                 <td><code>draft-model</code></td>
                 <td>Mapping</td>
-                <td>Separate drafter or MTP/DSpark/DFlash2 draft-count override</td>
+                <td>Separate drafter or MTP/DFlash2/DSpark draft-count override</td>
               </tr>
               <tr>
                 <td><code>speculation</code></td>
-                <td><code>auto</code>, <code>disabled</code>, <code>classic</code>, <code>mtp</code>, <code>dspark</code>, <code>dflash2</code></td>
+                <td><code>auto</code>, <code>disabled</code>, <code>classic</code>, <code>mtp</code>, <code>dflash2</code>, <code>dspark</code></td>
                 <td>Select speculative-decoding implementation</td>
               </tr>
               <tr>
@@ -2023,22 +2023,22 @@ Response so far      The capital of France is Paris and it is`}</code></pre>
                 <td>3</td>
               </tr>
               <tr>
-                <td>DSpark</td>
-                <td>A matching DSpark companion</td>
-                <td>Multiple slots</td>
-                <td>No</td>
-                <td>3</td>
-              </tr>
-              <tr>
                 <td>DFlash2</td>
                 <td>A matching DFlash2 companion</td>
                 <td>Multiple slots</td>
                 <td>No</td>
                 <td>3</td>
               </tr>
+              <tr>
+                <td>DSpark</td>
+                <td>A matching DSpark companion</td>
+                <td>Multiple slots</td>
+                <td>No</td>
+                <td>3</td>
+              </tr>
             </tbody>
           </table>
-          <p>If your catalog entry already provides a compatible drafter, try it first. For a workload that includes images or audio, MTP is the only method that can also draft on media requests. DSpark and DFlash2 support text requests on compatible targets, but their companions are not interchangeable.</p>
+          <p>If your catalog entry already provides a compatible drafter, try it first. For a workload that includes images or audio, MTP is the only method that can also draft on media requests. DFlash2 and DSpark support text requests on compatible targets, but their companions are not interchangeable.</p>
           <p>Consider classic drafting when the target has no suitable built-in or companion option and you can dedicate the model to one execution slot. Choose a draft that costs substantially less to run than the target. Both models must use the same tokenizer and token IDs. Kronk rejects different vocabulary sizes, but equal sizes or similar model names alone do not establish compatibility.</p>
           <p>All four methods require additional resources. A classic draft loads another model and its context. Even an embedded MTP head needs memory and compute. If concurrent throughput matters, compare the number of requests completed per minute as well as the speed of a single response.</p>
           <h3 id="63-automatic-selection-and-model-compatibility">6.3 Automatic Selection and Model Compatibility</h3>
@@ -2053,7 +2053,7 @@ Response so far      The capital of France is Paris and it is`}</code></pre>
             <tbody>
               <tr>
                 <td><code>auto</code> (default)</td>
-                <td>Prefer a configured classic draft, then companion MTP, embedded MTP, and finally the selected DSpark or DFlash2 companion. Otherwise run the target alone.</td>
+                <td>Prefer a configured classic draft, then companion MTP, embedded MTP, and finally the selected DFlash2 or DSpark companion. Otherwise run the target alone.</td>
               </tr>
               <tr>
                 <td><code>disabled</code></td>
@@ -2068,16 +2068,17 @@ Response so far      The capital of France is Paris and it is`}</code></pre>
                 <td>Require a compatible MTP companion or embedded head.</td>
               </tr>
               <tr>
-                <td><code>dspark</code></td>
-                <td>Require a compatible DSpark companion.</td>
-              </tr>
-              <tr>
                 <td><code>dflash2</code></td>
                 <td>Require a compatible DFlash2 companion.</td>
               </tr>
+              <tr>
+                <td><code>dspark</code></td>
+                <td>Require a compatible DSpark companion.</td>
+              </tr>
             </tbody>
           </table>
-          <p><strong>Requiring a method makes a missing or incompatible drafter a model-load error.</strong> Do not supply a classic <code>draft-model.model-id</code> when requiring MTP, DSpark, or DFlash2. Automatic selection can skip an unsupported method, but errors loading an already selected drafter can still prevent the model from loading. A successful load does not guarantee drafting on every request.</p>
+          <p>When both DFlash2 and DSpark match and the catalog has not selected one, Kronk prefers DFlash2. Set <code>speculation: dspark</code> to use an installed DSpark companion instead.</p>
+          <p><strong>Requiring a method makes a missing or incompatible drafter a model-load error.</strong> Do not supply a classic <code>draft-model.model-id</code> when requiring MTP, DFlash2, or DSpark. Automatic selection can skip an unsupported method, but errors loading an already selected drafter can still prevent the model from loading. A successful load does not guarantee drafting on every request.</p>
           <h4 id="mtp-compatibility">MTP compatibility</h4>
           <p>Check the exact downloaded GGUF and the installed llama.cpp library. Some files retain MTP metadata even though the publisher removed the prediction weights. Neither an MTP filename nor a larger <code>ndraft</code> supplies missing weights. If the library lacks MTP support, <code>auto</code> can run the target alone; <code>speculation: mtp</code> fails to load it.</p>
           <p><code>ndraft</code> limits proposed tokens per round. Supported Qwen and Nemotron models reuse one MTP block for every proposal, so <code>ndraft: 3</code> does not require three blocks. A Gemma4 assistant runs all its layers for each proposal.</p>
@@ -2119,7 +2120,8 @@ Response so far      The capital of France is Paris and it is`}</code></pre>
           <h4 id="inkling-2-mini-companions">Inkling-2-Mini companions</h4>
           <p>The shipped catalog selects the BF16 DFlash2 companion from <code>maternion/Inkling-2-Mini-DFlash2-GGUF</code> for both <code>ggml-org/Inkling-2-Mini-Q8_0</code> and <code>unsloth/Inkling-2-Mini-UD-Q8_K_XL</code>. The installed companion filename follows the target name, but the companion remains BF16 for both targets. Both combinations have been exercised on Metal. Do not assume the same results on other backends or with other DFlash-family files.</p>
           <p>DSpark has been validated on CPU and Metal with <code>Inkling-2-Mini-Q8_0.gguf</code> from <code>ggml-org/Inkling-2-Mini-GGUF</code> and <code>dspark-Inkling-2-Mini-Q8_0.gguf</code>. That pairing does not establish compatibility with other quantizations, CUDA, or Vulkan. Select the DSpark companion explicitly instead of relying on the catalog's DFlash2 selection.</p>
-          <p>At load time, <code>device_rows[true]</code> means DSpark reads target features directly from the target's backend. If the companion needs a different layer order or cannot read that buffer, Kronk copies features through host memory instead. <code>device_rows[false]</code> still allows drafting. To compare the two paths, start the server with <code>LLAMA_DFLASH_DEV=0</code> to force host copies. Unset it and restart the server to restore automatic selection.</p>
+          <p>For DFlash2 and DSpark, <code>device_rows[true]</code> at load time means the companion reads features directly from the target's backend. If it needs a different layer order or cannot read that buffer, Kronk copies features through host memory instead. <code>device_rows[false]</code> still allows drafting. To compare the two paths, start the server with <code>LLAMA_DFLASH_DEV=0</code> to force host copies. Unset it and restart the server to restore automatic selection.</p>
+          <p>DFlash2 needs its own KV cache. With the default <code>ndraft: 3</code>, Kronk estimates up to four output rows per slot: the current token and three proposals. Lowering <code>ndraft</code> reduces proposal storage, but the native graph still needs space for a full microbatch. The estimate counts target feature storage once on unified memory and keeps an allowance for host fallback.</p>
           <h3 id="64-configuring-speculative-decoding">6.4 Configuring Speculative Decoding</h3>
           <p>Set <code>speculation</code> and <code>draft-model</code> under the <strong>target model ID</strong> in <code>~/.kronk/models/model_config.yaml</code>. Replace placeholder IDs with installed IDs from <code>kronk model list</code>. Each YAML example below is a separate configuration. If you already have a file, edit the matching entry under <code>models</code> and restart the server. These settings do not belong in a chat request. See <a href="https://www.kronkai.com/manual#chapter-3-model-configuration">Chapter 3</a> for the complete file format.</p>
           <h4 id="use-automatic-selection-or-require-mtp">Use automatic selection or require MTP</h4>
@@ -2129,7 +2131,7 @@ models:
   some-provider/target-model:
     draft-model:
       ndraft: 6`}</code></pre>
-          <p>This changes the ceiling for MTP, DSpark, or DFlash2, whichever Kronk selects. It has no effect if the target runs alone. To require MTP and use its default proposal count instead:</p>
+          <p>This changes the ceiling for MTP, DFlash2, or DSpark, whichever Kronk selects. It has no effect if the target runs alone. To require MTP and use its default proposal count instead:</p>
           <pre className="code-block"><code className="language-yaml">{`version: 2
 models:
   some-provider/target-model:
@@ -2178,7 +2180,7 @@ models:
               <tr>
                 <th><code>ndraft</code></th>
                 <th>Classic separate model</th>
-                <th>MTP, DSpark, or DFlash2 count-only override</th>
+                <th>MTP, DFlash2, or DSpark count-only override</th>
               </tr>
             </thead>
             <tbody>
@@ -2199,13 +2201,13 @@ models:
               </tr>
             </tbody>
           </table>
-          <p><strong>Use <code>speculation: disabled</code> to turn drafting off.</strong> A zero count selects the default. DSpark and DFlash2 also cap the count at the companion's trained limit. For example, requesting ten proposals from a companion trained for seven still allows at most seven. Remaining context, output limits, and batch capacity can reduce the actual count further.</p>
-          <p>Classic drafting adapts within a request. When acceptance drops, Kronk can reduce the count or temporarily stop drafting. It periodically tries again and starts each new request with independent acceptance history. MTP, DSpark, and DFlash2 do not automatically tune the ceiling based on acceptance.</p>
+          <p><strong>Use <code>speculation: disabled</code> to turn drafting off.</strong> A zero count selects the default. DFlash2 and DSpark also cap the count at the companion's trained limit. For example, requesting ten proposals from a companion trained for seven still allows at most seven. Remaining context, output limits, and batch capacity can reduce the actual count further.</p>
+          <p>Classic drafting adapts within a request. When acceptance drops, Kronk can reduce the count or temporarily stop drafting. It periodically tries again and starts each new request with independent acceptance history. MTP, DFlash2, and DSpark do not automatically tune the ceiling based on acceptance.</p>
           <p>Try different values on representative tasks. A count that works well for source code may perform poorly for prose or structured output. Keep the change only if the workload gets faster within your memory budget.</p>
           <h3 id="66-sampling-media-and-message-caching">6.6 Sampling, Media, and Message Caching</h3>
-          <p>Classic, DSpark, and DFlash2 requests run target-only when they use grammar constraints, Adaptive-P, DRY, XTC, nonzero frequency or presence penalties, or a <code>repeat_penalty</code> other than <code>1.0</code>. Check the model's sampling defaults as well as the request. DSpark and DFlash2 support greedy text (<code>temperature: 0</code>) and positive temperatures with <code>top_k</code>, <code>top_p</code>, <code>min_p</code>, and token suppression.</p>
+          <p>Classic, DFlash2, and DSpark requests run target-only when they use grammar constraints, Adaptive-P, DRY, XTC, nonzero frequency or presence penalties, or a <code>repeat_penalty</code> other than <code>1.0</code>. Check the model's sampling defaults as well as the request. DFlash2 and DSpark support greedy text (<code>temperature: 0</code>) and positive temperatures with <code>top_k</code>, <code>top_p</code>, <code>min_p</code>, and token suppression.</p>
           <p>MTP does not have those same sampling restrictions. At positive temperatures, the target still uses the request's sampling settings, but MTP does not guarantee the same output distribution as target-only sampling. A fixed <code>seed</code> does not guarantee identical output across speculation methods, batch sizes, or backends. See <a href="https://www.kronkai.com/manual#chapter-10-request-parameters">Chapter 10</a> for sampling and repeatability.</p>
-          <p>Classic, DSpark, and DFlash2 do not draft on media requests, even when the target supports images or the media was cached. Compatible MTP models can draft on media requests. If MTP cannot continue with the supplied media, the target can still generate the response. See <a href="https://www.kronkai.com/manual#chapter-11-multimodal-models">Chapter 11</a>.</p>
+          <p>Classic, DFlash2, and DSpark do not draft on media requests, even when the target supports images or the media was cached. Compatible MTP models can draft on media requests. If MTP cannot continue with the supplied media, the target can still generate the response. See <a href="https://www.kronkai.com/manual#chapter-11-multimodal-models">Chapter 11</a>.</p>
           <p><strong>Prompt reuse and drafting are independent benefits.</strong> A follow-up can reuse conversation history and continue drafting, or reuse the prompt while generating the answer with the target alone. Check <code>cached_tokens</code> under <code>usage.prompt_tokens_details</code> for prompt reuse and <code>usage.draft_tokens</code> for drafting. See <a href="https://www.kronkai.com/manual#chapter-5-message-caching">Chapter 5</a> for cache controls and read-only branches.</p>
           <h3 id="67-measuring-performance">6.7 Measuring Performance</h3>
           <p>With the server running, send this text request using the same Inkling target for both the baseline and the enabled method. Add <code>-H "Authorization: Bearer $KRONK_TOKEN"</code> if inference requires authentication.</p>
@@ -2239,6 +2241,8 @@ models:
   }
 }`}</code></pre>
           <p><strong>Acceptance</strong> measures how often the target accepted a suggestion: 120 of 150 proposals, or 80%. <strong>Coverage</strong> measures how much output came from rounds that used drafting: 180 of 200 output positions, or 90%. Coverage includes tokens the target supplied during those rounds. High acceptance with low coverage means drafting affected little of the answer.</p>
+          <p>For requests with DFlash2 draft tokens, the <code>slot-finished</code> log reports <code>dflash2_rounds</code> and cumulative generation times, excluding prompt prefill. <code>dflash2_proposal</code> excludes the time spent choosing tokens (<code>dflash2_selector</code>). <code>dflash2_verify</code>, <code>dflash2_injection</code>, and <code>dflash2_rollback</code> measure checking proposals, updating the companion with accepted rows, and rolling back the target. Both <code>dflash2_target_decode</code> and <code>dflash2_injection</code> include time spent on shared batches. Adding them across slots can count the same work twice.</p>
+          <p>When several slots contribute accepted rows, <code>dflash2_batched_injections</code> counts the shared injections that included this request, and <code>dflash2_batched_injection_rows</code> counts its rows, including the current token. Sum <code>dflash2_injection_decodes_saved</code> across requests to count avoided submissions. For example, four slots sharing one injection save three submissions.</p>
           <p>Zero-valued draft fields can be absent. A positive <code>draft_tokens</code> count shows that drafting ran, but only a comparison can show whether it helped.</p>
           <ol>
             <li>Run with <code>speculation: disabled</code>. Warm the loaded model before timing it.</li>
@@ -2303,11 +2307,11 @@ models:
               </tr>
               <tr>
                 <td><code>unsupported-sampling</code></td>
-                <td>Check the effective sampling settings against the DSpark and DFlash2 restrictions in §6.6.</td>
+                <td>Check the effective sampling settings against the DFlash2 and DSpark restrictions in §6.6.</td>
               </tr>
               <tr>
                 <td><code>unsupported-media</code></td>
-                <td>DSpark or DFlash2 received media. Try a text-only request.</td>
+                <td>DFlash2 or DSpark received media. Try a text-only request.</td>
               </tr>
               <tr>
                 <td><code>imc-hit</code></td>
@@ -2315,7 +2319,7 @@ models:
               </tr>
               <tr>
                 <td><code>accepted-prefix-unavailable</code></td>
-                <td>DSpark or DFlash2 could not continue from the available history. Compare with an uncached request.</td>
+                <td>DFlash2 or DSpark could not continue from the available history. Compare with an uncached request.</td>
               </tr>
               <tr>
                 <td><code>sync-error</code></td>
@@ -3258,12 +3262,12 @@ models:
     capabilities:
       draft: dflash2`}</code></pre>
           <p><code>file</code> names the installed companion beside the target. <code>original</code> is its upstream path relative to the repository. Without a <code>url</code>, Kronk uses the target's repository and revision. Use <code>url</code> for a different source. Optional <code>size</code> gives the byte count. Set <code>draft_checked: true</code> for an explicit choice.</p>
-          <p>For new or unchecked entries, Kronk prefers a matching MTP companion, then DSpark, then DFlash2. A confirmed supported embedded MTP head can avoid an automatic MTP download. An explicit companion takes precedence. For DSpark and DFlash2, automatic discovery looks beside the target for matching <code>dspark-</code> or <code>dflash2-</code> files ending in <code>.gguf</code> or <code>.gguf_file</code>. Quantizations can differ; Kronk prefers Q8_0 companions. Use an explicit source for another directory or repository. To request a rescan during catalog reconciliation, remove any explicit <code>draft</code> block and set <code>draft_checked: false</code>. This does not delete installed files.</p>
+          <p>For new or unchecked entries, Kronk prefers a matching MTP companion, then DFlash2, then DSpark. A confirmed supported embedded MTP head can avoid an automatic MTP download. An explicit companion takes precedence. For DFlash2 and DSpark, automatic discovery looks beside the target for matching <code>dflash2-</code> or <code>dspark-</code> files ending in <code>.gguf</code> or <code>.gguf_file</code>. Quantizations can differ; Kronk prefers Q8_0 within each method. Use an explicit source for another directory or repository. To request a rescan during catalog reconciliation, remove any explicit <code>draft</code> block and set <code>draft_checked: false</code>. This does not delete installed files.</p>
           <p>Pulling a catalog ID includes its declared companion. To override it for a pull, supply <strong>both</strong> <code>--draft-method</code> and <code>--draft</code>. This example explicitly selects the same BF16 file as the catalog:</p>
           <pre className="code-block"><code className="language-shell">{`kronk model pull ggml-org/Inkling-2-Mini-Q8_0 \\
   --draft-method dflash2 \\
   --draft https://huggingface.co/maternion/Inkling-2-Mini-DFlash2-GGUF/resolve/main/Inkling-2-Mini-DFlash2-Draft-BF16.gguf`}</code></pre>
-          <p>Methods are <code>mtp</code>, <code>dspark</code>, <code>dflash2</code>, and <code>conventional</code>. Overrides install as <code>&lt;method&gt;-&lt;target-model-id&gt;.gguf</code>. With a catalog ID, a draft override preserves the catalog projector unless you also set <code>--proj</code>. With a direct model URL and explicit overrides, only the supplied companions download. The same flags work with <code>--local</code>. The BUI offers the overrides under <strong>HF Pull</strong> and previews the catalog selection under <strong>Catalog Pull</strong>.</p>
+          <p>Methods are <code>mtp</code>, <code>dflash2</code>, <code>dspark</code>, and <code>conventional</code>. Overrides install as <code>&lt;method&gt;-&lt;target-model-id&gt;.gguf</code>. With a catalog ID, a draft override preserves the catalog projector unless you also set <code>--proj</code>. With a direct model URL and explicit overrides, only the supplied companions download. The same flags work with <code>--local</code>. The BUI offers the overrides under <strong>HF Pull</strong> and previews the catalog selection under <strong>Catalog Pull</strong>.</p>
           <p><code>capabilities.draft</code> describes the declared method, not whether drafting ran. An embedded head can report <code>mtp_source: embedded</code> without a companion file. If a different companion is present, <code>capabilities.draft</code> reports its method. A conventional companion still requires explicit <code>draft-model</code> configuration. See <a href="https://www.kronkai.com/manual#chapter-6-speculative-decoding-and-mtp">Chapter 6</a> for compatibility, configuration, and measuring actual drafting.</p>
           <h4 id="upgrade-a-catalog">Upgrade a catalog</h4>
           <p>Kronk migrates unversioned catalogs and versions 0, 1, 2, 3, and 3.1 to <code>"3.2"</code> on first load without network access or new model downloads. Quote catalog versions in YAML. Migration preserves existing entries and filenames, converts legacy MTP fields to <code>draft</code> metadata, and replaces the MTP-only capability with <code>capabilities.draft</code>. Validation or save failures leave the original file intact. Back up the catalog before upgrading if you might need an older Kronk release that cannot read version 3.2.</p>
@@ -5282,7 +5286,7 @@ Lowest    Kronk baseline`}</code></pre>
             </tbody>
           </table>
           <h4 id="effect-on-speculative-decoding">Effect on speculative decoding</h4>
-          <p>Classic, DSpark, and DFlash2 use the target model alone when a request uses grammar constraints, Adaptive-P, DRY, XTC, nonzero frequency or presence penalties, or a <code>repeat_penalty</code> other than <code>1.0</code>. Check inherited values as well as explicit request fields. Disabling a history window does not reset the corresponding penalty strength. MTP has different restrictions. See <a href="https://www.kronkai.com/manual#66-sampling-media-and-message-caching">Chapter 6 §6.6</a>.</p>
+          <p>Classic, DFlash2, and DSpark use the target model alone when a request uses grammar constraints, Adaptive-P, DRY, XTC, nonzero frequency or presence penalties, or a <code>repeat_penalty</code> other than <code>1.0</code>. Check inherited values as well as explicit request fields. Disabling a history window does not reset the corresponding penalty strength. MTP has different restrictions. See <a href="https://www.kronkai.com/manual#66-sampling-media-and-message-caching">Chapter 6 §6.6</a>.</p>
           <h3 id="105-generation-and-reasoning">10.5 Generation and Reasoning</h3>
           <h4 id="output-limits">Output limits</h4>
           <table className="flags-table">
@@ -5767,7 +5771,7 @@ models:
     prefill-batch-size: 512
     image-token-budget: 4096`}</code></pre>
           <p>This leaves normal text prefill at 512. If you only need room for a larger image chunk, replace <code>image-token-budget</code> with <code>image-batch-token-capacity</code> and use the required token count. Fixed-resolution projectors such as Gemma 3 do not support adjusting the detail budget.</p>
-          <p>Larger images, longer recordings, and more concurrent requests can increase memory use and delay other answers. Use the BUI VRAM Calculator and leave space for the projector and media. See <a href="https://www.kronkai.com/manual#image-preprocessing-and-token-budgets">Chapter 3</a> for sizing and <a href="https://www.kronkai.com/manual#chapter-4-batch-processing">Chapter 4</a> for concurrency. Classic, DSpark, and DFlash2 use the target model alone on media requests. See <a href="https://www.kronkai.com/manual#66-sampling-media-and-message-caching">Chapter 6 §6.6</a>.</p>
+          <p>Larger images, longer recordings, and more concurrent requests can increase memory use and delay other answers. Use the BUI VRAM Calculator and leave space for the projector and media. See <a href="https://www.kronkai.com/manual#image-preprocessing-and-token-budgets">Chapter 3</a> for sizing and <a href="https://www.kronkai.com/manual#chapter-4-batch-processing">Chapter 4</a> for concurrency. Classic, DFlash2, and DSpark use the target model alone on media requests. See <a href="https://www.kronkai.com/manual#66-sampling-media-and-message-caching">Chapter 6 §6.6</a>.</p>
           <h3 id="117-message-caching">11.7 Message Caching</h3>
           <p>Incremental Message Caching (IMC) can avoid repeating work on unchanged images and audio. It does not eliminate the time needed to send and prepare the media. Kronk cannot reconstruct omitted inputs from the cache.</p>
           <table className="flags-table">

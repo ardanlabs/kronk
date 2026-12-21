@@ -53,12 +53,12 @@ prediction head included in the target GGUF or a matching companion.
 | ------- | -------------------------------------------- | ------------------- | -------------------- | ---------------- |
 | Classic | A separate, tokenizer-compatible draft model | One slot            | No                   | 5                |
 | MTP     | A supported embedded head or MTP companion   | Multiple slots      | On compatible models | 3                |
-| DSpark  | A matching DSpark companion                  | Multiple slots      | No                   | 3                |
 | DFlash2 | A matching DFlash2 companion                 | Multiple slots      | No                   | 3                |
+| DSpark  | A matching DSpark companion                  | Multiple slots      | No                   | 3                |
 
 If your catalog entry already provides a compatible drafter, try it first.
 For a workload that includes images or audio, MTP is the only method that
-can also draft on media requests. DSpark and DFlash2 support text requests
+can also draft on media requests. DFlash2 and DSpark support text requests
 on compatible targets, but their companions are not interchangeable.
 
 Consider classic drafting when the target has no suitable built-in or
@@ -80,16 +80,20 @@ when it loads the target. Only one drafter can be active for a loaded model.
 
 | `speculation`    | Behavior at model load                                                                                                                                        |
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `auto` (default) | Prefer a configured classic draft, then companion MTP, embedded MTP, and finally the selected DSpark or DFlash2 companion. Otherwise run the target alone. |
+| `auto` (default) | Prefer a configured classic draft, then companion MTP, embedded MTP, and finally the selected DFlash2 or DSpark companion. Otherwise run the target alone. |
 | `disabled`       | Run the target alone, even when draft files remain installed.                                                                                                 |
 | `classic`        | Require a separate draft specified by `draft-model.model-id` and `nseq-max: 1`.                                                                               |
 | `mtp`            | Require a compatible MTP companion or embedded head.                                                                                                          |
-| `dspark`         | Require a compatible DSpark companion.                                                                                                                        |
 | `dflash2`        | Require a compatible DFlash2 companion.                                                                                                                       |
+| `dspark`         | Require a compatible DSpark companion.                                                                                                                        |
+
+When both DFlash2 and DSpark match and the catalog has not selected one,
+Kronk prefers DFlash2. Set `speculation: dspark` to use an installed DSpark
+companion instead.
 
 **Requiring a method makes a missing or incompatible drafter a model-load
 error.** Do not supply a classic `draft-model.model-id` when requiring MTP,
-DSpark, or DFlash2. Automatic selection can skip an unsupported method, but
+DFlash2, or DSpark. Automatic selection can skip an unsupported method, but
 errors loading an already selected drafter can still prevent the model from
 loading. A successful load does not guarantee drafting on every request.
 
@@ -136,12 +140,18 @@ That pairing does not establish compatibility with other quantizations,
 CUDA, or Vulkan. Select the DSpark companion explicitly instead of relying
 on the catalog's DFlash2 selection.
 
-At load time, `device_rows[true]` means DSpark reads target features directly
-from the target's backend. If the companion needs a different layer order or
+For DFlash2 and DSpark, `device_rows[true]` at load time means the companion
+reads features directly from the target's backend. If it needs a different layer order or
 cannot read that buffer, Kronk copies features through host memory instead.
 `device_rows[false]` still allows drafting. To compare the two paths, start
 the server with `LLAMA_DFLASH_DEV=0` to force host copies. Unset it and
 restart the server to restore automatic selection.
+
+DFlash2 needs its own KV cache. With the default `ndraft: 3`, Kronk estimates
+up to four output rows per slot: the current token and three proposals.
+Lowering `ndraft` reduces proposal storage, but the native graph still needs
+space for a full microbatch. The estimate counts target feature storage once
+on unified memory and keeps an allowance for host fallback.
 
 ### 6.4 Configuring Speculative Decoding
 
@@ -167,7 +177,7 @@ models:
       ndraft: 6
 ```
 
-This changes the ceiling for MTP, DSpark, or DFlash2, whichever Kronk
+This changes the ceiling for MTP, DFlash2, or DSpark, whichever Kronk
 selects. It has no effect if the target runs alone. To require MTP and use
 its default proposal count instead:
 
@@ -261,14 +271,14 @@ time. A larger value can help when the target frequently accepts several
 suggestions in a row. It can also waste work and increase memory use when
 the target often rejects the first few suggestions.
 
-| `ndraft`       | Classic separate model | MTP, DSpark, or DFlash2 count-only override    |
+| `ndraft`       | Classic separate model | MTP, DFlash2, or DSpark count-only override    |
 | -------------- | ---------------------- | ---------------------------------------------- |
 | Omitted or `0` | 5                      | 3                                              |
 | Positive       | Requested ceiling      | Requested ceiling, subject to companion limits |
 | Negative       | Uses the default of 5  | Rejected when drafting is enabled              |
 
 **Use `speculation: disabled` to turn drafting off.** A zero count selects
-the default. DSpark and DFlash2 also cap the count at the companion's
+the default. DFlash2 and DSpark also cap the count at the companion's
 trained limit. For example, requesting ten proposals from a companion
 trained for seven still allows at most seven. Remaining context, output
 limits, and batch capacity can reduce the actual count further.
@@ -276,7 +286,7 @@ limits, and batch capacity can reduce the actual count further.
 Classic drafting adapts within a request. When acceptance drops, Kronk can
 reduce the count or temporarily stop drafting. It periodically tries again
 and starts each new request with independent acceptance history. MTP,
-DSpark, and DFlash2 do not automatically tune the ceiling based on acceptance.
+DFlash2, and DSpark do not automatically tune the ceiling based on acceptance.
 
 Try different values on representative tasks. A count that works well for
 source code may perform poorly for prose or structured output. Keep the
@@ -284,10 +294,10 @@ change only if the workload gets faster within your memory budget.
 
 ### 6.6 Sampling, Media, and Message Caching
 
-Classic, DSpark, and DFlash2 requests run target-only when they use grammar
+Classic, DFlash2, and DSpark requests run target-only when they use grammar
 constraints, Adaptive-P, DRY, XTC, nonzero frequency or presence penalties,
 or a `repeat_penalty` other than `1.0`. Check the model's sampling defaults
-as well as the request. DSpark and DFlash2 support greedy text
+as well as the request. DFlash2 and DSpark support greedy text
 (`temperature: 0`) and positive temperatures with `top_k`, `top_p`,
 `min_p`, and token suppression.
 
@@ -298,7 +308,7 @@ guarantee the same output distribution as target-only sampling. A fixed
 batch sizes, or backends. See [Chapter 10](https://www.kronkai.com/manual#chapter-10-request-parameters)
 for sampling and repeatability.
 
-Classic, DSpark, and DFlash2 do not draft on media requests, even when the
+Classic, DFlash2, and DSpark do not draft on media requests, even when the
 target supports images or the media was cached. Compatible MTP models can
 draft on media requests. If MTP cannot continue with the supplied media,
 the target can still generate the response. See
@@ -362,6 +372,20 @@ rounds that used drafting: 180 of 200 output positions, or 90%. Coverage
 includes tokens the target supplied during those rounds. High acceptance
 with low coverage means drafting affected little of the answer.
 
+For requests with DFlash2 draft tokens, the `slot-finished` log reports
+`dflash2_rounds` and cumulative generation times, excluding prompt prefill.
+`dflash2_proposal` excludes the time spent choosing tokens (`dflash2_selector`).
+`dflash2_verify`, `dflash2_injection`, and `dflash2_rollback` measure checking
+proposals, updating the companion with accepted rows, and rolling back the
+target. Both `dflash2_target_decode` and `dflash2_injection` include time
+spent on shared batches. Adding them across slots can count the same work twice.
+
+When several slots contribute accepted rows, `dflash2_batched_injections`
+counts the shared injections that included this request, and
+`dflash2_batched_injection_rows` counts its rows, including the current token.
+Sum `dflash2_injection_decodes_saved` across requests to count avoided
+submissions. For example, four slots sharing one injection save three submissions.
+
 Zero-valued draft fields can be absent. A positive `draft_tokens` count
 shows that drafting ran, but only a comparison can show whether it helped.
 
@@ -398,10 +422,10 @@ describe the first problem encountered even if several restrictions apply.
 | Required method fails to load              | Verify the exact target, companion, installed libraries, and method. Remove conflicting classic `model-id` settings.                                                               |
 | Classic draft rejected with multiple slots | Set `nseq-max: 1` or choose a compatible multi-slot method.                                                                                                                        |
 | No draft tokens                            | Check whether `auto` found a drafter, whether the response was very short, and whether sampling or media prevented drafting. Classic can skip drafting without an explicit reason. |
-| `unsupported-sampling`                     | Check the effective sampling settings against the DSpark and DFlash2 restrictions in §6.6.                                                                                         |
-| `unsupported-media`                        | DSpark or DFlash2 received media. Try a text-only request.                                                                                                                         |
+| `unsupported-sampling`                     | Check the effective sampling settings against the DFlash2 and DSpark restrictions in §6.6.                                                                                         |
+| `unsupported-media`                        | DFlash2 or DSpark received media. Try a text-only request.                                                                                                                         |
 | `imc-hit`                                  | MTP could not resume from the cached history. The target can still reuse the prompt.                                                                                               |
-| `accepted-prefix-unavailable`              | DSpark or DFlash2 could not continue from the available history. Compare with an uncached request.                                                                                 |
+| `accepted-prefix-unavailable`              | DFlash2 or DSpark could not continue from the available history. Compare with an uncached request.                                                                                 |
 | `sync-error`                               | MTP could not continue reliably. Check the completion logs for the affected request.                                                                                               |
 | High acceptance but little speedup         | Check coverage, try a smaller `ndraft`, and compare throughput with the target alone.                                                                                              |
 | Fast generation but slow responses         | Compare prompt length, cache reuse, and waiting time using [Chapter 4](https://www.kronkai.com/manual#chapter-4-batch-processing).                                                 |

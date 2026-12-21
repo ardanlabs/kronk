@@ -13,9 +13,9 @@ func (e *batchEngine) DFlash2GenerationInput(slotID int) dflash2engine.Generatio
 	s := e.slots[slotID]
 	d := e.model.draft.(*dflash2Drafter)
 	return dflash2engine.GenerationInput{
-		Temperature: s.job.params.Temperature, SamplingCompatible: independentDraftSamplingSupported(s.job.params),
-		HasMedia: len(s.job.media) > 0 || s.job.imcSessionMedia,
-		MaxDraft: e.maxDraftForSlot(s, d.c.nDraft),
+		SamplingCompatible: independentDraftSamplingSupported(s.job.params),
+		HasMedia:           len(s.job.media) > 0 || s.job.imcSessionMedia,
+		MaxDraft:           e.maxDraftForSlot(s, d.c.nDraft),
 		Generate: func(count int) (dflash2engine.Proposal, error) {
 			proposal, err := d.r.Generate(s.seqID, s.sampled, s.nPast, count, s.job.params.Temperature, s.specRNG.Float64)
 			if err == nil {
@@ -28,7 +28,7 @@ func (e *batchEngine) DFlash2GenerationInput(slotID int) dflash2engine.Generatio
 
 // WithDFlash2Target supplies stable target rows to the algorithm. Decode locking
 // and slot-to-sequence adaptation remain owned by the batch engine.
-func (e *batchEngine) WithDFlash2Target(consume func(dflash2engine.SyncInput) []dflash2engine.SyncResult) {
+func (e *batchEngine) WithDFlash2Target(consume func(dflash2engine.SyncInput)) {
 	batch := e.decodedPrefill
 	if batch == nil {
 		e.model.decodeMu.Lock()
@@ -37,8 +37,11 @@ func (e *batchEngine) WithDFlash2Target(consume func(dflash2engine.SyncInput) []
 	}
 	d := e.model.draft.(*dflash2Drafter)
 	input := dflash2engine.SyncInput{Resources: d.r, RowCount: batch.len()}
+	if e.decodedPrefill == nil {
+		input.TargetDecode = e.targetDecode
+	}
 	for _, s := range e.slots {
-		if !s.active {
+		if !s.active || e.decodedPrefill == nil && e.speculation.DisableReason(s.id) != "" {
 			continue
 		}
 		rows, err := dflash2FeatureRows(batch.entries, s.seqID)
@@ -46,12 +49,15 @@ func (e *batchEngine) WithDFlash2Target(consume func(dflash2engine.SyncInput) []
 			Slot: s.id, Sequence: s.seqID, Rows: rows, RowError: err,
 		})
 	}
-	for _, result := range consume(input) {
-		s := e.slots[result.Slot]
-		e.model.log(s.job.ctx, "draft-model-dflash2", "status", "feature-sync-disabled",
-			"slot", s.id, "seq", result.Sequence, "rows", result.Rows, "next_position", result.NextPosition,
-			"reason", "accepted-prefix-unavailable", "err", result.Err)
-	}
+	consume(input)
+}
+
+// LogDFlash2Sync reports the underlying failure without changing the request's fallback reason.
+func (e *batchEngine) LogDFlash2Sync(phase string, result dflash2engine.SyncResult) {
+	s := e.slots[result.Slot]
+	e.model.log(s.job.ctx, "draft-model-dflash2", "status", "feature-sync-disabled", "phase", phase,
+		"slot", s.id, "seq", result.Sequence, "rows", result.Rows, "next_position", result.NextPosition,
+		"reason", "accepted-prefix-unavailable", "err", result.Err)
 }
 
 func dflash2FeatureRows(entries []extendedBatchEntry, seq llama.SeqId) ([]dflash2engine.FeatureRow, error) {

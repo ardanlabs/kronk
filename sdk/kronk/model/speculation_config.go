@@ -55,11 +55,11 @@ func resolveSpeculationPlan(ctx context.Context, log applog.Logger, cfg Config) 
 		return mtp, err
 	}
 
-	plan, err := resolveDSparkSpeculationPlan(ctx, log, cfg)
+	plan, err := resolveDFlash2SpeculationPlan(ctx, log, cfg)
 	if err != nil || plan.Active() {
 		return plan, err
 	}
-	plan, err = resolveDFlash2SpeculationPlan(ctx, log, cfg)
+	plan, err = resolveDSparkSpeculationPlan(ctx, log, cfg)
 	if err != nil || plan.Active() {
 		return plan, err
 	}

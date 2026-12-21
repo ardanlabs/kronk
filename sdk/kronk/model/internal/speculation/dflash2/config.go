@@ -93,7 +93,7 @@ func ProposalLimit(target, draft map[string]string, tensors []gguf.TensorInfo, r
 		}
 	}
 	prev, next := byName["selector_predecessor.weight"], byName["selector_successor.weight"]
-	if !prev.FitsRank(2) || prev.Dims[0] != rank || prev.Dims[1] <= 0 || !next.MatchesShape(rank, prev.Dims[1]) {
+	if !prev.FitsRank(2) || prev.Dims[0] != rank || prev.Dims[1] < topK || !next.MatchesShape(rank, prev.Dims[1]) {
 		return 0, fmt.Errorf("DFlash2 selector codebooks have incompatible dimensions %v/%v", prev.Dims, next.Dims)
 	}
 	if requested <= 0 {

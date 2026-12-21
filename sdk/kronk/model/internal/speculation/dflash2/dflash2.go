@@ -2,6 +2,7 @@ package dflash2
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -11,11 +12,11 @@ import (
 // controller owns selector policy and accepted-feature synchronization.
 type Host interface {
 	speculation.Host
-	WithDFlash2Target(consume func(SyncInput) []SyncResult)
+	WithDFlash2Target(consume func(SyncInput))
+	LogDFlash2Sync(phase string, result SyncResult)
 	DFlash2GenerationInput(slot int) GenerationInput
 	CommitSpeculative(slot int, candidates []llama.Token, targetRange speculation.TargetRange) error
 	HasSpeculativeRound(slot int) bool
-	HasPendingFinalize(slot int) bool
 	MatchVerifyInput(slot int, buf []byte) speculation.MatchInput
 	CommitMatchVerify(slot int, buf []byte, result speculation.MatchResult)
 	DistributionVerifyInput(slot int, buf []byte, distributions [][]llama.DraftCandidate) speculation.DistributionInput
@@ -28,7 +29,6 @@ type Host interface {
 
 // GenerationInput borrows proposal resources and describes request limits.
 type GenerationInput struct {
-	Temperature        float32
 	SamplingCompatible bool
 	HasMedia           bool
 	MaxDraft           int
@@ -37,7 +37,8 @@ type GenerationInput struct {
 
 // New constructs a selector controller with request-local fallback bookkeeping.
 func New(host Host) *Controller {
-	c := Controller{host: host, reasons: make([]string, host.SlotCount()), proposals: make([]Proposal, host.SlotCount())}
+	n := host.SlotCount()
+	c := Controller{host: host, reasons: make([]string, n), proposals: make([]Proposal, n), timings: make([]Timings, n)}
 	return &c
 }
 
@@ -46,6 +47,32 @@ type Controller struct {
 	host      Host
 	reasons   []string
 	proposals []Proposal
+	pending   []pendingFinalize
+	timings   []Timings
+}
+
+// Timings records elapsed generation work, excluding prefill. TargetDecode and
+// Injection include shared batches, so neither can be summed across peers.
+// Proposal excludes Selector. Native calls include their synchronization.
+type Timings struct {
+	Rounds                int
+	TargetDecode          time.Duration
+	Proposal              time.Duration
+	Selector              time.Duration
+	Verify                time.Duration
+	Injection             time.Duration
+	Rollback              time.Duration
+	BatchedInjections     int
+	BatchedInjectionRows  int
+	InjectionDecodesSaved int
+}
+
+// Timings returns the current request's totals for the slot summary.
+func (c *Controller) Timings(slot int) Timings { return c.timings[slot] }
+
+type pendingFinalize struct {
+	slot int
+	plan speculation.FinalizePlan
 }
 
 func (*Controller) Mode() speculation.Mode                        { return speculation.ModeDFlash2 }
@@ -55,35 +82,36 @@ func (*Controller) BeginBatch()                                   {}
 func (*Controller) Prepare()                                      {}
 func (*Controller) TargetRowsStaged(int, speculation.TargetRange) {}
 
-// StartRequest clears request bookkeeping. Native sequence reset is host-owned
-// and runs under the decode lock before this request starts.
+// StartRequest establishes eligibility before shared prefill. A one-token
+// request can finish without ever reaching PlanGeneration.
 func (c *Controller) StartRequest(slot int) error {
-	c.reasons[slot] = ""
 	c.proposals[slot] = Proposal{}
-	return nil
-}
-
-func (c *Controller) generationInput(slot int) GenerationInput {
+	c.timings[slot] = Timings{}
 	input := c.host.DFlash2GenerationInput(slot)
-	if c.reasons[slot] != "" {
-		return input
-	}
 	switch {
 	case input.HasMedia:
 		c.reasons[slot] = "unsupported-media"
 	case !input.SamplingCompatible:
 		c.reasons[slot] = "unsupported-sampling"
+	default:
+		c.reasons[slot] = ""
 	}
-	return input
+	return nil
 }
 
 // PlanGeneration leaves unsupported requests on the observable target-only path.
 func (c *Controller) PlanGeneration(slot int) (speculation.Generation, error) {
-	input := c.generationInput(slot)
-	if c.reasons[slot] != "" || input.MaxDraft <= 0 {
+	if c.reasons[slot] != "" {
 		return speculation.Generation{}, nil
 	}
+	input := c.host.DFlash2GenerationInput(slot)
+	if input.MaxDraft <= 0 {
+		return speculation.Generation{}, nil
+	}
+	started := time.Now()
 	proposal, err := input.Generate(input.MaxDraft)
+	c.timings[slot].Proposal += time.Since(started) - proposal.selectorTime
+	c.timings[slot].Selector += proposal.selectorTime
 	if err != nil {
 		return speculation.Generation{}, fmt.Errorf("generating DFlash2 block: %w", err)
 	}
@@ -95,13 +123,13 @@ func (c *Controller) CommitGeneration(slot int, candidates []llama.Token, target
 	return c.host.CommitSpeculative(slot, candidates, targetRange)
 }
 
-// AfterPrefill consumes accepted rows without sampling or emitting tokens.
+// AfterPrefill keeps text IMC checkpoints usable by a later eligible request
+// even when this request's sampler cannot use DFlash2.
 func (c *Controller) AfterPrefill(slot int, prefill speculation.Prefill) error {
-	c.generationInput(slot)
-	if c.reasons[slot] != "" {
+	if reason := c.reasons[slot]; reason != "" && reason != "unsupported-sampling" {
 		return nil
 	}
-	c.host.WithDFlash2Target(func(input SyncInput) []SyncResult {
+	c.host.WithDFlash2Target(func(input SyncInput) {
 		for _, seq := range input.Sequences {
 			if seq.Slot != slot {
 				continue
@@ -114,9 +142,9 @@ func (c *Controller) AfterPrefill(slot int, prefill speculation.Prefill) error {
 			}
 			seq.Rows = rows
 			input.Sequences = []SequenceInput{seq}
-			return c.record(SynchronizeTarget(input))
+			c.record("prefill", SynchronizeTarget(input))
+			return
 		}
-		return nil
 	})
 	return nil
 }
@@ -124,37 +152,21 @@ func (c *Controller) AfterPrefill(slot int, prefill speculation.Prefill) error {
 // DisableReason reports why this request uses target-only generation.
 func (c *Controller) DisableReason(slot int) string { return c.reasons[slot] }
 
-func (c *Controller) record(results []SyncResult) []SyncResult {
+func (c *Controller) record(phase string, results []SyncResult) {
 	for _, result := range results {
 		if c.reasons[result.Slot] == "" {
 			c.reasons[result.Slot] = "accepted-prefix-unavailable"
 		}
+		c.host.LogDFlash2Sync(phase, result)
 	}
-	return results
 }
 
-// AfterTargetDecode copies features before verification can trigger recovery.
-// Every slot's verification reads finish before any target rollback or bonus.
+// AfterTargetDecode verifies the whole batch before injecting accepted rows.
+// A snapshot replay for one slot can overwrite every slot's device rows.
 func (c *Controller) AfterTargetDecode(buf []byte) {
-	var captured SyncInput
-	var captureErr error
-	c.host.WithDFlash2Target(func(input SyncInput) []SyncResult {
-		captured = input
-		if input.RowCount == 0 {
-			return nil
-		}
-		captureErr = input.Resources.Capture(input.RowCount)
-		ordinary := input
-		ordinary.Sequences = nil
-		for _, seq := range input.Sequences {
-			if !c.host.HasSpeculativeRound(seq.Slot) && c.reasons[seq.Slot] == "" {
-				ordinary.Sequences = append(ordinary.Sequences, seq)
-			}
-		}
-		return c.record(synchronizeCaptured(ordinary, captureErr))
-	})
 	for slot := range c.host.SlotCount() {
 		if c.host.SlotActive(slot) && c.host.HasSpeculativeRound(slot) {
+			started := time.Now()
 			proposal := c.proposals[slot]
 			switch {
 			case proposal.Distributions != nil:
@@ -164,35 +176,66 @@ func (c *Controller) AfterTargetDecode(buf []byte) {
 				input := c.host.MatchVerifyInput(slot, buf)
 				c.host.CommitMatchVerify(slot, buf, speculation.VerifyMatches(input))
 			}
+			c.timings[slot].Verify += time.Since(started)
 			c.proposals[slot] = Proposal{}
 		}
 	}
-	// Ordinary completion may clear native sequences too; defer it until
-	// all speculative verification/logprob reads have finished.
+	c.pending = c.pending[:0]
+	c.host.WithDFlash2Target(c.syncVerified)
+	// Ordinary completion may clear native sequences too.
 	for slot := range c.host.SlotCount() {
 		if c.host.SlotActive(slot) && !c.host.HasSpeculativeRound(slot) {
 			c.host.ProcessOrdinary(slot, buf)
 		}
 	}
-	for _, seq := range captured.Sequences {
-		if !c.host.SlotActive(seq.Slot) || !c.host.HasPendingFinalize(seq.Slot) {
+	for _, p := range c.pending {
+		started := time.Now()
+		restored, err := c.host.RollbackSpeculativeTarget(p.slot, p.plan)
+		c.timings[p.slot].Rollback += time.Since(started)
+		if err != nil {
+			c.host.Fail(p.slot, err)
+			continue
+		}
+		c.host.CompleteSpeculativeFinalize(p.slot, buf, p.plan, restored)
+	}
+}
+
+// syncVerified consumes all borrowed rows under the target decode lock. Only
+// the previously sampled token and accepted drafts belong in companion KV.
+func (c *Controller) syncVerified(input SyncInput) {
+	if input.RowCount == 0 || len(input.Sequences) == 0 {
+		return
+	}
+	captureErr := input.capture()
+	verified := input.Sequences[:0]
+	for i, seq := range input.Sequences {
+		if !c.host.SlotActive(seq.Slot) {
+			continue
+		}
+		if !c.host.HasSpeculativeRound(seq.Slot) {
+			one := input
+			one.Sequences = input.Sequences[i : i+1]
+			c.record("ordinary", one.synchronize(captureErr, nil, input.Resources.inject))
 			continue
 		}
 		plan, ok := c.host.SpeculativeFinalizePlan(seq.Slot)
 		if !ok {
 			continue
 		}
-		restored, err := c.host.RollbackSpeculativeTarget(seq.Slot, plan)
-		if err != nil {
-			c.host.Fail(seq.Slot, err)
-			continue
+		if seq.RowError == nil && len(seq.Rows) < 1+plan.Accepted {
+			seq.RowError = fmt.Errorf("DFlash2 finalize: got %d rows for %d accepted tokens", len(seq.Rows), plan.Accepted)
 		}
-		seq.Rows = seq.Rows[:1+plan.Accepted]
-		accepted := captured
-		accepted.Sequences = []SequenceInput{seq}
-		c.record(synchronizeCaptured(accepted, captureErr))
-		c.host.CompleteSpeculativeFinalize(seq.Slot, buf, plan, restored)
+		if seq.RowError == nil {
+			seq.Rows = seq.Rows[:1+plan.Accepted]
+		}
+		verified = append(verified, seq)
+		t := &c.timings[seq.Slot]
+		t.Rounds++
+		t.TargetDecode += input.TargetDecode
+		c.pending = append(c.pending, pendingFinalize{slot: seq.Slot, plan: plan})
 	}
+	input.Sequences = verified
+	c.record("finalize", input.synchronize(captureErr, c.timings, input.Resources.inject))
 }
 
 var _ speculation.Controller = (*Controller)(nil)

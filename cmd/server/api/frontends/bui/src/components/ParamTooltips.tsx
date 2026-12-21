@@ -11,7 +11,7 @@ export const PARAM_TOOLTIPS = {
   summaryContext: 'The resolved context window for the selected model or configuration profile. Unknown means its load configuration has not been resolved.',
   summaryYarn: 'Reports configured YaRN scaling and the configured context window, not a guaranteed model maximum. RoPE metadata alone does not establish a supported extension limit.',
   summaryDraftSource: 'Draft weights declared as embedded in the target model or supplied by a separate companion file. A declared source does not prove runtime support or that speculative decoding will activate.',
-  summarySpeculation: 'Resolved selection mode: auto selects a configured classic draft or a compatible DSpark/DFlash2/MTP companion or embedded MTP head; disabled uses the target alone. Classic, mtp, dspark, and dflash2 require their respective drafter. DFlash2 supports text-only requests with greedy or supported positive-temperature sampling. Unsupported requests can fall back to target-only.',
+  summarySpeculation: 'Auto prefers a configured classic draft, then companion or embedded MTP, then the selected DFlash2 or DSpark companion. Disabled uses the target alone. Classic, mtp, dflash2, and dspark require their respective drafter. Unsupported requests can fall back to target-only generation.',
   summaryActivation: 'Dense uses the feed-forward weights on every token. MoE routes each token to a subset of experts. This is independent of sequence processing.',
   summarySequence: 'Attention-only, hybrid attention/recurrent, or recurrent sequence processing, independently of Dense or MoE parameter activation.',
 
@@ -168,15 +168,15 @@ export const PARAM_TOOLTIPS = {
   hasProjection: 'Whether the model includes a multi-modal projection file (mmproj). Required for vision or audio input — the projection maps image/audio embeddings into the model\'s token space.',
   validated: 'Whether the model has been validated against the Kronk catalog. Validated models have confirmed-working configurations, templates, and recommended settings.',
   mtpSource: 'How the model supplies its multi-token prediction drafter: embedded in the model GGUF or provided as a separate companion GGUF file.',
-  draftCapability: 'Model/catalog drafting capability: MTP, DSpark, DFlash2, or conventional. This describes the model, not whether speculation is enabled. Embedded MTP does not require a companion file. Compatible DSpark and DFlash2 companions are selected automatically in auto mode; disabled turns drafting off.',
-  catalogDraft: 'Declared draft companion or embedded MTP. A declared companion must be downloaded and compatible with the target model and bundled llama.cpp before it can be used. Auto mode selects compatible DSpark and DFlash2 companions automatically; disabled turns drafting off.',
-  catalogDraftMethod: 'Declared draft method: mtp, dspark, dflash2, or conventional. This metadata does not enable a runtime speculation mode. DFlash2 supports text-only requests with greedy or supported positive-temperature sampling; grammar, adaptive-p, DRY, frequency/presence penalties, non-default repeat penalty, and XTC fall back to target-only generation.',
+  draftCapability: 'Model/catalog drafting capability: MTP, DFlash2, DSpark, or conventional. This describes what the model supports. Embedded MTP does not require a companion file. Set speculation to disabled to turn off drafting.',
+  catalogDraft: 'Declared draft companion or embedded MTP. A declared companion must be downloaded and compatible with the target model and bundled llama.cpp before it can be used. Without an explicit choice, discovery prefers MTP, then DFlash2, then DSpark.',
+  catalogDraftMethod: 'Declared draft method: mtp, dflash2, dspark, or conventional. This metadata does not enable a runtime speculation mode. DFlash2 supports text-only requests with greedy or supported positive-temperature sampling; grammar, adaptive-p, DRY, frequency/presence penalties, non-default repeat penalty, and XTC fall back to target-only generation.',
   catalogDraftSource: 'Original source of the draft companion, which may be in a different repository from the target model.',
   catalogDraftFile: 'Declared filename of the separate draft companion. Embedded MTP has no separate draft file.',
   catalogDraftURL: 'Resolved download URL of the draft companion, including companions hosted in another repository.',
   catalogDraftSize: 'Size of the separate draft companion in bytes. A missing or zero size is treated as unknown.',
   draftOverrideURL: 'Explicit draft companion URL. Replaces the catalog companion and installs it using the selected method and target model name.',
-  draftOverrideMethod: 'Method used by this draft companion: MTP, DSpark, DFlash2, or conventional. Compatible DSpark and DFlash2 companions are selected automatically in auto mode. Choose a companion compatible with the target model and bundled llama.cpp. DFlash2 defaults to 3 draft tokens per round and supports text-only requests with greedy or supported positive-temperature sampling.',
+  draftOverrideMethod: 'Choose the method that matches the companion file. Automatic discovery prefers MTP, then DFlash2, then DSpark. An explicit download overrides discovery. DFlash2 defaults to 3 draft tokens per round and supports text-only requests with greedy or supported positive-temperature sampling.',
 
   // ── Pool / resource budget tooltips ──────────────────────────────────────
   budgetDeviceTotal: 'Total physical memory the device reports. For GPUs this is dedicated VRAM; for the System RAM row this is the host\'s total RAM. On Apple Silicon (unified memory), the GPU shares this same pool.',
