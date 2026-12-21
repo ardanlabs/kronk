@@ -110,6 +110,9 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		}
 		state.Records = slices.Clone(input.Review.Records)
 		state.ReviewID, state.ReviewedCount = input.ReviewID, len(state.Records)
+		// Save the order with the review so a resume never reshuffles passages.
+		state.Units = midpointUnits(state.Units, limit-state.ReviewedCount)
+
 		// Reviewed examples count toward the requested records.
 		if input.Artifacts.Preview != nil {
 			state.Result.PromptTokens += input.Artifacts.Preview.PromptTokens
@@ -632,4 +635,27 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		return tmprl.StepResult[preparation.Artifacts]{}, err
 	}
 	return tmprl.StepResult[preparation.Artifacts]{Artifacts: input.Artifacts}, nil
+}
+
+// midpointUnits starts at the middle of each region and visits one passage
+// per region each round, keeping every passage available for replacements.
+func midpointUnits(units []preparation.SourceUnit, remaining int) []preparation.SourceUnit {
+	if remaining <= 0 || remaining >= len(units) {
+		return units
+	}
+
+	ordered := make([]preparation.SourceUnit, 0, len(units))
+	for offset := 0; len(ordered) < len(units); offset++ {
+		for i := range remaining {
+			start := i * len(units) / remaining
+			end := (i + 1) * len(units) / remaining
+			size := end - start
+			if offset >= size {
+				continue
+			}
+			index := start + (size/2+offset)%size
+			ordered = append(ordered, units[index])
+		}
+	}
+	return ordered
 }
