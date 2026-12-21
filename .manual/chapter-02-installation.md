@@ -242,8 +242,11 @@ transcription, and CUDA images provide Vulkan or CPU for image generation.
 | `latest` or `latest-cpu` | CPU inference                                  | `linux/amd64`, `linux/arm64` |
 | `latest-cuda`            | NVIDIA GPU                                     | `linux/amd64`, `linux/arm64` |
 | `latest-vulkan`          | AMD, NVIDIA, or Intel through Vulkan           | `linux/amd64`, `linux/arm64` |
-| `latest-rocm`            | AMD GPU through ROCm                           | `linux/amd64`                |
-| `latest-all`             | All backends built for the target architecture | `linux/amd64`, `linux/arm64` |
+| `latest-all`             | CPU, CUDA and Vulkan                           | `linux/amd64`, `linux/arm64` |
+
+ROCm builds are paused because llama.cpp b13557 lacks an Ubuntu ROCm bundle.
+The `latest-rocm` tag may still point to an older release. Use `latest-vulkan`
+for AMD GPUs until ROCm builds resume.
 
 Versioned tags use the form `vX.Y.Z-<variant>`. Pin a versioned tag for a
 reproducible deployment; `latest-*` tags move when a release is published.
@@ -284,7 +287,7 @@ docker run -d \
   ghcr.io/ardanlabs/kronk:latest-cuda
 ```
 
-**AMD ROCm container (Linux amd64)**
+**AMD ROCm container (older Linux amd64 images only)**
 
 The host needs a ROCm-compatible GPU and kernel driver, with `/dev/kfd` and
 `/dev/dri` available. Pass the host's numeric device-group IDs so the

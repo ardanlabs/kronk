@@ -1,19 +1,15 @@
 name: Docker
 
 # Build (and on push: publish) the kronk container image variants defined in
-# zarf/docker/kronk/Dockerfile. Five variants are produced:
+# zarf/docker/kronk/Dockerfile. Four variants are produced:
 #
 #   cpu      — minimal, runs on any host (all arches)
 #   cuda     — NVIDIA CUDA runtime baked in
 #   vulkan   — vendor-neutral GPU via Vulkan
-#   rocm     — AMD ROCm runtime (linux/amd64 only — upstream has no arm64 build)
-#   all      — bundles every backend available for the target architecture
+#   all      — bundles CPU, CUDA and Vulkan
 #
 # Every variant also bakes in matching whisper.cpp (bucky) shared libraries
-# for audio transcription via /v1/audio/transcriptions. The bucky processor
-# list is decoupled from the llama list because upstream whisper.cpp has no
-# rocm build — the rocm variant ships the vulkan bucky bundle and the
-# container entrypoint redirects KRONK_BUCKY_LIB_PATH at it on ROCm hosts.
+# for audio transcription via /v1/audio/transcriptions.
 # See the BUCKY_PROCESSORS map in the plan job below.
 #
 # Linux amd64 images also include stable-diffusion.cpp (malina) bundles.
@@ -22,10 +18,7 @@ name: Docker
 # Multi-arch images (cpu / cuda / vulkan / all) are built natively on
 # `ubuntu-26.04` (amd64) and `ubuntu-26.04-arm` (arm64) runners, then
 # stitched into a single manifest with `docker buildx imagetools create`.
-# This avoids the ~5x slowdown of QEMU emulation for arm64 builds. The
-# single-arch `rocm` variant still goes through `merge`; `imagetools
-# create` happily wraps a single platform manifest under the same tag
-# scheme so consumers can pull `rocm` by tag without caring about arch.
+# This avoids the ~5x slowdown of QEMU emulation for arm64 builds.
 #
 # ┌────────────────────┬─────────────────────────────────────────────────────┐
 # │ Event              │ Behaviour                                           │
@@ -201,44 +194,35 @@ jobs:
           # Variant catalogue. Keep in sync with the table in the header
           # comment above and with zarf/docker/kronk/Dockerfile.
           # -------------------------------------------------------------------
-          ALL_VARIANTS=(cpu cuda vulkan rocm all)
+          # Restore rocm and the amd64 all-image ROCm bundles together with
+          # the Dockerfile defaults when the pinned llama.cpp release ships
+          # Ubuntu ROCm again (https://github.com/ggml-org/llama.cpp/pull/35140).
+          ALL_VARIANTS=(cpu cuda vulkan all)
 
           declare -A PLATFORMS=(
             [cpu]="amd64 arm64"
             [cuda]="amd64 arm64"
             [vulkan]="amd64 arm64"
-            [rocm]="amd64"
             [all]="amd64 arm64"
           )
           declare -A TARGET=(
             [cpu]=runtime
             [cuda]=runtime
             [vulkan]=runtime
-            [rocm]=runtime
             [all]=runtime
           )
-          # Whitespace-separated processor lists fed to LLAMA_PROCESSORS in
-          # the Dockerfile. The all/arm64 entry drops rocm when the matrix is
-          # expanded below because upstream publishes no arm64 ROCm bundle.
+          # Whitespace-separated processor lists fed to LLAMA_PROCESSORS.
           declare -A PROCESSORS=(
             [cpu]="cpu"
             [cuda]="cuda"
             [vulkan]="vulkan"
-            [rocm]="rocm"
-            [all]="cpu cuda vulkan rocm"
+            [all]="cpu cuda vulkan"
           )
-          # Whitespace-separated processor lists fed to BUCKY_PROCESSORS
-          # in the Dockerfile. The upstream whisper.cpp build matrix has
-          # NO rocm bundle (see sdk/tools/bucky/libs/combinations.go), so
-          # the rocm variant gets the vulkan bucky bundle instead — the
-          # container entrypoint (zarf/docker/kronk/entrypoint.sh) points
-          # KRONK_BUCKY_LIB_PATH at it on ROCm hosts so transcription
-          # stays GPU-accelerated via RADV.
+          # Whitespace-separated processor lists fed to BUCKY_PROCESSORS.
           declare -A BUCKY_PROCESSORS=(
             [cpu]="cpu"
             [cuda]="cuda cuda13"
             [vulkan]="vulkan"
-            [rocm]="vulkan"
             [all]="cpu cuda cuda13 vulkan"
           )
 
@@ -249,8 +233,7 @@ jobs:
             [cpu]="cpu"
             [cuda]="vulkan cpu"
             [vulkan]="vulkan cpu"
-            [rocm]="rocm"
-            [all]="cpu vulkan rocm"
+            [all]="cpu vulkan"
           )
 
           # -------------------------------------------------------------------
@@ -400,16 +383,12 @@ jobs:
             fi
             for a in $PLATS; do
               RUNNER=$([[ "$a" == "arm64" ]] && echo "ubuntu-26.04-arm" || echo "ubuntu-26.04")
-              PROCESSORS_FOR_ARCH="${PROCESSORS[$v]}"
-              if [[ "$v" == "all" && "$a" == "arm64" ]]; then
-                PROCESSORS_FOR_ARCH="cpu cuda vulkan"
-              fi
               ITEM=$(jq -nc \
                 --arg variant "$v" \
                 --arg arch "$a" \
                 --arg platform "linux/$a" \
                 --arg target "${TARGET[$v]}" \
-                --arg processors "$PROCESSORS_FOR_ARCH" \
+                --arg processors "${PROCESSORS[$v]}" \
                 --arg bucky_processors "${BUCKY_PROCESSORS[$v]}" \
                 --arg malina_processors "${MALINA_PROCESSORS[$v]}" \
                 --arg runner "$RUNNER" \
@@ -553,7 +532,7 @@ jobs:
       # Coverage gap (intentional): only cpu/amd64 is exercised at
       # runtime. arm64 can't run natively on this amd64 runner without
       # QEMU emulation (the whole point of the native-arch matrix is to
-      # avoid QEMU), and the cuda/vulkan/rocm variants need GPU hardware
+      # avoid QEMU), and the cuda/vulkan variants need GPU hardware
       # the hosted runners don't have. cpu is the most-shared Dockerfile
       # path, so a single (cpu, amd64) smoke test catches the breakage
       # most likely to be common across variants. arm64 image validity
@@ -826,9 +805,7 @@ jobs:
   # uploaded by `build`, apply the human-readable tags, and then sign the
   # resulting manifest-list digest with cosign keyless (OIDC). Only ever
   # runs on tag pushes (`if: push == 'true'`) — main pushes skip this job
-  # entirely. The single-arch `rocm` variant still goes through here —
-  # `imagetools create` happily wraps a single platform under the same
-  # tag scheme so consumers can pull `rocm` without caring about arch.
+  # entirely.
   # ---------------------------------------------------------------------------
   merge:
     needs: [plan, build]
@@ -911,11 +888,8 @@ jobs:
             vulkan)
               DESC="Kronk — Local LLM inference and audio transcription server (OpenAI-compatible API). Vulkan build for AMD / Intel / NVIDIA GPUs (vendor-neutral)."
               ;;
-            rocm)
-              DESC="Kronk — Local LLM inference and audio transcription server (OpenAI-compatible API). AMD ROCm build (linux/amd64 only)."
-              ;;
             all)
-              DESC="Kronk — Local LLM inference and audio transcription server (OpenAI-compatible API). All backends bundled (cpu, cuda, vulkan, rocm); selects the right one at runtime based on host hardware."
+              DESC="Kronk — Local LLM inference and audio transcription server (OpenAI-compatible API). Bundles CPU, CUDA and Vulkan; selects the backend at runtime based on host hardware."
               ;;
             *)
               echo "::error::No description configured for variant '$VARIANT' — add a case branch in .github/workflows/docker.yml" >&2
@@ -1281,11 +1255,8 @@ jobs:
             vulkan)
               DESC="Kronk (main-branch snapshot) — Local LLM inference and audio transcription server (OpenAI-compatible API). Vulkan build for AMD / Intel / NVIDIA GPUs (vendor-neutral)."
               ;;
-            rocm)
-              DESC="Kronk (main-branch snapshot) — Local LLM inference and audio transcription server (OpenAI-compatible API). AMD ROCm build (linux/amd64 only)."
-              ;;
             all)
-              DESC="Kronk (main-branch snapshot) — Local LLM inference and audio transcription server (OpenAI-compatible API). All backends bundled (cpu, cuda, vulkan, rocm); selects the right one at runtime based on host hardware."
+              DESC="Kronk (main-branch snapshot) — Local LLM inference and audio transcription server (OpenAI-compatible API). Bundles CPU, CUDA and Vulkan; selects the backend at runtime based on host hardware."
               ;;
             *)
               echo "::error::No description configured for variant '$VARIANT' — add a case branch in .github/workflows/docker.yml" >&2

@@ -11,6 +11,7 @@ This prompt has two outcomes:
 - Upgrade yzma to the latest commit on the upstream `hybridgroup/yzma` `main` branch at the time this prompt is run. Always use the head of `main`, not the latest tag or the version currently selected by a Go module. Compare every Go module's currently committed yzma version with that commit and keep all modules aligned if the routine-upgrade path applies.
 - Resolve build numbers, tags, pseudo-versions, and commits to exact upstream SHAs.
 - Verify the proposed llama.cpp build has a completed release in `hybridgroup/llama-cpp-builder`. Do not recommend a build Kronk cannot download.
+- On every upgrade, check whether the proposed tag publishes the Linux amd64 ROCm archive selected by yzma and whether its authenticated manifest includes the matching digest. A Windows ROCm bundle alone does not qualify. Report the asset, digest status, and Docker decision. If either check fails or cannot be verified, leave the paused builds disabled.
 
 ## Review
 
@@ -59,4 +60,12 @@ Keep the report concise and include:
 
 When the review gate applies, do not modify code, dependencies, generated files, documentation, or this prompt, and do not run tests. Stop after the report and plan so I can choose what to implement and in what order.
 
-When the routine-upgrade path applies, make the smallest complete version-alignment change after the review. Do not introduce API migrations, behavior changes, refactors, or unrelated cleanup under that path. Follow repository guidance for formatting, generated files, dependency updates, and focused checks; never run a prohibited full-repository test suite.
+When the routine-upgrade path applies, make the smallest complete version-alignment change after the review. The Docker restoration below counts as routine packaging work. Do not introduce API migrations, behavior changes, refactors, or unrelated cleanup under that path. Follow repository guidance for formatting, generated files, dependency updates, and focused checks; never run a prohibited full-repository test suite.
+
+## Restore Linux ROCm when the bundle returns
+
+When both ROCm checks pass, restore Docker support in the same upgrade. If the review gate applies, include these steps in the plan only.
+
+- In `.github/workflows/docker.yml`, restore the amd64-only `rocm` variant (llama.cpp and Malina ROCm, Bucky Vulkan) and add ROCm to the amd64 `all` image for llama.cpp and Malina. Keep arm64 free of ROCm. Update both main and release image descriptions.
+- Align `zarf/docker/kronk/Dockerfile` defaults and ROCm runtime packages with the restored bundles. Keep digest and linkage checks enabled. Update `DockerHub.md` and the installation manual, remove the pause notices, and regenerate the docs.
+- Verify both `rocm` and `all` on Linux amd64 and confirm `all` on arm64 excludes ROCm. The default PR checks only CPU amd64. Use the `build all` PR label for full Docker coverage or report which builds remain unverified.

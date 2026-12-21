@@ -287,17 +287,13 @@ kronk --help`}</code></pre>
                 <td><code>linux/amd64</code>, <code>linux/arm64</code></td>
               </tr>
               <tr>
-                <td><code>latest-rocm</code></td>
-                <td>AMD GPU through ROCm</td>
-                <td><code>linux/amd64</code></td>
-              </tr>
-              <tr>
                 <td><code>latest-all</code></td>
-                <td>All backends built for the target architecture</td>
+                <td>CPU, CUDA and Vulkan</td>
                 <td><code>linux/amd64</code>, <code>linux/arm64</code></td>
               </tr>
             </tbody>
           </table>
+          <p>ROCm builds are paused because llama.cpp b13557 lacks an Ubuntu ROCm bundle. The <code>latest-rocm</code> tag may still point to an older release. Use <code>latest-vulkan</code> for AMD GPUs until ROCm builds resume.</p>
           <p>Versioned tags use the form <code>vX.Y.Z-&lt;variant&gt;</code>. Pin a versioned tag for a reproducible deployment; <code>latest-*</code> tags move when a release is published.</p>
           <p><strong>Local CPU container</strong></p>
           <p>This command binds the service only to the local machine and persists all state in a named volume:</p>
@@ -318,7 +314,7 @@ kronk --help`}</code></pre>
   -p 127.0.0.1:11435:11435 \\
   -v kronk-data:/kronk \\
   ghcr.io/ardanlabs/kronk:latest-cuda`}</code></pre>
-          <p><strong>AMD ROCm container (Linux amd64)</strong></p>
+          <p><strong>AMD ROCm container (older Linux amd64 images only)</strong></p>
           <p>The host needs a ROCm-compatible GPU and kernel driver, with <code>/dev/kfd</code> and <code>/dev/dri</code> available. Pass the host's numeric device-group IDs so the container's non-root user can access the GPU:</p>
           <pre className="code-block"><code className="language-shell">{`docker run -d \\
   --name kronk \\

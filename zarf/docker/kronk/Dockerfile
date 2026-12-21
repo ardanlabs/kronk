@@ -11,6 +11,10 @@
 # into the image at build time for offline startup. Models are not included,
 # and a bind mount over /kronk hides the baked libraries.
 #
+# ROCm examples require a llama.cpp release with an Ubuntu ROCm bundle.
+# Until upstream restores it, CI skips :rocm and :all omits ROCm. Use
+# :vulkan on AMD hosts with the current pin (ggml-org/llama.cpp#35140).
+#
 # Bucky's `/v1/audio/transcriptions` endpoint relies on the host `ffmpeg`
 # binary for non-PCM uploads (WebM/Opus, MP4/AAC, OGG, M4A — most browser
 # recordings). `ffmpeg` is installed in every runtime stage so the BUI
@@ -89,19 +93,19 @@
 #   :vulkan  → LLAMA=vulkan               BUCKY=vulkan
 #   :rocm    → LLAMA=rocm                 BUCKY=vulkan   (no whisper-rocm bundle exists; entrypoint redirects to vulkan)
 #   :jetson  → LLAMA=cuda                 BUCKY=cuda     (local build only; not published)
-#   :all     → LLAMA=cpu cuda vulkan rocm BUCKY=cpu cuda cuda13 vulkan
+#   :all     → LLAMA=cpu cuda vulkan      BUCKY=cpu cuda cuda13 vulkan
 #
 # Malina bundles are amd64-only: cpu uses cpu, cuda/vulkan use
-# "vulkan cpu", rocm uses rocm, and all uses "cpu vulkan rocm".
+# "vulkan cpu", rocm uses rocm, and all uses "cpu vulkan".
 # Set MALINA_PROCESSORS accordingly; the fetcher skips arm64.
 #
 # Default (all backends bundled, both arches):
 #
 #   docker buildx build \
 #       --platform linux/amd64,linux/arm64 \
-#       --build-arg LLAMA_PROCESSORS="cpu cuda vulkan rocm" \
+#       --build-arg LLAMA_PROCESSORS="cpu cuda vulkan" \
 #       --build-arg BUCKY_PROCESSORS="cpu cuda cuda13 vulkan" \
-#       --build-arg MALINA_PROCESSORS="cpu vulkan rocm" \
+#       --build-arg MALINA_PROCESSORS="cpu vulkan" \
 #       -f zarf/docker/kronk/Dockerfile \
 #       -t ghcr.io/ardanlabs/kronk:latest \
 #       -t ghcr.io/ardanlabs/kronk:all \
@@ -431,7 +435,7 @@
 
 # Space-separated list of llama.cpp processor backends to bundle. Any value
 # from `kronk libs --list-combinations` for the target arch is valid.
-ARG LLAMA_PROCESSORS="cpu cuda vulkan rocm"
+ARG LLAMA_PROCESSORS="cpu cuda vulkan"
 
 # Optional pin for a specific llama.cpp release. Empty string lets kronk
 # choose its baked-in `defaultVersion` (see sdk/tools/libs/libs.go).
@@ -452,7 +456,7 @@ ARG BUCKY_VERSION=""
 
 # Space-separated stable-diffusion.cpp backends. Linux bundles are amd64
 # only and publish cpu / vulkan / rocm, but no cuda bundle.
-ARG MALINA_PROCESSORS="cpu vulkan rocm"
+ARG MALINA_PROCESSORS="cpu vulkan"
 
 # Empty string uses Malina's baked-in defaultVersion, matching startup.
 ARG MALINA_VERSION=""
@@ -892,10 +896,7 @@ RUN set -eux; \
 # Install ROCm runtime (HIP runtime, rocBLAS, hipBLAS, rocminfo) when
 # `rocm` is present in LLAMA_PROCESSORS AND the target arch is amd64.
 # AMD publishes no upstream arm64 ROCm bundle and the apt repo is
-# `[arch=amd64]`, so attempting to install on arm64 fails. Gating here
-# lets a multi-arch build (`--platform linux/amd64,linux/arm64`) with
-# the default `LLAMA_PROCESSORS="cpu cuda vulkan rocm"` succeed on
-# both arches — arm64 simply omits the rocm bundle.
+# `[arch=amd64]`, so attempting to install on arm64 fails.
 #
 # AMD has no equivalent of the NVIDIA Container Toolkit — the host
 # kernel module is exposed via /dev/kfd + /dev/dri but the userspace
