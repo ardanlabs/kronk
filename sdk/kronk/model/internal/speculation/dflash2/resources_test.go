@@ -9,6 +9,22 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
+func TestDeviceCaptureBounds(t *testing.T) {
+	r := Resources{deviceRows: true, targetBatch: 7, chunk: 2}
+	for _, n := range []int{7, 8, 1, 0, -1} {
+		err := r.Capture(n)
+		if n > 0 && n <= 7 {
+			if err != nil || r.rows != n {
+				t.Fatalf("capture %d: got %d rows, %v", n, r.rows, err)
+			}
+			continue
+		}
+		if err == nil || r.rows != 0 {
+			t.Fatalf("capture %d: got %d rows, %v, want no usable rows and an error", n, r.rows, err)
+		}
+	}
+}
+
 func TestCaptureLayers(t *testing.T) {
 	for _, tt := range []struct {
 		name        string

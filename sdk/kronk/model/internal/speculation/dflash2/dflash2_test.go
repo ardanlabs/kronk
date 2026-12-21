@@ -79,7 +79,13 @@ func TestControllerSharedVerification(t *testing.T) {
 			c.AfterTargetDecode(nil)
 			// Slot 0 is ordinary and clears native output on completion. Both
 			// speculative slots must consume their target rows before that.
+			if h.lateSync || len(h.failures) != 3 {
+				t.Fatalf("expected all three feature handoffs before target mutation, got %+v, late=%t", h.failures, h.lateSync)
+			}
 			for _, slot := range []int{1, 2} {
+				if got, want := h.failures[slot].Rows, 1+h.results[slot].Accepted; got != want {
+					t.Errorf("slot %d: got %d rows, want %d", slot, got, want)
+				}
 				if !slices.Equal(h.output[slot], tt.want) {
 					t.Errorf("slot %d output: got %v, want %v", slot, h.output[slot], tt.want)
 				}
@@ -171,6 +177,7 @@ type controllerHost struct {
 	stop      int
 	rejectAt  int
 	mutated   bool
+	lateSync  bool
 	results   []speculation.MatchResult
 	output    [][]llama.Token
 	shortRows bool
@@ -185,10 +192,10 @@ func (h *controllerHost) SlotCount() int {
 func (*controllerHost) SlotActive(int) bool                          { return true }
 func (h *controllerHost) DFlash2GenerationInput(int) GenerationInput { return h.input }
 func (*controllerHost) HasSpeculativeRound(slot int) bool            { return slot > 0 }
-func (*controllerHost) HasPendingFinalize(slot int) bool             { return slot > 0 }
 func (h *controllerHost) ProcessOrdinary(int, []byte)                { h.mutated = true }
 
 func (h *controllerHost) LogDFlash2Sync(phase string, result SyncResult) {
+	h.lateSync = h.lateSync || h.mutated
 	h.phases = append(h.phases, phase)
 	h.failures = append(h.failures, result)
 }

@@ -84,7 +84,7 @@ func loadDFlash2(ctx context.Context, log applog.Logger, cfg Config, targetCtx l
 		r: r, log: log,
 	}
 	log(ctx, "draft-model-dflash2", "status", "loaded", "file", cfg.DrafterFile,
-		"nDraft", plan.NDraft, "nCtx", llama.NCtx(r.Context))
+		"nDraft", plan.NDraft, "nCtx", llama.NCtx(r.Context), "device_rows", r.DeviceRows())
 	return &d, nil
 }
 

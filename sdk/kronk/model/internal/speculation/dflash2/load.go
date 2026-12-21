@@ -3,6 +3,8 @@ package dflash2
 import (
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	yzmaspec "github.com/hybridgroup/yzma/exp/speculative"
@@ -98,7 +100,7 @@ func Load(req LoadRequest) (_ *Resources, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("DFlash2 injection batch: %w", err)
 	}
-	r.features = make([]float32, int(llama.NBatch(req.TargetContext))*r.width*len(layers))
+	r.targetBatch = int(llama.NBatch(req.TargetContext))
 	r.sequences = make([]sequence, int(llama.NSeqMax(r.Context)))
 	r.blocks = make([]Proposal, len(r.sequences))
 	r.weights = make([]float64, r.topK)
@@ -107,6 +109,18 @@ func Load(req LoadRequest) (_ *Resources, err error) {
 			return nil, fmt.Errorf("DFlash2 register target layer %d: %w", layer, err)
 		}
 		r.layers = append(r.layers, layer)
+	}
+	// Native rows concatenate layers in ascending order. ProposalLimit
+	// rejects duplicates, but the host path also supports unordered IDs.
+	if slices.IsSorted(r.layers) && os.Getenv("LLAMA_DFLASH_DEV") != "0" {
+		llama.SetEmbeddingsLayerInpDev(r.target, true)
+		r.deviceRows = llama.SupportsEmbdRow(r.Context)
+		if !r.deviceRows {
+			llama.SetEmbeddingsLayerInpDev(r.target, false)
+		}
+	}
+	if !r.deviceRows {
+		r.features = make([]float32, r.targetBatch*r.width*len(layers))
 	}
 	loaded = true
 	return &r, nil

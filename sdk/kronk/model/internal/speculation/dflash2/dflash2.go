@@ -16,7 +16,6 @@ type Host interface {
 	DFlash2GenerationInput(slot int) GenerationInput
 	CommitSpeculative(slot int, candidates []llama.Token, targetRange speculation.TargetRange) error
 	HasSpeculativeRound(slot int) bool
-	HasPendingFinalize(slot int) bool
 	MatchVerifyInput(slot int, buf []byte) speculation.MatchInput
 	CommitMatchVerify(slot int, buf []byte, result speculation.MatchResult)
 	DistributionVerifyInput(slot int, buf []byte, distributions [][]llama.DraftCandidate) speculation.DistributionInput
@@ -47,6 +46,12 @@ type Controller struct {
 	host      Host
 	reasons   []string
 	proposals []Proposal
+	pending   []pendingFinalize
+}
+
+type pendingFinalize struct {
+	slot int
+	plan speculation.FinalizePlan
 }
 
 func (*Controller) Mode() speculation.Mode                        { return speculation.ModeDFlash2 }
@@ -131,26 +136,9 @@ func (c *Controller) record(phase string, results []SyncResult) {
 	}
 }
 
-// AfterTargetDecode copies features before verification can trigger recovery.
-// Every slot's verification reads finish before any target rollback or bonus.
+// AfterTargetDecode verifies the whole batch before injecting accepted rows.
+// A snapshot replay for one slot can overwrite every slot's device rows.
 func (c *Controller) AfterTargetDecode(buf []byte) {
-	var captured SyncInput
-	var captureErr error
-	c.host.WithDFlash2Target(func(input SyncInput) {
-		captured = input
-		if input.RowCount == 0 || len(input.Sequences) == 0 {
-			return
-		}
-		captureErr = input.capture()
-		ordinary := input
-		ordinary.Sequences = nil
-		for _, seq := range input.Sequences {
-			if !c.host.HasSpeculativeRound(seq.Slot) {
-				ordinary.Sequences = append(ordinary.Sequences, seq)
-			}
-		}
-		c.record("ordinary", synchronizeCaptured(ordinary, captureErr))
-	})
 	for slot := range c.host.SlotCount() {
 		if c.host.SlotActive(slot) && c.host.HasSpeculativeRound(slot) {
 			proposal := c.proposals[slot]
@@ -165,24 +153,43 @@ func (c *Controller) AfterTargetDecode(buf []byte) {
 			c.proposals[slot] = Proposal{}
 		}
 	}
-	// Ordinary completion may clear native sequences too; defer it until
-	// all speculative verification/logprob reads have finished.
+	c.pending = c.pending[:0]
+	c.host.WithDFlash2Target(c.syncVerified)
+	// Ordinary completion may clear native sequences too.
 	for slot := range c.host.SlotCount() {
 		if c.host.SlotActive(slot) && !c.host.HasSpeculativeRound(slot) {
 			c.host.ProcessOrdinary(slot, buf)
 		}
 	}
-	for _, seq := range captured.Sequences {
-		if !c.host.SlotActive(seq.Slot) || !c.host.HasPendingFinalize(seq.Slot) {
+	for _, p := range c.pending {
+		restored, err := c.host.RollbackSpeculativeTarget(p.slot, p.plan)
+		if err != nil {
+			c.host.Fail(p.slot, err)
+			continue
+		}
+		c.host.CompleteSpeculativeFinalize(p.slot, buf, p.plan, restored)
+	}
+}
+
+// syncVerified consumes all borrowed rows under the target decode lock. Only
+// the previously sampled token and accepted drafts belong in companion KV.
+func (c *Controller) syncVerified(input SyncInput) {
+	if input.RowCount == 0 || len(input.Sequences) == 0 {
+		return
+	}
+	captureErr := input.capture()
+	for i, seq := range input.Sequences {
+		if !c.host.SlotActive(seq.Slot) {
+			continue
+		}
+		one := input
+		one.Sequences = input.Sequences[i : i+1]
+		if !c.host.HasSpeculativeRound(seq.Slot) {
+			c.record("ordinary", synchronizeCaptured(one, captureErr))
 			continue
 		}
 		plan, ok := c.host.SpeculativeFinalizePlan(seq.Slot)
 		if !ok {
-			continue
-		}
-		restored, err := c.host.RollbackSpeculativeTarget(seq.Slot, plan)
-		if err != nil {
-			c.host.Fail(seq.Slot, err)
 			continue
 		}
 		if seq.RowError == nil && len(seq.Rows) < 1+plan.Accepted {
@@ -191,10 +198,9 @@ func (c *Controller) AfterTargetDecode(buf []byte) {
 		if seq.RowError == nil {
 			seq.Rows = seq.Rows[:1+plan.Accepted]
 		}
-		accepted := captured
-		accepted.Sequences = []SequenceInput{seq}
-		c.record("finalize", synchronizeCaptured(accepted, captureErr))
-		c.host.CompleteSpeculativeFinalize(seq.Slot, buf, plan, restored)
+		one.Sequences[0] = seq
+		c.record("finalize", synchronizeCaptured(one, captureErr))
+		c.pending = append(c.pending, pendingFinalize{slot: seq.Slot, plan: plan})
 	}
 }
 

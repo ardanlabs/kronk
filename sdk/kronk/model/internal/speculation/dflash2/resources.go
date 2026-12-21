@@ -8,28 +8,30 @@ import (
 )
 
 // Resources owns the companion model, independent context/KV, injection batch,
-// and copied target features. CtxOther borrows target tensors, not target KV.
+// and feature storage. CtxOther borrows target tensors, not target KV.
 // Exported handles are borrowed views; Free is their only cleanup owner.
 type Resources struct {
-	Model     llama.Model
-	Context   llama.Context
-	Memory    llama.Memory
-	target    llama.Context
-	batch     llama.BatchExt
-	layers    []int32
-	width     int
-	chunk     int
-	nCtxSeq   int
-	nVocab    int32
-	eog       []llama.Token
-	features  []float32
-	rows      int
-	sequences []sequence
-	mask      llama.Token
-	proposals int
-	topK      int
-	weights   []float64
-	blocks    []Proposal
+	Model       llama.Model
+	Context     llama.Context
+	Memory      llama.Memory
+	target      llama.Context
+	batch       llama.BatchExt
+	layers      []int32
+	width       int
+	chunk       int
+	nCtxSeq     int
+	nVocab      int32
+	eog         []llama.Token
+	targetBatch int
+	deviceRows  bool
+	features    []float32
+	rows        int
+	sequences   []sequence
+	mask        llama.Token
+	proposals   int
+	topK        int
+	weights     []float64
+	blocks      []Proposal
 }
 
 type sequence struct {
@@ -98,14 +100,18 @@ func (r *Resources) Reset(seq llama.SeqId) error {
 // after partial initialization and never frees the borrowed target handles.
 func (r *Resources) Free() error {
 	var errs []error
+	// Drain the reader before detaching its borrowed target buffer.
+	if r.Context != 0 {
+		errs = append(errs, llama.Synchronize(r.Context))
+	}
 	if r.target != 0 && len(r.layers) > 0 {
 		errs = append(errs, llama.Synchronize(r.target))
+		if r.deviceRows {
+			llama.SetEmbeddingsLayerInpDev(r.target, false)
+		}
 		for _, layer := range r.layers {
 			errs = append(errs, llama.SetEmbeddingsLayerInp(r.target, uint32(layer), false))
 		}
-	}
-	if r.Context != 0 {
-		errs = append(errs, llama.Synchronize(r.Context))
 	}
 	if r.batch != 0 {
 		errs = append(errs, llama.BatchExtFree(r.batch))
@@ -127,12 +133,19 @@ type FeatureRow struct {
 	Position llama.Pos
 }
 
-// Capture copies all extraction layers in metadata order. The caller synchronizes
-// the target decode and holds its lock until these borrowed rows have been copied.
+// DeviceRows reports whether injection borrows the target's native rows.
+func (r *Resources) DeviceRows() bool { return r.deviceRows }
+
+// Capture borrows synchronized device rows or copies layers in metadata order.
+// Borrowed rows remain valid only until the next target decode.
 func (r *Resources) Capture(rows int) error {
 	r.rows = 0
-	if rows <= 0 || r.width <= 0 || len(r.layers) == 0 || rows > len(r.features)/len(r.layers)/r.width {
+	if rows <= 0 || rows > r.targetBatch {
 		return fmt.Errorf("DFlash2 capture: invalid target row count %d", rows)
+	}
+	if r.deviceRows {
+		r.rows = rows
+		return nil
 	}
 	return r.captureLayers(rows, llama.GetEmbeddingsLayerInp)
 }
@@ -156,7 +169,7 @@ func (r *Resources) captureLayers(rows int, read func(llama.Context, uint32, int
 	return nil
 }
 
-// Synchronize injects copied accepted rows at their actual sequence positions.
+// Synchronize injects accepted rows at their actual sequence positions.
 // Missing prefixes are errors, not permission to inject a suffix as a prefix.
 // No Markov output or algorithm-state vector is retained by DFlash2.
 func (r *Resources) Synchronize(rows []FeatureRow) (err error) {
@@ -188,8 +201,13 @@ func (r *Resources) Synchronize(rows []FeatureRow) (err error) {
 			return fmt.Errorf("DFlash2 injection batch: %w", err)
 		}
 		for _, row := range chunk {
-			values := r.features[row.Row*width : (row.Row+1)*width]
-			idx, err := llama.BatchExtAddEmbd(r.batch, seq, values, width)
+			var idx int32
+			if r.deviceRows {
+				idx, err = llama.BatchExtAddEmbdRow(r.batch, seq, int32(row.Row))
+			} else {
+				values := r.features[row.Row*width : (row.Row+1)*width]
+				idx, err = llama.BatchExtAddEmbd(r.batch, seq, values, width)
+			}
 			if err != nil {
 				return fmt.Errorf("DFlash2 feature row %d: %w", row.Row, err)
 			}
