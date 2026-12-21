@@ -22,6 +22,7 @@ func CompanionMemory(cfg Config, target vram.Config) (vram.Result, error) {
 		if !cfg.speculationPlan.Active() {
 			return vram.Result{}, nil
 		}
+		target.OutputRows = int64(cfg.speculationPlan.RowsPerSequence()) * max(target.Slots, 1)
 	default:
 		if _, err := dsparkProposalLimit(cfg); err != nil {
 			return vram.Result{}, nil

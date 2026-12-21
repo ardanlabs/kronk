@@ -2,13 +2,15 @@ package vram
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 )
 
 type dflash2Input struct {
-	BlockSize    int64 // Selector sidecar's trained block capacity.
+	BlockSize    int64 // Anchor plus effective proposals, bounded by training.
+	DeviceRows   bool  // Native row references require ascending layer order.
 	FeatureWidth int64 // Concatenated target extraction width.
 	SelectorRank int64 // Selector codebook embedding width.
 	SelectorTopK int64 // Candidates per proposal position.
@@ -66,13 +68,20 @@ func configureDFlash2(input *Input, metadata map[string]string, tensors []gguf.T
 		return errors.New("dflash2 estimate requires target extraction layers")
 	}
 	input.VocabularySize = max(input.VocabularySize, predecessor.Dims[1])
+	// The resolved plan supplies whole per-sequence blocks before the batch
+	// cap. Without a usable plan, reserve the trained maximum.
+	slots := max(input.Slots, 1)
+	if input.OutputRows/slots >= 2 && input.OutputRows%slots == 0 {
+		block = min(block, input.OutputRows/slots)
+	}
 	input.dflash2 = dflash2Input{
 		BlockSize: block, FeatureWidth: int64(len(layers)) * width,
+		DeviceRows:   slices.IsSorted(layers),
 		SelectorRank: rank, SelectorTopK: topK,
 		ConvKernel: values["dflash.conv_kernel_size"],
 		ConvWidth:  2 * values["dflash.conv_kernel_size"] * (width / values["dflash.conv_group_size"]),
 	}
-	input.OutputRows = min(block*max(input.Slots, 1), companionBatch(*input))
+	input.OutputRows = min(block*slots, companionBatch(*input))
 	input.RecurrentStateCopies, input.ComputeContexts = 1, 1
 	input.MTPContext = false
 	input.NextNPredictLayers = 0
@@ -92,18 +101,27 @@ func dflash2ComputeMemory(input Input) ComputeMemory {
 	physical = min(batch, max(physical, input.dflash2.BlockSize))
 	graph := input
 	graph.NUBatch = physical
+	// llama.cpp treats DFlash as an encoder and reserves graph outputs for
+	// the full microbatch, independently of the host logits limit.
+	graph.OutputRows = physical
 	memory := llamaComputeMemory(graph)
 	width, features := input.EmbeddingLength, input.dflash2.FeatureWidth
 	block, slots, topK := input.dflash2.BlockSize, max(input.Slots, 1), input.dflash2.SelectorTopK
 	rows := min(input.OutputRows, batch)
-	// Target extraction, the copied tray, and BatchExt feature input each
-	// cover the logical batch. Unmasked NextN has one hidden-width row per token.
-	host := 12*batch*features + 4*batch*width
-	// One copied lattice block, sparse per-slot proposal laws (token + F32),
-	// accepted position/disabled bookkeeping, and the shared target verifier.
-	// No Markov ring or anchor-state vector is allocated for DFlash2.
-	host += 4*block*width + 8*slots*(block-1)*topK + 8*slots
-	host += 28*input.VocabularySize + 4*width
+	// Keep the host fallback copy and BatchExt input allowances. Native
+	// extraction lives on one side only, including on unified memory.
+	tray := 4 * batch * features
+	host := 2 * tray
+	if input.dflash2.DeviceRows && input.GPULayers != -1 {
+		memory.WorkspaceGPU += tray
+	} else {
+		host += tray
+	}
+	// The selector borrows the unmasked NextN lattice. Each proposal keeps
+	// a token, a 64-bit slice header and up to topK (token, probability) pairs.
+	host += 4*batch*width + slots*(block-1)*(4+24+8*topK)
+	// Per-sequence boundary, shared softmax weights and target verifier.
+	host += 8*slots + 8*topK + 28*input.VocabularySize
 	host += 4 * rows * input.VocabularySize
 	memory.WorkspaceCPU += host
 	// Heuristic liveness allowance: feature fusion, borrowed padded projection,

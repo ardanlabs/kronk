@@ -82,13 +82,13 @@ func (r *Resources) Generate(seq llama.SeqId, anchor llama.Token, position llama
 			err = errors.Join(err, fmt.Errorf("DFlash2 block cleanup: native suffix removal failed"))
 		}
 	}()
-	if err := r.decode("block"); err != nil {
+	if err := r.submit("block"); err != nil {
 		return Proposal{}, err
 	}
-	// The loader validates the native stride, and the unsplit token block has
-	// exactly count+1 NextN rows. The borrowed slice cannot certify its size.
-	started := time.Now()
+	// The native getter synchronizes the proposal before selector timing
+	// starts. The loader validates the stride for this unsplit block.
 	lattice := yzmaspec.GetEmbeddingsNextN(r.Context, count+1, r.width)
+	started := time.Now()
 	proposal, err = r.selectLattice(seq, lattice, count, temperature, random)
 	proposal.selectorTime = time.Since(started)
 	return proposal, err

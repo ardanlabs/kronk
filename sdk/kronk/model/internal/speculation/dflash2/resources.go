@@ -215,27 +215,27 @@ func (r *Resources) Synchronize(rows []FeatureRow) (err error) {
 				return fmt.Errorf("DFlash2 feature position %d: %w", row.Position, err)
 			}
 		}
-		if err := r.decode("injection"); err != nil {
+		if err := r.submit("injection"); err != nil {
 			return err
+		}
+		if err := llama.Synchronize(r.Context); err != nil {
+			return fmt.Errorf("DFlash2 injection synchronize: %w", err)
 		}
 		s.next = chunk[len(chunk)-1].Position + 1
 	}
 	return nil
 }
 
-// Drain even a partial submission before reading the lattice, reusing the
-// injection batch or removing provisional KV.
-func (r *Resources) decode(phase string) error {
+// submit drains failed submissions before cleanup. On success the caller
+// must read the lattice or explicitly synchronize before reusing the batch.
+func (r *Resources) submit(phase string) error {
 	code, err := llama.Process(r.Context, llama.ProcessTypeDecode, r.batch)
+	if err == nil && code == 0 {
+		return nil
+	}
 	syncErr := llama.Synchronize(r.Context)
 	if err != nil {
 		return fmt.Errorf("DFlash2 %s decode: %w", phase, errors.Join(err, syncErr))
 	}
-	if code != 0 {
-		return errors.Join(fmt.Errorf("DFlash2 %s decode returned %d", phase, code), syncErr)
-	}
-	if syncErr != nil {
-		return fmt.Errorf("DFlash2 %s synchronize: %w", phase, syncErr)
-	}
-	return nil
+	return errors.Join(fmt.Errorf("DFlash2 %s decode returned %d", phase, code), syncErr)
 }

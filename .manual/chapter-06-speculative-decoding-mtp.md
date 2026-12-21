@@ -136,12 +136,18 @@ That pairing does not establish compatibility with other quantizations,
 CUDA, or Vulkan. Select the DSpark companion explicitly instead of relying
 on the catalog's DFlash2 selection.
 
-At load time, `device_rows[true]` means DSpark reads target features directly
-from the target's backend. If the companion needs a different layer order or
+For DSpark and DFlash2, `device_rows[true]` at load time means the companion
+reads features directly from the target's backend. If it needs a different layer order or
 cannot read that buffer, Kronk copies features through host memory instead.
 `device_rows[false]` still allows drafting. To compare the two paths, start
 the server with `LLAMA_DFLASH_DEV=0` to force host copies. Unset it and
 restart the server to restore automatic selection.
+
+DFlash2 needs its own KV cache. With the default `ndraft: 3`, Kronk estimates
+up to four output rows per slot: the current token and three proposals.
+Lowering `ndraft` reduces proposal storage, but the native graph still needs
+space for a full microbatch. The estimate counts target feature storage once
+on unified memory and keeps an allowance for host fallback.
 
 ### 6.4 Configuring Speculative Decoding
 
@@ -361,6 +367,14 @@ illustrative excerpt, not a measured result from the command above:
 rounds that used drafting: 180 of 200 output positions, or 90%. Coverage
 includes tokens the target supplied during those rounds. High acceptance
 with low coverage means drafting affected little of the answer.
+
+For requests with DFlash2 draft tokens, the `slot-finished` log reports
+`dflash2_rounds` and cumulative generation times, excluding prompt prefill.
+`dflash2_proposal` excludes the time spent choosing tokens (`dflash2_selector`).
+`dflash2_verify`, `dflash2_injection`, and `dflash2_rollback` measure checking
+proposals, updating the companion with accepted rows, and rolling back the
+target. `dflash2_target_decode` includes the whole shared batch. Adding it
+across concurrent slots counts the same work more than once.
 
 Zero-valued draft fields can be absent. A positive `draft_tokens` count
 shows that drafting ran, but only a comparison can show whether it helped.
