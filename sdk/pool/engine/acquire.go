@@ -59,8 +59,8 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 	// Use singleflight to prevent concurrent loads of the same key. The shared
 	// load has a pool-owned lifetime; each caller independently stops waiting
 	// when its request context is canceled.
-	sfStart := time.Now()
-	resultC := c.loadGroup.DoChan(req.Key, func() (any, error) {
+	load := func() (any, error) {
+		req := req // Prepared configuration belongs to this load attempt.
 		loadCtx, finishLoad, err := c.beginLoad(ctx)
 		if err != nil {
 			return zero, err
@@ -171,18 +171,35 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		}
 
 		return h, nil
-	})
+	}
 
+	sfStart := time.Now()
 	var result any
 	var err error
 	var shared bool
-	select {
-	case <-ctx.Done():
-		err = ctx.Err()
-	case sfResult := <-resultC:
-		result = sfResult.Val
-		err = sfResult.Err
-		shared = sfResult.Shared
+	for range 2 {
+		resultC := c.loadGroup.DoChan(req.Key, load)
+		select {
+		case <-ctx.Done():
+			err = ctx.Err()
+		case r := <-resultC:
+			result, err = r.Val, r.Err
+			shared = shared || r.Shared
+		}
+		if err != nil || !shared {
+			break
+		}
+
+		// A caller can join after eviction but before the flight returns.
+		// Use the current entry, or retry once if it was removed.
+		if entry, ok := c.cache.GetEntryQuietly(req.Key); ok {
+			result = entry.Value
+			break
+		}
+		if err = ctx.Err(); err != nil {
+			break
+		}
+		err = ErrServerBusy
 	}
 
 	if shared {

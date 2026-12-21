@@ -265,6 +265,98 @@ func TestAcquireDuringUnload(t *testing.T) {
 	}
 }
 
+func TestAcquireAfterInvalidatedFlight(t *testing.T) {
+	loadErr := errors.New("replacement failed validation")
+	for _, tt := range []struct {
+		name            string
+		validateErr     error
+		invalidateAgain bool
+		wantErr         error
+		wantItems       int
+	}{
+		{name: "shared replacement", wantItems: 1},
+		{name: "replacement fails", validateErr: loadErr, wantErr: loadErr},
+		{name: "replacement invalidated", invalidateAgain: true, wantErr: ErrServerBusy},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// Pause after publication, before singleflight delivers the handle.
+				resume := make(chan struct{})
+				log := func(_ context.Context, event string, args ...any) {
+					if event == "acquire" && len(args) >= 2 && args[1] == "cache-set" {
+						<-resume
+					}
+				}
+				old := &preparedHandle{}
+				pl := &preparedLoader{firstHandle: old}
+				rm := newTestResourceManager(t)
+				p, err := New(Config{Log: log, Resman: rm, MaxItems: 1}, pl)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				ctx := t.Context()
+				req := loader.LoadRequest{ModelID: "a", Key: "a"}
+				type result struct {
+					h   *preparedHandle
+					err error
+				}
+				results := make(chan result, 3)
+				acquire := func() {
+					h, err := p.Acquire(ctx, req)
+					results <- result{h, err}
+				}
+				go acquire()
+				synctest.Wait()
+				if err := p.InvalidateSync(ctx, req.Key); err != nil {
+					t.Fatal(err)
+				}
+				if old.unloadCalls.Load() != 1 || len(results) != 0 {
+					t.Fatal("expected the first handle unloaded before Acquire returned")
+				}
+
+				// Both new callers join the old flight. Hold the replacement open
+				// until all waiters have had a chance to join it as well.
+				pl.validateErr = tt.validateErr
+				pl.releaseLoad = make(chan struct{})
+				go acquire()
+				go acquire()
+				synctest.Wait()
+				resume <- struct{}{}
+				synctest.Wait()
+				close(pl.releaseLoad)
+				if tt.invalidateAgain {
+					synctest.Wait()
+					if err := p.InvalidateSync(ctx, req.Key); err != nil {
+						t.Fatal(err)
+					}
+				}
+				close(resume)
+
+				for range 3 {
+					got := <-results
+					if !errors.Is(got.err, tt.wantErr) {
+						t.Fatalf("Acquire: got %v, want %v", got.err, tt.wantErr)
+					}
+					current, ok := p.GetExisting(req.Key)
+					if got.h == old || got.h != current || ok != (tt.wantErr == nil) {
+						t.Fatalf("Acquire: got %p, current %p, unloaded %p", got.h, current, old)
+					}
+				}
+				if pl.prepareCalls != 2 {
+					t.Errorf("preparations: got %d, want 2", pl.prepareCalls)
+				}
+				if got := len(rm.Usage().Reservations); got != tt.wantItems || p.ItemsInPool() != tt.wantItems {
+					t.Errorf("got %d reservations and %d items, want %d each", got, p.ItemsInPool(), tt.wantItems)
+				}
+				if err := p.Shutdown(ctx); err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
 func TestAcquireDuringUnloadForBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		old := &preparedHandle{releaseUnload: make(chan struct{})}
