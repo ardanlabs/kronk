@@ -92,6 +92,7 @@ type Pool[H loader.Handle] struct {
 	shuttingDown bool
 	ticketsMu    sync.Mutex
 	tickets      map[string]*poolTicket
+	pendingLoads int // Item slots held by loads in progress; guarded by ticketsMu.
 	evictionErrs map[string]error
 }
 
@@ -299,8 +300,29 @@ func (c *Pool[H]) beginLoad(parent context.Context) (context.Context, func(), er
 	return ctx, done, nil
 }
 
-// storeLoaded commits a newly loaded handle and reports whether the pool is
-// still accepting acquisitions. During shutdown the handle is stored only so
+// tryReserveSlot claims room under the items-in-pool cap for a new load.
+// Resident entries and loads in progress both count against the cap. The slot
+// is consumed by storeLoaded, or returned with releaseSlot if the load fails.
+func (c *Pool[H]) tryReserveSlot() bool {
+	c.ticketsMu.Lock()
+	defer c.ticketsMu.Unlock()
+
+	if int(c.itemsInPool.Load())+c.pendingLoads >= c.maxItems {
+		return false
+	}
+	c.pendingLoads++
+
+	return true
+}
+
+func (c *Pool[H]) releaseSlot() {
+	c.ticketsMu.Lock()
+	defer c.ticketsMu.Unlock()
+	c.pendingLoads--
+}
+
+// storeLoaded commits a newly loaded handle, consuming the slot held for its
+// load, and reports whether the pool is still accepting acquisitions. During shutdown the handle is stored only so
 // the regular eviction path can unload it and release its reservation.
 func (c *Pool[H]) storeLoaded(key string, ticket resman.Ticket, h H) bool {
 	c.lifecycleMu.Lock()
@@ -311,6 +333,7 @@ func (c *Pool[H]) storeLoaded(key string, ticket resman.Ticket, h H) bool {
 	c.tickets[key] = &poolTicket{reservation: ticket, done: make(chan struct{})}
 	c.cache.Set(key, h)
 	c.itemsInPool.Add(1)
+	c.pendingLoads--
 
 	return !c.shuttingDown
 }

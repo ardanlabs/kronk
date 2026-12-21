@@ -125,6 +125,7 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		h, err := c.loader.Load(loadCtx, req)
 		if err != nil {
 			c.resman.Release(ticket)
+			c.releaseSlot()
 			c.log(loadCtx, "acquire",
 				"status", "load-failed-reservation-released",
 				"key", req.Key,
@@ -139,6 +140,7 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 			if err := validator.Validate(loadCtx, req, h); err != nil {
 				unloadErr := h.Unload(context.WithoutCancel(loadCtx))
 				c.resman.Release(ticket)
+				c.releaseSlot()
 				c.log(loadCtx, "acquire",
 					"status", "validation-failed-reservation-released",
 					"key", req.Key,
@@ -220,7 +222,8 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 // resource manager, evicting idle entries to free either the budget or
 // the items-in-pool cap when necessary.
 //
-// On success it returns the ticket and the resolved plan. On failure
+// On success it returns the ticket and the resolved plan, and the caller
+// also holds an item slot (see tryReserveSlot). On failure
 // it returns ErrServerBusy if no idle victims remain, or a wrapped
 // error from the resource manager / context.
 func (c *Pool[H]) reserveWithEviction(ctx context.Context, newKey string, req resman.PlanRequest) (resman.Ticket, resman.LoadPlan, error) {
@@ -255,12 +258,22 @@ func (c *Pool[H]) reserveWithEviction(ctx context.Context, newKey string, req re
 		return resman.Ticket{}, resman.LoadPlan{}, fmt.Errorf("reserve: %w", err)
 	}
 
+	var hasSlot, reserved bool
+	defer func() {
+		if hasSlot && !reserved {
+			c.releaseSlot()
+		}
+	}()
+
 	for attempt := range maxAttempts {
 
 		// Enforce the items-in-pool cap before attempting to reserve.
 		// Even when budget allows, the cap bounds how many distinct
-		// entries we keep in memory.
-		if int(c.itemsInPool.Load()) >= c.maxItems {
+		// entries we keep in memory, including those still loading.
+		if !hasSlot {
+			hasSlot = c.tryReserveSlot()
+		}
+		if !hasSlot {
 			c.log(ctx, "reserve",
 				"status", "cap-hit",
 				"key", newKey,
@@ -287,6 +300,7 @@ func (c *Pool[H]) reserveWithEviction(ctx context.Context, newKey string, req re
 				"key", newKey,
 				"attempt", attempt,
 			)
+			reserved = true
 			return ticket, plan, nil
 		}
 

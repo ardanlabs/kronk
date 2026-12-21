@@ -162,6 +162,14 @@ func TestAcquireValidationFailureUnloadsAndReleases(t *testing.T) {
 	if _, exists := p.cache.GetIfPresent("model"); exists {
 		t.Error("cache contains handle after validation failure")
 	}
+
+	pl.validateErr = nil
+	if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "other", Key: "other"}); err != nil {
+		t.Fatalf("Acquire after validation failure: %v", err)
+	}
+	if err := p.InvalidateSync(t.Context(), "other"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func newUnloadPool(t *testing.T, pl *preparedLoader, ttl time.Duration) (*Pool[*preparedHandle], loader.LoadRequest) {
@@ -354,6 +362,13 @@ func TestAcquireForeignReservation(t *testing.T) {
 	if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "a", Key: "a"}); !errors.Is(err, resman.ErrDuplicateKey) {
 		t.Fatalf("Acquire: got %v, want ErrDuplicateKey", err)
 	}
+
+	if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "b", Key: "b"}); err != nil {
+		t.Fatalf("Acquire after reservation failure: %v", err)
+	}
+	if err := p.InvalidateSync(t.Context(), "b"); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestAcquireCallerCancellationDoesNotCancelSharedLoad(t *testing.T) {
@@ -540,6 +555,168 @@ func TestInvalidateSyncRestoresActiveHandle(t *testing.T) {
 	if err := p.InvalidateSync(ctx, key); err != nil {
 		t.Fatalf("second InvalidateSync: %v", err)
 	}
+}
+
+// gatedLoader holds every load open until gate is closed.
+type gatedLoader struct {
+	started atomic.Int32
+	gate    chan struct{}
+	loadErr error
+}
+
+func (*gatedLoader) Plan(_ context.Context, req loader.LoadRequest) (resman.PlanRequest, error) {
+	return resman.PlanRequest{Key: req.Key, RAMBytes: 1}, nil
+}
+
+func (gl *gatedLoader) Load(context.Context, loader.LoadRequest) (*preparedHandle, error) {
+	gl.started.Add(1)
+	<-gl.gate
+	if gl.loadErr != nil {
+		return nil, gl.loadErr
+	}
+	return &preparedHandle{}, nil
+}
+
+func (*gatedLoader) Display(*preparedHandle, string) loader.Display {
+	return loader.Display{}
+}
+
+// Loads still in progress must count against the items-in-pool cap, and a
+// load that fails must give its slot back.
+func TestAcquireConcurrentLoadsRespectMaxItems(t *testing.T) {
+	loadErr := errors.New("load failed")
+
+	for _, tt := range []struct {
+		name      string
+		loadErr   error
+		wantItems int
+	}{
+		{name: "loads succeed", wantItems: 2},
+		{name: "loads fail", loadErr: loadErr},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				gl := &gatedLoader{gate: make(chan struct{}), loadErr: tt.loadErr}
+				p, err := New(Config{
+					Log:      func(context.Context, string, ...any) {},
+					Resman:   newTestResourceManager(t),
+					MaxItems: 2,
+				}, gl)
+				if err != nil {
+					t.Fatalf("New: %v", err)
+				}
+
+				keys := []string{"a", "b", "c"}
+				errs := make(chan error, len(keys))
+				for _, key := range keys {
+					go func() {
+						_, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: key, Key: key})
+						errs <- err
+					}()
+				}
+				synctest.Wait()
+
+				if got := gl.started.Load(); got != 2 {
+					t.Errorf("loads in progress: got %d, want 2", got)
+				}
+				close(gl.gate)
+
+				var busy int
+				for range keys {
+					switch err := <-errs; {
+					case errors.Is(err, ErrServerBusy):
+						busy++
+					case !errors.Is(err, tt.loadErr):
+						t.Errorf("Acquire: got %v, want %v", err, tt.loadErr)
+					}
+				}
+				if busy != 1 {
+					t.Errorf("server busy errors: got %d, want 1", busy)
+				}
+				if got := p.ItemsInPool(); got != tt.wantItems {
+					t.Errorf("ItemsInPool: got %d, want %d", got, tt.wantItems)
+				}
+
+				// Failed loads must give their slots back.
+				gl.loadErr = nil
+				for _, key := range []string{"d", "e"} {
+					if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: key, Key: key}); err != nil {
+						t.Fatalf("Acquire %s: %v", key, err)
+					}
+				}
+				synctest.Wait()
+				if got := p.ItemsInPool(); got != 2 {
+					t.Errorf("ItemsInPool after more loads: got %d, want 2", got)
+				}
+
+				if err := p.Shutdown(t.Context()); err != nil {
+					t.Fatalf("Shutdown: %v", err)
+				}
+			})
+		})
+	}
+}
+
+func TestAcquireResidentAndLoadingRespectMaxItems(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		gl := &gatedLoader{gate: make(chan struct{})}
+		close(gl.gate)
+		p, err := New(Config{
+			Log:      func(context.Context, string, ...any) {},
+			Resman:   newTestResourceManager(t),
+			MaxItems: 2,
+		}, gl)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ctx := t.Context()
+		a, err := p.Acquire(ctx, loader.LoadRequest{ModelID: "a", Key: "a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.activeStreams.Store(1)
+
+		// Keep B loading while C competes for the last slot. A is not evictable.
+		gl.gate = make(chan struct{})
+		acquire := func(key string) <-chan error {
+			result := make(chan error, 1)
+			go func() {
+				_, err := p.Acquire(ctx, loader.LoadRequest{ModelID: key, Key: key})
+				result <- err
+			}()
+			synctest.Wait()
+			return result
+		}
+		b := acquire("b")
+		c := acquire("c")
+		if got := p.ItemsInPool(); got != 1 {
+			t.Errorf("ItemsInPool while loading b: got %d, want 1", got)
+		}
+		if got := gl.started.Load(); got != 2 {
+			t.Errorf("loads started: got %d, want 2", got)
+		}
+		select {
+		case err := <-c:
+			if !errors.Is(err, ErrServerBusy) {
+				t.Errorf("Acquire c: got %v, want ErrServerBusy", err)
+			}
+		default:
+			t.Error("Acquire c blocked instead of returning ErrServerBusy")
+		}
+
+		close(gl.gate)
+		if err := <-b; err != nil {
+			t.Errorf("Acquire b: %v", err)
+		}
+		if got := p.ItemsInPool(); got != 2 {
+			t.Errorf("ItemsInPool after loading b: got %d, want 2", got)
+		}
+		a.activeStreams.Store(0)
+		if err := p.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestNewTTL(t *testing.T) {
