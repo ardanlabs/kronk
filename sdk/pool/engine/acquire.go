@@ -67,6 +67,10 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		}
 		defer finishLoad()
 
+		if err := c.unloadRejected(loadCtx, req.Key); err != nil {
+			return zero, fmt.Errorf("acquire: %w", err)
+		}
+
 		// Snapshot the ticket before checking the cache so a restoration
 		// between the two can't leave us waiting on a fresh ticket. Only
 		// this flight can load the key, so a miss with a ticket means the
@@ -138,21 +142,24 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 
 		if validator, ok := c.loader.(loader.Validator[H]); ok {
 			if err := validator.Validate(loadCtx, req, h); err != nil {
-				unloadErr := h.Unload(context.WithoutCancel(loadCtx))
-				c.resman.Release(ticket)
-				c.releaseSlot()
+				c.ticketsMu.Lock()
+				c.rejected[req.Key] = rejectedLoad{handle: h, reservation: ticket}
+				c.ticketsMu.Unlock()
+
+				unloadErr := c.unloadRejected(context.WithoutCancel(loadCtx), req.Key)
+				status := "validation-failed-reservation-released"
+				if unloadErr != nil {
+					status = "validation-failed-cleanup-pending"
+				}
 				c.log(loadCtx, "acquire",
-					"status", "validation-failed-reservation-released",
+					"status", status,
 					"key", req.Key,
 					"ERROR", err,
 					"unload-error", unloadErr,
 				)
 				c.LogResmanUsage(loadCtx, "post-failed-validation", "key", req.Key)
 				metrics.AddPoolLoadFailure("validate")
-				if unloadErr != nil {
-					return zero, fmt.Errorf("acquire: validate loaded handle: %w", errors.Join(err, fmt.Errorf("unload: %w", unloadErr)))
-				}
-				return zero, fmt.Errorf("acquire: validate loaded handle: %w", err)
+				return zero, fmt.Errorf("acquire: validate loaded handle: %w", errors.Join(err, unloadErr))
 			}
 		}
 

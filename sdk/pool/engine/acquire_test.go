@@ -172,6 +172,72 @@ func TestAcquireValidationFailureUnloadsAndReleases(t *testing.T) {
 	}
 }
 
+func TestRejectedHandleCleanup(t *testing.T) {
+	validateErr := errors.New("validation failed")
+	unloadErr := errors.New("unload failed")
+	req := loader.LoadRequest{ModelID: "model", Key: "model"}
+
+	for _, retry := range []string{"acquire", "shutdown"} {
+		t.Run(retry, func(t *testing.T) {
+			first := &preparedHandle{unloadErr: unloadErr}
+			pl := &preparedLoader{firstHandle: first, validateErr: validateErr, ramBytes: 100}
+			rm := newTestResourceManager(t)
+			p, err := New(Config{
+				Log:      func(context.Context, string, ...any) {},
+				Resman:   rm,
+				MaxItems: 1,
+			}, pl)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			h, err := p.Acquire(t.Context(), req)
+			if h != nil || !errors.Is(err, validateErr) || !errors.Is(err, unloadErr) {
+				t.Fatalf("Acquire: got %v, %v, want no handle and both errors", h, err)
+			}
+			if _, ok := p.GetExisting(req.Key); ok {
+				t.Fatal("rejected handle published")
+			}
+			if got := rm.Usage().RAMUsed; got != 100 {
+				t.Errorf("RAM after rejection: got %d, want 100", got)
+			}
+
+			pl.validateErr = nil
+			// There is enough RAM for another load, but no free item slot.
+			if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "other", Key: "other"}); !errors.Is(err, ErrServerBusy) {
+				t.Fatalf("other key: got %v, want ErrServerBusy", err)
+			}
+
+			switch retry {
+			case "acquire":
+				h, err = p.Acquire(t.Context(), req)
+			case "shutdown":
+				err = p.Shutdown(t.Context())
+			}
+			if h != nil || !errors.Is(err, unloadErr) || first.unloadCalls.Load() != 2 {
+				t.Fatalf("retry: got %v, %v, unloads %d, want no handle and second unload failure", h, err, first.unloadCalls.Load())
+			}
+			if got := rm.Usage().RAMUsed; got != 100 {
+				t.Fatalf("RAM after failed retry: got %d, want 100", got)
+			}
+
+			first.unloadErr = nil
+			if retry == "acquire" {
+				h, err = p.Acquire(t.Context(), req)
+				if err != nil || h == nil || h == first || first.unloadCalls.Load() != 3 {
+					t.Fatalf("Acquire: got %v, %v, want replacement after successful cleanup", h, err)
+				}
+			}
+			if err := p.Shutdown(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := rm.Usage().RAMUsed; got != 0 || first.unloadCalls.Load() != 3 {
+				t.Errorf("shutdown: got RAM %d, unloads %d, want 0 and 3", got, first.unloadCalls.Load())
+			}
+		})
+	}
+}
+
 func newUnloadPool(t *testing.T, pl *preparedLoader, ttl time.Duration) (*Pool[*preparedHandle], loader.LoadRequest) {
 	t.Helper()
 	p, err := New(Config{
