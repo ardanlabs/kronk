@@ -244,6 +244,10 @@ func (m *Model) prepareTextBudget(ctx context.Context, prepared *preparedChat) e
 		prepared.textTokens = llama.Tokenize(m.vocab, prepared.prompt.text, m.addBOSToken, true)
 	}
 
+	if len(prepared.textTokens) == 0 {
+		return fmt.Errorf("%w: rendered prompt has no tokens", ErrInvalidRequest)
+	}
+
 	contextWindow := m.cfg.ContextWindow()
 	requestedMaxTokens := prepared.params.MaxTokens
 	effectiveMaxTokens, ok := contextOutputBudget(len(prepared.textTokens), requestedMaxTokens, contextWindow)

@@ -62,6 +62,16 @@ func TestPrepareTextBudget(t *testing.T) {
 		wantErr       bool
 	}{
 		{
+			name: "zero-token text prompt rejected before submission",
+			prepared: preparedChat{
+				object: ObjectChatText,
+				params: Params{MaxTokens: 1},
+				cache:  cacheResult{imcTokenPlan: true},
+			},
+			wantMaxTokens: 1,
+			wantErr:       true,
+		},
+		{
 			name: "text budget clamped before submission",
 			prepared: preparedChat{
 				object: ObjectChatText,
