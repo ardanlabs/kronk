@@ -3202,6 +3202,8 @@ func newMalina(mp models.Path) (*malina.Malina, error) {
 
 	mln, err := malina.New(
 		model.WithModelPath(mp.ModelFiles[0]),
+		model.WithAttentionType("auto"),
+		model.WithPreloadModels(true),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("unable to create image generation model: %w", err)

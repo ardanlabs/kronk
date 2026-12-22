@@ -219,9 +219,14 @@ Apple Silicon CPU and Metal bundles remain available.
 
 ### v1.33.5: Malina Model Bundles
 
-Kronk no longer indexes `flux2-klein-4b`, `flux2-klein-9b` or `qwen-image-2.1`.
-The corresponding Go names `BundleFlux2Klein4B`, `BundleFlux2Klein9B` and
-`BundleQwenImage21` are gone. Existing files remain on disk.
+`flux2-klein-4b` (`BundleFlux2Klein4B`) now requires `flux2-vae.safetensors`
+instead of the old gated `ae.safetensors`. Run
+`kronk malina model pull --local flux2-klein-4b` to refresh the bundle.
+Do not rename the old VAE.
+
+Kronk no longer indexes `flux2-klein-9b` or `qwen-image-2.1`. The corresponding
+Go names `BundleFlux2Klein9B` and `BundleQwenImage21` are gone. Existing files
+remain on disk.
 
 Update scripts, requests and model configuration to use a supported bundle.
 For example, pull `flux2-klein-base-4b` (`BundleFlux2KleinBase4B`) for

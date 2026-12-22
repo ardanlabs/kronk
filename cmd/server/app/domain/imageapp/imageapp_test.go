@@ -54,6 +54,7 @@ func TestGenerationRequestRejectsUnsupportedValues(t *testing.T) {
 		req  generationRequest
 	}{
 		{name: "missing model", req: generationRequest{Prompt: "image"}},
+		{name: "video model", req: generationRequest{Model: "wan2.1-t2v-1.3b", Prompt: "image"}},
 		{name: "missing prompt", req: generationRequest{Model: "sd-1.5"}},
 		{name: "multiple images", req: generationRequest{Model: "sd-1.5", Prompt: "image", N: 2}},
 		{name: "url response", req: generationRequest{Model: "sd-1.5", Prompt: "image", ResponseFormat: "url"}},
@@ -122,6 +123,7 @@ func TestNewBundleParameters(t *testing.T) {
 	}{
 		{"moss-image-edit-hq", 20, 7, 128, 112, false},
 		{"mage-flow-edit-turbo", 4, 1, 128, 112, true},
+		{"flux2-klein-4b", 4, 1, 136, 112, true},
 		{"flux2-klein-base-4b", 20, 4, 136, 112, true},
 	} {
 		t.Run(tt.model, func(t *testing.T) {
@@ -140,7 +142,7 @@ func TestNewBundleParameters(t *testing.T) {
 			} else if params.InitImage == nil || len(params.RefImages) != 0 {
 				t.Fatal("MOSS edit must supply its workflow input image")
 			}
-			if tt.model != "flux2-klein-base-4b" {
+			if tt.model == "moss-image-edit-hq" || tt.model == "mage-flow-edit-turbo" {
 				req.Size = "136x112"
 				if _, err := editParams(req, source, 0.75); err == nil {
 					t.Fatal("unaligned explicit size accepted")

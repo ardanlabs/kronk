@@ -1,4 +1,4 @@
-// Package malina provides a concurrency-safe API for generating images with
+// Package malina provides a concurrency-safe API for generating images and video with
 // stable-diffusion.cpp through the Malina raw bindings.
 //
 // Experimental: This package's public API is subject to change.
@@ -100,6 +100,10 @@ func Init(opts ...InitOption) error {
 			return fmt.Errorf("init: stable-diffusion already initialized from %q, cannot use %q", initState.path, o.libPath)
 		}
 		return nil
+	}
+
+	if err := malinalibs.CheckCompatibility(o.libPath); err != nil {
+		return fmt.Errorf("init: check stable-diffusion.cpp: %w", err)
 	}
 
 	backendtools.NativeInit.Lock()

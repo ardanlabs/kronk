@@ -157,9 +157,11 @@ func TestResolveConfigRejectsUpscaler(t *testing.T) {
 	}
 }
 
-func TestAcquireRejectsDownloadOnlyBundles(t *testing.T) {
+func TestAcquireRejectsNonPoolBundles(t *testing.T) {
 	for _, bundle := range []malinamodels.BundleName{
 		malinamodels.BundleKandinskyImageSR20,
+		malinamodels.BundleKandinskyImageSR20INT8,
+		malinamodels.BundleKandinskyImageSR20Flash,
 		malinamodels.BundleNucleusImage,
 		malinamodels.BundleFastWan22TI2V5B,
 	} {

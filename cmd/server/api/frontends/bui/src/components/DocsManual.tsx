@@ -9221,7 +9221,8 @@ kronk malina libs --list-installs --local`}</code></pre>
             </tbody>
           </table>
           <p>For a server override, specify the installation directory, not its parent. An empty directory can receive a new installation. Kronk treats a nonempty directory without <code>version.json</code> as read-only. Default verification requires managed metadata. The local install command uses the data root, so check that the server actually selects the directory you installed.</p>
-          <p><strong>Upgrades and offline use.</strong> Malina v1.2.8 uses <code>master-1254-25168e5</code>. After upgrading Kronk, run <code>kronk malina libs --local</code> again and restart the server. This replaces an older managed release when needed. Neither an older nor a newer library is necessarily compatible. Use the default rather than <code>--upgrade</code> (latest) or <code>--version</code> (explicit release) unless you have verified compatibility. Before going offline, install the matching release for the target platform and download the model. Kronk does not hot-reload libraries or update user-managed builds. If you manage the directory yourself, replace or rebuild the library at the pinned revision before restarting.</p>
+          <p><strong>Upgrades and offline use.</strong> Malina v1.2.9 uses <code>master-1288-addada6</code>. Run <code>kronk malina libs --local</code> after upgrading Kronk, then restart the server. The default install replaces a different managed release, even a numerically newer one. Install the matching runtime and models before going offline. <code>--upgrade</code> and <code>--version</code> select downloads, but cannot make an incompatible release loadable. Kronk checks the recorded release and manifest digest before loading, even when file verification is disabled.</p>
+          <p>The GGML backend ABI changed from 3 to 4. If you manage your own directory, replace or rebuild the entire library set at the pinned revision, including backend libraries. Kronk cannot identify unmarked builds or update them for you. Older Metal builds can crash when running Wan S2V.</p>
           <h3 id="193-manage-model-bundles">19.3 Manage Model Bundles</h3>
           <p>The catalog lists available bundles, file counts, licenses, access restrictions and descriptions. The installed list shows sizes and local paths.</p>
           <pre className="code-block"><code className="language-shell">{`kronk malina model catalog --local
@@ -9266,6 +9267,10 @@ kronk malina model list --local`}</code></pre>
                 <td>Text only, 512×512. Defaults to 100 steps and CFG 6.</td>
               </tr>
               <tr>
+                <td><code>flux2-klein-4b</code></td>
+                <td>Distilled generation and reference editing. Defaults to 4 steps and CFG 1.</td>
+              </tr>
+              <tr>
                 <td><code>flux2-klein-base-4b</code></td>
                 <td>Undistilled generation and reference editing. Defaults to 20 steps and CFG 4.</td>
               </tr>
@@ -9275,7 +9280,7 @@ kronk malina model list --local`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>All 20 bundles are ungated. Check each bundle's license before use. The two Mage-Flow bundles each store a copy of the Qwen3-VL encoder and Mage VAE. For reference editing, pull <code>kronk malina model pull mage-flow-edit-turbo --local</code>. The text-only checkpoint cannot replace the editing checkpoint.</p>
+          <p>All 24 bundles are ungated. Check each bundle's license before use. If your <code>flux2-klein-4b</code> installation uses <code>ae.safetensors</code>, run <code>kronk malina model pull --local flux2-klein-4b</code> to install the matching <code>flux2-vae.safetensors</code> and refresh the manifest. The two Mage-Flow bundles each store a copy of the Qwen3-VL encoder and Mage VAE. For reference editing, pull <code>kronk malina model pull mage-flow-edit-turbo --local</code>. The text-only checkpoint cannot replace the editing checkpoint.</p>
           <h3 id="194-server-configuration-and-resources">19.4 Server Configuration and Resources</h3>
           <p>Media backends are enabled by default. <code>--media-backends-enabled=false</code> or <code>KRONK_MEDIA_BACKENDS_ENABLED=false</code> skips startup downloads and initialization for <strong>both Malina and Bucky</strong>. Installing files does not enable a disabled backend. To enable both on startup:</p>
           <pre className="code-block"><code className="language-shell">{`kronk server start --media-backends-enabled=true`}</code></pre>
@@ -9452,8 +9457,8 @@ jq -er '.data[0].b64_json' edit.json | base64 -d > watercolor.png`}</code></pre>
                 <td>16 pixels</td>
               </tr>
               <tr>
-                <td><code>flux2-klein-base-4b</code></td>
-                <td>Uses the source as a reference for the instruction. No strength control.</td>
+                <td><code>flux2-klein-4b</code>, <code>flux2-klein-base-4b</code></td>
+                <td>Use the source as a reference for the instruction. No strength control.</td>
                 <td>8 pixels</td>
               </tr>
             </tbody>
@@ -9569,21 +9574,45 @@ jq -er '.data[0].b64_json' edit.json | base64 -d > watercolor.png`}</code></pre>
                 <td>SDK only. Refine faces with SD 1.5.</td>
               </tr>
               <tr>
-                <td><code>animatediff-sd1.5</code>, <code>wan2.2-s2v-14b</code></td>
-                <td>SDK only. Generate video with AnimateDiff or audio-conditioned Wan.</td>
+                <td><code>animatediff-sd1.5</code>, <code>wan2.1-t2v-1.3b</code>, <code>wan2.2-s2v-14b</code></td>
+                <td>SDK only. Generate video from text or use audio-conditioned Wan S2V.</td>
               </tr>
               <tr>
                 <td><code>realesrgan-x4-anime</code></td>
                 <td>SDK only. Upscale an image with Real-ESRGAN.</td>
               </tr>
               <tr>
-                <td><code>kandinsky-imagesr-2.0</code>, <code>nucleus-image</code>, <code>fastwan2.2-ti2v-5b</code></td>
+                <td><code>kandinsky-imagesr-2.0</code>, <code>kandinsky-imagesr-2.0-int8</code>, <code>kandinsky-imagesr-2.0-flash</code></td>
+                <td>SDK only. Enhance or enlarge an image with <code>malina.UpscaleKandinsky</code>.</td>
+              </tr>
+              <tr>
+                <td><code>nucleus-image</code>, <code>fastwan2.2-ti2v-5b</code></td>
                 <td>Download only. Neither the Kronk SDK nor the server offers these workflows.</td>
               </tr>
             </tbody>
           </table>
-          <p>SDXL Union requires a prepared control image and an explicit task: pose, depth, scribble, Canny edges, surface normals or segmentation. Selecting a task does not prepare the input. The SD 1.5 Canny bundle needs no task selection. ADetailer inpainting and AnimateDiff output dimensions must be multiples of 64. AnimateDiff does not accept image or audio conditioning. Wan S2V runs text and audio encoding on the CPU on Metal to avoid a native crash. Use the returned frame rate for playback: Wan S2V outputs 16 fps. Video results can include audio, but Motion-JPEG AVI export is video-only.</p>
-          <p>For direct SDK use, set <code>Steps</code> and <code>CFGScale</code> explicitly to match the table. For Mage-Flow, set <code>DiffusionModelPath</code>, <code>LLMPath</code> and <code>VAEPath</code>. For editing, also set <code>LLMVisionPath</code> and supply <code>RefImages</code> instead of <code>InitImage</code>. For MiniT2I, set <code>DiffusionModelPath</code> and point <code>T5XXLPath</code> at FLAN-T5 Large. Leave <code>VAEPath</code> empty. Kronk does not expose embedded media metadata inspection.</p>
+          <p>SDXL Union requires a prepared control image and an explicit task: pose, depth, scribble, Canny edges, surface normals or segmentation. Selecting a task does not prepare the input. The SD 1.5 Canny bundle needs no task selection. ADetailer inpainting and AnimateDiff output dimensions must be multiples of 64. AnimateDiff does not accept image or audio conditioning.</p>
+          <p><strong>Video.</strong> For <code>wan2.1-t2v-1.3b</code>, pass <code>model.WithWan21T2V()</code> with the bundle's diffusion, T5XXL and VAE paths to <code>malina.NewWithContext</code>. Supply only text. Use dimensions divisible by 16 and one frame plus groups of four. The SDK uses Euler, CFG 6 and flow shift 3. For example, with a loaded handle:</p>
+          <pre className="code-block"><code className="language-go">{`p := model.NewVideoParams()
+p.Prompt = "A red sailboat crossing a blue lake"
+p.Width, p.Height = 432, 256
+p.Frames, p.FPS, p.Steps = 33, 16, 20
+video, err := handle.GenerateVideo(ctx, p)
+if err != nil {
+    return err
+}
+return model.SaveAVI("sailboat.avi", video.Frames, video.FPS, 90)`}</code></pre>
+          <p>Wan 2.1 honors the requested FPS. Wan S2V outputs 16 fps and now uses Metal for both text and audio encoding on Apple Silicon. Use the returned FPS for playback. Video results can include audio, but Motion-JPEG AVI is video-only.</p>
+          <p><strong>ImageSR.</strong> After <code>malina.Init</code>, pass the installed bundle's paths and an <code>image.Image</code> up to 1024×1024. Set <code>Flash</code> only for the Flash transformer. Scale 1 enhances at the original size, while 2 and 4 enlarge. Creativity ranges from 0 to 8 and defaults to 4 when omitted. Higher values allow more changes. Memory use grows with output area even with tiling.</p>
+          <pre className="code-block"><code className="language-go">{`result, err := malina.UpscaleKandinsky(ctx, input, model.KandinskyParams{
+    DiffusionModelPath: manifest.Files[models.RoleDiffusion.String()],
+    VAEPath: manifest.Files[models.RoleVAE.String()],
+    Flash: manifest.Bundle == models.BundleKandinskyImageSR20Flash,
+    Scale: 2, Creativity: new(0),
+})`}</code></pre>
+          <p>On success, <code>result.Image</code> and <code>result.GenerationInfo</code> remain valid after the call. <code>malina.NewUpscaler</code> accepts ESRGAN weights only.</p>
+          <p><strong>SDK loading and attention.</strong> <code>model.WithPreloadModels(true)</code> loads generic generation components during construction without sampling. It does not force GPU placement. Dedicated workflows such as AnimateDiff and ADetailer still load on execution. Batched CFG now defaults to enabled on Metal too. Use <code>model.WithBatchedCFG(false)</code> to disable it. <code>model.WithAttentionType</code> accepts <code>auto</code>, <code>flash</code>, <code>off</code> or per-module settings such as <code>auto,diffusion=sage2,vae=off</code>. Sage variants, INT8, Sol and Spark require a compatible diffusion backend. Leave the type empty to retain legacy Flash and Sage flags.</p>
+          <p>For direct SDK use, set <code>Steps</code> and <code>CFGScale</code> explicitly to match the table. Both Klein bundles use <code>DiffusionModelPath</code>, <code>LLMPath</code> and <code>VAEPath</code>. Supply <code>RefImages</code> for editing and leave <code>InitImage</code> unset. For Mage-Flow, set <code>DiffusionModelPath</code>, <code>LLMPath</code> and <code>VAEPath</code>. For editing, also set <code>LLMVisionPath</code> and supply <code>RefImages</code> instead of <code>InitImage</code>. For MiniT2I, set <code>DiffusionModelPath</code> and point <code>T5XXLPath</code> at FLAN-T5 Large. Leave <code>VAEPath</code> empty. Kronk does not expose embedded media metadata inspection.</p>
           <p>The server does not accept masks, multiple reference uploads, video inputs or arbitrary generation scripts. A prompt containing a path or URL does not upload an image. Use the multipart edit endpoint. For SDK-specific options, see the Malina and Malina Model references in the browser's SDK documentation. The SDK is experimental and its interface may change.</p>
           <h3 id="199-troubleshooting">19.9 Troubleshooting</h3>
           <table className="flags-table">

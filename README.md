@@ -101,10 +101,16 @@ Here are some of the known compatible versions:
 
 | kronk  | yzma    | llama.cpp | bucky  | whisper.cpp | malina | stable-diffusion.cpp |
 | ------ | ------- | --------- | ------ | ----------- | ------ | -------------------- |
-| 1.33.5 | 14a5981 | b13623    | v1.1.7 | v1.9.6      | v1.2.8 | master-1254-25168e5  |
+| 1.33.5 | 14a5981 | b13623    | v1.1.7 | v1.9.6      | v1.2.9 | master-1288-addada6  |
 | 1.33.4 | 9ad828d | b13107    | v1.1.7 | v1.9.6      | v1.2.7 | master-1218-1f84309  |
 | 1.33.3 | fb277bd | b12675    | v1.1.7 | v1.9.6      | v1.2.5 | master-1122-3b12781  |
 | 1.33.2 | 7600f25 | b12283    | v1.1.5 | v1.9.5      | v1.2.1 | master-1088-32d516c  |
+
+**Upgrade the entire Malina runtime.** Run `kronk malina libs --local` and
+restart the server. The GGML backend ABI changed from 3 to 4. Replace or
+rebuild user-managed libraries and their backends together. Older Metal
+builds can crash with the new Wan S2V defaults. Malina v1.2.9 pins
+`master-1288-addada6@sha256:4b770134c949541f7347c6ac8564c67281ef66fb7f5f62cedc930e782e5db4a0`.
 
 ## Documentation and Examples
 

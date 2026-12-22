@@ -92,6 +92,7 @@ func TestDownloadReplacesIncompatibleManagedVersion(t *testing.T) {
 		"master-1122-3b12781@sha256:87e0e9129ee82472c8f415db6bcf58c6198d7d282113db9731554ffedafc846b",
 		"master-1171-f93d45b@sha256:8f7564514af5151ba20a04693ef3b375db9b4fdaa5a8ed4be026c200df1dadf9",
 		"master-1218-1f84309@sha256:d3e0c33435481a453881c2825e7797429603a005d42152a12ab014c33e13aa28",
+		"master-1254-25168e5@sha256:882fbc09f316fc462d89ffba0e363154014b3681f5864a40653eb5c032464fa0",
 		"master-9999-fffffff",
 	} {
 		t.Run(installed, func(t *testing.T) {
@@ -110,6 +111,9 @@ func TestDownloadReplacesIncompatibleManagedVersion(t *testing.T) {
 			if err := writeVersionFile(lib.LibsPath(), installed, lib.Arch(), lib.OS(), lib.Processor()); err != nil {
 				t.Fatal(err)
 			}
+			if err := CheckCompatibility(lib.LibsPath()); err == nil {
+				t.Fatalf("CheckCompatibility accepted %q", installed)
+			}
 
 			tag, err := lib.Download(t.Context(), nil)
 			if err != nil {
@@ -119,6 +123,33 @@ func TestDownloadReplacesIncompatibleManagedVersion(t *testing.T) {
 				t.Errorf("Version: got %q, want %q", tag.Version, defaultVersion)
 			}
 		})
+	}
+}
+
+func TestCheckCompatibility(t *testing.T) {
+	dir := t.TempDir()
+	if err := CheckCompatibility(dir); err != nil {
+		t.Fatalf("unmarked user build: %v", err)
+	}
+	tag, digest, err := download.ParsePinnedVersion(defaultVersion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, version, hash string
+		wantErr             bool
+	}{
+		{"matching", tag, digest, false},
+		{"wrong digest", tag, "incorrect", true},
+		{"wrong release", "master-9999-fffffff", digest, true},
+	} {
+		record := `{"version":1,"tag":"` + tt.version + `","manifest_sha256":"` + tt.hash + `","assets":[{}]}`
+		if err := os.WriteFile(filepath.Join(dir, download.InstallRecordName), []byte(record), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := CheckCompatibility(dir); (err != nil) != tt.wantErr {
+			t.Errorf("%s: got %v, wantErr %t", tt.name, err, tt.wantErr)
+		}
 	}
 }
 

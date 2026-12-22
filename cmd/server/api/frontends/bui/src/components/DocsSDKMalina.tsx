@@ -26,7 +26,7 @@ export default function DocsSDKMalina() {
     <div>
       <div className="page-header">
         <h2>Malina Package</h2>
-        <p>Package malina provides a concurrency-safe API for generating images with stable-diffusion.cpp through the Malina raw bindings.</p>
+        <p>Package malina provides a concurrency-safe API for generating images and video with stable-diffusion.cpp through the Malina raw bindings.</p>
         <p>Experimental: This package's public API is subject to change.</p>
       </div>
 
@@ -64,6 +64,14 @@ export default function DocsSDKMalina() {
                 <code>func SetFmtLoggerTraceID(ctx context.Context, traceID string) context.Context</code>
               </pre>
               <p className="doc-description">SetFmtLoggerTraceID allows you to set a trace id on the context that can be included in FmtLogger output.</p>
+            </div>
+
+            <div className="doc-section" id="func-upscalekandinsky">
+              <h4>UpscaleKandinsky</h4>
+              <pre className="code-block">
+                <code>func UpscaleKandinsky(ctx context.Context, input image.Image, params model.KandinskyParams) (model.UpscaledImage, error)</code>
+              </pre>
+              <p className="doc-description">UpscaleKandinsky enhances or enlarges an image with Kandinsky ImageSR 2.0. The returned pixels and generation metadata outlive the temporary context.</p>
             </div>
 
             <div className="doc-section" id="func-new">
@@ -214,7 +222,7 @@ export default function DocsSDKMalina() {
               <pre className="code-block">
                 <code>func (m *Malina) GenerateVideo(ctx context.Context, params model.VideoParams) (model.GeneratedVideo, error)</code>
               </pre>
-              <p className="doc-description">GenerateVideo runs AnimateDiff or audio-conditioned Wan S2V synchronously. Use the returned FPS for playback. Wan S2V produces 16 fps even when the requested rate differs.</p>
+              <p className="doc-description">GenerateVideo runs AnimateDiff, Wan 2.1 text-to-video or audio-conditioned Wan S2V synchronously. Use the returned FPS for playback. Wan 2.1 honors the requested rate, while Wan S2V produces 16 fps.</p>
             </div>
 
             <div className="doc-section" id="method-malina-modelconfig">
@@ -326,6 +334,7 @@ export default function DocsSDKMalina() {
                 <li><a href="#func-init">Init</a></li>
                 <li><a href="#func-initialized">Initialized</a></li>
                 <li><a href="#func-setfmtloggertraceid">SetFmtLoggerTraceID</a></li>
+                <li><a href="#func-upscalekandinsky">UpscaleKandinsky</a></li>
                 <li><a href="#func-new">New</a></li>
                 <li><a href="#func-newwithcontext">NewWithContext</a></li>
                 <li><a href="#func-systeminfo">SystemInfo</a></li>

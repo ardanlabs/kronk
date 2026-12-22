@@ -15,8 +15,8 @@ import (
 // ErrUpscalerBusy indicates that the upscaler or the native runtime is in use.
 var ErrUpscalerBusy = errors.New("unload upscaler: Malina is busy; retry after native work completes")
 
-// UpscalerConfig controls loading a standalone ESRGAN upscaler. Diffusion-based
-// Kandinsky ImageSR weights require a different workflow and cannot be used here.
+// UpscalerConfig controls loading a standalone ESRGAN upscaler.
+// Use UpscaleKandinsky for diffusion-based ImageSR weights instead.
 type UpscalerConfig struct {
 	ModelPath     string
 	Direct        bool
@@ -33,6 +33,77 @@ type UpscalerConfig struct {
 type UpscaledImage struct {
 	Image          image.Image
 	GenerationInfo string
+}
+
+// KandinskyParams selects an ImageSR 2.0 transformer and matching VAE. Set
+// Flash only for the Flash bundle. Scale 1 enhances, 2 and 4 enlarge.
+// Creativity ranges from 0 (faithful) to 8 (creative); nil selects 4.
+type KandinskyParams struct {
+	DiffusionModelPath string
+	VAEPath            string
+	Flash              bool
+	Scale              int32
+	Creativity         *int
+}
+
+// UpscaleKandinsky runs a single ImageSR workflow on an image up to 1024×1024.
+// It releases the temporary context before returning the pixels and workflow.
+func UpscaleKandinsky(ctx context.Context, input image.Image, params KandinskyParams) (result UpscaledImage, retErr error) {
+	if err := ctx.Err(); err != nil {
+		return UpscaledImage{}, err
+	}
+	if input == nil || params.DiffusionModelPath == "" || params.VAEPath == "" {
+		return UpscaledImage{}, errors.Join(ErrInvalidRequest, errors.New("ImageSR requires an image, diffusion model and VAE"))
+	}
+	if params.Scale != 1 && params.Scale != 2 && params.Scale != 4 {
+		return UpscaledImage{}, errors.Join(ErrInvalidRequest, errors.New("ImageSR scale must be 1, 2 or 4"))
+	}
+	if params.Creativity != nil && (*params.Creativity < 0 || *params.Creativity > 8) {
+		return UpscaledImage{}, errors.Join(ErrInvalidRequest, errors.New("ImageSR creativity must be between 0 and 8"))
+	}
+	raw, err := imageToRGB(input)
+	if err != nil {
+		return UpscaledImage{}, err
+	}
+
+	// The workflow supplies its own paths. A generic model probe would load
+	// unrelated generation components before running the workflow.
+	var m Model
+	if err := withNative(ctx, func() error {
+		var err error
+		m.ctx, err = sd.NewContext(sd.ContextParamsInit())
+		return err
+	}); err != nil {
+		return UpscaledImage{}, fmt.Errorf("creating ImageSR context: %w", err)
+	}
+	m.stop, m.cancel = context.WithCancel(context.Background())
+	defer func() {
+		if err := m.Unload(); err != nil {
+			retErr = errors.Join(retErr, err)
+		}
+	}()
+
+	enhance := sd.UpscaleKandinskyImage
+	if params.Flash {
+		enhance = sd.UpscaleKandinskyFlashImage
+	}
+	var output sd.SDImage
+	err = m.runGeneration(ctx, nil, func() error {
+		var err error
+		output, err = enhance(m.ctx, raw, sd.KandinskyImageSRParams{
+			DiffusionModelPath: params.DiffusionModelPath, VAEPath: params.VAEPath,
+			Scale: params.Scale, Creativity: params.Creativity,
+		})
+		return err
+	})
+	if err != nil {
+		return UpscaledImage{}, fmt.Errorf("running ImageSR: %w", err)
+	}
+	pixels, err := decodeImage(output)
+	if err != nil {
+		return UpscaledImage{}, fmt.Errorf("decoding ImageSR output: %w", err)
+	}
+	return UpscaledImage{Image: pixels, GenerationInfo: output.GenerationInfo}, nil
 }
 
 // Upscaler owns one native ESRGAN context.
