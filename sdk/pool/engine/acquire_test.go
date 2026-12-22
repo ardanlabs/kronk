@@ -15,8 +15,13 @@ import (
 type preparedHandle struct {
 	activeStreams atomic.Int32
 	unloadCalls   atomic.Int32
+	closed        atomic.Bool
 	unloadErr     error
 	releaseUnload chan struct{}
+}
+
+func (h *preparedHandle) Ready() bool {
+	return !h.closed.Load()
 }
 
 func (h *preparedHandle) ActiveStreams() int {
@@ -262,9 +267,12 @@ func TestAcquireDuringUnload(t *testing.T) {
 		name      string
 		ttl       time.Duration
 		full      bool
+		closed    bool
 		unloadErr error
 	}{
 		{name: "invalidate"},
+		{name: "closed handle", closed: true},
+		{name: "closed handle unload failed", closed: true, unloadErr: errors.New("unload failed")},
 		{name: "expired", ttl: time.Second},
 		{name: "at item cap", full: true},
 		{name: "restored", unloadErr: errors.New("unload failed")},
@@ -282,9 +290,12 @@ func TestAcquireDuringUnload(t *testing.T) {
 					items++
 				}
 
-				if tt.ttl > 0 {
+				switch {
+				case tt.closed:
+					old.closed.Store(true)
+				case tt.ttl > 0:
 					synctest.Sleep(tt.ttl)
-				} else {
+				default:
 					p.Invalidate(req.Key)
 				}
 
@@ -314,10 +325,14 @@ func TestAcquireDuringUnload(t *testing.T) {
 				}
 
 				first, second := <-results, <-results
-				if first.err != nil || second.err != nil || first.h != second.h || first.h == nil {
+				switch {
+				case tt.closed && tt.unloadErr != nil:
+					if !errors.Is(first.err, tt.unloadErr) || !errors.Is(second.err, tt.unloadErr) || first.h != nil || second.h != nil {
+						t.Fatalf("expected unload failure without a handle, got %+v and %+v", first, second)
+					}
+				case first.err != nil || second.err != nil || first.h != second.h || first.h == nil:
 					t.Fatalf("expected one shared handle, got %+v and %+v", first, second)
-				}
-				if (first.h == old) != (tt.unloadErr != nil) {
+				case (first.h == old) != (tt.unloadErr != nil):
 					t.Errorf("reused old handle: %t, unload error: %v", first.h == old, tt.unloadErr)
 				}
 				if got := old.unloadCalls.Load(); got != 1 {

@@ -14,6 +14,12 @@ import (
 	"go.opentelemetry.io/otel/codes"
 )
 
+// Handles such as Malina can stop accepting work after a terminal failure.
+func handleReady(h loader.Handle) bool {
+	r, ok := h.(interface{ Ready() bool })
+	return !ok || r.Ready()
+}
+
 // Acquire returns the cached handle for req.Key, loading it if
 // necessary. Concurrent calls for the same key are deduplicated via
 // singleflight so only one Load runs at a time. If the previous handle is
@@ -37,7 +43,7 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 	entry, exists := c.cache.GetEntry(req.Key)
 	c.lifecycleMu.Unlock()
 
-	if exists {
+	if exists && handleReady(entry.Value) {
 		c.log(ctx, "acquire",
 			"status", "cache-hit",
 			"key", req.Key,
@@ -79,7 +85,15 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		for {
 			t := c.ticket(req.Key)
 			if h, exists := c.cache.GetIfPresent(req.Key); exists {
-				return h, nil
+				if handleReady(h) {
+					return h, nil
+				}
+				// Only this flight can replace the key. Retire the closed
+				// handle here so a late waiter cannot evict its replacement.
+				if err := c.InvalidateSync(loadCtx, req.Key); err != nil {
+					return zero, fmt.Errorf("acquire: retire closed handle: %w", err)
+				}
+				break
 			}
 			if t == nil {
 				break
@@ -193,13 +207,13 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 			result, err = r.Val, r.Err
 			shared = shared || r.Shared
 		}
-		if err != nil || !shared {
+		if err != nil || !shared && handleReady(result.(H)) {
 			break
 		}
 
-		// A caller can join after eviction but before the flight returns.
-		// Use the current entry, or retry once if it was removed.
-		if entry, ok := c.cache.GetEntryQuietly(req.Key); ok {
+		// A handle can close or be evicted before the flight returns.
+		// Use the current ready entry or retry once.
+		if entry, ok := c.cache.GetEntryQuietly(req.Key); ok && handleReady(entry.Value) {
 			result = entry.Value
 			break
 		}
