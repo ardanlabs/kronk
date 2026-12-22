@@ -345,7 +345,7 @@ func (m *Model) resolveModelCapabilities(ctx context.Context) error {
 	plan := m.cfg.speculationPlan
 	if plan.Source == speculationSourceMTP && plan.MTPArtifact == mtpArtifactEmbedded {
 		targetEmbeddingWidth := llama.ModelNEmbd(m.model)
-		mtpOutputWidth := modelNEmbdNextN(m.model)
+		mtpOutputWidth := llama.ModelNEmbdNextN(m.model)
 		compatiblePlan, err := mtpengine.ResolveEmbeddedCompatibility(plan, targetEmbeddingWidth, mtpOutputWidth)
 		if err != nil {
 			return fmt.Errorf("resolve speculation compatibility: %w", err)

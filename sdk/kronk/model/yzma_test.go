@@ -58,7 +58,7 @@ func TestYzmaWideNextN(t *testing.T) {
 	if got := llama.ModelNEmbdOut(mdl); got != width {
 		t.Errorf("ordinary output width: got %d, want %d", got, width)
 	}
-	if got, want := modelNEmbdNextN(mdl), width*int32(streams); got != want {
+	if got, want := llama.ModelNEmbdNextN(mdl), width*int32(streams); got != want {
 		t.Errorf("NextN width: got %d, want %d", got, want)
 	}
 }
@@ -90,30 +90,39 @@ func TestYzmaBatchBindings(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	if got, want := modelNEmbdNextN(mdl), llama.ModelNEmbd(mdl); got != want {
+	if got, want := llama.ModelNEmbdNextN(mdl), llama.ModelNEmbd(mdl); got != want {
 		t.Errorf("NextN width: got %d, want %d", got, want)
 	}
+	count, err := llama.ModelNDevices(mdl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range count {
+		if dev, err := llama.ModelGetDevice(mdl, i); err != nil || dev == 0 {
+			t.Errorf("model device %d: got %v, %v, want a valid device", i, dev, err)
+		}
+	}
 	dev := llama.GGMLBackendDeviceGet(0)
-	if _, ok := modelLazySize(mdl); !ok {
-		t.Error("missing lazy model size")
+	if _, err := llama.ModelLazySize(mdl); err != nil {
+		t.Error(err)
 	}
-	if _, ok := getMemoryAvailable(); !ok {
-		t.Error("missing available memory")
+	if _, err := llama.GetMemoryAvailable(); err != nil {
+		t.Error(err)
 	}
-	if n, ok := modelMoeCacheBorrowNTokens(mdl, dev); !ok || n != 0 {
-		t.Errorf("dense model borrowing threshold: got %d, available %t, want 0, true", n, ok)
+	if n, err := llama.ModelMoECacheBorrowNTokens(mdl, dev); err != nil || n != 0 {
+		t.Errorf("dense model borrowing threshold: got %d, %v, want 0, nil", n, err)
 	}
-	if n, ok := getMoeCacheBorrowSize(ctx, dev); !ok || n != 0 {
-		t.Errorf("dense model borrowed bytes: got %d, available %t, want 0, true", n, ok)
+	if n, err := llama.GetMoECacheBorrowSize(ctx, dev); err != nil || n != 0 {
+		t.Errorf("dense model borrowed bytes: got %d, %v, want 0, nil", n, err)
 	}
-	if _, ok := getComputeShareable(ctx); !ok {
-		t.Error("missing compute sharing query")
+	if _, err := llama.GetComputeShareable(ctx); err != nil {
+		t.Error(err)
 	}
-	if _, ok := usesKVRows(ctx); !ok {
-		t.Error("missing KV layout query")
+	if _, err := llama.UsesKVRows(ctx); err != nil {
+		t.Error(err)
 	}
-	if enabled, ok := setEmbeddingsLayerInpAttn(ctx, true); !ok || enabled {
-		t.Errorf("Qwen3.5 attention tap: got %t, available %t, want false, true", enabled, ok)
+	if enabled, err := llama.SetEmbeddingsLayerInpAttn(ctx, true); err != nil || enabled {
+		t.Errorf("Qwen3.5 attention tap: got %t, %v, want false, nil", enabled, err)
 	}
 
 	media, err := mtmd.InitFromFile(proj, mdl, mtmd.ContextParamsDefault())
@@ -163,20 +172,23 @@ func TestYzmaBatchBindings(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	if got := mtmdBatchTransferOutput(batch, image, dst, 0, 7, 0, 2); got != 0 {
-		t.Fatalf("first transfer: got %d, want 0", got)
+	if got, err := mtmd.BatchTransferOutput(batch, image, dst, 0, 7, 0, 2); err != nil || got != 0 {
+		t.Fatalf("first transfer: got %d, %v, want 0, nil", got, err)
 	}
-	if got := mtmdBatchTransferOutput(batch, image, dst, 0, 7, int32(mtmd.InputChunkGetNTokens(image)), 1); got >= 0 {
-		t.Fatalf("out-of-range transfer: got %d, want negative", got)
+	if _, err := mtmd.BatchTransferOutput(batch, image, dst, 0, 7, int32(mtmd.InputChunkGetNTokens(image)), 1); err == nil {
+		t.Fatal("out-of-range transfer succeeded")
 	}
-	if got := mtmdBatchTransferOutput(batch, image, dst, 0, 7, 2, 1); got != 2 {
-		t.Fatalf("second transfer: got %d, want 2", got)
+	if got, err := mtmd.BatchTransferOutput(batch, image, dst, 0, 7, 2, 1); err != nil || got != 2 {
+		t.Fatalf("second transfer: got %d, %v, want 2, nil", got, err)
 	}
 	var next llama.Pos
-	if rc := mtmdHelperDecodeBatchChunk(media, ctx, image, batch, 0, 0, 512, &next, 0, 0); rc != 0 || next != mtmd.InputChunkGetNPos(image) {
+	if rc := mtmd.HelperDecodeBatchChunk(media, ctx, image, batch, 0, 0, 512, &next, nil); rc != 0 || next != mtmd.InputChunkGetNPos(image) {
 		t.Fatalf("decode image: status %d, next %d, want 0, %d", rc, next, mtmd.InputChunkGetNPos(image))
 	}
-	if !mtmdBatchClear(batch) || mtmd.BatchAddChunk(batch, image) != mtmd.BatchAddSuccess {
+	if err := mtmd.BatchClear(batch); err != nil {
+		t.Fatal(err)
+	}
+	if mtmd.BatchAddChunk(batch, image) != mtmd.BatchAddSuccess {
 		t.Fatal("could not reuse the cleared batch")
 	}
 }
