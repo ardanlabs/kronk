@@ -166,7 +166,6 @@
 .step-chip-failed, .step-chip-stopped { color: var(--color-error); border-color: var(--color-error); background: var(--color-error-bg); }
 .live-foot { grid-area: foot; display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; justify-content: space-between; padding-top: 14px; border-top: 1px solid var(--color-gray-200); font-size: 13px; color: var(--color-gray-600); }
 .live-foot p { margin: 0; flex: 1 1 320px; min-width: 0; }
-.live-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .prep-workspace .btn-compact { min-height: 38px; padding: 6px 14px; font-size: 13px; gap: 6px; display: inline-flex; align-items: center; }
 .prep-workspace .btn-quiet-danger { color: var(--color-error); }
 .prep-workspace .btn-quiet-danger:hover:not(:disabled) { background: var(--color-error-bg); }

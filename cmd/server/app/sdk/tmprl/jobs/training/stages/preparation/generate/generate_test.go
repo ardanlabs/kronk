@@ -1839,6 +1839,64 @@ func TestOldCheckpointRequiresFreshPreparation(t *testing.T) {
 	}
 }
 
+func TestEvaluationReplacementAfterResume(t *testing.T) {
+	for _, losses := range []int{1, 4, 5} {
+		t.Run(fmt.Sprintf("%d truncated test questions", losses), func(t *testing.T) {
+			input, original := evaluationInput(t)
+			original.Verified = len(original.Records)
+			if err := tmprl.WriteJSON(input.Workspace, checkpoint.File, original); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			generated, retries := 0, 0
+			input.Preparation.Completer = completionFunc(func(ctx context.Context, r providers.CompletionRequest) (providers.Completion, error) {
+				if !r.EnableThinking {
+					generated++
+					return providers.Completion{Content: fmt.Sprintf(`{"record_1":"What is the opening time for harbor question %d?"}`, generated)}, nil
+				}
+				// Four validation questions remain before test generation starts.
+				if generated > 4 && generated <= 4+losses {
+					if r.MaxTokens == 8192 {
+						retries++
+						if retries == 1 {
+							cancel()
+							return providers.Completion{}, ctx.Err()
+						}
+					}
+					return providers.Completion{PromptTokens: 1100, CompletionTokens: r.MaxTokens}, providers.ErrCompletionTruncated
+				}
+				return providers.Completion{Content: `{"record_1":"pass"}`}, nil
+			})
+			step := generate.Step{Verify: verify.Batch}
+			if _, err := step.Execute(ctx, input); !errors.Is(err, context.Canceled) {
+				t.Fatalf("stop: %v", err)
+			}
+			reopen(t, &input)
+			pending := savedState(t, input)
+			if pending.Verified != 28 || len(pending.Records) != 29 {
+				t.Fatal("interrupted question was not pending verification")
+			}
+			if _, err := step.Execute(t.Context(), input); err != nil {
+				t.Fatal(err)
+			}
+			got := savedState(t, input)
+			validation, test := evaluationCounts(got.Records)
+			if validation != 8 || test != min(16, 20-losses) || !got.Generated || got.Verified != len(got.Records) || !slices.Equal(got.Records[:28], pending.Records[:28]) {
+				t.Fatalf("recovery changed verified records or counts: validation=%d test=%d verified=%d", validation, test, got.Verified)
+			}
+			if retries != losses+1 || len(got.Result.Exclusions) != losses || generated != 4+test+losses {
+				t.Fatalf("retries=%d exclusions=%d generated=%d", retries, len(got.Result.Exclusions), generated)
+			}
+			for i, r := range got.Records[28:] {
+				if r.Prompt != fmt.Sprintf("What is the opening time for harbor question %d?", 5+losses+i) {
+					t.Fatalf("unexpected test question after replacement: %s", r.Prompt)
+				}
+			}
+		})
+	}
+}
+
 func TestEvaluationRecovery(t *testing.T) {
 	input, original := evaluationInput(t)
 	// A normalized duplicate from a DIFFERENT fact must also be rejected.

@@ -2,6 +2,7 @@ package training
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -146,10 +147,12 @@ func (j *Job) runIssues(run tmprl.Run[Request, Artifacts]) []RunIssue {
 	counts := make(map[string]int)
 	for _, exclusion := range checkpoint.Result.Exclusions {
 		code := "preparation-omissions"
-		if strings.HasPrefix(exclusion.Reason, "generation failed after ") {
+		switch {
+		case exclusion.Reason == "evaluation question unverified: response limit":
+			code = "evaluation-unverified"
+		case strings.HasPrefix(exclusion.Reason, "generation failed after "):
 			code = "preparation-generation-failed"
-		}
-		if strings.HasPrefix(exclusion.Reason, "verification rejected example ") {
+		case strings.HasPrefix(exclusion.Reason, "verification rejected example "):
 			code = ""
 			for _, category := range []string{"grounding", "task_quality", "user_requirements"} {
 				if strings.HasSuffix(exclusion.Reason, ": "+category) {
@@ -163,7 +166,22 @@ func (j *Job) runIssues(run tmprl.Run[Request, Artifacts]) []RunIssue {
 		}
 	}
 	var issues []RunIssue
-	for _, code := range []string{"grounding", "task_quality", "user_requirements", "preparation-generation-failed", "preparation-omissions"} {
+	// The generation warning includes this run's targets after accounting for
+	// questions already in the dataset. They can differ from the dataset totals.
+	for _, warning := range checkpoint.Result.Warnings {
+		var validation, needValidation, test, needTest int
+		if _, err := fmt.Sscanf(warning, "Evaluation incomplete: %d of %d validation questions and %d of %d test questions passed verification;", &validation, &needValidation, &test, &needTest); err != nil {
+			continue
+		}
+		if validation >= 0 && validation < needValidation {
+			issues = append(issues, RunIssue{Code: "validation-shortfall", Count: validation, Required: needValidation})
+		}
+		if test >= 0 && test < needTest {
+			issues = append(issues, RunIssue{Code: "test-shortfall", Count: test, Required: needTest})
+		}
+		break
+	}
+	for _, code := range []string{"grounding", "task_quality", "user_requirements", "preparation-generation-failed", "preparation-omissions", "evaluation-unverified"} {
 		if count := counts[code]; count > 0 {
 			issues = append(issues, RunIssue{Code: code, Count: count})
 		}

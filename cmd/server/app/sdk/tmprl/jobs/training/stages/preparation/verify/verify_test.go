@@ -148,6 +148,94 @@ func TestRunRequest(t *testing.T) {
 	}
 }
 
+func TestEvaluationVerification(t *testing.T) {
+	offline := errors.New("model unavailable")
+	for _, tc := range []struct {
+		name                  string
+		prompt, needed, calls int
+		outcome               string
+		failure               error
+	}{
+		{"ordinary", 900, 400, 1, "pass", nil},
+		{"long reasoning", 1114, 6947, 2, "pass", nil},
+		{"exact fit", 8192, 6000, 2, "pass", nil},
+		{"one over", 8193, 6000, 1, "unverified", nil},
+		{"missing usage", 0, 6000, 1, "unverified", nil},
+		{"both truncated", 950, 9000, 2, "unverified", nil},
+		{"rejected", 980, 410, 1, "grounding", nil},
+		{"rejected on retry", 980, 5900, 2, "grounding", nil},
+		{"offline", 1000, 10, 1, "", offline},
+		{"offline on retry", 1000, 5800, 2, "", offline},
+		{"canceled on retry", 1000, 5800, 2, "", context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var calls int
+			var first providers.CompletionRequest
+			model := completer{respond: func(_ context.Context, r providers.CompletionRequest) (providers.Completion, error) {
+				calls++
+				if calls > tc.calls || r.MaxTokens != 4096*calls {
+					t.Fatalf("unexpected call %d with budget %d", calls, r.MaxTokens)
+				}
+				if calls == 1 {
+					first = r
+					first.Messages = slices.Clone(r.Messages)
+					first.MaxTokens = 8192
+				} else if !reflect.DeepEqual(first, r) {
+					t.Fatal("retry changed more than the response limit")
+				}
+				c := providers.Completion{PromptTokens: tc.prompt, CompletionTokens: min(tc.needed, r.MaxTokens)}
+				if tc.needed > r.MaxTokens {
+					return c, fmt.Errorf("provider: %w", providers.ErrCompletionTruncated)
+				}
+				if errors.Is(tc.failure, context.Canceled) {
+					cancel()
+					c.Content = `{"record_1":"pass"}`
+					return c, nil
+				}
+				c.Content = fmt.Sprintf(`{"record_1":"%s"}`, tc.outcome)
+				return c, tc.failure
+			}}
+			in := preparation.StepContext{Workspace: root, Preparation: &preparation.PreparationContext{
+				Input: preparation.PreparationInput{Kind: preparation.PreparationFull}, Completer: model,
+			}}
+			state := checkpoint.State{Records: []training.Record{{Prompt: "When?", Target: "Noon", Evidence: "It starts at noon.", ValidationPrompt: true}}}
+			err = verify.Batch(ctx, in, &state)
+			if !errors.Is(err, tc.failure) || calls != tc.calls {
+				t.Fatalf("calls=%d err=%v", calls, err)
+			}
+			if tc.failure != nil {
+				if _, err := root.Stat(checkpoint.File); !errors.Is(err, os.ErrNotExist) || state.Verified != 0 || len(state.Records) != 1 {
+					t.Fatal("failed batch advanced the checkpoint")
+				}
+				return
+			}
+			wantTokens := min(tc.needed, 4096)
+			if tc.calls == 2 {
+				wantTokens += min(tc.needed, 8192)
+			}
+			if state.Result.PromptTokens != tc.prompt*tc.calls || state.Result.CompletionTokens != wantTokens {
+				t.Fatalf("incorrect usage: %+v", state.Result)
+			}
+			if tc.outcome == "pass" {
+				if state.Verified != 1 || len(state.Records) != 1 || len(state.Result.Exclusions) != 0 {
+					t.Fatal("verified question was not retained")
+				}
+				return
+			}
+			if state.Verified != 0 || len(state.Records) != 0 || len(state.Result.Exclusions) != 1 || !strings.Contains(state.Result.Exclusions[0].Reason, tc.outcome) {
+				t.Fatalf("wrong exclusion: %+v", state)
+			}
+		})
+	}
+}
+
 func TestStepRecovery(t *testing.T) {
 	for _, failure := range []string{"provider", "context budget", "truncated", "malformed", "rejected", "canceled", "pause"} {
 		t.Run(failure, func(t *testing.T) {
