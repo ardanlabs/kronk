@@ -128,6 +128,44 @@ func scanCatalog(s scanner) (CatalogEntry, error) {
 	return e, dbError(err)
 }
 
+// TrainingTurn identifies a training execution and the last accepted Resume
+// that placed it in the queue. The workflow remains authoritative for status.
+type TrainingTurn struct {
+	WorkflowID string
+	RunID      string
+	Revision   int64
+}
+
+// TrainingQueue orders active training submissions and accepted resumes on the
+// same database clock. Read the entire queue in one snapshot, without loading
+// dataset or observation payloads. Only linked executions can receive a turn;
+// an interrupted submission must not block the queue during reconciliation.
+func (db *DB) TrainingQueue(ctx context.Context, namespace string) ([]TrainingTurn, error) {
+	rows, err := db.sql.QueryContext(ctx, `SELECT a.workflow_id, a.run_id, COALESCE(r.revision,0)
+		FROM job_attempts a JOIN jobs j ON j.job_id=a.job_id
+		JOIN job_intents s ON s.attempt_id=a.attempt_id AND s.kind='submit' AND s.state<>'rejected'
+		LEFT JOIN LATERAL (
+			SELECT created_at, (payload->>'expected_revision')::bigint + 1 AS revision
+			FROM job_intents WHERE attempt_id=a.attempt_id AND kind='resume' AND state='accepted'
+			ORDER BY revision DESC LIMIT 1
+		) r ON true
+		WHERE a.temporal_namespace=$1 AND j.mode='training' AND a.run_id IS NOT NULL AND a.closed_at IS NULL
+		ORDER BY COALESCE(r.created_at,s.created_at),j.job_id`, namespace)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var queue []TrainingTurn
+	for rows.Next() {
+		var turn TrainingTurn
+		if err := rows.Scan(&turn.WorkflowID, &turn.RunID, &turn.Revision); err != nil {
+			return nil, err
+		}
+		queue = append(queue, turn)
+	}
+	return queue, rows.Err()
+}
+
 // ListCatalog selects the highest-numbered attempt per job, then applies all
 // filters before ordering by job created_at and job_id (newest first unless
 // Oldest) and paginating.

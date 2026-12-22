@@ -343,11 +343,11 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
             <span>Could not check the base model. <button className="prep-inline-link" type="button" onClick={loadModels}>Retry</button></span>
           </div> : attempted && error && ready ? <div className="fine-preview-errors" role="alert">Could not start training: {error}</div> : <div className={ready ? 'fine-preview-ready' : 'fine-preview-requirements'} aria-live="polite">
             <strong>{ready ? 'Ready to start training' : issues.length ? `${issues.length} ${issues.length === 1 ? 'requirement' : 'requirements'} remaining` : 'Starting…'}</strong>
-            {issues.length > 0 ? <div className="fine-preview-remaining">
+            {issues.length > 0 && <div className="fine-preview-remaining">
               {issues.map(({ message, field, link }) => field
                 ? <button key={field} className="fine-readiness-link" type="button" onClick={() => focusSetting(field)}>{message}</button>
                 : <span key={message}>{message} {link}</span>)}
-            </div> : <span>Trains on {dataset?.name} version {version}{latest ? ` (${records(dataset.training_records)})` : ''}. You can leave this screen; training keeps running.</span>}
+            </div>}
           </div>}
           <button className="btn btn-primary" type="submit" disabled={!ready}>{submitting ? 'Starting…' : 'Start training'}</button>
         </div>

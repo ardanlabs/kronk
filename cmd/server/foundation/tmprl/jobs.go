@@ -163,6 +163,9 @@ func (j *Jobs[R, A]) Submit(ctx context.Context, id string, input JobInput[R]) (
 	if input.PauseInPlace && input.ControlStage == "" {
 		return Run[R, A]{}, fmt.Errorf("%w: in-place pause requires ordered controls", ErrInvalidArgument)
 	}
+	if input.WaitForTurn && (input.ControlStage == "" || input.PauseInPlace) {
+		return Run[R, A]{}, fmt.Errorf("%w: admission requires ordered controls with worker release", ErrInvalidArgument)
+	}
 	queue := j.cfg.TaskQueue
 	if j.cfg.Queue != nil {
 		queue = cmp.Or(j.cfg.Queue(input.Request), queue)
@@ -266,6 +269,12 @@ func (j *Jobs[R, A]) NewQueueWorker(queue string) worker.Worker {
 // Subscribe receives local progress; use Get for durable cross-worker state.
 func (j *Jobs[R, A]) Subscribe(e Execution) (<-chan Progress, func()) {
 	return j.cfg.Progress.Subscribe(e)
+}
+
+// GrantTurn admits one exact queued execution. A delayed or repeated grant
+// cannot release a later wait after the user has stopped and resumed it.
+func (j *Jobs[R, A]) GrantTurn(ctx context.Context, e Execution, revision int64) error {
+	return Signal(ctx, j.client, e, j.cfg.Names.Control+".turn", revision, j.cfg.Names.Workflow)
 }
 
 // Pause takes effect after the active step commits, retaining the reserved worker.

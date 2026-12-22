@@ -16,6 +16,7 @@ import (
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/datasets"
 	job "github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/preparation"
+	optimization "github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/training"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/moxiedb"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/tmprl/providers"
@@ -57,7 +58,8 @@ func TestRecoveryWorkerProcess(t *testing.T) {
 	}
 	gate := gates(cfg.Gates)
 	j, err := job.New(c, job.Config{
-		TaskQueue: cfg.TaskQueue, Namespace: cfg.Namespace, Uploads: files, MoxieDB: db, StorageRoot: cfg.Storage, Trainer: &trainer{},
+		TaskQueue: cfg.TaskQueue, Namespace: cfg.Namespace, Uploads: files, MoxieDB: db, StorageRoot: cfg.Storage,
+		Trainer: &gatedTrainer{gates: gate}, Models: map[string]string{"gemma": filepath.Join(cfg.Gates, "model.gguf")},
 		Extractor: gatedExtractor{gate},
 		Completer: preparationCompleter(func(ctx context.Context, request providers.CompletionRequest) (providers.Completion, error) {
 			prompt := request.Messages[1].Content
@@ -76,9 +78,10 @@ func TestRecoveryWorkerProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := j.Jobs().NewWorker()
-	if err := w.Start(); err != nil {
-		t.Fatal(err)
+	for _, w := range j.Workers() {
+		if err := w.Start(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(cfg.Gates, "ready"), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -120,6 +123,16 @@ func (g gates) reach(ctx context.Context, name string) {
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+type gatedTrainer struct {
+	trainer
+	gates
+}
+
+func (g *gatedTrainer) Train(ctx context.Context, input optimization.TrainingJob, publish func(tmprl.Progress)) (optimization.TrainingCandidate, error) {
+	g.reach(ctx, "train")
+	return g.trainer.Train(ctx, input, publish)
 }
 
 // gatedExtractor stands in for Docling on a PDF upload. Conversion converts the
@@ -187,7 +200,7 @@ func newRecoveryHarness(t *testing.T) *recoveryHarness {
 	// The parent is a client only: it never registers a worker, so every step
 	// runs in a child process that can be killed.
 	// Its completer is required only to validate submissions.
-	if h.j, err = job.New(env.Client, job.Config{TaskQueue: env.TaskQueue, Namespace: env.Namespace, Uploads: files, MoxieDB: db, StorageRoot: h.cfg.Storage, Trainer: &trainer{}, Completer: completer{}, Log: env.Log}); err != nil {
+	if h.j, err = job.New(env.Client, job.Config{TaskQueue: env.TaskQueue, Namespace: env.Namespace, Uploads: files, MoxieDB: db, StorageRoot: h.cfg.Storage, Trainer: &trainer{}, Completer: completer{}, Log: env.Log, Models: map[string]string{"gemma": filepath.Join(h.cfg.Gates, "model.gguf")}}); err != nil {
 		t.Fatal(err)
 	}
 	h.service = datasets.New(datasets.Config{Files: h.j.Datasets(), Job: h.j, DB: db})
@@ -409,6 +422,71 @@ func (h *recoveryHarness) finish(ctx context.Context, e tmprl.Execution, records
 		h.t.Fatalf("published %d records, want %d", rows, records)
 	}
 	return completed
+}
+
+func TestTrainingQueueWorkerCrash(t *testing.T) {
+	h := newRecoveryHarness(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	if err := os.WriteFile(filepath.Join(h.cfg.Gates, "model.gguf"), []byte("controlled model"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := uploads.New(uploads.Config{Root: h.cfg.Uploads})
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, data := source(t, false)
+	upload, err := files.Put(ctx, uploads.Input{Name: name}, strings.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	submit := func() tmprl.Execution {
+		t.Helper()
+		run, err := h.j.Start(ctx, job.Request{Model: "gemma", DatasetID: upload.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run.Execution
+	}
+	h.hold("train", 1)
+	h.start(ctx)
+	first := submit()
+	h.waitFor(ctx, "first optimizer", func() bool { return h.count("train") == 1 })
+	second := submit()
+	third := submit()
+	control := func(action string, revision int64) {
+		t.Helper()
+		_, err := h.j.TrainingControl(ctx, second, tmprl.ControlRequest{RequestID: action, Action: action, ExpectedRevision: revision})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	control("pause", 0)
+	paused, err := h.j.Jobs().Get(ctx, second)
+	if err != nil || paused.Status != tmprl.StatusPaused || paused.ControlAcknowledgedRevision != 1 || paused.SessionAttempt != 0 {
+		t.Fatalf("queued Stop was not acknowledged before reservation: %s %v", paused.Status, err)
+	}
+	control("resume", 1)
+	h.kill()
+	h.start(ctx)
+	// The replacement must resume the original execution before either waiter.
+	// A user Resume, unlike crash recovery, goes behind the existing queue.
+	for i, e := range []tmprl.Execution{first, third, second} {
+		h.waitFor(ctx, "optimizer after restart", func() bool { return h.count("train") == i+2 })
+		run, err := h.j.Jobs().Get(ctx, e)
+		if err != nil || run.Status != tmprl.StatusRunning || run.Step != "train" || run.WaitingForTurn {
+			t.Fatalf("position %d: expected %s in training, got %s/%s: %v", i, e.RunID, run.Status, run.Step, err)
+		}
+		if e == first && run.SessionAttempt != 2 || e == second && run.ControlRevision != 2 {
+			t.Fatalf("unexpected recovery attempt %d or control revision %d", run.SessionAttempt, run.ControlRevision)
+		}
+		h.hold("train", i+3)
+		result, err := h.j.Jobs().Wait(ctx, e)
+		if err != nil || result.Status != tmprl.StatusCompleted || !result.Artifacts.Training.Accepted {
+			t.Fatalf("training did not finish: %s %v", result.Status, err)
+		}
+		h.replayClean(ctx, e)
+	}
 }
 
 // unlimitedRecords is the uninterrupted output for the 20-device source with no
