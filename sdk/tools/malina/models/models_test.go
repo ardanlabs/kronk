@@ -67,8 +67,11 @@ func TestBundleNameConstants(t *testing.T) {
 		BundleControlNetCannySD15,
 		BundleControlNetUnionSDXL,
 		BundleFastWan22TI2V5B,
+		BundleFlux2Klein4B,
 		BundleFlux2KleinBase4B,
 		BundleKandinskyImageSR20,
+		BundleKandinskyImageSR20Flash,
+		BundleKandinskyImageSR20INT8,
 		BundleLLaDAImageTurbo,
 		BundleMageFlowEditTurbo,
 		BundleMageFlowTurbo,
@@ -79,6 +82,7 @@ func TestBundleNameConstants(t *testing.T) {
 		BundleRealESRGANX4Anime,
 		BundleSD15,
 		BundleSDXLBase10,
+		BundleWan21T2V13B,
 		BundleWan22S2V14B,
 		BundleZImageTurbo,
 		BundleZImageTurboControlNetUnion,
@@ -163,6 +167,7 @@ func TestBundleBasicTextToImage(t *testing.T) {
 		{name: "MOSS image edit workflow", id: BundleMOSSImageEditHQ, want: false},
 		{name: "Mage reference edit", id: BundleMageFlowEditTurbo, want: false},
 		{name: "MiniT2I", id: BundleMiniT2IB16, want: true},
+		{name: "FLUX Klein distilled", id: BundleFlux2Klein4B, want: true},
 		{name: "FLUX Klein base", id: BundleFlux2KleinBase4B, want: true},
 		{name: "Z-Image turbo", id: BundleZImageTurbo, want: true},
 		{name: "Z-Image turbo control net workflow", id: BundleZImageTurboControlNetUnion, want: false},
@@ -170,11 +175,14 @@ func TestBundleBasicTextToImage(t *testing.T) {
 		{name: "SDXL union workflow", id: BundleControlNetUnionSDXL, want: false},
 		{name: "adetailer workflow", id: BundleADetailerFaceYOLOv8N, want: false},
 		{name: "animation workflow", id: BundleAnimateDiffSD15, want: false},
+		{name: "text to video workflow", id: BundleWan21T2V13B, want: false},
 		{name: "speech to video workflow", id: BundleWan22S2V14B, want: false},
 		{name: "FastWan download only", id: BundleFastWan22TI2V5B, want: false},
 		{name: "Nucleus download only", id: BundleNucleusImage, want: false},
 		{name: "upscaler only", id: BundleRealESRGANX4Anime, want: false},
 		{name: "diffusion super-resolution only", id: BundleKandinskyImageSR20, want: false},
+		{name: "INT8 super-resolution", id: BundleKandinskyImageSR20INT8, want: false},
+		{name: "Flash super-resolution", id: BundleKandinskyImageSR20Flash, want: false},
 	}
 
 	for _, tt := range tests {
@@ -382,6 +390,41 @@ func TestLoadManifestRoundTrip(t *testing.T) {
 	}
 	if got.Bundle != want.Bundle || got.Files[RoleModel.String()] != want.Files[RoleModel.String()] {
 		t.Errorf("LoadManifest() = %+v, want %+v", got, want)
+	}
+}
+
+func TestFlux2Klein4BReplacesLegacyManifest(t *testing.T) {
+	m, err := NewWithPaths(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	originalDownload := downloadModelFile
+	t.Cleanup(func() { downloadModelFile = originalDownload })
+	downloadModelFile = func(ctx context.Context, source, target string, progress getter.ProgressTracker) error {
+		return os.WriteFile(target, []byte("model"), 0o644)
+	}
+
+	// Before v1.33.5 the same ID used a gated FLUX.2-dev VAE.
+	legacy, _ := BundleByName(BundleFlux2Klein4B)
+	legacy.License, legacy.Gated = "FLUX Non-Commercial", true
+	for i, file := range legacy.Files {
+		if file.Role == RoleVAE {
+			legacy.Files[i].Filename = "ae.safetensors"
+		}
+	}
+	if _, err := m.downloadBundle(t.Context(), applog.DiscardLogger, legacy, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.LoadManifest(BundleFlux2Klein4B); err == nil {
+		t.Fatal("LoadManifest accepted the legacy VAE")
+	}
+
+	manifest, err := m.DownloadBundle(t.Context(), BundleFlux2Klein4B)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.Gated || manifest.License != "Apache-2.0" || filepath.Base(manifest.Files[RoleVAE.String()]) != "flux2-vae.safetensors" {
+		t.Errorf("got %+v, want ungated Apache-2.0 bundle with flux2-vae.safetensors", manifest)
 	}
 }
 

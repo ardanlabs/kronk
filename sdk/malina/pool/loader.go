@@ -143,10 +143,10 @@ func (sd *StableDiffusion) resolveConfig(modelID string) (model.Config, error) {
 		return model.Config{}, fmt.Errorf("resolve-config: %w: %v", malinamodels.ErrModelNotFound, err)
 	}
 
-	if name.Equal(malinamodels.BundleKandinskyImageSR20) {
-		return model.Config{}, fmt.Errorf("resolve-config: %w: bundle %q requires a diffusion super-resolution workflow not exposed by Kronk", model.ErrInvalidRequest, modelID)
-	}
-	if name.Equal(malinamodels.BundleNucleusImage) || name.Equal(malinamodels.BundleFastWan22TI2V5B) {
+	switch name {
+	case malinamodels.BundleKandinskyImageSR20, malinamodels.BundleKandinskyImageSR20INT8, malinamodels.BundleKandinskyImageSR20Flash:
+		return model.Config{}, fmt.Errorf("resolve-config: %w: bundle %q requires malina.UpscaleKandinsky", model.ErrInvalidRequest, modelID)
+	case malinamodels.BundleNucleusImage, malinamodels.BundleFastWan22TI2V5B:
 		return model.Config{}, fmt.Errorf("resolve-config: %w: bundle %q is download-only; its generation preset is not exposed by Kronk", model.ErrInvalidRequest, modelID)
 	}
 
@@ -209,6 +209,7 @@ func (sd *StableDiffusion) resolveConfig(modelID string) (model.Config, error) {
 		cfg.MOSSImageEditLoraPath = files[malinamodels.RoleLora.String()]
 	}
 	cfg.AudioEncoderPath = files[malinamodels.RoleAudioEncoder.String()]
+	cfg.Wan21T2V = name.Equal(malinamodels.BundleWan21T2V13B)
 
 	return cfg, nil
 }

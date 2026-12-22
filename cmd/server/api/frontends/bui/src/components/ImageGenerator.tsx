@@ -87,15 +87,15 @@ export default function ImageGenerator() {
   const editOnly = !!selected && !selected.basic_text_to_image;
   const textOnly = !!selected && !selected.image_to_image;
   const fixedSize = selectedModel === 'minit2i-b-16';
-  const referenceEditing = selectedModel === 'flux2-klein-base-4b';
+  const referenceEditing = selectedModel === 'flux2-klein-base-4b' || selectedModel === 'flux2-klein-4b';
   useEffect(() => {
     if (editOnly) setMode('image');
     if (textOnly) setMode('text');
   }, [editOnly, textOnly]);
   useEffect(() => {
-    const mage = selectedModel === 'mage-flow-turbo' || selectedModel === 'mage-flow-edit-turbo';
-    setCFGScale(mage ? 1 : fixedSize ? 6 : selectedModel === 'flux2-klein-base-4b' ? 4 : 7);
-    setSteps(mage ? 4 : fixedSize ? 100 : 20);
+    const fourStep = selectedModel === 'mage-flow-turbo' || selectedModel === 'mage-flow-edit-turbo' || selectedModel === 'flux2-klein-4b';
+    setCFGScale(fourStep ? 1 : fixedSize ? 6 : selectedModel === 'flux2-klein-base-4b' ? 4 : 7);
+    setSteps(fourStep ? 4 : fixedSize ? 100 : 20);
   }, [selectedModel, fixedSize]);
   const image = result?.data[0];
   const canSubmit = !!selected && !!prompt.trim() && ((mode === 'text' && !editOnly) || !!source) && !submitting;

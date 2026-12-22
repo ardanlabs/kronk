@@ -26,6 +26,8 @@ func TestNewConfig(t *testing.T) {
 	}{
 		{name: "checkpoint", opts: []Option{WithModelPath("model")}},
 		{name: "component", opts: []Option{WithDiffusionModelPath("diffusion"), WithVAEPath("vae"), WithLLMPath("llm")}},
+		{name: "Wan missing T5", opts: []Option{WithWan21T2V(), WithDiffusionModelPath("diffusion"), WithVAEPath("vae")}, wantErr: true},
+		{name: "Wan conflicting audio", opts: []Option{WithWan21T2V(), WithDiffusionModelPath("diffusion"), WithVAEPath("vae"), WithT5XXLPath("t5"), WithAudioEncoderPath("audio")}, wantErr: true},
 		{name: "no model", wantErr: true},
 		{name: "zero queue", opts: []Option{WithModelPath("model"), WithQueueDepth(0)}},
 		{name: "invalid concurrency", opts: []Option{WithModelPath("model"), WithConcurrency(0)}, wantErr: true},
@@ -320,6 +322,46 @@ func TestDetailParams(t *testing.T) {
 				t.Errorf("Validate() error = %v, want ErrInvalidRequest", err)
 			}
 		})
+	}
+}
+
+func TestWanTextToVideo(t *testing.T) {
+	cfg, err := NewConfig(WithWan21T2V(), WithDiffusionModelPath("diffusion"), WithVAEPath("vae"), WithT5XXLPath("t5"), WithAttentionType("auto"), WithPreloadModels(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Wan21T2V || cfg.AttentionType != "auto" || !cfg.PreloadModels {
+		t.Fatalf("got %+v, want Wan text-to-video with automatic attention and preloading", cfg)
+	}
+	m := Model{config: cfg}
+	for _, tt := range []struct {
+		name          string
+		width, frames int
+		input         image.Image
+	}{
+		{"unaligned width", 136, 9, nil},
+		{"incomplete frame group", 128, 8, nil},
+		{"image conditioning", 128, 9, image.NewRGBA(image.Rect(0, 0, 128, 128))},
+	} {
+		p := NewVideoParams()
+		p.Prompt, p.Width, p.Frames, p.InitImage = "a sailboat", tt.width, tt.frames, tt.input
+		if _, err := m.GenerateVideo(t.Context(), p); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("%s: got %v, want ErrInvalidRequest", tt.name, err)
+		}
+	}
+}
+
+func TestKandinskyInputs(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 137, 93))
+	for _, p := range []KandinskyParams{
+		{Scale: 2},
+		{DiffusionModelPath: "model", VAEPath: "vae", Scale: 3},
+		{DiffusionModelPath: "model", VAEPath: "vae", Scale: 1, Creativity: new(-1)},
+		{DiffusionModelPath: "model", VAEPath: "vae", Scale: 4, Creativity: new(9)},
+	} {
+		if _, err := UpscaleKandinsky(t.Context(), img, p); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("%+v: got %v, want ErrInvalidRequest", p, err)
+		}
 	}
 }
 

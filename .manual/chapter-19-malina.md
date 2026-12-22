@@ -93,15 +93,18 @@ directory without `version.json` as read-only. Default verification requires
 managed metadata. The local install command uses the data root, so check
 that the server actually selects the directory you installed.
 
-**Upgrades and offline use.** Malina v1.2.8 uses `master-1254-25168e5`.
-After upgrading Kronk, run `kronk malina libs --local` again and restart
-the server. This replaces an older managed release when needed. Neither an
-older nor a newer library is necessarily compatible. Use the default rather
-than `--upgrade` (latest) or `--version` (explicit release) unless you have
-verified compatibility. Before going offline, install the matching release
-for the target platform and download the model. Kronk does not hot-reload
-libraries or update user-managed builds. If you manage the directory yourself,
-replace or rebuild the library at the pinned revision before restarting.
+**Upgrades and offline use.** Malina v1.2.9 uses `master-1288-addada6`.
+Run `kronk malina libs --local` after upgrading Kronk, then restart the
+server. The default install replaces a different managed release, even a
+numerically newer one. Install the matching runtime and models before going
+offline. `--upgrade` and `--version` select downloads, but cannot make an
+incompatible release loadable. Kronk checks the recorded release and manifest
+digest before loading, even when file verification is disabled.
+
+The GGML backend ABI changed from 3 to 4. If you manage your own directory,
+replace or rebuild the entire library set at the pinned revision, including
+backend libraries. Kronk cannot identify unmarked builds or update them for
+you. Older Metal builds can crash when running Wan S2V.
 
 ### 19.3 Manage Model Bundles
 
@@ -134,10 +137,14 @@ are not automatic overrides.
 | `mage-flow-turbo`                       | Text only. Defaults to 4 steps and CFG 1. Use multiples of 16.                |
 | `mage-flow-edit-turbo`                  | Reference editing only. Defaults to 4 steps and CFG 1. Use multiples of 16.   |
 | `minit2i-b-16`                          | Text only, 512×512. Defaults to 100 steps and CFG 6.                          |
+| `flux2-klein-4b`                        | Distilled generation and reference editing. Defaults to 4 steps and CFG 1.   |
 | `flux2-klein-base-4b`                   | Undistilled generation and reference editing. Defaults to 20 steps and CFG 4. |
 | `moss-image-edit-hq`                    | Editing only. Requires a source image. Use multiples of 16.                    |
 
-All 20 bundles are ungated. Check each bundle's license before use. The two
+All 24 bundles are ungated. Check each bundle's license before use. If your
+`flux2-klein-4b` installation uses `ae.safetensors`, run
+`kronk malina model pull --local flux2-klein-4b` to install the matching
+`flux2-vae.safetensors` and refresh the manifest. The two
 Mage-Flow bundles each store a copy of the Qwen3-VL encoder and Mage VAE.
 For reference editing, pull `kronk malina model pull mage-flow-edit-turbo --local`.
 The text-only checkpoint cannot replace the editing checkpoint.
@@ -289,7 +296,7 @@ differently depending on the model:
 | Standard image-to-image            | Resizes the source to the output size and uses it as the starting image.       | 8 pixels         |
 | `moss-image-edit-hq`               | Resizes the source for the bundled editing workflow. No strength control.      | 16 pixels        |
 | `mage-flow-edit-turbo`             | Uses the source as a reference for the instruction. No strength control.       | 16 pixels        |
-| `flux2-klein-base-4b`              | Uses the source as a reference for the instruction. No strength control.       | 8 pixels         |
+| `flux2-klein-4b`, `flux2-klein-base-4b` | Use the source as a reference for the instruction. No strength control. | 8 pixels         |
 
 For standard edits, `strength` defaults to `0.75`. Use a finite number
 greater than 0 and at most 1. Lower values retain more of the original.
@@ -384,20 +391,69 @@ Image Generator lists only installed bundles with `basic_text_to_image` or
 | -------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | `controlnet-canny-sd1.5`, `controlnet-union-sdxl`, `z-image-turbo-controlnet-union` | SDK only. Guide generation with a control image. |
 | `adetailer-face-yolov8n`                                       | SDK only. Refine faces with SD 1.5.                                        |
-| `animatediff-sd1.5`, `wan2.2-s2v-14b`                          | SDK only. Generate video with AnimateDiff or audio-conditioned Wan.         |
+| `animatediff-sd1.5`, `wan2.1-t2v-1.3b`, `wan2.2-s2v-14b` | SDK only. Generate video from text or use audio-conditioned Wan S2V. |
 | `realesrgan-x4-anime`                                          | SDK only. Upscale an image with Real-ESRGAN.                                |
-| `kandinsky-imagesr-2.0`, `nucleus-image`, `fastwan2.2-ti2v-5b` | Download only. Neither the Kronk SDK nor the server offers these workflows. |
+| `kandinsky-imagesr-2.0`, `kandinsky-imagesr-2.0-int8`, `kandinsky-imagesr-2.0-flash` | SDK only. Enhance or enlarge an image with `malina.UpscaleKandinsky`. |
+| `nucleus-image`, `fastwan2.2-ti2v-5b` | Download only. Neither the Kronk SDK nor the server offers these workflows. |
 
 SDXL Union requires a prepared control image and an explicit task: pose,
 depth, scribble, Canny edges, surface normals or segmentation. Selecting a
 task does not prepare the input. The SD 1.5 Canny bundle needs no task
 selection. ADetailer inpainting and AnimateDiff output dimensions must be
 multiples of 64. AnimateDiff does not accept image or audio conditioning.
-Wan S2V runs text and audio encoding on the CPU on Metal to avoid a native
-crash. Use the returned frame rate for playback: Wan S2V outputs 16 fps.
-Video results can include audio, but Motion-JPEG AVI export is video-only.
+
+**Video.** For `wan2.1-t2v-1.3b`, pass `model.WithWan21T2V()` with the
+bundle's diffusion, T5XXL and VAE paths to `malina.NewWithContext`. Supply
+only text. Use dimensions divisible by 16 and one frame plus groups of four.
+The SDK uses Euler, CFG 6 and flow shift 3. For example, with a loaded handle:
+
+```go
+p := model.NewVideoParams()
+p.Prompt = "A red sailboat crossing a blue lake"
+p.Width, p.Height = 432, 256
+p.Frames, p.FPS, p.Steps = 33, 16, 20
+video, err := handle.GenerateVideo(ctx, p)
+if err != nil {
+    return err
+}
+return model.SaveAVI("sailboat.avi", video.Frames, video.FPS, 90)
+```
+
+Wan 2.1 honors the requested FPS. Wan S2V outputs 16 fps and now uses Metal
+for both text and audio encoding on Apple Silicon. Use the returned FPS for
+playback. Video results can include audio, but Motion-JPEG AVI is video-only.
+
+**ImageSR.** After `malina.Init`, pass the installed bundle's paths and an
+`image.Image` up to 1024×1024. Set `Flash` only for the Flash transformer.
+Scale 1 enhances at the original size, while 2 and 4 enlarge. Creativity
+ranges from 0 to 8 and defaults to 4 when omitted. Higher values allow more
+changes. Memory use grows with output area even with tiling.
+
+```go
+result, err := malina.UpscaleKandinsky(ctx, input, model.KandinskyParams{
+    DiffusionModelPath: manifest.Files[models.RoleDiffusion.String()],
+    VAEPath: manifest.Files[models.RoleVAE.String()],
+    Flash: manifest.Bundle == models.BundleKandinskyImageSR20Flash,
+    Scale: 2, Creativity: new(0),
+})
+```
+
+On success, `result.Image` and `result.GenerationInfo` remain valid after
+the call. `malina.NewUpscaler` accepts ESRGAN weights only.
+
+**SDK loading and attention.** `model.WithPreloadModels(true)` loads generic
+generation components during construction without sampling. It does not
+force GPU placement. Dedicated workflows such as AnimateDiff and ADetailer
+still load on execution. Batched CFG now defaults to enabled on Metal too.
+Use `model.WithBatchedCFG(false)` to disable it. `model.WithAttentionType`
+accepts `auto`, `flash`, `off` or per-module settings such as
+`auto,diffusion=sage2,vae=off`. Sage variants, INT8, Sol and Spark require a
+compatible diffusion backend. Leave the type empty to retain legacy Flash
+and Sage flags.
 
 For direct SDK use, set `Steps` and `CFGScale` explicitly to match the table.
+Both Klein bundles use `DiffusionModelPath`, `LLMPath` and `VAEPath`. Supply
+`RefImages` for editing and leave `InitImage` unset.
 For Mage-Flow, set `DiffusionModelPath`, `LLMPath` and `VAEPath`. For editing,
 also set `LLMVisionPath` and supply `RefImages` instead of `InitImage`.
 For MiniT2I, set `DiffusionModelPath` and point `T5XXLPath` at FLAN-T5 Large.

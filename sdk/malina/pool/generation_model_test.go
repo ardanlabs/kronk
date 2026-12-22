@@ -34,17 +34,25 @@ func TestMalinaInstalledBundles(t *testing.T) {
 		switch name {
 		case models.BundleSD15, models.BundleADetailerFaceYOLOv8N, models.BundleRealESRGANX4Anime:
 			continue
-		case models.BundleKandinskyImageSR20, models.BundleNucleusImage, models.BundleFastWan22TI2V5B:
+		case models.BundleNucleusImage, models.BundleFastWan22TI2V5B:
 			continue // Download-only bundles.
 		}
 
 		t.Run(name.String(), func(t *testing.T) {
+			switch name {
+			case models.BundleKandinskyImageSR20, models.BundleKandinskyImageSR20INT8, models.BundleKandinskyImageSR20Flash:
+				testImageSR(t, mdls, name)
+				return
+			}
 			cfg, err := sd.resolveConfig(name.String())
 			if errors.Is(err, os.ErrNotExist) {
 				t.Skipf("not installed: kronk malina model pull --local %s", name)
 			}
 			if err != nil {
 				t.Fatal(err)
+			}
+			if name == models.BundleFlux2Klein4B {
+				cfg.AttentionType, cfg.PreloadModels = "auto", true
 			}
 			handle, err := malina.NewWithContext(t.Context(), model.WithConfig(cfg))
 			if err != nil {
@@ -57,12 +65,39 @@ func TestMalinaInstalledBundles(t *testing.T) {
 			})
 
 			switch name {
-			case models.BundleAnimateDiffSD15, models.BundleWan22S2V14B:
+			case models.BundleAnimateDiffSD15, models.BundleWan21T2V13B, models.BundleWan22S2V14B:
 				testBundleVideo(t, handle, name)
 			default:
 				testBundleImage(t, handle, name)
 			}
 		})
+	}
+}
+
+func testImageSR(t *testing.T, mdls *models.Models, name models.BundleName) {
+	t.Helper()
+	manifest, err := mdls.LoadManifest(name)
+	if errors.Is(err, os.ErrNotExist) {
+		t.Skipf("not installed: kronk malina model pull --local %s", name)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := model.KandinskyParams{
+		DiffusionModelPath: manifest.Files[models.RoleDiffusion.String()],
+		VAEPath:            manifest.Files[models.RoleVAE.String()],
+		Flash:              name == models.BundleKandinskyImageSR20Flash,
+		Scale:              2,
+	}
+	if p.Flash {
+		p.Scale, p.Creativity = 1, new(0)
+	}
+	result, err := malina.UpscaleKandinsky(t.Context(), conditioningImage(137, 93), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := result.Image.Bounds().Size(), image.Pt(137, 93).Mul(int(p.Scale)); got != want || result.GenerationInfo == "" {
+		t.Fatalf("ImageSR: got %v and %d metadata bytes, want %v with metadata", got, len(result.GenerationInfo), want)
 	}
 }
 
@@ -95,11 +130,11 @@ func testBundleImage(t *testing.T, handle *malina.Malina, name models.BundleName
 	case models.BundleMOSSImageEditHQ:
 		p.Prompt = "Make the image blue."
 		p.InitImage = conditioningImage(p.Width, p.Height)
-	case models.BundleMageFlowEditTurbo, models.BundleFlux2KleinBase4B:
+	case models.BundleMageFlowEditTurbo, models.BundleFlux2KleinBase4B, models.BundleFlux2Klein4B:
 		p.Prompt = "Add a sailboat to the scene."
 		p.RefImages = []image.Image{conditioningImage(384, 256)}
 		p.CFGScale = 4
-		if name == models.BundleMageFlowEditTurbo {
+		if name != models.BundleFlux2KleinBase4B {
 			p.Steps, p.CFGScale = 4, 1
 		}
 	default:
@@ -128,11 +163,14 @@ func testBundleVideo(t *testing.T, handle *malina.Malina, name models.BundleName
 	p.Steps, p.Seed = 2, 73
 	p.Frames, p.FPS = 3, 11
 	wantFPS := p.FPS
+	if name == models.BundleWan21T2V13B {
+		p.Width, p.Height, p.Frames = 192, 128, 9
+	}
 	if name == models.BundleWan22S2V14B {
 		p.Prompt = "a person talking"
 		p.Width, p.Height = 192, 128
 		p.Frames, p.FPS = 9, 24
-		wantFPS = 16 // Wan overrides the requested frame rate.
+		wantFPS = 16 // Only S2V overrides the requested frame rate.
 		p.InitImage = conditioningImage(p.Width, p.Height)
 		audio := model.Audio{SampleRate: 16000, Channels: 1, Data: make([]float32, 16000)}
 		for i := range audio.Data {

@@ -275,8 +275,8 @@ export const PARAM_TOOLTIPS = {
   imageGeneratorSource: 'PNG or JPEG used as the starting image or editing reference. Generic img2img resizes it to the output dimensions; reference-based models retain it as a reference.',
   imageGeneratorNegativePrompt: 'Features to discourage in the generated image, such as blur, artifacts, or unwanted objects.',
   imageGeneratorSize: 'Automatic uses 512×512 for text generation and fits edits within 1024×1024. MiniT2I always produces 512×512. Dimensions align to multiples of 16 for Mage-Flow and MOSS Image Edit HQ, otherwise 8.',
-  imageGeneratorSteps: 'Number of denoising iterations. More steps take longer. Defaults to 4 for Mage-Flow, 100 for MiniT2I and 20 otherwise.',
-  imageGeneratorCFGScale: 'How strongly generation follows the prompt. Defaults to 1 for Mage-Flow, 4 for FLUX.2 Klein Base 4B, 6 for MiniT2I and 7 otherwise.',
+  imageGeneratorSteps: 'Number of denoising iterations. More steps take longer. Defaults to 4 for Mage-Flow and distilled Klein 4B, 100 for MiniT2I and 20 otherwise.',
+  imageGeneratorCFGScale: 'How strongly generation follows the prompt. Defaults to 1 for Mage-Flow and distilled Klein 4B, 4 for Klein Base 4B, 6 for MiniT2I and 7 otherwise.',
   imageGeneratorSeed: 'Positive values reproduce a result. Values of 0 or below choose a random seed for each generation.',
   imageGeneratorStrength: 'How much the generated result may depart from the uploaded image. Lower values preserve more of the source; 1 allows the largest transformation.',
 

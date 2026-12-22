@@ -382,7 +382,8 @@ func editParams(req generationRequest, source image.Image, strength float32) (mo
 		}
 	}
 	params.Strength = strength
-	if req.Model == malinamodels.BundleMageFlowEditTurbo.String() || req.Model == malinamodels.BundleFlux2KleinBase4B.String() {
+	switch req.Model {
+	case malinamodels.BundleMageFlowEditTurbo.String(), malinamodels.BundleFlux2KleinBase4B.String(), malinamodels.BundleFlux2Klein4B.String():
 		if source.Bounds().Dx() > 1024 || source.Bounds().Dy() > 1024 {
 			width, height, err := generationSize(source.Bounds())
 			if err != nil {
@@ -391,7 +392,7 @@ func editParams(req generationRequest, source image.Image, strength float32) (mo
 			source = resizeImage(source, width, height)
 		}
 		params.RefImages = []image.Image{source}
-	} else {
+	default:
 		params.InitImage = resizeImage(source, params.Width, params.Height)
 	}
 	if err := params.Validate(); err != nil {
@@ -445,9 +446,11 @@ func (r generationRequest) params() (model.GenerateParams, error) {
 
 	params := model.NewGenerateParams()
 	switch r.Model {
+	case malinamodels.BundleWan21T2V13B.String():
+		return model.GenerateParams{}, errors.New("use the Malina SDK for Wan 2.1 text-to-video")
 	case malinamodels.BundleFlux2KleinBase4B.String():
 		params.CFGScale = 4
-	case malinamodels.BundleMageFlowTurbo.String(), malinamodels.BundleMageFlowEditTurbo.String():
+	case malinamodels.BundleMageFlowTurbo.String(), malinamodels.BundleMageFlowEditTurbo.String(), malinamodels.BundleFlux2Klein4B.String():
 		params.Steps, params.CFGScale = 4, 1
 	case malinamodels.BundleMiniT2IB16.String():
 		params.Steps, params.CFGScale = 100, 6

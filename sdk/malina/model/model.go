@@ -49,7 +49,9 @@ const (
 // ConditioningCacheSize limits cached conditioning entries per context;
 // NewConfig defaults it to four, while zero disables it.
 // BatchedCFG requests batched conditional/unconditional branches; NewConfig
-// defaults it to true, but Malina disables it on Metal for correctness.
+// defaults it to true, including on Metal. AttentionType overrides the legacy
+// Flash and Sage flags when set. PreloadModels warms generic generation
+// components during construction. Bundled workflows load their own weights.
 // FlashAttentionMode and ConvDirectMode select native on/off/auto policies,
 // optionally per module (for example, "auto,te=off"). Empty selects automatic
 // behavior while honoring legacy true attention flags; use "off" to disable.
@@ -68,6 +70,7 @@ type Config struct {
 	VAEPath                     string
 	AudioVAEPath                string
 	AudioEncoderPath            string
+	Wan21T2V                    bool
 	TAESDPath                   string
 	ControlNetPath              string
 	MotionModulePath            string
@@ -85,6 +88,8 @@ type Config struct {
 	SageAttention               bool
 	ConditioningCacheSize       int32
 	BatchedCFG                  bool
+	AttentionType               string
+	PreloadModels               bool
 	FlashAttentionMode          string
 	ConvDirectMode              string
 }
@@ -128,8 +133,14 @@ func WithT5XXLPath(path string) Option {
 	}
 }
 
+// WithWan21T2V selects Wan 2.1 text-to-video with a diffusion model, T5 and VAE.
+func WithWan21T2V() Option {
+	return func(cfg *Config) {
+		cfg.Wan21T2V = true
+	}
+}
+
 // WithAudioEncoderPath sets an audio encoder path for audio-conditioned video.
-// On Metal, Malina runs Wan S2V text and audio encoding on the CPU.
 func WithAudioEncoderPath(path string) Option {
 	return func(cfg *Config) {
 		cfg.AudioEncoderPath = path
@@ -261,11 +272,26 @@ func WithConditioningCacheSize(size int32) Option {
 	}
 }
 
-// WithBatchedCFG requests batched conditional/unconditional branches. Malina
-// disables this optimization on Metal regardless of the requested value.
+// WithBatchedCFG requests batched conditional/unconditional branches.
 func WithBatchedCFG(enabled bool) Option {
 	return func(cfg *Config) {
 		cfg.BatchedCFG = enabled
+	}
+}
+
+// WithAttentionType selects native attention, for example "auto" or
+// "auto,diffusion=sage2,vae=off". The runtime validates module assignments.
+func WithAttentionType(mode string) Option {
+	return func(cfg *Config) {
+		cfg.AttentionType = mode
+	}
+}
+
+// WithPreloadModels loads generic generation components without sampling
+// during construction. It does not force weights onto the GPU.
+func WithPreloadModels(enabled bool) Option {
+	return func(cfg *Config) {
+		cfg.PreloadModels = enabled
 	}
 }
 
@@ -285,7 +311,10 @@ func WithConvDirectMode(mode string) Option {
 	}
 }
 
-// NewConfig constructs and validates Config.
+// NewConfig constructs and validates Config. Use WithAttentionType("auto")
+// for native attention selection and WithPreloadModels(true) to load generic
+// components before the first request. WithWan21T2V selects text-to-video
+// with WithDiffusionModelPath, WithT5XXLPath and WithVAEPath.
 func NewConfig(opts ...Option) (Config, error) {
 	cfg := Config{
 		Concurrency:           defaultConcurrency,
@@ -306,6 +335,14 @@ func NewConfig(opts ...Option) (Config, error) {
 }
 
 func validateConfig(cfg Config) error {
+	if cfg.Wan21T2V {
+		if cfg.DiffusionModelPath == "" || cfg.T5XXLPath == "" || cfg.VAEPath == "" {
+			return errors.New("missing diffusion, T5 or VAE path for Wan 2.1 text-to-video")
+		}
+		if cfg.ModelPath != "" || cfg.AudioEncoderPath != "" || cfg.MotionModulePath != "" || cfg.ADetailerPath != "" || cfg.MOSSImageEditLoraPath != "" {
+			return errors.New("cannot combine Wan 2.1 text-to-video with another workflow")
+		}
+	}
 	if strings.TrimSpace(cfg.ModelPath) == "" && strings.TrimSpace(cfg.DiffusionModelPath) == "" {
 		return errors.New("model configuration requires a model or diffusion model path")
 	}
@@ -340,6 +377,8 @@ func validateConfig(cfg Config) error {
 // distinct from InitImage's img2img starting latent and Strength.
 // For Mage-Flow Edit Turbo set Config.LLMVisionPath, supply at least one
 // reference, and use dimensions divisible by 16, 4 steps and CFG scale 1.
+// For distilled FLUX.2 Klein 4B use 4 steps and CFG scale 1; supply RefImages
+// for editing. The undistilled Base model uses 20 steps and CFG scale 4.
 type GenerateParams struct {
 	Prompt          string
 	NegativePrompt  string
@@ -520,6 +559,8 @@ func (p DetailParams) Validate() error {
 
 // VideoParams controls one video generation. AnimateDiff requires dimensions
 // divisible by 64 and does not support InitImage or RefAudios.
+// Wan 2.1 text-to-video takes a prompt without image or audio inputs. Use
+// multiples of 16, 4n+1 frames and 20 steps. It uses Euler, CFG 6 and shift 3.
 type VideoParams struct {
 	Prompt         string
 	NegativePrompt string
@@ -727,6 +768,7 @@ func NewModel(ctx context.Context, cfg Config) (*Model, error) {
 		params.SageAttn = cfg.SageAttention
 		params.ConditioningCacheSize = cfg.ConditioningCacheSize
 		params.BatchedCFG = cfg.BatchedCFG
+		params.AttnType = sd.AttnType(cfg.AttentionType)
 		params.FlashAttnMode = cfg.FlashAttentionMode
 		params.ConvDirectMode = cfg.ConvDirectMode
 		if cfg.CPUThreads > 0 {
@@ -751,7 +793,14 @@ func NewModel(ctx context.Context, cfg Config) (*Model, error) {
 			return nil
 		}
 
-		videoModel := cfg.AudioEncoderPath != ""
+		if cfg.PreloadModels {
+			if err := sd.PreloadModels(handle); err != nil {
+				sd.FreeContext(handle)
+				return fmt.Errorf("preloading models: %w", err)
+			}
+		}
+
+		videoModel := cfg.AudioEncoderPath != "" || cfg.Wan21T2V
 		var supported bool
 		if videoModel {
 			supported, err = sd.ContextSupportsVideoGeneration(handle)
@@ -823,6 +872,10 @@ func (m *Model) Generate(ctx context.Context, params GenerateParams) (GeneratedI
 
 	if err := m.stop.Err(); err != nil {
 		return GeneratedImage{}, err
+	}
+
+	if m.config.Wan21T2V {
+		return GeneratedImage{}, errors.Join(ErrInvalidRequest, errors.New("use GenerateVideo for Wan 2.1 text-to-video"))
 	}
 
 	if m.config.MOSSImageEditLoraPath != "" {
@@ -1089,8 +1142,11 @@ func (m *Model) GenerateVideo(ctx context.Context, params VideoParams) (Generate
 		return GeneratedVideo{}, errors.New("generate-video: model is unloaded")
 	}
 
-	if m.config.MotionModulePath == "" && m.config.AudioEncoderPath == "" {
-		return GeneratedVideo{}, errors.Join(ErrInvalidRequest, errors.New("video generation requires a motion module or audio encoder"))
+	if m.config.MotionModulePath == "" && m.config.AudioEncoderPath == "" && !m.config.Wan21T2V {
+		return GeneratedVideo{}, errors.Join(ErrInvalidRequest, errors.New("video generation requires AnimateDiff, Wan 2.1 T2V or Wan S2V"))
+	}
+	if m.config.Wan21T2V && (params.InitImage != nil || len(params.RefAudios) != 0 || params.Width%16 != 0 || params.Height%16 != 0 || params.Frames%4 != 1) {
+		return GeneratedVideo{}, errors.Join(ErrInvalidRequest, errors.New("for Wan 2.1 text-to-video use dimensions divisible by 16, 4n+1 frames and no image or audio inputs"))
 	}
 	if m.config.MotionModulePath != "" && (m.config.ModelPath == "" || params.InitImage != nil || len(params.RefAudios) != 0 || params.Width%64 != 0 || params.Height%64 != 0) {
 		return GeneratedVideo{}, errors.Join(ErrInvalidRequest, errors.New("AnimateDiff requires an SD 1.5 checkpoint and dimensions divisible by 64; image and audio conditioning are unsupported"))
@@ -1109,6 +1165,11 @@ func (m *Model) GenerateVideo(ctx context.Context, params VideoParams) (Generate
 	p.Seed = params.Seed
 	p.VideoFrames = int32(params.Frames)
 	p.FPS = int32(params.FPS)
+	if m.config.Wan21T2V {
+		p.Sample.Method = sd.SampleEuler
+		p.Sample.Guidance.TextCFG = 6
+		p.Sample.FlowShift = 3
+	}
 
 	if params.InitImage != nil {
 		p.InitImage, err = imageToRGB(params.InitImage)

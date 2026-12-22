@@ -55,7 +55,7 @@ export default function DocsSDKMalinaModel() {
               <pre className="code-block">
                 <code>func NewConfig(opts ...Option) (Config, error)</code>
               </pre>
-              <p className="doc-description">NewConfig constructs and validates Config.</p>
+              <p className="doc-description">NewConfig constructs and validates Config. Use WithAttentionType("auto") for native attention selection and WithPreloadModels(true) to load generic components before the first request. WithWan21T2V selects text-to-video with WithDiffusionModelPath, WithT5XXLPath and WithVAEPath.</p>
             </div>
 
             <div className="doc-section" id="func-parsecontroltype">
@@ -130,6 +130,7 @@ export default function DocsSDKMalinaModel() {
 	VAEPath                     string
 	AudioVAEPath                string
 	AudioEncoderPath            string
+	Wan21T2V                    bool
 	TAESDPath                   string
 	ControlNetPath              string
 	MotionModulePath            string
@@ -147,11 +148,13 @@ export default function DocsSDKMalinaModel() {
 	SageAttention               bool
 	ConditioningCacheSize       int32
 	BatchedCFG                  bool
+	AttentionType               string
+	PreloadModels               bool
 	FlashAttentionMode          string
 	ConvDirectMode              string
 }`}</code>
               </pre>
-              <p className="doc-description">Config controls model loading and request admission. Concurrency controls the number of independently loaded contexts and simultaneous generations. QueueDepth controls how many calls are admitted to wait after every context is busy. ModelPath loads an all-in-one checkpoint. DiffusionModelPath and its companion paths configure a component model. At least one of ModelPath or DiffusionModelPath is required. TokenizerPath loads an external tokenizer JSON file. FlashAttention, DiffusionFlashAttention, and SageAttention enable native attention optimizations for supported models and backends. ConditioningCacheSize limits cached conditioning entries per context; NewConfig defaults it to four, while zero disables it. BatchedCFG requests batched conditional/unconditional branches; NewConfig defaults it to true, but Malina disables it on Metal for correctness. FlashAttentionMode and ConvDirectMode select native on/off/auto policies, optionally per module (for example, "auto,te=off"). Empty selects automatic behavior while honoring legacy true attention flags; use "off" to disable.</p>
+              <p className="doc-description">Config controls model loading and request admission. Concurrency controls the number of independently loaded contexts and simultaneous generations. QueueDepth controls how many calls are admitted to wait after every context is busy. ModelPath loads an all-in-one checkpoint. DiffusionModelPath and its companion paths configure a component model. At least one of ModelPath or DiffusionModelPath is required. TokenizerPath loads an external tokenizer JSON file. FlashAttention, DiffusionFlashAttention, and SageAttention enable native attention optimizations for supported models and backends. ConditioningCacheSize limits cached conditioning entries per context; NewConfig defaults it to four, while zero disables it. BatchedCFG requests batched conditional/unconditional branches; NewConfig defaults it to true, including on Metal. AttentionType overrides the legacy Flash and Sage flags when set. PreloadModels warms generic generation components during construction. Bundled workflows load their own weights. FlashAttentionMode and ConvDirectMode select native on/off/auto policies, optionally per module (for example, "auto,te=off"). Empty selects automatic behavior while honoring legacy true attention flags; use "off" to disable.</p>
             </div>
 
             <div className="doc-section" id="type-controltype">
@@ -209,7 +212,7 @@ export default function DocsSDKMalinaModel() {
 	Progress        func(GenerationProgress)
 }`}</code>
               </pre>
-              <p className="doc-description">GenerateParams controls one image generation. A zero Canny value disables edge preprocessing; use NewCannyParams to enable it for a control image. RefImages supplies reference conditioning for instruction-based editing, distinct from InitImage's img2img starting latent and Strength. For Mage-Flow Edit Turbo set Config.LLMVisionPath, supply at least one reference, and use dimensions divisible by 16, 4 steps and CFG scale 1.</p>
+              <p className="doc-description">GenerateParams controls one image generation. A zero Canny value disables edge preprocessing; use NewCannyParams to enable it for a control image. RefImages supplies reference conditioning for instruction-based editing, distinct from InitImage's img2img starting latent and Strength. For Mage-Flow Edit Turbo set Config.LLMVisionPath, supply at least one reference, and use dimensions divisible by 16, 4 steps and CFG scale 1. For distilled FLUX.2 Klein 4B use 4 steps and CFG scale 1; supply RefImages for editing. The undistilled Base model uses 20 steps and CFG scale 4.</p>
             </div>
 
             <div className="doc-section" id="type-generatedimage">
@@ -253,6 +256,20 @@ export default function DocsSDKMalinaModel() {
 }`}</code>
               </pre>
               <p className="doc-description">GenerationProgress reports context-local work. Total == 0 means unknown. Callbacks run synchronously and may run concurrently. They must not panic, reenter the model or wait for native work, even on a separate handle. Upscaler.Unload returns ErrUpscalerBusy during generation. Retry after generation returns, never inside the callback.</p>
+            </div>
+
+            <div className="doc-section" id="type-kandinskyparams">
+              <h4>KandinskyParams</h4>
+              <pre className="code-block">
+                <code>{`type KandinskyParams struct {
+	DiffusionModelPath string
+	VAEPath            string
+	Flash              bool
+	Scale              int32
+	Creativity         *int
+}`}</code>
+              </pre>
+              <p className="doc-description">KandinskyParams selects an ImageSR 2.0 transformer and matching VAE. Set Flash only for the Flash bundle. Scale 1 enhances, 2 and 4 enlarge. Creativity ranges from 0 (faithful) to 8 (creative); nil selects 4.</p>
             </div>
 
             <div className="doc-section" id="type-model">
@@ -321,7 +338,7 @@ export default function DocsSDKMalinaModel() {
 	ParamsBackend string
 }`}</code>
               </pre>
-              <p className="doc-description">UpscalerConfig controls loading a standalone ESRGAN upscaler. Diffusion-based Kandinsky ImageSR weights require a different workflow and cannot be used here.</p>
+              <p className="doc-description">UpscalerConfig controls loading a standalone ESRGAN upscaler. Use UpscaleKandinsky for diffusion-based ImageSR weights instead.</p>
             </div>
 
             <div className="doc-section" id="type-videoparams">
@@ -341,7 +358,7 @@ export default function DocsSDKMalinaModel() {
 	Progress       func(GenerationProgress)
 }`}</code>
               </pre>
-              <p className="doc-description">VideoParams controls one video generation. AnimateDiff requires dimensions divisible by 64 and does not support InitImage or RefAudios.</p>
+              <p className="doc-description">VideoParams controls one video generation. AnimateDiff requires dimensions divisible by 64 and does not support InitImage or RefAudios. Wan 2.1 text-to-video takes a prompt without image or audio inputs. Use multiples of 16, 4n+1 frames and 20 steps. It uses Euler, CFG 6 and shift 3.</p>
             </div>
           </div>
 
@@ -563,6 +580,7 @@ export default function DocsSDKMalinaModel() {
                 <li><a href="#type-generatedimage">GeneratedImage</a></li>
                 <li><a href="#type-generatedvideo">GeneratedVideo</a></li>
                 <li><a href="#type-generationprogress">GenerationProgress</a></li>
+                <li><a href="#type-kandinskyparams">KandinskyParams</a></li>
                 <li><a href="#type-model">Model</a></li>
                 <li><a href="#type-modelinfo">ModelInfo</a></li>
                 <li><a href="#type-option">Option</a></li>
