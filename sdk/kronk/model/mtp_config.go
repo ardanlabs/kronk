@@ -106,7 +106,10 @@ func mtpNDraft(cfg Config) int {
 // be read. Only enabled runtime contracts reserve MTP resources; NextN tensors
 // alone do not activate MTP. Unreadable files retain the conservative estimate
 // until model loading performs strict capability resolution.
-func mtpFilesEnabled(files []string) bool {
+func mtpFilesEnabled(files []string, artifact internalspec.MTPArtifact) bool {
 	architecture, err := modelFilesMTPArchitecture(files)
+	if artifact == mtpArtifactEmbedded {
+		architecture = architecture.Embedded()
+	}
 	return err != nil || modelprofile.MTPEnabled(architecture)
 }

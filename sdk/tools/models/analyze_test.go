@@ -1425,6 +1425,20 @@ func TestAutoTuneSelectsTensorParallelForTwoROCmGPUs(t *testing.T) {
 			"qwen3moe.expert_used_count": "8",
 		},
 	}
+	nemo := ModelInfo{
+		ID: "NemoChonk", Size: info.Size,
+		Metadata: map[string]string{
+			"general.architecture":  "nemochonk",
+			"nemochonk.block_count": "4", "nemochonk.context_length": "32768", "nemochonk.embedding_length": "3072",
+			"nemochonk.attention.head_count": "16", "nemochonk.attention.head_count_kv": "[0 0 0 1]",
+			"nemochonk.attention.key_length": "256", "nemochonk.attention.value_length": "256",
+			"nemochonk.attention.indexer.key_length": "128", "nemochonk.attention.indexer.head_count": "4", "nemochonk.attention.indexer.top_k": "2048",
+			"nemochonk.ssm.conv_kernel": "4", "nemochonk.ssm.group_count": "24", "nemochonk.ssm.state_size": "128",
+			"nemochonk.ssm.inner_size": "1536", "nemochonk.ssm.time_step_rank": "24", "nemochonk.hyper_connection.count": "3",
+			"nemochonk.expert_count": "512", "nemochonk.expert_used_count": "10", "nemochonk.moe_latent_size": "768",
+			"nemochonk.expert_feed_forward_length": "4096", "nemochonk.feed_forward_length": "12288",
+		},
+	}
 	cache := &model.MoEConfig{Mode: model.MoEModeExpertsCPU, PtrCacheSize: new(int64(1 << 30))}
 	glm := ModelInfo{
 		ID: "GLM5-Next", Size: info.Size,
@@ -1462,10 +1476,7 @@ func TestAutoTuneSelectsTensorParallelForTwoROCmGPUs(t *testing.T) {
 		{"MoE without cache", moe, rocm, ModelConfig{}, new(model.SplitModeTensor)},
 		{"dense ignores MoE cache", info, rocm, ModelConfig{MoE: cache}, new(model.SplitModeTensor)},
 		{"explicit tensor mode remains a constraint", moe, rocm, ModelConfig{MoE: cache, PtrSplitMode: new(model.SplitModeTensor)}, new(model.SplitModeTensor)},
-		{"NemoChonk cannot split tensors", ModelInfo{
-			ID: "NemoChonk", Size: info.Size,
-			Metadata: map[string]string{"general.architecture": "nemochonk", "nemochonk.block_count": "24"},
-		}, rocm, ModelConfig{}, nil},
+		{"NemoChonk cannot split tensors", nemo, rocm, ModelConfig{}, nil},
 		{"GLM cache replication needs explicit TP", glm, rocm, ModelConfig{}, nil},
 		{"explicit GLM TP remains a constraint", glm, rocm, ModelConfig{
 			PtrSplitMode: new(model.SplitModeTensor),

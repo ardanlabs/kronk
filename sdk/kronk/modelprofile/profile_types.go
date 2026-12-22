@@ -267,6 +267,15 @@ func MustParseMTPArchitecture(value string) MTPArchitecture {
 	return t
 }
 
+// Embedded returns the target's MTP architecture, excluding contracts that
+// require a separate companion even when the target declares NextN layers.
+func (ma MTPArchitecture) Embedded() MTPArchitecture {
+	if ma == MTPArchitectureNemoChonkOwnKV {
+		return MTPArchitectureNone
+	}
+	return ma
+}
+
 // MTPEnabled reports whether Kronk enables an identified MTP runtime.
 func MTPEnabled(architecture MTPArchitecture) bool {
 	switch architecture {

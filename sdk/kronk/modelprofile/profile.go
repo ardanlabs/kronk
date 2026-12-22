@@ -32,6 +32,12 @@ type Speculation struct {
 	OwnKVCompanion     bool
 }
 
+// SupportsEmbeddedMTP reports whether the target metadata identifies an
+// enabled embedded head. The loader still verifies the required tensors.
+func (s Speculation) SupportsEmbeddedMTP() bool {
+	return s.NextNPredictLayers > 0 && MTPEnabled(s.MTPArchitecture.Embedded())
+}
+
 // Modalities contains modalities declared by model metadata. Image support
 // still depends on the presence of a projection artifact.
 type Modalities struct {

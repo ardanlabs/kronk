@@ -187,7 +187,7 @@ func inputFromProfile(profile modelprofile.Profile, shards [][]gguf.TensorInfo, 
 	recurrentStateCopies := max(cfg.RecurrentStateCopies, 1)
 	// Embedded NextN weights alone do not imply a loaded draft context.
 	// Use the same runtime activation gate as model loading and planning.
-	embeddedMTP := att.NextNPredictLayers > 0 && modelprofile.MTPEnabled(profile.Speculation.MTPArchitecture)
+	embeddedMTP := profile.Speculation.SupportsEmbeddedMTP()
 	if recurrentStateCopies == 1 && embeddedMTP {
 		recurrentStateCopies = max(cfg.EmbeddedMTPStateCopies, 1)
 	}

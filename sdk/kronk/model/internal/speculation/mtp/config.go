@@ -23,11 +23,7 @@ type Artifact struct {
 // ResolvePlan validates the requested MTP artifacts before source selection.
 // Automatic mode can still use the embedded head after a companion mismatch.
 func ResolvePlan(ctx context.Context, log applog.Logger, file string, target, companion Artifact, cfg speculation.Config) (speculation.Plan, error) {
-	// Only a separate NemoChonk head is supported. Never enable LoadMTP
-	// on the target when a companion is missing or incompatible.
-	if target.Architecture == modelprofile.MTPArchitectureNemoChonkOwnKV {
-		target.Architecture = modelprofile.MTPArchitectureNone
-	}
+	target.Architecture = target.Architecture.Embedded()
 
 	// An unsupported companion must not silently select an embedded head
 	// when the caller explicitly requires MTP.

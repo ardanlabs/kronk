@@ -35,7 +35,7 @@ func TestQwen4ExpCompanionMTPResourceEstimates(t *testing.T) {
 		t.Fatalf("auto companion plan = %+v, %v, want companion MTP", plan, err)
 	}
 
-	if !mtpFilesEnabled([]string{file}) {
+	if !mtpFilesEnabled([]string{file}, mtpArtifactCompanion) {
 		t.Fatal("mtpFilesEnabled = false, want Qwen4Exp MTP enabled")
 	}
 	if got := SpeculativeContextCount(cfg); got != 2 {
@@ -102,7 +102,7 @@ func TestEmbeddedMTPBlockCount(t *testing.T) {
 			}
 			writeTestGGUF(t, file, metadata, "blk.40.nextn.eh_proj.weight", "blk.41.nextn.eh_proj.weight")
 			plan, err := resolveSpeculationPlan(t.Context(), nil, cfg)
-			if err != nil || plan.Source != speculationSourceNone || plan.LoadMTP || mtpFilesEnabled(cfg.ModelFiles) {
+			if err != nil || plan.Source != speculationSourceNone || plan.LoadMTP || mtpFilesEnabled(cfg.ModelFiles, mtpArtifactEmbedded) {
 				t.Errorf("two blocks: got %+v, %v, want target only without MTP resources", plan, err)
 			}
 			cfg.Speculation = SpeculationMTP
@@ -153,7 +153,7 @@ func TestResolveSpeculationPlanGLM5Next(t *testing.T) {
 	if plan.Source != speculationSourceNone || plan.LoadMTP {
 		t.Fatalf("resolveSpeculationPlan(auto) = %+v, want target-only plan", plan)
 	}
-	if mtpFilesEnabled([]string{file}) {
+	if mtpFilesEnabled([]string{file}, mtpArtifactEmbedded) {
 		t.Fatal("mtpFilesEnabled = true, want false for GLM5-Next")
 	}
 
@@ -194,6 +194,19 @@ func TestModelFilesLoadMTPUsesFirstShard(t *testing.T) {
 	}
 }
 
+func TestNemoChonkMTPResourceEstimates(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "mtp.gguf")
+	writeTestGGUF(t, file, map[string]any{
+		"general.architecture": "nemochonk", "nemochonk.block_count": uint32(41), "nemochonk.nextn_predict_layers": uint32(1),
+	}, "blk.40.nextn.eh_proj.weight")
+	if got := SpeculativeContextCount(Config{DrafterFile: file}); got != 2 {
+		t.Errorf("companion contexts: got %d, want 2", got)
+	}
+	if mtpFilesEnabled([]string{file}, mtpArtifactEmbedded) {
+		t.Error("NemoChonk companion reserved embedded MTP resources")
+	}
+}
+
 func TestSpeculationRejectsStrippedMTP(t *testing.T) {
 	for _, arch := range []string{"qwen35", "qwen35moe", "nemochonk"} {
 		t.Run(arch, func(t *testing.T) {
@@ -210,7 +223,7 @@ func TestSpeculationRejectsStrippedMTP(t *testing.T) {
 			if plan.Source != speculationSourceNone || plan.LoadMTP {
 				t.Fatalf("plan = %+v, want target only for missing MTP block 40", plan)
 			}
-			if mtpFilesEnabled([]string{file}) {
+			if mtpFilesEnabled([]string{file}, mtpArtifactEmbedded) {
 				t.Fatal("missing MTP weights reserve draft resources")
 			}
 			if _, err := resolveSpeculationPlan(context.Background(), nil, Config{ModelFiles: []string{file}, Speculation: SpeculationMTP}); err == nil {

@@ -310,8 +310,10 @@ func CapabilitiesForModel(metadata map[string]string, hasProjection bool, modelI
 func hasEmbeddedMTP(profile modelprofile.Profile) bool {
 	// Partial catalog headers can omit the architecture. When it is known,
 	// a NextN count alone does not establish a usable runtime.
-	return profile.Speculation.NextNPredictLayers > 0 &&
-		(profile.Architecture == "" || modelprofile.MTPEnabled(profile.Speculation.MTPArchitecture))
+	if profile.Architecture == "" {
+		return profile.Speculation.NextNPredictLayers > 0
+	}
+	return profile.Speculation.SupportsEmbeddedMTP()
 }
 
 // MTPSourceFor reports how a model supplies its MTP drafter. A companion
