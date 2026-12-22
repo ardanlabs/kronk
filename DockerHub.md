@@ -46,7 +46,7 @@ Models download automatically on first use.
 | `latest-vulkan` | Vulkan (works on AMD, Intel, NVIDIA)              | `linux/amd64`, `linux/arm64` |
 | `latest-all`    | CPU, CUDA and Vulkan                              | `linux/amd64`, `linux/arm64` |
 
-ROCm builds are paused because llama.cpp b13557 lacks an Ubuntu ROCm bundle.
+ROCm builds are paused because llama.cpp b13623 lacks an Ubuntu ROCm bundle.
 The `latest-rocm` tag may still point to an older release. Use `latest-vulkan`
 for AMD GPUs until ROCm builds resume.
 
