@@ -12,10 +12,10 @@ import (
 // asynchronous metrics collectors, and no query runs in the decode loop.
 func (m *Model) recordNativeMemory(ctx context.Context, estimate *vram.Result) {
 	args := []any{"model_id", m.modelInfo.ID, "tensor_bytes", m.modelInfo.Size}
-	if available, ok := getMemoryAvailable(); ok && available != 0 {
+	if available, err := llama.GetMemoryAvailable(); err == nil && available != 0 {
 		args = append(args, "available_ram_bytes", available)
 	}
-	if lazy, ok := modelLazySize(m.model); ok {
+	if lazy, err := llama.ModelLazySize(m.model); err == nil {
 		args = append(args, "lazy_bytes", lazy)
 	}
 	if estimate != nil {
@@ -43,31 +43,35 @@ func (m *Model) recordContextMemory(ctx context.Context, role string, lctx llama
 		return
 	}
 	mdl := llama.GetModel(lctx)
-	devices, known := modelDevices(mdl)
+	count, err := llama.ModelNDevices(mdl)
 	args := []any{"model_id", m.modelInfo.ID, "context", role, "shared_model", sharedModel,
 		"paired", llama.GetCtxOther(lctx) != 0}
-	if known {
-		args = append(args, "device_count", len(devices))
+	if err == nil {
+		args = append(args, "device_count", count)
 	}
-	if shareable, ok := getComputeShareable(lctx); ok {
+	if shareable, err := llama.GetComputeShareable(lctx); err == nil {
 		args = append(args, "compute_shareable", shareable)
 	}
-	if rows, ok := usesKVRows(lctx); ok {
+	if rows, err := llama.UsesKVRows(lctx); err == nil {
 		args = append(args, "uses_kv_rows", rows)
 	}
 	if mdl != m.model {
 		args = append(args, "tensor_bytes", llama.ModelSize(mdl))
-		if lazy, ok := modelLazySize(mdl); ok {
+		if lazy, err := llama.ModelLazySize(mdl); err == nil {
 			args = append(args, "lazy_bytes", lazy)
 		}
 	}
 	m.log(ctx, "context-memory", args...)
-	for _, dev := range devices {
+	for i := range count {
+		dev, err := llama.ModelGetDevice(mdl, i)
+		if err != nil || dev == 0 {
+			continue
+		}
 		deviceArgs := []any{"model_id", m.modelInfo.ID, "context", role, "device", llama.GGMLBackendDeviceName(dev)}
-		if tokens, ok := modelMoeCacheBorrowNTokens(mdl, dev); ok {
+		if tokens, err := llama.ModelMoECacheBorrowNTokens(mdl, dev); err == nil {
 			deviceArgs = append(deviceArgs, "moe_borrow_max_tokens", tokens)
 		}
-		if size, ok := getMoeCacheBorrowSize(lctx, dev); ok {
+		if size, err := llama.GetMoECacheBorrowSize(lctx, dev); err == nil {
 			deviceArgs = append(deviceArgs, "moe_borrow_bytes", size)
 		}
 		m.log(ctx, "device-memory", deviceArgs...)

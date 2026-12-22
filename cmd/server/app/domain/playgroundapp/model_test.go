@@ -136,6 +136,28 @@ func TestSessionConfigApplyTo_LoadMode(t *testing.T) {
 	}
 }
 
+func TestSessionConfigKVCacheOffload(t *testing.T) {
+	base := model.KVCacheOffload{Enabled: true, Directory: "/srv/kv"}
+	for _, tt := range []struct {
+		input    string
+		want     model.KVCacheOffload
+		override bool
+	}{
+		{`{}`, base, false},
+		{`{"kv_cache_offload":{"enabled":false}}`, model.KVCacheOffload{}, true},
+		{`{"kv_cache_offload":{"enabled":true,"directory":"/tmp/kv"}}`, model.KVCacheOffload{Enabled: true, Directory: "/tmp/kv"}, true},
+	} {
+		var cfg SessionConfig
+		if err := json.Unmarshal([]byte(tt.input), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		got := cfg.ApplyTo(model.Config{PtrKVCacheOffload: new(base)}).KVCacheOffload()
+		if got != tt.want || cfg.HasOverrides() != tt.override {
+			t.Errorf("%s: got %+v, override %t, want %+v, %t", tt.input, got, cfg.HasOverrides(), tt.want, tt.override)
+		}
+	}
+}
+
 func TestSessionConfigKVCacheMode(t *testing.T) {
 	for _, tt := range []struct {
 		input    string

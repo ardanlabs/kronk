@@ -119,6 +119,8 @@ func selectMemoryPolicy(input Input) memoryPolicy {
 		policy.compute = lfm3ComputeMemory
 	case input.ComputeKind == modelprofile.ComputeKimiK3:
 		policy.cache = kimiCache
+	case input.KVCacheOffload && !input.MTPContext && (input.Architecture == "kimi-k31" || isDSA(input.Architecture)):
+		policy.cache = offloadDSACache
 	case input.ComputeKind == modelprofile.ComputeInkling:
 		policy.compute = inklingComputeMemory
 		policy.cache = inklingCache

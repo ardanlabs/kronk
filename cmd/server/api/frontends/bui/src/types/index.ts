@@ -179,6 +179,11 @@ export interface PoolBudgetResponse {
 export type ModelLoadMode = 'auto' | 'mmap' | 'none' | 'mlock' | 'mmap+mlock' | 'direct-io';
 export type KVCacheMode = 'partitioned' | 'shared';
 
+export interface KVCacheOffload {
+  enabled: boolean;
+  directory: string;
+}
+
 export interface ModelConfig {
   'context-window': number;
   'prefill-batch-size': number;
@@ -189,6 +194,7 @@ export interface ModelConfig {
   'cache-type-k': string;
   'cache-type-v': string;
   'kv-cache-mode': KVCacheMode;
+  'kv-cache-offload'?: KVCacheOffload | null;
   'load-mode': ModelLoadMode;
   'flash-attention': string;
   'nseq-max': number;
@@ -315,6 +321,7 @@ export interface CatalogFiles {
 export interface VRAMInput {
   model_size_bytes: number;
   kv_cache_mode: KVCacheMode;
+  kv_cache_offload?: KVCacheOffload;
   context_window: number;
   block_count: number;
   head_count_kv: number;
@@ -367,6 +374,7 @@ export interface VRAM {
   expert_cpu_bytes?: number;
   kv_vram_bytes?: number;
   kv_cpu_bytes?: number;
+  kv_cache_offload_bytes?: number;
   total_system_ram_est?: number;
   unified_footprint: number;
   fit_assessment?: FitAssessment;
@@ -776,6 +784,7 @@ export interface AutoTuneResponse {
 export interface VRAMRequest {
   model_url?: string;
   kv_cache_mode?: KVCacheMode;
+  kv_cache_offload?: KVCacheOffload;
   model_urls?: string[];
   model_id?: string;
   context_window: number;
@@ -824,6 +833,7 @@ export interface PlaygroundSessionRequest {
 export interface PlaygroundModelConfig {
   'context_window'?: number;
   'kv_cache_mode'?: KVCacheMode;
+  'kv_cache_offload'?: KVCacheOffload;
   'prefill_batch_size'?: number;
   'prefill_batch_size_while_generating'?: number;
   'physical_batch_size'?: number;
@@ -864,7 +874,7 @@ export interface PlaygroundSessionResponse {
   session_id: string;
   cache_key?: string;
   status: string;
-  effective_config: Record<string, unknown>;
+  effective_config: Record<string, unknown> & { kv_cache_offload?: KVCacheOffload };
   input_capabilities?: InputCapabilities;
 }
 

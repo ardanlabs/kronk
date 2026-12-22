@@ -74,6 +74,8 @@ type VRAMInput struct {
 	KVCacheOnCPU        bool              `json:"kv_cache_on_cpu,omitempty"`
 	SWAFull             bool              `json:"swa_full"`
 	KVCacheMode         model.KVCacheMode `json:"kv_cache_mode"`
+
+	KVCacheOffload model.KVCacheOffload `json:"kv_cache_offload"`
 }
 
 // PerDeviceVRAM is the per-GPU VRAM split used when tensor_split /
@@ -170,6 +172,7 @@ type ModelConfig struct {
 	CacheTypeK                         model.GGMLType           `json:"cache-type-k"`
 	CacheTypeV                         model.GGMLType           `json:"cache-type-v"`
 	KVCacheMode                        model.KVCacheMode        `json:"kv-cache-mode"`
+	KVCacheOffload                     model.KVCacheOffload     `json:"kv-cache-offload"`
 	LoadMode                           model.LoadMode           `json:"load-mode"`
 	NUMA                               model.NUMAStrategy       `json:"numa,omitzero"`
 	FlashAttention                     model.FlashAttentionType `json:"flash-attention"`
@@ -229,6 +232,8 @@ type VRAMRequest struct {
 	DeviceCount       int64              `json:"device_count,omitempty"`
 	TensorSplit       []float64          `json:"tensor_split,omitempty"`
 
+	KVCacheOffload *model.KVCacheOffload `json:"kv_cache_offload,omitempty"`
+
 	AutoFit        bool    `json:"auto_fit,omitempty"`
 	GPUFreeBytes   []int64 `json:"gpu_free_bytes,omitempty"`
 	GPUCapacity    int64   `json:"gpu_capacity_bytes,omitempty"`
@@ -286,12 +291,13 @@ type VRAMResponse struct {
 	ExpertCPUBytes       int64 `json:"expert_cpu_bytes,omitempty"`
 
 	// KV cache placement and total system RAM estimate.
-	KVVRAMBytes       int64          `json:"kv_vram_bytes"`
-	KVCPUBytes        int64          `json:"kv_cpu_bytes"`
-	TotalSystemRAMEst int64          `json:"total_system_ram_est"`
-	UnifiedFootprint  int64          `json:"unified_footprint"`
-	AutoFitSucceeded  *bool          `json:"auto_fit_succeeded,omitempty"`
-	FitAssessment     *FitAssessment `json:"fit_assessment,omitempty"`
+	KVVRAMBytes         int64          `json:"kv_vram_bytes"`
+	KVCPUBytes          int64          `json:"kv_cpu_bytes"`
+	KVCacheOffloadBytes int64          `json:"kv_cache_offload_bytes"`
+	TotalSystemRAMEst   int64          `json:"total_system_ram_est"`
+	UnifiedFootprint    int64          `json:"unified_footprint"`
+	AutoFitSucceeded    *bool          `json:"auto_fit_succeeded,omitempty"`
+	FitAssessment       *FitAssessment `json:"fit_assessment,omitempty"`
 
 	// Per-device split (only populated when DeviceCount/TensorSplit
 	// were supplied on the request).
@@ -349,6 +355,7 @@ func toVRAMResponse(v vram.Result, repoFiles []HFRepoFile) VRAMResponse {
 	resp := VRAMResponse{
 		Input: VRAMInput{
 			KVCacheMode:         mode,
+			KVCacheOffload:      model.KVCacheOffload{Enabled: v.Input.KVCacheOffload},
 			ModelSizeBytes:      v.Input.ModelSizeBytes,
 			ContextWindow:       v.Input.ContextWindow,
 			BlockCount:          v.Input.BlockCount,
@@ -384,6 +391,7 @@ func toVRAMResponse(v vram.Result, repoFiles []HFRepoFile) VRAMResponse {
 		ExpertCPUBytes:       v.ExpertCPUBytes,
 		KVVRAMBytes:          v.KVVRAMBytes,
 		KVCPUBytes:           v.KVCPUBytes,
+		KVCacheOffloadBytes:  v.KVCacheOffloadBytes,
 		TotalSystemRAMEst:    v.TotalSystemRAMEst,
 		UnifiedFootprint:     v.UnifiedFootprint(),
 		RepoFiles:            repoFiles,
@@ -451,6 +459,7 @@ func vramConfigFromRMC(rmc models.ModelConfig) vram.Config {
 		ExpertLayersOnGPU: kronkConfig.ExpertLayersOnGPU(),
 		MoECacheSize:      kronkConfig.MoECacheSize(),
 		KVUnified:         kronkConfig.KVCacheMode() == model.KVCacheShared,
+		KVCacheOffload:    kronkConfig.KVCacheOffload().Enabled,
 		SWAFull:           resolveSWAFull(nil, kronkConfig.PtrSWAFull),
 	}
 }

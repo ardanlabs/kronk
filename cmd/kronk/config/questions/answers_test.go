@@ -24,6 +24,34 @@ func changesFor(t *testing.T, qs []Question, f source.Facts, a *Answers, existin
 	return out
 }
 
+func TestKVCacheOffloadAnswers(t *testing.T) {
+	qs := Chat()
+	f := sampleFacts()
+	a := NewAnswers(qs)
+	enabled, directory := "kv-cache-offload.enabled", "kv-cache-offload.directory"
+	f.Analysis.Model.Architecture = "llama"
+	if a.Applies(f, a.ByKey[enabled]) || a.Applies(f, a.ByKey[directory]) {
+		t.Fatal("offload questions shown for unsupported architecture")
+	}
+	f.Analysis.Model.Architecture = "qwen4exp"
+	if !a.Applies(f, a.ByKey[enabled]) || a.Applies(f, a.ByKey[directory]) {
+		t.Fatal("expected only the enable question by default")
+	}
+	*a.Sel[enabled] = "true"
+	*a.Sel[directory] = t.TempDir()
+	changes, err := Diff(qs, f, a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ToModelConfig(Apply(nil, changes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.ToKronkConfig().KVCacheOffload(); !got.Enabled || got.Directory != *a.Sel[directory] {
+		t.Errorf("got %+v, want offload enabled at %q", got, *a.Sel[directory])
+	}
+}
+
 func TestPrefillWhileGeneratingAnswer(t *testing.T) {
 	qs := Chat()
 	f := sampleFacts()

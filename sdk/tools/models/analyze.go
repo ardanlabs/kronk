@@ -197,10 +197,15 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 		cfg.PtrPhysicalBatchSize = nil
 	}
 
-	rope := ropeFactsFromGGUF(profile.Rope)
-	attn := attentionFactsFromGGUF(profile.Attention)
 	cfg = normalizeAnalysisConfig(cfg, trainingCtx)
 	runtimeCfg := cfg.ToKronkConfig()
+	kvCacheOffload := runtimeCfg.KVCacheOffload().Enabled
+	if kvCacheOffload {
+		vram.PrepareKVCacheOffload(&profile, md)
+	}
+	rope := ropeFactsFromGGUF(profile.Rope)
+	attn := attentionFactsFromGGUF(profile.Attention)
+
 	singlePhysicalBatch := (info.HasMTP || profile.Speculation.SupportsEmbeddedMTP()) &&
 		runtimeCfg.SpeculationMode() != model.SpeculationDisabled && runtimeCfg.SpeculationMode() != model.SpeculationClassic &&
 		(cfg.DraftModel == nil || cfg.DraftModel.ModelID == "")
@@ -334,6 +339,7 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 		separateDraft:       cfg.DraftModel != nil && cfg.DraftModel.ModelID != "",
 		kvCacheOnCPU:        cfg.PtrOffloadKQV != nil && !*cfg.PtrOffloadKQV,
 		kvUnified:           runtimeCfg.KVCacheMode() == model.KVCacheShared,
+		kvCacheOffload:      kvCacheOffload,
 		swaFull:             runtimeCfg.SWAFull(),
 	}
 	for _, device := range devs.Devices {
@@ -445,6 +451,7 @@ type profileInput struct {
 	decisionExecution   modelprofile.DecisionExecution
 	kvCacheOnCPU        bool
 	kvUnified           bool
+	kvCacheOffload      bool
 	swaFull             bool
 }
 
@@ -774,6 +781,7 @@ func calculateProfile(p profileInput, contextWindow, slots int64) vram.Result {
 		NUBatch:                     int64(physical),
 		OutputRows:                  outputRows,
 		KVUnified:                   p.kvUnified,
+		KVCacheOffload:              p.kvCacheOffload,
 		EmbeddingLength:             p.embLen,
 		GPULayers:                   gpuLayers,
 		KVCacheOnCPU:                p.kvCacheOnCPU,

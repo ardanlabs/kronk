@@ -2,6 +2,8 @@ package questions
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/ardanlabs/kronk/sdk/tools/models"
@@ -13,6 +15,12 @@ import (
 // and doesn't save until they are fixed.
 func Problems(mc models.ModelConfig) []string {
 	var out []string
+
+	if offload := mc.PtrKVCacheOffload; offload != nil && offload.Enabled && offload.Directory != "" {
+		if !filepath.IsAbs(offload.Directory) || strings.ContainsRune(offload.Directory, 0) {
+			out = append(out, "The KV cache offload directory must be an absolute path without NUL bytes or left blank.")
+		}
+	}
 
 	switch mc.CacheTypeV {
 	case model.GGMLTypeQ4_0, model.GGMLTypeQ4_1, model.GGMLTypeQ5_0, model.GGMLTypeQ5_1, model.GGMLTypeQ8_0:

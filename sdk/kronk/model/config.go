@@ -151,7 +151,8 @@ type AdapterConfig struct {
 // kronk.New preserves the enabled state for diagnostics without repeating the
 // hardware analysis.
 //
-// BasePath sets the root for automatic chat-template discovery in <BasePath>/jinja.
+// BasePath sets the root for automatic chat-template discovery in <BasePath>/jinja
+// and the default file-backed KV directory in <BasePath>/kv-cache-offload.
 // When empty, KRONK_BASE_PATH is used, falling back to ~/.kronk. An explicit
 // path takes precedence over the environment and does not search other roots.
 // It does not change model-file paths or separately configured library managers.
@@ -425,6 +426,7 @@ type Config struct {
 	JinjaFile                          string
 	JinjaScript                        string
 	PtrKVCacheMode                     *KVCacheMode
+	PtrKVCacheOffload                  *KVCacheOffload
 	LazyMode                           LazyMode
 	LoadMode                           LoadMode
 	Log                                applog.Logger
@@ -503,6 +505,14 @@ func (cfg Config) KVCacheMode() KVCacheMode {
 		return KVCachePartitioned
 	}
 	return *cfg.PtrKVCacheMode
+}
+
+// KVCacheOffload returns the file-backed cache settings, disabled by default.
+func (cfg Config) KVCacheOffload() KVCacheOffload {
+	if cfg.PtrKVCacheOffload == nil {
+		return KVCacheOffload{}
+	}
+	return *cfg.PtrKVCacheOffload
 }
 
 // ImageBatchTokenCapacity returns the explicit image-capacity floor, or zero.
@@ -649,6 +659,14 @@ func chatTemplateKwargsSummary(kwargs D) string {
 }
 
 // =============================================================================
+
+// KVCacheOffload configures temporary file storage for sparse attention KV
+// rows on Linux and macOS. An empty directory uses kv-cache-offload under
+// the Kronk base directory. The directory is ignored when disabled.
+type KVCacheOffload struct {
+	Enabled   bool   `yaml:"enabled" json:"enabled"`
+	Directory string `yaml:"directory" json:"directory"`
+}
 
 // MoEConfig configures Mixture of Experts tensor placement.
 // When nil, no MoE-specific behavior is applied.
@@ -817,17 +835,23 @@ func WithInsecureLogging(v bool) Option    { return func(c *Config) { c.PtrInsec
 func WithJinjaFile(v string) Option        { return func(c *Config) { c.JinjaFile = v } }
 func WithJinjaScript(v string) Option      { return func(c *Config) { c.JinjaScript = v } }
 func WithKVCacheMode(v KVCacheMode) Option { return func(c *Config) { c.PtrKVCacheMode = new(v) } }
-func WithLazyMode(v LazyMode) Option       { return func(c *Config) { c.LazyMode = v } }
-func WithLoadMode(v LoadMode) Option       { return func(c *Config) { c.LoadMode = v } }
-func WithLog(v applog.Logger) Option       { return func(c *Config) { c.Log = v } }
-func WithMainGPU(v int) Option             { return func(c *Config) { c.PtrMainGPU = new(v) } }
-func WithMoE(v *MoEConfig) Option          { return func(c *Config) { c.PtrMoE = v } }
-func WithModelFiles(v []string) Option     { return func(c *Config) { c.ModelFiles = v } }
-func WithNGpuLayers(v int) Option          { return func(c *Config) { c.PtrNGpuLayers = new(v) } }
-func WithNSeqMax(v int) Option             { return func(c *Config) { c.PtrNSeqMax = new(v) } }
-func WithNThreads(v int) Option            { return func(c *Config) { c.PtrNThreads = new(v) } }
-func WithNThreadsBatch(v int) Option       { return func(c *Config) { c.PtrNThreadsBatch = new(v) } }
-func WithPrefillBatchSize(v int) Option    { return func(c *Config) { c.PtrPrefillBatchSize = new(v) } }
+
+// WithKVCacheOffload configures file-backed KV storage for the target model.
+func WithKVCacheOffload(v KVCacheOffload) Option {
+	return func(c *Config) { c.PtrKVCacheOffload = new(v) }
+}
+
+func WithLazyMode(v LazyMode) Option    { return func(c *Config) { c.LazyMode = v } }
+func WithLoadMode(v LoadMode) Option    { return func(c *Config) { c.LoadMode = v } }
+func WithLog(v applog.Logger) Option    { return func(c *Config) { c.Log = v } }
+func WithMainGPU(v int) Option          { return func(c *Config) { c.PtrMainGPU = new(v) } }
+func WithMoE(v *MoEConfig) Option       { return func(c *Config) { c.PtrMoE = v } }
+func WithModelFiles(v []string) Option  { return func(c *Config) { c.ModelFiles = v } }
+func WithNGpuLayers(v int) Option       { return func(c *Config) { c.PtrNGpuLayers = new(v) } }
+func WithNSeqMax(v int) Option          { return func(c *Config) { c.PtrNSeqMax = new(v) } }
+func WithNThreads(v int) Option         { return func(c *Config) { c.PtrNThreads = new(v) } }
+func WithNThreadsBatch(v int) Option    { return func(c *Config) { c.PtrNThreadsBatch = new(v) } }
+func WithPrefillBatchSize(v int) Option { return func(c *Config) { c.PtrPrefillBatchSize = new(v) } }
 
 // WithPrefillBatchSizeWhileGenerating caps text prefill chunks while another
 // slot is generating, without changing native batch capacities. Values must be

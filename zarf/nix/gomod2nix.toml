@@ -119,8 +119,8 @@ schema = 3
     version = "v1.57.2"
     hash = "sha256-6+4TvgyBSVT6OTbkMrkwJzKz1+zulwhRGgAFljORafw="
   [mod."github.com/aws/smithy-go"]
-    version = "v1.31.2"
-    hash = "sha256-CSlz11DSxKPi7mxURZ2bRJ6PApSwI+SlzMLvTLSBEjc="
+    version = "v1.32.0"
+    hash = "sha256-+6UV7bX6XO187cHqOgXgc4WXIdpzuq6nn+vqaCDUlkI="
   [mod."github.com/beorn7/perks"]
     version = "v1.0.1"
     hash = "sha256-h75GUqfwJKngCJQVE5Ao5wnO3cfKD9lSIteoLp/3xJ4="
@@ -134,8 +134,8 @@ schema = 3
     version = "v0.3.0"
     hash = "sha256-otcMhI62ezoKGqzG7Owi/NROep7O0voJxp6bwXYg9+Q="
   [mod."github.com/cenkalti/backoff/v7"]
-    version = "v7.0.3"
-    hash = "sha256-sM0llrONocNF4l69xZimw1E4k/Man6yDQBvlEsHVTDc="
+    version = "v7.1.0"
+    hash = "sha256-6zU3258LMFYbRifGb1zqwV3eTCUhO78O36Szohsg4sI="
   [mod."github.com/cespare/xxhash/v2"]
     version = "v2.3.0"
     hash = "sha256-7hRlwSR+fos1kx4VZmJ/7snR7zHh8ZFKX+qqqqGcQpY="
@@ -146,8 +146,8 @@ schema = 3
     version = "v0.0.0-20261216112014-4a8c41abade1"
     hash = "sha256-/KQAc0bWcKBbNnu0Hfsh1yvsv1zVnPZeUW1HNQhFFMc="
   [mod."github.com/charmbracelet/x/ansi"]
-    version = "v0.12.1"
-    hash = "sha256-9eRwnkkJlE9NOREoS7UBkkzdtpwq7B4rLvqndHc9zXs="
+    version = "v0.12.2"
+    hash = "sha256-QNb1mr8p4i+zcqR3LrfsDxhG+ys5sEBZMiU+zuNPOSU="
   [mod."github.com/charmbracelet/x/exp/ordered"]
     version = "v0.1.0"
     hash = "sha256-e+71nPaTOvtRGz5TkhMKWNpyj3IRjuAkSluLpSclBgA="
@@ -257,8 +257,8 @@ schema = 3
     version = "v1.9.0"
     hash = "sha256-sRr/50k8Wra0PJLCJgSkIxvR+ce3PItx4HpFvVijGYk="
   [mod."github.com/hybridgroup/yzma"]
-    version = "v1.36.1-0.20261220070332-1b3f72d2152e"
-    hash = "sha256-XuovFHNOoZ8doipy9oCwEYeGc7ZZ2snieuSoWuVACZM="
+    version = "v1.36.1-0.20261222102104-14a5981397ed"
+    hash = "sha256-CmHQFl0a5LEorS8kjvnOu6gq2baza6SHwo9E0Z1mgyg="
   [mod."github.com/icza/bitio"]
     version = "v1.1.0"
     hash = "sha256-CtV/dr1L46cZ65EnK9DrBduZCaMnTGf4N2MnElCymtM="
@@ -296,11 +296,11 @@ schema = 3
     version = "v2.0.0"
     hash = "sha256-ZmegDY7E3+tLd+kkNal1aeq3nfNH/dlWPpXOJfI3L5Q="
   [mod."github.com/lucasb-eyer/go-colorful"]
-    version = "v1.4.1"
-    hash = "sha256-nY4QB5g4wsf/BNjtNBxzAbgE40kHDhYYYQMAQUHic60="
+    version = "v1.5.0"
+    hash = "sha256-WWJKewkwjNwgsyUwRTVftRA1pQlmwGONb4ZE5shGbTc="
   [mod."github.com/mattn/go-runewidth"]
-    version = "v0.0.33"
-    hash = "sha256-aY9geSlXzkLIEaF0jI+DGOjnQJQHv/2lXtoJxP7xyec="
+    version = "v0.0.34"
+    hash = "sha256-A1b6o49VivdDx0lWRfhwngzihPj36Sn1Wa8lbkgb9c0="
   [mod."github.com/maypok86/otter/v2"]
     version = "v2.4.0"
     hash = "sha256-fX6cR3WTJRUa+E9nG/k3m7X/qgufJx0+j9BpjtAhr9k="
@@ -470,13 +470,13 @@ schema = 3
     version = "v0.319.0"
     hash = "sha256-6i8qEZNSEnXllc5xdjfsES/M+Hd8yrrMOqn7KtHTYqg="
   [mod."google.golang.org/genproto"]
-    version = "v0.0.0-20261214173527-5f09e1c32006"
-    hash = "sha256-qVw2fRD+gUfBhxBj0vBZmoe+N6VIVutE0dHLpSg6AHQ="
+    version = "v0.0.0-20261221170044-6871568f69e5"
+    hash = "sha256-5gRjBBi1lJYt7oJy6Q4seRF1SoSKcbEGbBI8V6wK7uU="
   [mod."google.golang.org/genproto/googleapis/api"]
-    version = "v0.0.0-20261214173527-5f09e1c32006"
-    hash = "sha256-M+gqcfql9AkAfTq8FsmRzBP9x/qO8Pvu3/zHqabvJ1Q="
+    version = "v0.0.0-20261221170044-6871568f69e5"
+    hash = "sha256-iP6CtwiRxU3+CEkk9so8n51ghCy0YyKCGV9cihL8FH4="
   [mod."google.golang.org/genproto/googleapis/rpc"]
-    version = "v0.0.0-20261214173527-5f09e1c32006"
+    version = "v0.0.0-20261221170044-6871568f69e5"
     hash = "sha256-qBJJ3Go2HqyEE+jp6FMafhXbMBbA/PIXvbdROnLPAYA="
   [mod."google.golang.org/grpc"]
     version = "v1.86.0"

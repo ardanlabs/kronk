@@ -55,6 +55,9 @@ export const PARAM_TOOLTIPS = {
   flashAttention: 'Optimized attention algorithm that reduces VRAM usage and can improve speed. "Enabled" forces it on, "Disabled" forces it off, "Auto" lets the server decide based on model compatibility.',
   cacheType: 'KV cache precision. f16 = 16-bit float, f8_e4m3 = 8-bit float (FP8, distinct from q8_0), q8_0 = blockwise 8-bit integer quantization, q4_0 = 4-bit quantization. Lower precision reduces cache memory but can affect quality. FP8 requires model/backend support; see the manual for restrictions. Automatic tuning does not select FP8.',
   kvCacheMode: 'KV cache layout. Partitioned (default) gives each request slot a dedicated partition; Shared uses a common pool across slots. Requests remain isolated in both layouts, and per-request context limits are unchanged. Performance depends on the model and workload; neither layout is universally faster.',
+  kvCacheOffload: 'Back the KV cache with files on disk. Off by default. Only supported sparse models on Linux and macOS can use this option. Cached pages can still use RAM.',
+  kvCacheOffloadDirectory: 'Directory on the server for KV cache files. Leave blank to use <Kronk base>/kv-cache-offload. Disabling offload keeps this path but ignores it.',
+  kvCacheOffloadBytes: 'Estimated space for KV cache files on disk. This is not a measure of RAM saved; cached pages can still use RAM.',
   cacheMode: 'Caching strategy. None = clears KV state after each request. IMC (Incremental Message Cache) = keeps the conversation\'s KV state in a dedicated slot for fast multi-turn follow-ups.',
 
   // MoE configuration

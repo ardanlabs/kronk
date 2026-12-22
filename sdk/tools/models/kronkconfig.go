@@ -362,6 +362,7 @@ type ModelConfig struct {
 	PtrIncrementalCache                *bool                     `yaml:"incremental-cache,omitempty"`
 	PtrInsecureLogging                 *bool                     `yaml:"insecure-logging,omitempty"`
 	PtrKVCacheMode                     *model.KVCacheMode        `yaml:"kv-cache-mode,omitempty"`
+	PtrKVCacheOffload                  *model.KVCacheOffload     `yaml:"kv-cache-offload,omitempty"`
 	PtrLazyMode                        *model.LazyMode           `yaml:"lazy-mode,omitempty"`
 	PtrLoadMode                        *model.LoadMode           `yaml:"load-mode,omitempty"`
 	PtrMainGPU                         *int                      `yaml:"main-gpu,omitempty"`
@@ -438,6 +439,7 @@ func (mc ModelConfig) ToKronkConfig() model.Config {
 		PtrInsecureLogging:                 mc.PtrInsecureLogging,
 		JinjaFile:                          mc.Template,
 		PtrKVCacheMode:                     mc.PtrKVCacheMode,
+		PtrKVCacheOffload:                  mc.PtrKVCacheOffload,
 		LazyMode:                           model.DerefLazyMode(mc.PtrLazyMode),
 		LoadMode:                           model.DerefLoadMode(mc.PtrLoadMode),
 		PtrMainGPU:                         mc.PtrMainGPU,

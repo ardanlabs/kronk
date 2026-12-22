@@ -150,6 +150,12 @@ You can also open **VRAM Calculator** from an installed model or catalog entry.
 3. Compare the weights, KV cache or recurrent state, and compute buffers on
    each device with the memory available there.
 
+For supported sparse models on Linux or macOS, turn on **KV Cache Offload**
+to estimate temporary disk space. The mapped bytes also count toward host
+RAM. In the playground, leave **Offload Directory** empty for the server's
+default or enter an absolute path on the server. Loading the session checks
+the directory and available space. See [File-backed KV cache](https://www.kronkai.com/manual#file-backed-kv-cache).
+
 For example, increasing the context or the number of simultaneous requests
 can increase cache memory while the model weights stay the same. For sliding
 window attention (SWA), an explicit calculator choice takes precedence over

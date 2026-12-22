@@ -12,6 +12,7 @@ func TestProblems(t *testing.T) {
 	}{
 		"quantized V without flash": {map[string]any{"cache-type-v": "q8_0", "flash-attention": "disabled"}, "flash attention"},
 		"cache capacity too small":  {map[string]any{"nseq-max": 4, "queue-depth": 2, "imc-session-capacity": 4}, "at least 8"},
+		"relative offload path":     {map[string]any{"kv-cache-offload.enabled": true, "kv-cache-offload.directory": "cache"}, "absolute path"},
 		"shares per GPU":            {map[string]any{"devices": []any{"CUDA0", "CUDA1"}, "tensor-split": []any{1.0}}, "one per GPU"},
 		"projector twice":           {map[string]any{"proj-device": "CUDA1", "proj-on-cpu": true}, "projector"},
 		"keep top N without N":      {map[string]any{"moe.mode": "keep_top_n"}, "number of layers"},

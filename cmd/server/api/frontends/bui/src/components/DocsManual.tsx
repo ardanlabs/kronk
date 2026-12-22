@@ -293,7 +293,7 @@ kronk --help`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>ROCm builds are paused because llama.cpp b13557 lacks an Ubuntu ROCm bundle. The <code>latest-rocm</code> tag may still point to an older release. Use <code>latest-vulkan</code> for AMD GPUs until ROCm builds resume.</p>
+          <p>ROCm builds are paused because llama.cpp b13623 lacks an Ubuntu ROCm bundle. The <code>latest-rocm</code> tag may still point to an older release. Use <code>latest-vulkan</code> for AMD GPUs until ROCm builds resume.</p>
           <p>Versioned tags use the form <code>vX.Y.Z-&lt;variant&gt;</code>. Pin a versioned tag for a reproducible deployment; <code>latest-*</code> tags move when a release is published.</p>
           <p><strong>Local CPU container</strong></p>
           <p>This command binds the service only to the local machine and persists all state in a named volume:</p>
@@ -379,8 +379,8 @@ sudo chown -R 10001:10001 /srv/kronk`}</code></pre>
           <p>The default location is:</p>
           <pre className="code-block"><code className="language-text">{`~/.kronk/libraries/<os>/<arch>/<processor>/`}</code></pre>
           <p>Examples include <code>darwin/arm64/metal</code> and <code>linux/amd64/cuda</code>. You can install several bundles side by side. Installing one does not make it the default.</p>
-          <p>The llama.cpp b13557 release has no Linux ROCm bundle. For AMD GPUs on Linux amd64, set <code>KRONK_PROCESSOR=vulkan</code> for installation and startup or use the <code>latest-vulkan</code> container. Windows amd64 still has a ROCm bundle.</p>
-          <p>On macOS, llama.cpp b13557 provides CPU and Metal bundles for Apple Silicon only. On an Intel Mac, use the CLI with a remote Kronk server or supply a compatible local build as described below.</p>
+          <p>The llama.cpp b13623 release has no Linux ROCm bundle. For AMD GPUs on Linux amd64, set <code>KRONK_PROCESSOR=vulkan</code> for installation and startup or use the <code>latest-vulkan</code> container. Windows amd64 still has a ROCm bundle.</p>
+          <p>On macOS, llama.cpp b13623 provides CPU and Metal bundles for Apple Silicon only. On an Intel Mac, use the CLI with a remote Kronk server or supply a compatible local build as described below.</p>
           <p>Automatic selection favors a supported accelerator. CUDA 13 requires compute capability 7.5 or newer on every visible NVIDIA GPU. If any GPU is too old or <code>CUDA_VISIBLE_DEVICES</code> hides them all, Kronk prefers a supported ROCm or Vulkan runtime and otherwise selects CPU. If detection is inconclusive, Kronk retains CUDA.</p>
           <p>If the preferred accelerator bundle reports no device, the server can switch to another installed bundle of the same llama.cpp version that reports a working accelerator. It does not download alternatives or guarantee CPU fallback. Check the startup logs for the preferred and selected processors and the reason for the selection.</p>
           <p><code>KRONK_ARCH</code> and <code>KRONK_OS</code> select the bundle's target architecture and operating system. Set <code>KRONK_PROCESSOR</code> when automatic backend selection is not appropriate, such as deliberately running CPU inference on a GPU host. An explicit processor or library path disables the server's automatic runtime substitution; setting only the architecture or operating system does not.</p>
@@ -407,11 +407,12 @@ KRONK_PROCESSOR=cpu kronk server start --api-host=127.0.0.1:11435`}</code></pre>
           <p>Prefer the pinned build. <code>--upgrade</code> opts into the latest published llama.cpp build, which may be incompatible with the installed Kronk release:</p>
           <pre className="code-block"><code className="language-shell">{`kronk libs --local --upgrade`}</code></pre>
           <p>Use <code>kronk libs --help</code> for explicit version selection, cross-platform bundle installation, and removal. The compatibility matrix is kept in the repository <a href="https://github.com/ardanlabs/kronk#project-status">README</a>. Native backend environment settings and their restart requirements are covered in <a href="https://www.kronkai.com/manual#native-backend-environment-settings">Chapter 3</a>.</p>
-          <p>The 1.33.5 release candidate pins llama.cpp b13557. If you installed a newer build and need to restore this release's pinned bundle, stop the server and run the following command while online, then restart the server:</p>
-          <pre className="code-block"><code className="language-shell">{`kronk libs --local --version=b13557@sha256:4f01b99c0f137a66c6cfaf417281ef5b11095911728b145f1dc04a213318006b`}</code></pre>
+          <p>The 1.33.5 release candidate pins llama.cpp b13623. Earlier bundles such as b13557 are incompatible with this release's bindings and can crash during inference. To install the matching bundle, stop the server, run the following command while online, then restart the server:</p>
+          <pre className="code-block"><code className="language-shell">{`kronk libs --local \\
+  --version=b13623@sha256:e3dbaed1e2d2f73fdbd3b02e8d95957c0e8ea04041b176a6f974f5399710a6c4`}</code></pre>
           <p>Remove any conflicting <code>KRONK_LIB_VERSION</code> or automatic upgrade setting before restarting. For other Kronk releases, use their matching native version.</p>
           <h5>Remote GPUs with RPC</h5>
-          <p>If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers alongside Kronk's native runtime. b13557 uses RPC protocol 12 and cannot connect to protocol 11 servers. Use b13557 on both ends. This does not change Kronk's HTTP API or affect inference using only local CPUs/GPUs.</p>
+          <p>If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers alongside Kronk's native runtime. b13623 uses RPC protocol 12 and cannot connect to protocol 11 servers. Use b13623 on both ends. This does not change Kronk's HTTP API or affect inference using only local CPUs/GPUs.</p>
           <p>Check that your local bundle includes the RPC backend and the remote host has the RPC server. Availability varies by build. On Linux, check dependencies with <code>ldd /path/to/libggml-rpc.so</code>. On Debian/Ubuntu, install <code>libgomp1</code> for OpenMP. RDMA builds also require <code>libibverbs1</code>, <code>librdmacm1</code>, and compatible hardware, drivers, and networking. TCP-only builds do not need the RDMA packages.</p>
           <h4 id="openvino-preview-bundles">OpenVINO preview bundles</h4>
           <p>OpenVINO targets Intel CPUs, GPUs, and NPUs on Linux amd64 and Windows amd64. For AMD GPUs use ROCm or Vulkan. For NVIDIA GPUs use CUDA.</p>
@@ -436,14 +437,14 @@ kronk server start`}</code></pre>
           <p>On Linux and Windows, <code>GGML_OPENVINO_MEMORY_OPTIMIZE=1</code> can use temporary disk space during CPU or GPU model loading and compilation. Allow more free space than the model size on a writable disk. Use <code>GGML_OPENVINO_COMPILE_MEM_SPILL_DIR</code> to choose the directory or <code>GGML_OPENVINO_COMPILE_MEM_SPILL=0</code> to avoid these writes at the cost of potentially higher RAM use. Windows does not support the fractional RAM limit available on Linux 5.4 and newer.</p>
           <h5>Reusing compiled models after an upgrade</h5>
           <p>Set <code>GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR</code> to reuse compiled models across starts. <code>GGML_OPENVINO_CACHE_DIR</code> controls a separate plugin cache. Neither cache stores conversation history or requires clearing Kronk's IMC.</p>
-          <p>The b13557 runtime uses compiled-model cache revision 18. Use a new directory and keep the old one for rollback. To build the cache for an Intel NPU on Linux, stop the server and run:</p>
+          <p>The b13623 runtime uses compiled-model cache revision 18. Use a new directory and keep the old one for rollback. To build the cache for an Intel NPU on Linux, stop the server and run:</p>
           <pre className="code-block"><code className="language-shell">{`KRONK_PROCESSOR=openvino \\
 GGML_OPENVINO_DEVICE=NPU \\
-GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13557" \\
+GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13623" \\
 GGML_OPENVINO_SELF_CONTAINED_MMAP=0 \\
 kronk server start`}</code></pre>
           <p>Run each intended workload once. Keep the same model, device, context size, cache directory, and compilation settings on later starts. On NPU, you can then set <code>GGML_OPENVINO_SELF_CONTAINED_MMAP=1</code> to reduce peak RAM use. With the compiled-model cache enabled, this setting fails if a required model is missing from the cache. Set it back to <code>0</code> to rebuild.</p>
-          <p>For other device-specific settings and restrictions, see the <a href="https://github.com/ggml-org/llama.cpp/blob/b13557/docs/backend/OPENVINO.md">OpenVINO guide for b13557</a>.</p>
+          <p>For other device-specific settings and restrictions, see the <a href="https://github.com/ggml-org/llama.cpp/blob/b13623/docs/backend/OPENVINO.md">OpenVINO guide for b13623</a>.</p>
           <h4 id="bucky-and-malina-libraries">Bucky and Malina libraries</h4>
           <p>Speech-to-text and image generation use separate bundles. To install them explicitly without a running server:</p>
           <pre className="code-block"><code className="language-shell">{`kronk bucky libs --local
@@ -734,6 +735,19 @@ malina-models:
   kv-cache-mode: shared`}</code></pre>
           <p>The default, <code>partitioned</code>, gives each slot a dedicated context-window-sized partition. <code>shared</code> uses one aggregate pool. Both request total context capacity of <code>context-window × nseq-max</code>, isolate attention between requests, and keep Kronk's per-request context limit unchanged. Shared mode does not reserve a physical partition for each slot.</p>
           <p>Shared mode can improve throughput for concurrent requests but can also use more working memory and slow down long conversations. Compare both modes with your workload. Restart the server after changing the YAML setting.</p>
+          <h4 id="file-backed-kv-cache">File-backed KV cache</h4>
+          <p>On Linux and macOS, <code>kv-cache-offload</code> can move the target model's sparse attention keys and values into a temporary memory-mapped file. This can free GPU memory for longer contexts. It is <strong>off by default</strong>. Enable it for an individual model in <code>model_config.yaml</code>, then restart the server:</p>
+          <pre className="code-block"><code className="language-yaml">{`unsloth/Qwen4-35B-A3B-UD-Q2_K_XL:
+  context-window: 8192
+  nseq-max: 2
+  kv-cache-offload:
+    enabled: true
+    directory: ""`}</code></pre>
+          <p>An empty or omitted <code>directory</code> uses <code>kv-cache-offload</code> under the Kronk base directory, normally <code>~/.kronk/kv-cache-offload</code>. <code>KRONK_BASE_PATH</code> changes that root. To use another drive, specify an absolute path on the server, for example <code>directory: /mnt/ssd/kronk-kv</code>. In a container, use the mounted path inside the container. Set <code>enabled: false</code> to ignore the directory without removing it from the configuration.</p>
+          <p>The SDK equivalent is <code>model.WithKVCacheOffload(model.KVCacheOffload&#123;Enabled: true&#125;)</code>. Set <code>Directory</code> for a custom location. <code>model.WithBasePath</code> takes precedence over <code>KRONK_BASE_PATH</code> for the default location.</p>
+          <p>The model must have eligible sparse layers. Supported GGUF architectures are <code>qwen4exp</code>, <code>nemochonk</code>, <code>kimi-k31</code>, <code>deepseek32</code>, <code>glm-dsa</code>, <code>dots3note</code>, <code>hy_v4</code> and <code>mistral-large4</code>. Not every checkpoint has eligible layers. Other KV rows retain their normal placement. Indexers, recurrent state and draft contexts do not move into the file. The setting does not change slot isolation, the per-request context limit or IMC persistence.</p>
+          <p>Kronk creates missing directories and checks that the server can create and remove files and has space for the estimated mapping. Loading fails if these checks fail or the model is unsupported. Free space is <strong>not reserved</strong>. Leave room for other models and disk activity: running out of space while writing mapped pages can crash the process. Use a private, fast local volume. The file can contain request data. It is unlinked when opened and its space is released when the context closes. It cannot restore a conversation.</p>
+          <p>The VRAM calculator counts the mapped bytes toward host RAM because the OS can keep those pages resident. Do not add the file size to the RAM estimate again. On unified memory, plan for the full working set. Page faults and disk I/O can slow generation, especially with concurrent requests. Compare the same workload with offload disabled before increasing the context window.</p>
           <h4 id="flash-attention">Flash Attention</h4>
           <p>Flash Attention can reduce attention memory traffic and improve performance, especially at longer contexts:</p>
           <pre className="code-block"><code className="language-yaml">{`unsloth/Qwen3-0.6B-Q8_0:
@@ -1255,6 +1269,16 @@ models:
                 <td><code>kv-cache-mode</code></td>
                 <td><code>partitioned</code> (default), <code>shared</code></td>
                 <td>Dedicated slot partitions or shared aggregate KV capacity</td>
+              </tr>
+              <tr>
+                <td><code>kv-cache-offload.enabled</code></td>
+                <td>Boolean, default <code>false</code></td>
+                <td>Map eligible sparse KV rows to a temporary file on Linux or macOS</td>
+              </tr>
+              <tr>
+                <td><code>kv-cache-offload.directory</code></td>
+                <td>Absolute path, default <code>""</code></td>
+                <td>Empty uses <code>kv-cache-offload</code> under the Kronk base directory; ignored when disabled</td>
               </tr>
               <tr>
                 <td><code>flash-attention</code></td>
@@ -6652,6 +6676,7 @@ fi`}</code></pre>
             <li>Select the devices, cache placement, layer and expert offload, and tensor split.</li>
             <li>Compare the weights, KV cache or recurrent state, and compute buffers on each device with the memory available there.</li>
           </ol>
+          <p>For supported sparse models on Linux or macOS, turn on <strong>KV Cache Offload</strong> to estimate temporary disk space. The mapped bytes also count toward host RAM. In the playground, leave <strong>Offload Directory</strong> empty for the server's default or enter an absolute path on the server. Loading the session checks the directory and available space. See <a href="https://www.kronkai.com/manual#file-backed-kv-cache">File-backed KV cache</a>.</p>
           <p>For example, increasing the context or the number of simultaneous requests can increase cache memory while the model weights stay the same. For sliding window attention (SWA), an explicit calculator choice takes precedence over an installed model's <code>swa-full</code> setting. If neither specifies a value, the runtime default applies. Leaving the control unset does not guarantee compact SWA.</p>
           <p>The estimate neither reserves memory nor guarantees that the model will load. Leave headroom and check <strong>System → Running</strong> after loading. See <a href="https://www.kronkai.com/manual#chapter-3-model-configuration">Chapter 3</a> for sizing guidance.</p>
           <h4 id="1344-translator">13.4.4 Translator</h4>

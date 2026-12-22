@@ -67,6 +67,7 @@ type Config struct {
 	ExpertLayersOnGPU      int64         // 0 = all experts on CPU.
 	MoECacheSize           int64         // GPU expert-cache budget in bytes per context; ignored for dense models.
 	KVCacheOnCPU           bool          // Move KV cache off the GPU (offload-kqv: false).
+	KVCacheOffload         bool          // Map eligible target sparse attention K/V in a host file.
 	KVUnified              bool          // Share aggregate KV capacity across sequences.
 	SWAFull                bool          // Size SWA layers against the full context window.
 	VTransposed            bool          // Size V using the model-wide transposed layout.
@@ -144,6 +145,7 @@ type Input struct {
 	ExpertLayersOnGPU           int64                    // 0 = all experts on CPU
 	MoECacheSize                int64                    // GPU expert-cache budget in bytes per context.
 	KVCacheOnCPU                bool                     // Move KV cache off the GPU (offload-kqv: false)
+	KVCacheOffload              bool                     // Map eligible target sparse attention K/V in a host file.
 	SWAFull                     bool                     // Size SWA layers against the full context window.
 	VTransposed                 bool                     // Size V using the model-wide transposed layout.
 	cacheLayerDevices           []int                    // Internal placement for shared compressed-cache mirrors.
@@ -183,12 +185,12 @@ type Result struct {
 	ExpertGPUBytes       int64
 	ExpertCPUBytes       int64
 
-	// KV cache placement and total system RAM estimate. When
-	// Input.KVCacheOnCPU is true, KVCPUBytes == SlotMemory and
-	// KVVRAMBytes == 0; otherwise the inverse.
-	KVVRAMBytes       int64
-	KVCPUBytes        int64
-	TotalSystemRAMEst int64
+	// KVCPUBytes includes the full mapped file, even before pages are touched.
+	// KVVRAMBytes + KVCPUBytes equals SlotMemory.
+	KVVRAMBytes         int64
+	KVCPUBytes          int64
+	KVCacheOffloadBytes int64 // File-backed subset of KVCPUBytes, including page padding.
+	TotalSystemRAMEst   int64
 
 	// Per-device breakdown (populated by CalculatePerDevice when
 	// tensor_split / device_count are passed by the caller).
@@ -268,7 +270,11 @@ func Calculate(input Input) Result {
 
 	computeBufferEst, computeBufferCPU := compute.GPUBytes(), compute.CPUBytes()
 
-	kvVRAMBytes, kvCPUBytes := placeCache(input, kv, gpuLayers)
+	kvVRAMBytes, kvCPUBytes, mapped := placeCache(input, kv, gpuLayers)
+	if mapped > 0 {
+		kv.SlotMemory = kvVRAMBytes + kvCPUBytes
+		kv.KVPerSlot = kv.SlotMemory / max(input.Slots, 1)
+	}
 
 	totalVRAM := modelWeightsGPU + kvVRAMBytes + computeBufferEst + moeCacheBytes
 	totalSystemRAMEst := modelWeightsCPU + kvCPUBytes + computeBufferCPU
@@ -295,6 +301,7 @@ func Calculate(input Input) Result {
 		ExpertCPUBytes:       expertsCPU,
 		KVVRAMBytes:          kvVRAMBytes,
 		KVCPUBytes:           kvCPUBytes,
+		KVCacheOffloadBytes:  mapped,
 		TotalSystemRAMEst:    totalSystemRAMEst,
 	}
 }

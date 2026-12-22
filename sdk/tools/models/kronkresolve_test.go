@@ -382,6 +382,37 @@ func TestModelConfigLoadMode(t *testing.T) {
 	}
 }
 
+func TestModelConfigKVCacheOffload(t *testing.T) {
+	base := model.KVCacheOffload{Enabled: true, Directory: "/srv/kv"}
+	for _, tt := range []struct {
+		input string
+		want  model.KVCacheOffload
+	}{
+		{"{}", base},
+		{"kv-cache-offload:\n  enabled: false", model.KVCacheOffload{}},
+		{"kv-cache-offload:\n  enabled: true", model.KVCacheOffload{Enabled: true}},
+		{"kv-cache-offload:\n  enabled: true\n  directory: /tmp/kv", model.KVCacheOffload{Enabled: true, Directory: "/tmp/kv"}},
+	} {
+		var override ModelConfig
+		if err := yaml.UnmarshalStrict([]byte(tt.input), &override); err != nil {
+			t.Fatal(err)
+		}
+		cfg := ModelConfig{PtrKVCacheOffload: new(base)}
+		MergeModelConfig(&cfg, override)
+		data, err := yaml.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var restored ModelConfig
+		if err := yaml.UnmarshalStrict(data, &restored); err != nil {
+			t.Fatal(err)
+		}
+		if got := restored.ToKronkConfig(); got.PtrKVCacheOffload == nil || got.KVCacheOffload() != tt.want {
+			t.Errorf("%s: got %+v, want %+v", tt.input, got.PtrKVCacheOffload, tt.want)
+		}
+	}
+}
+
 func TestModelConfigKVCacheMode(t *testing.T) {
 	base := ModelConfig{PtrKVCacheMode: new(model.KVCacheShared)}
 	for _, tt := range []struct {

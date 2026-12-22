@@ -2,6 +2,7 @@
 package show
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/ardanlabs/kronk/cmd/kronk/client"
 	"github.com/ardanlabs/kronk/cmd/kronk/kronk/metadatafmt"
 	"github.com/ardanlabs/kronk/cmd/server/app/domain/toolapp"
+	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
 
@@ -98,6 +100,7 @@ func printWeb(mi toolapp.ModelInfoResponse) {
 		fmt.Printf("Cache Type K:      %s\n", mi.ModelConfig.CacheTypeK)
 		fmt.Printf("Cache Type V:      %s\n", mi.ModelConfig.CacheTypeV)
 		fmt.Printf("KV Cache Layout:   %s\n", mi.ModelConfig.KVCacheMode)
+		printKVCacheOffload(mi.ModelConfig.KVCacheOffload)
 		fmt.Printf("Incremental Cache:   %s\n", formatBoolPtr(mi.ModelConfig.PtrIncrementalCache))
 		if mi.ModelConfig.RopeScaling.String() != "none" {
 			fmt.Printf("RoPE Scaling:      %s\n", mi.ModelConfig.RopeScaling)
@@ -150,7 +153,9 @@ func printLocal(fi models.FileInfo, mi models.ModelInfo, rmc models.ModelConfig)
 	fmt.Printf("IMC Sessions:      %s\n", formatIntPtr(rmc.PtrIMCSessionCapacity))
 	fmt.Printf("Cache Type K:      %s\n", rmc.CacheTypeK)
 	fmt.Printf("Cache Type V:      %s\n", rmc.CacheTypeV)
-	fmt.Printf("KV Cache Layout:   %s\n", rmc.ToKronkConfig().KVCacheMode())
+	cfg := rmc.ToKronkConfig()
+	fmt.Printf("KV Cache Layout:   %s\n", cfg.KVCacheMode())
+	printKVCacheOffload(cfg.KVCacheOffload())
 	fmt.Printf("Incremental Cache:   %s\n", formatBoolPtr(rmc.PtrIncrementalCache))
 	if rmc.RopeScaling.String() != "none" {
 		fmt.Printf("RoPE Scaling:      %s\n", rmc.RopeScaling)
@@ -192,6 +197,13 @@ func formatBytes(b int64) string {
 		return fmt.Sprintf("%.2f KB", float64(b)/float64(kb))
 	default:
 		return fmt.Sprintf("%d bytes", b)
+	}
+}
+
+func printKVCacheOffload(offload model.KVCacheOffload) {
+	fmt.Printf("KV Cache Offload:  %t\n", offload.Enabled)
+	if offload.Enabled {
+		fmt.Printf("KV Cache Directory: %s\n", cmp.Or(offload.Directory, "<Kronk base>/kv-cache-offload"))
 	}
 }
 

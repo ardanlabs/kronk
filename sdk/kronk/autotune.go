@@ -75,6 +75,7 @@ func ResolveAutoTuneConfig(ctx context.Context, cfg model.Config, budget *models
 		CacheTypeK:                 cfg.CacheTypeK,
 		CacheTypeV:                 cfg.CacheTypeV,
 		PtrKVCacheMode:             cfg.PtrKVCacheMode,
+		PtrKVCacheOffload:          cfg.PtrKVCacheOffload,
 		FlashAttention:             cfg.PtrFlashAttention,
 		PtrSplitMode:               cfg.PtrSplitMode,
 		PtrNGpuLayers:              cfg.PtrNGpuLayers,

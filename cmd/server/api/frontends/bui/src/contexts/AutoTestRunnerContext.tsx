@@ -639,6 +639,7 @@ export function AutoTestRunnerProvider({ children }: { children: ReactNode }) {
                 const resp = await api.calculateVRAM({
                   model_id: sessionSeed.model_id,
                   kv_cache_mode: sessionSeed.base_config.kv_cache_mode ?? vramInput.kv_cache_mode ?? 'partitioned',
+                  kv_cache_offload: sessionSeed.base_config.kv_cache_offload ?? vramInput.kv_cache_offload,
                   context_window: ctxWindow,
                   bytes_per_element: bpe,
                   slots,

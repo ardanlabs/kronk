@@ -391,6 +391,7 @@ export default function CatalogList() {
         bytes_per_element: 1,
         slots: 2,
         expert_layers_on_gpu: EXPERTS_ALL_ON_GPU,
+        kv_cache_offload: modelInfo?.model_config?.['kv-cache-offload'] ?? undefined,
         swa_full: modelInfo?.swa_full_default,
       });
       if (signal?.cancelled) return;
@@ -403,7 +404,7 @@ export default function CatalogList() {
         setRemoteVramLoading(curr => curr === id ? null : curr);
       }
     }
-  }, [modelInfo?.swa_full_default]);
+  }, [modelInfo?.swa_full_default, modelInfo?.model_config?.['kv-cache-offload']]);
 
   // Auto-fetch when VRAM tab is opened for a non-downloaded model
   useEffect(() => {

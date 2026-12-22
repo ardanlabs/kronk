@@ -331,6 +331,7 @@ func (a *app) calculateVRAM(ctx context.Context, r *http.Request) web.Encoder {
 	var configuredSWAFull *bool
 	var nUBatch int64
 	kronkConfig := model.Config{}
+
 	if req.ModelID != "" {
 		modelConfig, err := a.pool.Kronk.ResolvedModelConfig(req.ModelID)
 		if err != nil {
@@ -340,9 +341,14 @@ func (a *app) calculateVRAM(ctx context.Context, r *http.Request) web.Encoder {
 		kronkConfig = modelConfig.ToKronkConfig()
 		nUBatch = int64(kronkConfig.BatchBaseSize())
 	}
+
 	swaFull := resolveSWAFull(req.SWAFull, configuredSWAFull)
 	if req.KVCacheMode != nil {
 		kronkConfig.PtrKVCacheMode = req.KVCacheMode
+	}
+
+	if req.KVCacheOffload != nil {
+		kronkConfig.PtrKVCacheOffload = req.KVCacheOffload
 	}
 
 	cfg := vram.Config{
@@ -357,6 +363,7 @@ func (a *app) calculateVRAM(ctx context.Context, r *http.Request) web.Encoder {
 		MoECacheSize:      req.MoECacheSize,
 		KVCacheOnCPU:      req.KVCacheOnCPU,
 		KVUnified:         kronkConfig.KVCacheMode() == model.KVCacheShared,
+		KVCacheOffload:    kronkConfig.KVCacheOffload().Enabled,
 		SWAFull:           swaFull,
 	}
 
@@ -398,6 +405,8 @@ func (a *app) calculateVRAM(ctx context.Context, r *http.Request) web.Encoder {
 	}
 
 	resp := toVRAMResponse(v, repoFiles)
+	resp.Input.KVCacheOffload.Directory = kronkConfig.KVCacheOffload().Directory
+
 	// CPU share is execution tuning for config export, not a memory discount.
 	resp.Input.MoECacheCPUShare = req.MoECacheCPUShare
 	resp.AutoFitSucceeded = autoFitSucceeded
@@ -527,7 +536,9 @@ func (a *app) showModel(ctx context.Context, r *http.Request) web.Encoder {
 	var vramResp *VRAMResponse
 	if v, err := a.models.CalculateVRAM(modelID, vramConfigFromRMC(rmc)); err == nil {
 		vr := toVRAMResponse(v, nil)
-		vr.Input.MoECacheCPUShare = rmc.ToKronkConfig().MoECacheCPUShare()
+		kronkConfig := rmc.ToKronkConfig()
+		vr.Input.KVCacheOffload.Directory = kronkConfig.KVCacheOffload().Directory
+		vr.Input.MoECacheCPUShare = kronkConfig.MoECacheCPUShare()
 		vramResp = &vr
 	} else {
 		a.log.Info(ctx, "show-model: calculate-vram", "ERROR", err)

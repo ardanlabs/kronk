@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -31,8 +33,16 @@ func TestMTPIMCRollbackForks(t *testing.T) {
 		"unsloth/gemma-4-26B-A4B-it-UD-Q4_K_M",
 		"unsloth/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-UD-Q4_K_XL",
 	} {
-		for _, swaFull := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/swa-full=%t", id, swaFull), func(t *testing.T) {
+		type variant struct {
+			name             string
+			swaFull, offload bool
+		}
+		cases := []variant{{name: "swa-full=false"}, {name: "swa-full=true", swaFull: true}}
+		if runtime.GOOS == "darwin" && id == "unsloth/Qwen4-35B-A3B-UD-Q2_K_XL" {
+			cases = append(cases, variant{name: "kv-cache-offload", offload: true})
+		}
+		for _, tc := range cases {
+			t.Run(id+"/"+tc.name, func(t *testing.T) {
 				if runtime.GOOS == "linux" && id == "unsloth/Qwen4-35B-A3B-UD-Q2_K_XL" {
 					t.Skip("Qwen4 rollback test disabled on Linux due to CI host memory exhaustion")
 				}
@@ -47,6 +57,9 @@ func TestMTPIMCRollbackForks(t *testing.T) {
 				var restored int
 				var seedLog []string
 				log := func(_ context.Context, msg string, args ...any) {
+					if msg == "kv-cache-offload" {
+						t.Logf("offload: %v", args)
+					}
 					if msg == "request-lifecycle" {
 						var seed, source any
 						for i := 0; i+1 < len(args); i += 2 {
@@ -77,8 +90,14 @@ func TestMTPIMCRollbackForks(t *testing.T) {
 						}
 					}
 				}
+				var offload model.KVCacheOffload
+				if tc.offload {
+					offload.Enabled = true
+					offload.Directory = filepath.Join(t.TempDir(), "sparse kv")
+				}
 				krn, err := kronk.New(model.WithModelFiles(path.ModelFiles), model.WithDrafterFile(path.DraftFile),
-					model.WithSpeculationMode(model.SpeculationMTP), model.WithSWAFull(swaFull),
+					model.WithSpeculationMode(model.SpeculationMTP), model.WithSWAFull(tc.swaFull),
+					model.WithKVCacheOffload(offload),
 					model.WithFlashAttention(model.FlashAttentionEnabled),
 					model.WithContextWindow(8192), model.WithNSeqMax(2), model.WithPrefillBatchSize(512),
 					model.WithIncrementalCache(true), model.WithCacheMinTokens(64), model.WithLog(log))
@@ -88,6 +107,11 @@ func TestMTPIMCRollbackForks(t *testing.T) {
 				t.Cleanup(func() {
 					if err := krn.Unload(context.Background()); err != nil {
 						t.Error(err)
+					}
+					if offload.Enabled {
+						if files, err := os.ReadDir(offload.Directory); err != nil || len(files) != 0 {
+							t.Errorf("offload directory after unload: got %v, %v, want empty directory", files, err)
+						}
 					}
 				})
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
