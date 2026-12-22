@@ -78,10 +78,10 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		}
 
 		// Snapshot the ticket before checking the cache so a restoration
-		// between the two can't leave us waiting on a fresh ticket. Only
-		// this flight can load the key, so a miss with a ticket means the
-		// previous handle is still being evicted.
-		var timeout <-chan time.Time
+		// between the two can't leave us waiting on a fresh ticket. A read
+		// spanning TTL expiry can refresh the entry after a miss without
+		// triggering eviction, so recheck even if the ticket stays open.
+		var timeout, recheck <-chan time.Time
 		for {
 			t := c.ticket(req.Key)
 			if h, exists := c.cache.GetIfPresent(req.Key); exists {
@@ -100,16 +100,20 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 			}
 			if timeout == nil {
 				timeout = time.After(maxEvictionWait)
+				if c.ttl > 0 {
+					recheck = time.Tick(10 * time.Millisecond)
+				}
 			}
 			select {
 			case <-t.done:
-				if c.loadsCtx.Err() != nil {
-					return zero, ErrPoolClosed
-				}
+			case <-recheck:
 			case <-c.loadsCtx.Done():
 				return zero, ErrPoolClosed
 			case <-timeout:
 				return zero, fmt.Errorf("acquire: timeout waiting for key[%s] to unload: %w", req.Key, ErrServerBusy)
+			}
+			if c.loadsCtx.Err() != nil {
+				return zero, ErrPoolClosed
 			}
 		}
 

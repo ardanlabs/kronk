@@ -262,6 +262,44 @@ func newUnloadPool(t *testing.T, pl *preparedLoader, ttl time.Duration) (*Pool[*
 	return p, req
 }
 
+func TestAcquireDuringTTLRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pl := &preparedLoader{}
+		p, err := New(Config{
+			Log:      func(context.Context, string, ...any) {},
+			Resman:   newTestResourceManager(t),
+			MaxItems: 1,
+			TTL:      2 * time.Minute,
+		}, pl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer p.cache.StopAllGoroutines()
+
+		// Model the gap between a miss at expiry and an earlier read
+		// extending the same entry's TTL. No eviction closes the ticket.
+		req := loader.LoadRequest{ModelID: "a", Key: "a"}
+		p.tickets[req.Key] = &poolTicket{done: make(chan struct{})}
+		old := &preparedHandle{}
+		go func() {
+			synctest.Wait()
+			p.cache.Set(req.Key, old)
+		}()
+
+		start := time.Now()
+		got, err := p.Acquire(t.Context(), req)
+		if err != nil || got != old {
+			t.Fatalf("Acquire: got %p, %v, want refreshed handle %p, nil", got, err, old)
+		}
+		if elapsed := time.Since(start); elapsed >= time.Second {
+			t.Errorf("Acquire waited %v for a refreshed handle", elapsed)
+		}
+		if pl.prepareCalls != 0 || old.unloadCalls.Load() != 0 {
+			t.Error("refresh should not load or unload a model")
+		}
+	})
+}
+
 func TestAcquireDuringUnload(t *testing.T) {
 	for _, tt := range []struct {
 		name      string
