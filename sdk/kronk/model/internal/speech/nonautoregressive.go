@@ -38,7 +38,8 @@ func (n *NonAutoregressive) Start(input *mtmd.HelperGenAudioInput) error {
 }
 
 // Step encodes the segment or returns its complete waveform. Native encoding
-// and vocoding calls cannot be interrupted; cancellation is checked around them.
+// and vocoding calls cannot be interrupted. The scheduler handles cancellation
+// after the step so it can stop the engine on a fatal decoder error.
 func (n *NonAutoregressive) Step(ctx context.Context, _ int) (Output, bool, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return Output{}, false, false, err
@@ -59,9 +60,6 @@ func (n *NonAutoregressive) Step(ctx context.Context, _ int) (Output, bool, bool
 		return Output{}, false, true, errors.New("non-autoregressive speech helper did not finish encoding")
 	}
 	output, err := readMonoOutput(n.helper)
-	if cancelErr := ctx.Err(); cancelErr != nil {
-		return Output{}, false, false, cancelErr
-	}
 	if err != nil {
 		return Output{}, false, true, err
 	}

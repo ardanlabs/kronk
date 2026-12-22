@@ -2,6 +2,7 @@ package model_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -870,7 +871,12 @@ func TestDFlash2CachedConversation(t *testing.T) {
 	var batched, saved int
 	var lastPrefill uint64
 	var sharedPrefill bool
-	log := func(_ context.Context, msg string, args ...any) {
+	appendCtx, cancelAppend := context.WithCancel(t.Context())
+	defer cancelAppend()
+	log := func(ctx context.Context, msg string, args ...any) {
+		if msg == "start-slot" && ctx.Done() == appendCtx.Done() && len(args) >= 2 && args[0] == "status" && args[1] == "imc-snapshot-done" {
+			cancelAppend()
+		}
 		if msg != "batch-engine" {
 			return
 		}
@@ -996,6 +1002,21 @@ func TestDFlash2CachedConversation(t *testing.T) {
 			})
 		}
 	}
+	t.Run("retry after cancellation at target commit", func(t *testing.T) {
+		turn := append(messages, model.TextMessage(model.RoleAssistant, "COPPER VIOLET"),
+			model.TextMessage(model.RoleUser, "Repeat exactly: COPPER VIOLET COPPER VIOLET COPPER VIOLET"))
+		d := model.D{"messages": turn, "temperature": 0, "seed": 77, "max_tokens": 16}
+		if _, err := krn.Chat(appendCtx, d); !errors.Is(err, context.Canceled) {
+			t.Fatalf("append: got %v, want context.Canceled", err)
+		}
+		response, err := krn.Chat(t.Context(), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u := response.Usage; u == nil || u.PromptTokensDetails.CachedTokens != u.PromptTokens-1 || u.DraftTokens == 0 || u.DraftDisableReason != "" {
+			t.Fatalf("retry: got %+v, want exact cache hit with active drafting", u)
+		}
+	})
 	t.Run("concurrent injection", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()

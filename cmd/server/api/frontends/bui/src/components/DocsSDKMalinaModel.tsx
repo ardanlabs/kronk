@@ -252,7 +252,7 @@ export default function DocsSDKMalinaModel() {
 	Total      int64
 }`}</code>
               </pre>
-              <p className="doc-description">GenerationProgress reports context-local work. Total == 0 means unknown. Callbacks must not panic or reenter the model and may run concurrently.</p>
+              <p className="doc-description">GenerationProgress reports context-local work. Total == 0 means unknown. Callbacks run synchronously and may run concurrently. They must not panic, reenter the model or wait for native work, even on a separate handle. Upscaler.Unload returns ErrUpscalerBusy during generation. Retry after generation returns, never inside the callback.</p>
             </div>
 
             <div className="doc-section" id="type-model">
@@ -481,7 +481,7 @@ export default function DocsSDKMalinaModel() {
               <pre className="code-block">
                 <code>func (u *Upscaler) Unload() error</code>
               </pre>
-              <p className="doc-description">Unload releases the native upscaler context exactly once.</p>
+              <p className="doc-description">Unload releases the native upscaler context exactly once. If the upscaler or another Malina operation is busy, Unload returns ErrUpscalerBusy without releasing the context. Retry after that work ends.</p>
             </div>
 
             <div className="doc-section" id="method-upscaler-upscale">
@@ -527,6 +527,14 @@ export default function DocsSDKMalinaModel() {
               </pre>
               <p className="doc-description">// ErrInvalidRequest identifies invalid generation parameters. ErrInvalidRequest = errors.New("invalid generation request")</p>
               <p className="doc-description">// ErrNativeGeneration identifies a failure returned by stable-diffusion. ErrNativeGeneration = errors.New("native generation failed")</p>
+            </div>
+
+            <div className="doc-section" id="var-errupscalerbusy">
+              <h4>ErrUpscalerBusy</h4>
+              <pre className="code-block">
+                <code>{`var ErrUpscalerBusy = errors.New("unload upscaler: Malina is busy; retry after native work completes")`}</code>
+              </pre>
+              <p className="doc-description">ErrUpscalerBusy indicates that the upscaler or the native runtime is in use.</p>
             </div>
           </div>
         </div>
@@ -594,6 +602,7 @@ export default function DocsSDKMalinaModel() {
               <ul>
                 <li><a href="#var-variable">Variable</a></li>
                 <li><a href="#var-variable">Variable</a></li>
+                <li><a href="#var-errupscalerbusy">ErrUpscalerBusy</a></li>
               </ul>
             </div>
           </div>

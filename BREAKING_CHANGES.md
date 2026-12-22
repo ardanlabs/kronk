@@ -16,6 +16,7 @@
   - [Remote GPU RPC Protocol](#v1335-remote-gpu-rpc-protocol)
   - [Intel Mac Library Downloads](#v1335-intel-mac-library-downloads)
   - [Malina Model Bundles](#v1335-malina-model-bundles)
+  - [Malina Upscaler Unload](#v1335-malina-upscaler-unload)
 - [v1.33.4](#v1334)
   - [IMC Rollback Forks](#v1334-imc-rollback-forks)
   - [Dedicated GPU Memory Budget](#v1334-dedicated-gpu-memory-budget)
@@ -227,6 +228,14 @@ For example, pull `flux2-klein-base-4b` (`BundleFlux2KleinBase4B`) for
 undistilled generation at 20 steps and CFG 4, or `mage-flow-edit-turbo`
 (`BundleMageFlowEditTurbo`) for reference editing. These require different
 weights. Do not rename the old directories.
+
+### v1.33.5: Malina Upscaler Unload
+
+`Upscaler.Unload()` no longer waits for the upscaler or other Malina native
+operations to finish. This applies to all callers, including unrelated goroutines.
+If `errors.Is(err, malina.ErrUpscalerBusy)`, keep the handle and retry after
+the work finishes. Never wait or retry inside a progress callback, even when
+the upscaler is idle and a separate model is generating.
 
 ## v1.33.4
 

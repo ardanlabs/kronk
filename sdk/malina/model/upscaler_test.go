@@ -5,7 +5,46 @@ import (
 	"errors"
 	"image"
 	"testing"
+	"time"
 )
+
+func TestUpscalerUnloadBusy(t *testing.T) {
+	u := Upscaler{factor: 4}
+	checkBusy := func(t *testing.T) {
+		t.Helper()
+		result := make(chan error, 1)
+		go func() { result <- u.Unload() }()
+		select {
+		case err := <-result:
+			if !errors.Is(err, ErrUpscalerBusy) {
+				t.Fatalf("Unload(): got %v, want ErrUpscalerBusy", err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("Unload blocked instead of returning ErrUpscalerBusy")
+		}
+	}
+
+	// A synchronous progress callback holds shared native access until it returns.
+	if err := withGeneration(t.Context(), t.Context(), func() error {
+		checkBusy(t)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("upscaler in use", func(t *testing.T) {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		checkBusy(t)
+	})
+
+	if got, err := u.Factor(t.Context()); err != nil || got != 4 {
+		t.Fatalf("Factor() after busy unload: got %d, %v, want 4, nil", got, err)
+	}
+	if err := u.Unload(); err != nil {
+		t.Fatalf("Unload() retry: got %v, want nil", err)
+	}
+}
 
 func TestNewUpscalerValidation(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())

@@ -727,12 +727,12 @@ func (e *batchEngine) finishStartSlot(s *slot, job *chatJob, cacheIdx llama.Pos,
 					"elapsed", fmtDur(time.Since(snapshotStart)))
 			}
 
-			// Pair independent draft KV and algorithm state with this exact
-			// target boundary. Never publish an old draft against a new prefix.
+			// Once the target is committed, finish pairing its draft or clear
+			// the old one even if the request was canceled.
 			draftSnapshotOK := false
 			if ext, ok := e.model.draft.(draftKVExternalizer); ok && snapshotOK && job.imcSession.draftKVState != nil {
 				draftCapBefore := job.imcSession.draftKVState.Cap()
-				state, draftSnapshotErr := e.snapshotDraftCheckpoint(job.ctx, ext, s, job.imcSession.draftKVState, cacheIdx)
+				state, draftSnapshotErr := e.snapshotDraftCheckpoint(context.WithoutCancel(job.ctx), ext, s, job.imcSession.draftKVState, cacheIdx)
 				draftCapAfter := job.imcSession.draftKVState.Cap()
 				draftSnapshotOK = draftSnapshotErr == nil
 				e.model.cacheMu.Lock()

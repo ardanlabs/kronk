@@ -359,7 +359,10 @@ type GenerateParams struct {
 }
 
 // GenerationProgress reports context-local work. Total == 0 means unknown.
-// Callbacks must not panic or reenter the model and may run concurrently.
+// Callbacks run synchronously and may run concurrently. They must not panic,
+// reenter the model or wait for native work, even on a separate handle.
+// Upscaler.Unload returns ErrUpscalerBusy during generation. Retry after
+// generation returns, never inside the callback.
 type GenerationProgress struct {
 	Stage      string
 	Detail     string
