@@ -44,6 +44,13 @@ type BatchCapabilities struct {
 	InputMixing BatchInputMixing
 }
 
+// IMCRollback describes validated text checkpoint support. CompanionMTPOnly
+// restricts the draft backend when speculation is active, not target-only use.
+type IMCRollback struct {
+	Enabled          bool
+	CompanionMTPOnly bool
+}
+
 // ResidentRecovery describes qualified Metal reasoning checkpoints. Zero
 // disables capture. With MTP, the draft must own its KV and match the artifact.
 type ResidentRecovery struct {
@@ -68,6 +75,7 @@ type Profile struct {
 	Speculation            Speculation
 	Modalities             Modalities
 	Batch                  BatchCapabilities
+	IMCRollback            IMCRollback
 	ResidentRecovery       ResidentRecovery
 	FileType               int64
 	HasChatTemplate        bool

@@ -51,9 +51,22 @@ func ResolveForModel(values map[string]string, modelID string) modelprofile.Prof
 	resolvePurpose(metadata, modelID, &profile)
 	if profile.Role == modelprofile.RoleLanguage {
 		profile.Batch = BatchCapabilities(profile.Architecture)
+		profile.IMCRollback = imcRollback(profile.Architecture)
 	}
 	profile.SupportsTensorParallel = profile.Role == modelprofile.RoleLanguage && profile.SupportsTensorParallel
 	profile.Attention.NextNPredictLayers = profile.Speculation.NextNPredictLayers
 	profile.SequenceProcessing = SequenceProcessing(metadata, profile)
 	return profile
+}
+
+// Only enable families validated for partial restore over a full IMC snapshot.
+func imcRollback(architecture string) modelprofile.IMCRollback {
+	switch architecture {
+	case "qwen35", "qwen35moe", "qwen4exp", "gemma4", "nemotron_h_moe":
+		return modelprofile.IMCRollback{Enabled: true}
+	case "nemochonk":
+		return modelprofile.IMCRollback{Enabled: true, CompanionMTPOnly: true}
+	default:
+		return modelprofile.IMCRollback{}
+	}
 }

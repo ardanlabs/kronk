@@ -215,6 +215,8 @@ models:
       max_tokens: 16384
       reasoning_effort: low
 
+  # nseq-max: 1  ~63GB VRAM
+  # nseq-max: 2  ~64GB VRAM
   ggml-org/NemoChonk-Nano-95B-A7B-Preview-MXFP4/AGENT:
     nseq-max: 1
     context-window: 131072

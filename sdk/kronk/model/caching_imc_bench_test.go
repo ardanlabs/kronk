@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/applog"
-	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
@@ -56,7 +55,7 @@ func benchmarkIMCTextPlan(b *testing.B, size, entries int, scenario string) {
 		system = stable[:wantReuse]
 		m.imcSystemCaches = []*imcSystemCache{{cachedTokens: slices.Clone(system), kvState: populatedTestSessionStore(b)}}
 	case "rollback":
-		m.modelInfo.profile = modelprofile.Profile{Architecture: "qwen35"}
+		m.modelInfo.profile = rollbackTestProfile("qwen35")
 		selected.cache.cachedTokens[size-1]++
 		selected.rollbackPosition = size - 512
 		selected.rollbackState = *populatedTestSessionStore(b)

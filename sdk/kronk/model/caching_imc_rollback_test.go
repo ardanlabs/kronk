@@ -11,7 +11,6 @@ import (
 
 	"github.com/ardanlabs/kronk/sdk/applog"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
-	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 	"github.com/hybridgroup/yzma/pkg/llama"
 	"go.opentelemetry.io/otel/trace/noop"
 )
@@ -43,7 +42,7 @@ func rollbackTestEngine(draft drafter) (*batchEngine, *imcSession) {
 	session := sessions[0]
 	m := Model{
 		cfg: Config{PtrCacheMinTokens: new(100)}, log: applog.DiscardLogger, draft: draft,
-		modelInfo:   ModelInfo{profile: modelprofile.Profile{Architecture: "qwen35"}},
+		modelInfo:   ModelInfo{profile: rollbackTestProfile("qwen35")},
 		imcSessions: sessions,
 	}
 	e := batchEngine{model: &m}
