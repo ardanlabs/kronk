@@ -22,7 +22,7 @@ var errReleaseWorker = errors.New("release idle job worker")
 
 // QueuedJob constructs the initial snapshot for a validated submitted plan.
 func QueuedJob[R, A any](input JobInput[R]) Run[R, A] {
-	state := Run[R, A]{Request: input.Request, Definition: input.Job, Status: StatusQueued, ControlStage: input.ControlStage, PauseInPlace: input.PauseInPlace}
+	state := Run[R, A]{Request: input.Request, Definition: input.Job, Status: StatusQueued, ControlStage: input.ControlStage, PauseInPlace: input.PauseInPlace, WaitingForTurn: input.WaitForTurn}
 	for _, stage := range input.Job.Stages {
 		entry := StageState{Name: StageName(stage.Name), Status: StatusQueued}
 		for _, step := range stage.Steps {
@@ -50,6 +50,7 @@ func RunJob[R, A any](ctx workflow.Context, input JobInput[R], names Names) (res
 	log.Info("job started", "job", input.Job.Name, "stages", len(state.Stages), "reservation_timeout", input.Job.ReservationTimeout)
 	defer func() {
 		state.ClosedAt = workflow.Now(ctx)
+		state.WaitingForTurn = false
 		state.Checkpoint = nil
 		if err != nil {
 			state.Status = StatusFailed
@@ -96,6 +97,12 @@ func RunJob[R, A any](ctx workflow.Context, input JobInput[R], names Names) (res
 					state.ControlAcknowledgedRevision = state.ControlRevision
 					state.ControlCheckpoint = state.Checkpoint.ID
 				}
+			case state.WaitingForTurn && paused:
+				state.Status = StatusPaused
+				state.ControlAcknowledgedRevision = state.ControlRevision
+			case input.WaitForTurn && (state.WaitingForTurn || state.Status == StatusPaused):
+				state.WaitingForTurn = true
+				state.Status = StatusQueued
 			case paused:
 				state.Status = StatusPauseRequested
 			case reserved:
@@ -204,6 +211,18 @@ func RunJob[R, A any](ctx workflow.Context, input JobInput[R], names Names) (res
 	reservedOnce := false
 	stageIndex, stepIndex := 0, 0
 	for attempt := 1; attempt <= input.Job.SessionAttempts; {
+		queueTimeout := input.Job.QueueTimeout
+		if idle && reservedOnce {
+			queueTimeout = 0 // A started run waits for its worker without a limit.
+		}
+		// The grant belongs to the execution, not its worker. Session recovery
+		// and host drain retain it; only a user pause yields the turn.
+		if state.WaitingForTurn {
+			if err := awaitTurn(work, names, &state, &paused, &queueTimeout); err != nil {
+				return Run[R, A]{}, err
+			}
+			state.WaitingForTurn = false
+		}
 		state.SessionAttempt = attempt
 		if attempt > 1 {
 			state.Status = StatusRecovering
@@ -213,10 +232,6 @@ func RunJob[R, A any](ctx workflow.Context, input JobInput[R], names Names) (res
 			return Run[R, A]{}, err
 		}
 		log.Info("job waiting for worker", "session_attempt", attempt)
-		queueTimeout := input.Job.QueueTimeout
-		if idle && reservedOnce {
-			queueTimeout = 0 // A started run waits for its worker without a limit.
-		}
 		session, err := workflow.CreateSession(work, &workflow.SessionOptions{
 			CreationTimeout: queueTimeout, ExecutionTimeout: input.Job.ReservationTimeout + input.Job.QueueTimeout, HeartbeatTimeout: sessionHeartbeatTimeout,
 		})
@@ -307,6 +322,38 @@ func RunJob[R, A any](ctx workflow.Context, input JobInput[R], names Names) (res
 		attempt++
 	}
 	return Run[R, A]{}, fmt.Errorf("job worker recovery exhausted")
+}
+
+// awaitTurn spends the initial queue budget only while eligible. A paused job
+// can still receive a grant sent before Stop; discard it on Resume.
+func awaitTurn[R, A any](ctx workflow.Context, names Names, state *Run[R, A], paused *bool, remaining *time.Duration) error {
+	turns := workflow.GetSignalChannel(ctx, names.Control+".turn")
+	ready := func() bool { return *paused || turns.Len() > 0 }
+	for {
+		if err := workflow.Await(ctx, func() bool { return !*paused }); err != nil {
+			return err
+		}
+		switch {
+		case *remaining == 0:
+			if err := workflow.Await(ctx, ready); err != nil {
+				return err
+			}
+		default:
+			start := workflow.Now(ctx)
+			ok, err := workflow.AwaitWithTimeout(ctx, *remaining, ready)
+			if err != nil {
+				return err
+			}
+			*remaining -= workflow.Now(ctx).Sub(start)
+			if !ok || *remaining <= 0 {
+				return temporal.NewNonRetryableApplicationError("job timed out waiting for its turn", "queue-expired", nil)
+			}
+		}
+		var revision int64
+		if !*paused && turns.ReceiveAsync(&revision) && revision == state.ControlRevision {
+			return nil
+		}
+	}
 }
 
 func acceptCheckpointDecision[R, A any](ctx workflow.Context, names Names, state *Run[R, A], paused *bool, decision Decision) (Decision, error) {

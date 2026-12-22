@@ -41,6 +41,9 @@ type JobInput[R any] struct {
 	// ControlStage opts new executions into ordered controls for this stage.
 	// Empty preserves the legacy signal protocol and workflow history.
 	ControlStage string `json:"control_stage,omitzero"`
+	// WaitForTurn lets the application admit an ordered job before it reserves
+	// a worker. Older submissions proceed directly to reservation.
+	WaitForTurn bool `json:"wait_for_turn,omitzero"`
 	// PauseInPlace retains the activity and its in-memory computation state at
 	// cooperative pause points. Paused time still counts toward its deadlines.
 	PauseInPlace bool `json:"pause_in_place,omitzero"`
@@ -70,6 +73,7 @@ type Run[R, A any] struct {
 	UpdatedAt                   time.Time    `json:"updated_at,omitzero"`
 	StateStale                  bool         `json:"state_stale,omitzero"`
 	ControlStage                string       `json:"control_stage,omitzero"`
+	WaitingForTurn              bool         `json:"waiting_for_turn,omitzero"`
 	PauseInPlace                bool         `json:"pause_in_place,omitzero"`
 	ControlRevision             int64        `json:"control_revision,omitzero"`
 	ControlAction               string       `json:"control_action,omitzero"`

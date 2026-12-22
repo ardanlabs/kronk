@@ -537,6 +537,7 @@ func (j *Job) catalogSubmit(ctx context.Context, input Request) (tmprl.Run[Reque
 		command.Submission.ControlStage = "preparation"
 	case validated.Prepare == nil:
 		command.Submission.ControlStage = "training"
+		command.Submission.WaitForTurn = true
 	}
 	payload, err := commandPayload(command)
 	if err != nil {

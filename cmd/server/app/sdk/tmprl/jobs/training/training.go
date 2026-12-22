@@ -240,7 +240,11 @@ func (j *Job) queue(r Request) string {
 // Workers creates one worker per queue: preparation and training. The host
 // starts and stops them.
 func (j *Job) Workers() []worker.Worker {
-	return []worker.Worker{j.jobs.NewWorker(), j.jobs.NewQueueWorker(j.queue(Request{}))}
+	training := j.jobs.NewQueueWorker(j.queue(Request{}))
+	if j.cfg.MoxieDB != nil {
+		training = &queueWorker{Worker: training, job: j}
+	}
+	return []worker.Worker{j.jobs.NewWorker(), training}
 }
 
 // Datasets exposes the configured reusable asset store for host integration.

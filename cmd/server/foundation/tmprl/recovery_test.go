@@ -247,6 +247,40 @@ func recoveryPlan() tmprl.Job {
 	}
 }
 
+func TestTurnExpiresAfterStaleGrant(t *testing.T) {
+	env := newTestEnvironment(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	jobs := recoveryJobs(t, env, env.TaskQueue, t.TempDir(), false)
+	w := jobs.NewWorker()
+	if err := w.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(w.Stop)
+	plan := recoveryPlan()
+	plan.QueueTimeout = 3 * time.Second
+	run, err := jobs.Submit(ctx, "turn-"+rand.Text(), tmprl.JobInput[string]{Job: &plan, ControlStage: "work", WaitForTurn: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for revision, action := range []string{"pause", "resume"} {
+		if _, err := jobs.Control(ctx, run.Execution, tmprl.ControlRequest{RequestID: action, Action: action, ExpectedRevision: int64(revision)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := jobs.GrantTurn(ctx, run.Execution, 0); err != nil {
+		t.Fatal(err)
+	}
+	_, err = jobs.Wait(ctx, run.Execution)
+	if failure, ok := errors.AsType[*temporal.ApplicationError](err); !ok || failure.Type() != "queue-expired" {
+		t.Fatalf("stale turn should be ignored until the queue deadline: %v", err)
+	}
+	closed, err := jobs.Get(ctx, run.Execution)
+	if err != nil || closed.SessionAttempt != 0 || closed.WaitingForTurn || closed.Status != tmprl.StatusFailed {
+		t.Fatalf("expected expiry without a reservation: %+v %v", closed, err)
+	}
+}
+
 // TestJobsDeadlines checks terminal polling when no worker can reserve a job,
 // and when active or paused work exhausts the reservation budget.
 func TestJobsDeadlines(t *testing.T) {

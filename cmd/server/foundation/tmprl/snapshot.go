@@ -43,6 +43,7 @@ func (j *Jobs[R, A]) reconcileRun(state *Run[R, A], info *workflowpb.WorkflowExe
 	}
 	if info.GetStatus() != enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
 		state.Checkpoint = nil
+		state.WaitingForTurn = false
 	}
 	switch info.GetStatus() {
 	case enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING:
