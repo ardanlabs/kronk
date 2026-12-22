@@ -12,21 +12,17 @@ import (
 // or sliding-window KV that cannot be recovered by truncating positions alone.
 const llamaStatePartialOnly uint32 = 1
 
-// imcRollbackEligible deliberately names the validated architecture families.
-// Media, non-MTP sidecars, and other architectures require separate proof
-// before sharing this checkpoint/recovery contract.
+// imcRollbackEligible checks the active backend against the model's rollback policy.
 func (m *Model) imcRollbackEligible() bool {
-	if m.modelInfo.profile.NoPersistentCache {
+	policy := m.modelInfo.profile.IMCRollback
+	if !policy.Enabled || m.modelInfo.profile.NoPersistentCache {
 		return false
 	}
-	if m.draft != nil {
-		if _, ok := m.draft.(mtpBackendDrafter); !ok {
-			return false
-		}
-	}
-	switch m.modelInfo.profile.Architecture {
-	case "qwen35", "qwen35moe", "qwen4exp", "gemma4", "nemotron_h_moe":
+	switch m.draft.(type) {
+	case nil, *separateMTPDrafter:
 		return true
+	case mtpBackendDrafter:
+		return !policy.CompanionMTPOnly
 	default:
 		return false
 	}

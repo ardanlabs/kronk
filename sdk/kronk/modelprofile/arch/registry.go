@@ -22,6 +22,7 @@ var architectureAdapters = []architectureAdapter{
 	Inkling{},
 	GLM5Next{},
 	KimiK3{},
+	NemoChonk{},
 	QwenHybrid{},
 	Qwen3TTS{},
 	Kokoro{},

@@ -52,7 +52,7 @@ func (b Backend) Load(ctx context.Context, log applog.Logger, req LoadRequest) (
 		case b.sharedKV:
 			reason = "DrafterFile is a gemma4-assistant MTP head but Yzma could not resolve the required NextN hidden-state APIs in the loaded llama library. MTP speculative decoding is DISABLED for this model. Check that the loaded llama.cpp libraries and Yzma version are compatible."
 		case b.artifact == speculation.MTPArtifactCompanion:
-			reason = "DrafterFile is a Qwen own-KV MTP head but Yzma could not resolve the required NextN hidden-state APIs in the loaded llama library. MTP speculative decoding is DISABLED for this model. Check that the loaded llama.cpp libraries and Yzma version are compatible."
+			reason = "DrafterFile is an own-KV MTP head but Yzma could not resolve the required NextN hidden-state APIs in the loaded llama library. MTP speculative decoding is DISABLED for this model. Check that the loaded llama.cpp libraries and Yzma version are compatible."
 		}
 		if b.artifact == speculation.MTPArtifactEmbedded {
 			log(ctx, event, "status", "DISABLED", "backend", b.Name(), "nextn-layers", nLayers, "reason", reason)

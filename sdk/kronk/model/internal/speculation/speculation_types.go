@@ -117,6 +117,8 @@ var (
 	MTPArchitectureGemmaSharedKV = newMTPArchitecture("gemma-shared-kv", 4)
 	// MTPArchitectureGLM5Next identifies GLM5 NextN synchronization.
 	MTPArchitectureGLM5Next = newMTPArchitecture("glm5-next", 5)
+	// MTPArchitectureNemoChonkOwnKV identifies NemoChonk own-KV synchronization.
+	MTPArchitectureNemoChonkOwnKV = newMTPArchitecture("nemochonk-own-kv", 6)
 )
 
 // String returns the architecture name.
@@ -128,6 +130,8 @@ func (ma MTPArchitecture) String() string {
 		return "qwen4exp-own-kv"
 	case MTPArchitectureNemotronOwnKV:
 		return "nemotron-own-kv"
+	case MTPArchitectureNemoChonkOwnKV:
+		return "nemochonk-own-kv"
 	case MTPArchitectureGemmaSharedKV:
 		return "gemma-shared-kv"
 	case MTPArchitectureGLM5Next:

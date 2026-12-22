@@ -186,6 +186,35 @@ models:
       endpoint: decision
       decision: true
     resolved_at: 2026-10-02T00:00:00Z
+  ggml-org/NemoChonk-Nano-95B-A7B-Preview-MXFP4:
+    provider: ggml-org
+    family: NemoChonk-Nano-95B-A7B-Preview-GGUF
+    revision: main
+    files:
+      - NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf
+    file_sizes:
+      - 53382640032
+    mmproj: mmproj-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf
+    mmproj_orig: mmproj-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf
+    mmproj_size: 1827190752
+    draft:
+      method: mtp
+      file: mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf
+      original: mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf
+      size: 3530462432
+    draft_checked: true
+    mtp_source: companion
+    model_type: MoE
+    architecture: nemochonk
+    sequence_processing: Hybrid
+    capabilities:
+      endpoint: chat_completion
+      images: true
+      streaming: true
+      reasoning: true
+      tooling: true
+      draft: mtp
+    resolved_at: 2026-12-21T20:15:38.068202Z
   ggml-org/OpenJev-Q4_K_M:
     provider: ggml-org
     family: OpenJev-GGUF

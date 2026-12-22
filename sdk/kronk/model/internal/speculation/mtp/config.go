@@ -23,6 +23,8 @@ type Artifact struct {
 // ResolvePlan validates the requested MTP artifacts before source selection.
 // Automatic mode can still use the embedded head after a companion mismatch.
 func ResolvePlan(ctx context.Context, log applog.Logger, file string, target, companion Artifact, cfg speculation.Config) (speculation.Plan, error) {
+	target.Architecture = target.Architecture.Embedded()
+
 	// An unsupported companion must not silently select an embedded head
 	// when the caller explicitly requires MTP.
 	if cfg.Mode == speculation.ModeMTP && companion.Architecture.IsZero() {
@@ -65,6 +67,8 @@ func internalMTPArchitecture(architecture modelprofile.MTPArchitecture) speculat
 		return speculation.MTPArchitectureQwen4ExpOwnKV
 	case modelprofile.MTPArchitectureNemotronOwnKV:
 		return speculation.MTPArchitectureNemotronOwnKV
+	case modelprofile.MTPArchitectureNemoChonkOwnKV:
+		return speculation.MTPArchitectureNemoChonkOwnKV
 	case modelprofile.MTPArchitectureGemmaSharedKV:
 		return speculation.MTPArchitectureGemmaSharedKV
 	case modelprofile.MTPArchitectureGLM5Next:
@@ -86,7 +90,7 @@ func validateCompanion(target, draft Artifact) error {
 		if err := validateSharedKV(t, d); err != nil {
 			return err
 		}
-	case "qwen35", "qwen35moe", "qwen4exp":
+	case "qwen35", "qwen35moe", "qwen4exp", "nemochonk":
 		if t.Architecture != d.Architecture {
 			return fmt.Errorf("MTP companion architecture %q does not match target %q", d.Architecture, t.Architecture)
 		}
@@ -150,11 +154,11 @@ func validateSharedKV(target, draft modelprofile.Profile) error {
 }
 
 // ResolveArtifactArchitecture validates the profile's declared MTP contract,
-// including recognized but disabled architectures. Qwen35 requires its first
+// including disabled architectures. Qwen35 and NemoChonk require the first
 // MTP projection tensor; hasTensor searches shards without loading weights.
 func ResolveArtifactArchitecture(metadata map[string]string, hasTensor func(string) (bool, error)) (modelprofile.MTPArchitecture, error) {
 	architecture := MetadataArchitecture(metadata)
-	if architecture != modelprofile.MTPArchitectureQwen35OwnKV {
+	if architecture != modelprofile.MTPArchitectureQwen35OwnKV && architecture != modelprofile.MTPArchitectureNemoChonkOwnKV {
 		return architecture, nil
 	}
 

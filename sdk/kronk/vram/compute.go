@@ -122,6 +122,8 @@ func selectMemoryPolicy(input Input) memoryPolicy {
 	case input.ComputeKind == modelprofile.ComputeInkling:
 		policy.compute = inklingComputeMemory
 		policy.cache = inklingCache
+	case input.ComputeKind == modelprofile.ComputeNemoChonk:
+		policy.compute = nemoChonkComputeMemory
 	case input.ComputeKind == modelprofile.ComputeIndexed || input.IndexerKeyLength > 0:
 		policy.compute = qwen4expComputeMemory
 	}

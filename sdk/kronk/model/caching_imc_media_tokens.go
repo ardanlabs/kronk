@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -15,6 +16,9 @@ func (m *Model) processIMCMediaTokenPlan(ctx context.Context, d D, actualPrompt,
 		m.log(ctx, "imc-media-cache", "status", "plan-fallback", "cache_mode", "token-v2", "reason", "actual-plan-invalid")
 		return result
 	}
+
+	// Trim before tokenizing so native media preparation uses the verified prefix.
+	stablePrompt.text = strings.TrimSuffix(stablePrompt.text, m.modelInfo.profile.MediaGenerationSuffix)
 	stable, err := buildPromptPlan(m.vocab, stablePrompt, stableMedia)
 	if err != nil || !actual.hasPrefix(stable) {
 		m.log(ctx, "imc-media-cache", "status", "plan-fallback", "cache_mode", "token-v2", "reason", "render-not-prefix-compatible")

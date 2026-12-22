@@ -38,6 +38,7 @@ func (QwenHybrid) Apply(metadata Metadata, profile *modelprofile.Profile) error 
 	}
 	a := &profile.Attention
 	if arch == "qwen4exp" {
+		profile.ResidentRecovery = modelprofile.ResidentRecovery{MinReasoningTokens: 512}
 		pleLayers, _ := gguf.ParseInt64OrArray(metadata.values, arch+".ple.layers")
 		ngramSize := parseInt64(metadata, arch+".ple.ngram_size")
 		heads := parseInt64(metadata, arch+".ple.heads_per_ngram")

@@ -32,6 +32,12 @@ type Speculation struct {
 	OwnKVCompanion     bool
 }
 
+// SupportsEmbeddedMTP reports whether the target metadata identifies an
+// enabled embedded head. The loader still verifies the required tensors.
+func (s Speculation) SupportsEmbeddedMTP() bool {
+	return s.NextNPredictLayers > 0 && MTPEnabled(s.MTPArchitecture.Embedded())
+}
+
 // Modalities contains modalities declared by model metadata. Image support
 // still depends on the presence of a projection artifact.
 type Modalities struct {
@@ -42,6 +48,20 @@ type Modalities struct {
 // BatchCapabilities contains model-level batch composition capabilities.
 type BatchCapabilities struct {
 	InputMixing BatchInputMixing
+}
+
+// IMCRollback describes validated text checkpoint support. CompanionMTPOnly
+// restricts the draft backend when speculation is active, not target-only use.
+type IMCRollback struct {
+	Enabled          bool
+	CompanionMTPOnly bool
+}
+
+// ResidentRecovery describes qualified Metal reasoning checkpoints. Zero
+// disables capture. With MTP, the draft must own its KV and match the artifact.
+type ResidentRecovery struct {
+	MinReasoningTokens int
+	CompanionMTP       bool
 }
 
 // Profile is the normalized view of one model artifact.
@@ -61,8 +81,11 @@ type Profile struct {
 	Speculation            Speculation
 	Modalities             Modalities
 	Batch                  BatchCapabilities
+	IMCRollback            IMCRollback
+	ResidentRecovery       ResidentRecovery
 	FileType               int64
 	HasChatTemplate        bool
+	MediaGenerationSuffix  string // Trailing text to leave for generation when building a media cache prefix.
 	RequiresFileMetadata   bool
 	SupportsTensorParallel bool
 	TiedOutputFallback     bool

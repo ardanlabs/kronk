@@ -10,12 +10,21 @@ import (
 
 	"github.com/ardanlabs/kronk/sdk/applog"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
+	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
+func rollbackTestProfile(architecture string) modelprofile.Profile {
+	return arch.Resolve(map[string]string{"general.architecture": architecture})
+}
+
 func TestIMCRollbackForkPreservesParent(t *testing.T) {
-	for _, architecture := range []string{"qwen35", "qwen35moe", "qwen4exp", "gemma4", "nemotron_h_moe"} {
-		for _, draft := range []drafter{nil, &mtpDrafter{}, &separateMTPDrafter{}, &sharedMTPDrafter{}} {
+	for _, architecture := range []string{"qwen35", "qwen35moe", "qwen4exp", "gemma4", "nemotron_h_moe", "nemochonk"} {
+		drafts := []drafter{nil, &mtpDrafter{}, &separateMTPDrafter{}, &sharedMTPDrafter{}}
+		if architecture == "nemochonk" {
+			drafts = []drafter{nil, &separateMTPDrafter{}}
+		}
+		for _, draft := range drafts {
 			name := "target-only"
 			if draft != nil {
 				name = draft.kind().String()
@@ -28,7 +37,7 @@ func TestIMCRollbackForkPreservesParent(t *testing.T) {
 					pendingH: []float32{11, 13}, rollbackPendingH: []float32{3, 7},
 				}
 				m := Model{cfg: Config{PtrCacheMinTokens: new(1)}, log: applog.DiscardLogger, draft: draft,
-					modelInfo: ModelInfo{profile: modelprofile.Profile{Architecture: architecture}}, imcSessions: []*imcSession{parent}}
+					modelInfo: ModelInfo{profile: rollbackTestProfile(architecture)}, imcSessions: []*imcSession{parent}}
 				publishTestIMCPrefixes(&m)
 				d := D{"messages": []D{{"role": "user", "content": "forked question"}}}
 				plan := m.processIMCTokenPlan(t.Context(), d, []llama.Token{1, 2, 3, 8, 9, 10}, []llama.Token{1, 2, 3, 8, 9}, nil, time.Now())
@@ -86,19 +95,31 @@ func TestIMCRollbackForkPreservesParent(t *testing.T) {
 }
 
 func TestIMCRollbackUnsupportedPaths(t *testing.T) {
+	for _, draft := range []drafter{&mtpDrafter{}, &sharedMTPDrafter{}} {
+		nemo := Model{modelInfo: ModelInfo{profile: rollbackTestProfile("nemochonk")}, draft: draft}
+		if nemo.imcRollbackEligible() {
+			t.Errorf("NemoChonk rollback accepted %T", draft)
+		}
+	}
+
+	qwen := rollbackTestProfile("qwen35")
+	noCache := qwen
+	noCache.NoPersistentCache = true
+	gemma := rollbackTestProfile("gemma4")
+
 	for _, tt := range []struct {
 		name    string
 		profile modelprofile.Profile
 		draft   drafter
 		media   bool
 	}{
-		{name: "unvalidated architecture", profile: modelprofile.Profile{Architecture: "gemma3"}},
-		{name: "no persistent cache", profile: modelprofile.Profile{Architecture: "qwen35", NoPersistentCache: true}},
-		{name: "classic draft", profile: modelprofile.Profile{Architecture: "qwen35"}, draft: &classicDrafter{}},
-		{name: "missing MTP pair", profile: modelprofile.Profile{Architecture: "qwen35"}, draft: &mtpDrafter{}},
-		{name: "media", profile: modelprofile.Profile{Architecture: "qwen35"}, media: true},
-		{name: "missing Gemma hidden state", profile: modelprofile.Profile{Architecture: "gemma4"}, draft: &sharedMTPDrafter{}},
-		{name: "gemma media", profile: modelprofile.Profile{Architecture: "gemma4"}, media: true},
+		{name: "unvalidated architecture", profile: rollbackTestProfile("gemma3")},
+		{name: "no persistent cache", profile: noCache},
+		{name: "classic draft", profile: qwen, draft: &classicDrafter{}},
+		{name: "missing MTP pair", profile: qwen, draft: &mtpDrafter{}},
+		{name: "media", profile: qwen, media: true},
+		{name: "missing Gemma hidden state", profile: gemma, draft: &sharedMTPDrafter{}},
+		{name: "gemma media", profile: gemma, media: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := &imcSession{cache: &imcPrefix{cachedTokens: []llama.Token{1, 2, 3}, totalTokensCached: 3, hasMedia: tt.media},

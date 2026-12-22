@@ -187,7 +187,7 @@ func inputFromProfile(profile modelprofile.Profile, shards [][]gguf.TensorInfo, 
 	recurrentStateCopies := max(cfg.RecurrentStateCopies, 1)
 	// Embedded NextN weights alone do not imply a loaded draft context.
 	// Use the same runtime activation gate as model loading and planning.
-	embeddedMTP := att.NextNPredictLayers > 0 && modelprofile.MTPEnabled(profile.Speculation.MTPArchitecture)
+	embeddedMTP := profile.Speculation.SupportsEmbeddedMTP()
 	if recurrentStateCopies == 1 && embeddedMTP {
 		recurrentStateCopies = max(cfg.EmbeddedMTPStateCopies, 1)
 	}
@@ -204,7 +204,7 @@ func inputFromProfile(profile modelprofile.Profile, shards [][]gguf.TensorInfo, 
 		case modelprofile.ComputeQwen35, modelprofile.ComputeGPTOSS,
 			modelprofile.ComputeMistral3, modelprofile.ComputeLFM2,
 			modelprofile.ComputeGLM4MoE, modelprofile.ComputeGemma3, modelprofile.ComputeLlama,
-			modelprofile.ComputeDeepSeek41:
+			modelprofile.ComputeDeepSeek41, modelprofile.ComputeNemoChonk:
 			// Generation caps logits at one current row plus NDraft rows
 			// per slot, matching current/rollback copies from callers.
 			// Own-KV MTP emits only one row per slot.
@@ -309,6 +309,10 @@ func configureArchitectureInput(input *Input, profile modelprofile.Profile, meta
 		configureTinyVoca(input, profile)
 	case modelprofile.ComputeClefOmni:
 		configureClefOmni(input, profile, metadata)
+	case modelprofile.ComputeNemoChonk:
+		if err := configureNemoChonk(input, profile, metadata); err != nil {
+			return err
+		}
 	}
 	if input.Speech != nil && (input.VocabularySize <= 0 || input.EmbeddingLength <= 0) {
 		return fmt.Errorf("speech requires vocabulary and embedding dimensions")

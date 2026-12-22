@@ -66,7 +66,7 @@ func RecurrentStateCopies(cfg Config, embeddedMTP bool) int64 {
 	}
 
 	if embeddedMTP {
-		if mode != SpeculationClassic && yzmaspec.Available() && mtpFilesEnabled(cfg.ModelFiles) {
+		if mode != SpeculationClassic && yzmaspec.Available() && mtpFilesEnabled(cfg.ModelFiles, mtpArtifactEmbedded) {
 			return int64(1 + mtpNDraft(cfg))
 		}
 		return 1
@@ -80,7 +80,7 @@ func RecurrentStateCopies(cfg Config, embeddedMTP bool) int64 {
 		return int64(1 + nDraft)
 	}
 
-	if mode != SpeculationClassic && cfg.DrafterFile != "" && yzmaspec.Available() && mtpFilesEnabled([]string{cfg.DrafterFile}) {
+	if mode != SpeculationClassic && cfg.DrafterFile != "" && yzmaspec.Available() && mtpFilesEnabled([]string{cfg.DrafterFile}, mtpArtifactCompanion) {
 		return int64(1 + mtpNDraft(cfg))
 	}
 
@@ -95,7 +95,7 @@ func SpeculativeContextCount(cfg Config) int64 {
 	if cfg.SpeculationMode() == SpeculationDisabled || cfg.SpeculationMode() == SpeculationClassic || cfg.SpeculationMode() == SpeculationDSpark || cfg.SpeculationMode() == SpeculationDFlash2 {
 		return 1
 	}
-	if cfg.DrafterFile != "" && mtpFilesEnabled([]string{cfg.DrafterFile}) {
+	if cfg.DrafterFile != "" && mtpFilesEnabled([]string{cfg.DrafterFile}, mtpArtifactCompanion) {
 		return 2
 	}
 	return 1

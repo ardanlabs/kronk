@@ -33,6 +33,10 @@ func BackendForPlan(plan speculation.Plan) (Backend, error) {
 		if plan.MTPArtifact == speculation.MTPArtifactEmbedded {
 			return Backend{architecture: "nemotron", artifact: plan.MTPArtifact}, nil
 		}
+	case speculation.MTPArchitectureNemoChonkOwnKV:
+		if plan.MTPArtifact == speculation.MTPArtifactCompanion {
+			return Backend{architecture: "nemochonk", artifact: plan.MTPArtifact}, nil
+		}
 	case speculation.MTPArchitectureGemmaSharedKV:
 		if plan.MTPArtifact == speculation.MTPArtifactCompanion {
 			return Backend{architecture: "gemma", artifact: plan.MTPArtifact, sharedKV: true}, nil

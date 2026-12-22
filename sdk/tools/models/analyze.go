@@ -201,8 +201,7 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 	attn := attentionFactsFromGGUF(profile.Attention)
 	cfg = normalizeAnalysisConfig(cfg, trainingCtx)
 	runtimeCfg := cfg.ToKronkConfig()
-	singlePhysicalBatch := (info.HasMTP || (profile.Attention.NextNPredictLayers > 0 &&
-		modelprofile.MTPEnabled(profile.Speculation.MTPArchitecture))) &&
+	singlePhysicalBatch := (info.HasMTP || profile.Speculation.SupportsEmbeddedMTP()) &&
 		runtimeCfg.SpeculationMode() != model.SpeculationDisabled && runtimeCfg.SpeculationMode() != model.SpeculationClassic &&
 		(cfg.DraftModel == nil || cfg.DraftModel.ModelID == "")
 	// Multi-GPU generation starts at 512 regardless of architecture or split

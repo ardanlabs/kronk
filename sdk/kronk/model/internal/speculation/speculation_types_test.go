@@ -12,6 +12,7 @@ func TestRegisteredTypes(t *testing.T) {
 		SourceNone, SourceClassic, SourceMTP, SourceDSpark, SourceDFlash2,
 		MTPArchitectureNone, MTPArchitectureQwen35OwnKV, MTPArchitectureQwen4ExpOwnKV,
 		MTPArchitectureNemotronOwnKV, MTPArchitectureGemmaSharedKV, MTPArchitectureGLM5Next,
+		MTPArchitectureNemoChonkOwnKV,
 		MTPArtifactNone, MTPArtifactEmbedded, MTPArtifactCompanion,
 	} {
 		data, err := value.(encoding.TextMarshaler).MarshalText()

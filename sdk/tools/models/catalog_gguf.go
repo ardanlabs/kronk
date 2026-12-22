@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
-	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
 	"github.com/ardanlabs/kronk/sdk/tools/defaults"
 )
@@ -127,10 +126,10 @@ func (m *Models) embeddedMTP(ctx context.Context, entry CatalogEntry) (bool, err
 		return false, err
 	}
 	profile := arch.Resolve(metadata)
-	nextN := profile.Speculation.NextNPredictLayers
-	if nextN <= 0 || !modelprofile.MTPEnabled(profile.Speculation.MTPArchitecture) {
+	if !profile.Speculation.SupportsEmbeddedMTP() {
 		return false, nil
 	}
+	nextN := profile.Speculation.NextNPredictLayers
 	blocks := profile.Dimensions.BlockCount
 	if blocks < nextN {
 		return false, fmt.Errorf("MTP layer count %d exceeds block count %d", nextN, blocks)

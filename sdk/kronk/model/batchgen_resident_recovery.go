@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 	"github.com/ardanlabs/kronk/sdk/tools/devices"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
@@ -22,15 +23,23 @@ type residentRecovery struct {
 // the last reasoning token when rendering a forced close. Leave room for a
 // whole verification round plus that token, without changing draft length.
 func (e *batchEngine) nearReasoningEnd(s *slot, content string) bool {
-	if content == "</think>" {
-		return true
-	}
-	if s.reasoning == nil || s.reasoning.marker != "</think>" {
+	minimum := e.model.modelInfo.profile.ResidentRecovery.MinReasoningTokens
+	if minimum == 0 || s.reasonTokens < minimum {
 		return false
 	}
+	if s.reasoning == nil {
+		ender, ok := s.stateMachine.(parsers.ReasoningEnder)
+		return ok && content != "" && content == ender.ReasoningEndMarker()
+	}
+	if s.reasoning.marker == "" {
+		return false
+	}
+	if content == s.reasoning.marker {
+		return true
+	}
 	margin := 2
-	if d, ok := e.model.draft.(*mtpDrafter); ok {
-		margin += d.c.nDraft
+	if d := e.model.draft; d != nil && d.mtp() {
+		margin += d.core().nDraft
 	}
 	return s.reasoning.remaining == margin
 }
@@ -46,10 +55,15 @@ func (e *batchEngine) captureResidentRecovery(s *slot) {
 		return
 	}
 	tools, _ := s.job.d["tools"].([]D)
-	d, ownKV := m.draft.(*mtpDrafter)
-	if len(tools) == 0 || m.modelInfo.profile.Architecture != "qwen4exp" ||
-		(m.draft != nil && !ownKV) || m.cfg.NGpuLayers() == -1 || devices.Backend() != "metal" {
+	if len(tools) == 0 || m.cfg.NGpuLayers() == -1 || devices.Backend() != "metal" {
 		return
+	}
+	d, ownKV := m.draft.(draftKVExternalizer)
+	if m.draft != nil {
+		_, companion := m.draft.(*separateMTPDrafter)
+		if !ownKV || !d.mtp() || companion != m.modelInfo.profile.ResidentRecovery.CompanionMTP {
+			return
+		}
 	}
 
 	start := time.Now()
@@ -64,7 +78,7 @@ func (e *batchEngine) captureResidentRecovery(s *slot) {
 		"retained_bytes", imcSnapshotBytes(&cp.target, &cp.draft, cp.hidden), "elapsed", time.Since(start))
 }
 
-func (e *batchEngine) snapshotResidentRecovery(s *slot, d *mtpDrafter, cp *residentRecovery) error {
+func (e *batchEngine) snapshotResidentRecovery(s *slot, d draftKVExternalizer, cp *residentRecovery) error {
 	m := e.model
 	if err := m.waitForPendingDecode(); err != nil {
 		return err
@@ -72,7 +86,7 @@ func (e *batchEngine) snapshotResidentRecovery(s *slot, d *mtpDrafter, cp *resid
 	m.decodeMu.Lock()
 	last, err := llama.MemorySeqPosMax(m.mem, s.seqID)
 	if err == nil && d != nil && last == s.nPast-1 {
-		last, err = llama.MemorySeqPosMax(d.c.mem, s.seqID)
+		last, err = llama.MemorySeqPosMax(d.core().mem, s.seqID)
 	}
 	m.decodeMu.Unlock()
 	if err != nil {
@@ -96,7 +110,7 @@ func (e *batchEngine) snapshotResidentRecovery(s *slot, d *mtpDrafter, cp *resid
 		return err
 	}
 	if d != nil {
-		return e.snapshotIMCPartial(s.job.ctx, d.c.lctx, s.seqID, &cp.draft, budget-cp.target.Cap())
+		return e.snapshotIMCPartial(s.job.ctx, d.draftKVCtx(), s.seqID, &cp.draft, budget-cp.target.Cap())
 	}
 	return nil
 }
@@ -106,9 +120,9 @@ func (e *batchEngine) snapshotResidentRecovery(s *slot, d *mtpDrafter, cp *resid
 func (e *batchEngine) restoreResidentRecovery(s *slot, cp *residentRecovery) error {
 	m := e.model
 	p := llama.Pos(cp.position)
-	d, _ := m.draft.(*mtpDrafter)
+	d, _ := m.draft.(draftKVExternalizer)
 	if d != nil {
-		last, err := llama.MemorySeqPosMax(d.c.mem, s.seqID)
+		last, err := llama.MemorySeqPosMax(d.core().mem, s.seqID)
 		if err != nil {
 			return err
 		}
@@ -120,7 +134,7 @@ func (e *batchEngine) restoreResidentRecovery(s *slot, cp *residentRecovery) err
 		return err
 	}
 	if d != nil {
-		if err := restorePartialLocked(s.job.ctx, d.c.lctx, d.c.mem, s.seqID, &cp.draft, p); err != nil {
+		if err := restorePartialLocked(s.job.ctx, d.draftKVCtx(), d.core().mem, s.seqID, &cp.draft, p); err != nil {
 			return err
 		}
 		if !d.restoreDraftCheckpoint(s, p, cp.hidden) {

@@ -31,6 +31,7 @@ func TestRegisteredStringValues(t *testing.T) {
 		{modelprofile.MTPArchitectureQwen35OwnKV, "qwen35-own-kv"},
 		{modelprofile.MTPArchitectureQwen4ExpOwnKV, "qwen4exp-own-kv"},
 		{modelprofile.MTPArchitectureNemotronOwnKV, "nemotron-own-kv"},
+		{modelprofile.MTPArchitectureNemoChonkOwnKV, "nemochonk-own-kv"},
 		{modelprofile.MTPArchitectureGemmaSharedKV, "gemma-shared-kv"},
 		{modelprofile.MTPArchitectureGLM5Next, "glm5-next"},
 		{modelprofile.BatchInputMixingUnknown, ""},
@@ -107,7 +108,7 @@ func TestComputeKindNumericWireValues(t *testing.T) {
 		modelprofile.ComputeQwen3TTSBackbone, modelprofile.ComputeQwen3TTSDecoder,
 		modelprofile.ComputeKokoroBackbone, modelprofile.ComputeKokoroDecoder,
 		modelprofile.ComputeTinyVocaBackbone, modelprofile.ComputeTinyVocaDecoder,
-		modelprofile.ComputeInkling, modelprofile.ComputeClefOmni,
+		modelprofile.ComputeInkling, modelprofile.ComputeClefOmni, modelprofile.ComputeNemoChonk,
 	}
 	for index, member := range members {
 		if member.Value() != uint8(index) || !modelprofile.MustParseComputeKind(uint8(index)).Equal(member) {
