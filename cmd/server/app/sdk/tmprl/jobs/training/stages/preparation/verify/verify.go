@@ -5,6 +5,7 @@ package verify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -17,7 +18,7 @@ import (
 // Run verifies each record against its own evidence and returns rejection reasons
 // and usage. Document context supplies the topic, never additional factual support.
 func Run(ctx context.Context, completer preparation.ModelCompleter, request preparation.PreparationRequest, documentContext string, records []training.Record) ([]string, providers.Completion, error) {
-	outcomes, usage, err := run(ctx, completer, request, documentContext, records)
+	outcomes, usage, err := run(ctx, completer, request, documentContext, records, false)
 	if err != nil {
 		return nil, usage, err
 	}
@@ -31,7 +32,7 @@ func Run(ctx context.Context, completer preparation.ModelCompleter, request prep
 }
 
 // run returns validated outcomes in record order, without parsing warning text.
-func run(ctx context.Context, completer preparation.ModelCompleter, request preparation.PreparationRequest, documentContext string, records []training.Record) ([]string, providers.Completion, error) {
+func run(ctx context.Context, completer preparation.ModelCompleter, request preparation.PreparationRequest, documentContext string, records []training.Record, allowRetry bool) ([]string, providers.Completion, error) {
 	var prompt strings.Builder
 	fmt.Fprintf(&prompt, "[DOCUMENT CONTEXT: TOPIC ONLY]\n%s\n[END DOCUMENT CONTEXT]\n", documentContext)
 	var required []string
@@ -58,7 +59,7 @@ Return grounding for unsupported premises or wrong answers, task_quality for poo
 	}
 	var usage providers.Completion
 	var decodeErr error
-	for range 3 {
+	for malformed := 0; malformed < 3; {
 		if err := ctx.Err(); err != nil {
 			return nil, usage, err
 		}
@@ -66,6 +67,14 @@ Return grounding for unsupported premises or wrong answers, task_quality for poo
 		usage.Content = completion.Content
 		usage.PromptTokens += completion.PromptTokens
 		usage.CompletionTokens += completion.CompletionTokens
+		// KMS reserves a 16K window for preparation. Retry the identical prompt
+		// once, using this call's measured input size rather than cumulative usage.
+		const retryTokens = 8192
+		if allowRetry && errors.Is(err, providers.ErrCompletionTruncated) && completion.PromptTokens > 0 && completion.PromptTokens <= 16384-retryTokens {
+			allowRetry = false
+			completionRequest.MaxTokens = retryTokens
+			continue
+		}
 		if err != nil {
 			return nil, usage, err
 		}
@@ -75,6 +84,8 @@ Return grounding for unsupported premises or wrong answers, task_quality for poo
 			return outcomes, usage, nil
 		}
 		// Keep reasoning enabled: a JSON grammar suppresses the thinking phase.
+		malformed++
+		completionRequest.MaxTokens = 4096
 		completionRequest.Messages = append(completionRequest.Messages,
 			providers.Message{Role: "assistant", Content: completion.Content},
 			providers.Message{Role: "user", Content: fmt.Sprintf("The verdict format is invalid: %v. Return a JSON object with exactly these keys: %s. Each value must be a single string: pass, grounding, task_quality, or user_requirements. Apply the same evidence and quality checks; do not return nested objects or explanations.", decodeErr, strings.Join(required, ", "))},

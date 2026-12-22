@@ -132,12 +132,14 @@ func (Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl.S
 func Batch(ctx context.Context, input preparation.StepContext, state *checkpoint.State) error {
 	p := input.Preparation
 	end := min(state.Verified+5, len(state.Records))
+	evaluation := false
 	// Reviewed examples and held-out questions retain independent batches.
 	if state.Verified < state.ReviewedCount {
 		end = min(end, state.ReviewedCount)
 	} else {
 		for i := state.Verified; i < end; i++ {
 			if state.Records[i].ValidationPrompt || state.Records[i].IndependentPrompt {
+				evaluation = i == state.Verified && p.Input.Kind == preparation.PreparationFull && !state.Records[i].UserApproved
 				end = max(state.Verified+1, i)
 				break
 			}
@@ -146,7 +148,7 @@ func Batch(ctx context.Context, input preparation.StepContext, state *checkpoint
 	var outcomes []string
 	var usage providers.Completion
 	for {
-		checked, used, err := run(ctx, p.Completer, p.Input.Request, "", state.Records[state.Verified:end])
+		checked, used, err := run(ctx, p.Completer, p.Input.Request, "", state.Records[state.Verified:end], evaluation)
 		usage.PromptTokens += used.PromptTokens
 		usage.CompletionTokens += used.CompletionTokens
 		if errors.Is(err, providers.ErrCompletionTruncated) && end-state.Verified > 1 {
@@ -154,6 +156,10 @@ func Batch(ctx context.Context, input preparation.StepContext, state *checkpoint
 			continue
 		}
 		if errors.Is(err, providers.ErrCompletionTruncated) {
+			if evaluation {
+				outcomes = []string{"unverified"}
+				break
+			}
 			return temporal.NewNonRetryableApplicationError("the preparation model could not finish verifying one record within its response limit", "preparation-verification-limit", err)
 		}
 		if err != nil {
@@ -187,6 +193,9 @@ func Batch(ctx context.Context, input preparation.StepContext, state *checkpoint
 				}
 			}
 			reason := fmt.Sprintf("verification rejected example %q: %s", r.Prompt, outcome)
+			if outcome == "unverified" {
+				reason = "evaluation question unverified: response limit"
+			}
 			state.Result.Exclusions = append(state.Result.Exclusions, preparation.SourceExclusion{Reference: reference, Reason: reason})
 			if p.Input.Kind != preparation.PreparationPreview {
 				state.Result.Warnings = append(state.Result.Warnings, reference+": "+reason)

@@ -45,11 +45,12 @@ export interface RunIssue {
   detail: string;
 }
 
-// Accepted completed runs do not show Issues, even when they recorded warnings.
-// Stopped-by-user is not an execution failure.
+// Skipped candidates only matter on completed runs if replacements fell short.
+const isShortfall = (issue: NonNullable<TrainingRun['issues']>[number]) =>
+  (issue.code === 'validation-shortfall' || issue.code === 'test-shortfall') && issue.required !== undefined && issue.count < issue.required;
+
 export function runIssues(run: TrainingRun): RunIssue[] {
   if (run.status === 'stopped') return [];
-  if (run.status === 'completed' && !notAccepted(run)) return [];
   const issues: RunIssue[] = [];
   if (run.status === 'failed') {
     const minimum = run.issues?.find((issue) => issue.code === 'training-records-insufficient' && issue.required && issue.required > issue.count);
@@ -62,8 +63,17 @@ export function runIssues(run: TrainingRun): RunIssue[] {
   } else if (notAccepted(run)) {
     issues.push({ code: 'evaluation-not-accepted', title: 'The adapter did not meet the acceptance requirements.', detail: 'Training finished, but the adapter was not accepted.' });
   }
-  if (run.status !== 'failed' && !notAccepted(run)) return issues;
+  const completedPreparation = run.preparation_only && run.status === 'completed';
+  if (!issues.length && !(completedPreparation && run.issues?.some(isShortfall))) return issues;
   for (const issue of run.issues ?? []) {
+    if (run.preparation_only && issue.code === 'evaluation-unverified' && issue.count > 0) {
+      issues.push({ code: issue.code, title: `Evaluation questions skipped: ${issue.count}`, detail: 'The model reached its response limit before it could verify these questions. They were left out.' });
+    }
+    if (run.preparation_only && isShortfall(issue)) {
+      const group = issue.code === 'validation-shortfall' ? 'Validation' : 'Test';
+      issues.push({ code: issue.code, title: `${group} questions verified: ${issue.count} of ${issue.required}`, detail: 'No more candidate questions were available. Add more records to improve evaluation coverage.' });
+    }
+    if (completedPreparation) continue;
     const text = preparationWarnings[issue.code];
     const noun = issue.code === 'preparation-omissions' ? 'omission' : issue.code === 'preparation-generation-failed' ? 'passage' : 'rejected example';
     if (text && issue.count > 0) issues.push({ code: issue.code, title: `${issue.count} ${noun}${issue.count === 1 ? '' : 's'} · ${text[0]}`, detail: text[1] });
@@ -138,7 +148,8 @@ export function RunIssues({ run, issues, evaluation }: { run: TrainingRun; issue
       <div><dt>Step</dt><dd>{run.preparation_only ? stepLabel(step) : trainingStepLabels[step ?? ''] ?? step ?? 'Not recorded'}</dd></div>
       <div><dt>Diagnostic codes</dt><dd>{[...new Set([...issues.map((issue) => issue.code), ...log.filter((entry) => !['step-started', 'step-completed'].includes(entry.code)).map((entry) => entry.code)])].map((code) => <code key={code}>{code}<br /></code>)}</dd></div>
       <div><dt>Run ID</dt><dd><code>{run.run_id}</code></dd></div><div><dt>Workflow ID</dt><dd><code>{run.workflow_id}</code></dd></div>
-      <div><dt>Stopped / evaluated</dt><dd>{date(failed?.closed_at ?? run.closed_at)}</dd></div><div><dt>Attempts at failed step</dt><dd>{failed?.attempt ?? 'Not recorded'}</dd></div>
+      <div><dt>{run.status === 'completed' ? 'Finished' : 'Stopped / evaluated'}</dt><dd>{date(failed?.closed_at ?? run.closed_at)}</dd></div>
+      {run.status === 'failed' && <div><dt>Attempts at failed step</dt><dd>{failed?.attempt ?? 'Not recorded'}</dd></div>}
     </dl>
       {run.status === 'failed' && <section aria-label="Recorded error"><h4>Recorded error</h4>{run.failure_details
         ? <pre className="run-failure-details">{run.failure_details}</pre>

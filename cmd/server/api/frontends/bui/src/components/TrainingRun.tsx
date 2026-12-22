@@ -30,8 +30,9 @@ const trainingControlIDs = new Map<string, string>();
 
 export function UseAdapter({ run }: { run: Run }) {
   const [busy, setBusy] = useState(false);
-  const [configured, setConfigured] = useState(false);
+  const [configured, setConfigured] = useState<boolean | null>(null);
   const [checking, setChecking] = useState(true);
+  const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState('');
   const changing = useRef(false);
   useEffect(() => {
@@ -42,16 +43,16 @@ export function UseAdapter({ run }: { run: Run }) {
       const request = new AbortController();
       controller = request;
       setChecking(true);
+      setError('');
       try {
         const status = await api.trainingAdapterConfiguration(run.workflow_id, run.run_id, request.signal);
+        if (typeof status.configured !== 'boolean') throw new Error('Missing adapter status');
+        if (!request.signal.aborted) setConfigured(status.configured);
+      } catch {
         if (!request.signal.aborted) {
-          setConfigured(status.configured);
-          setError('');
+          setConfigured(null);
+          setError('Could not check the saved adapter configuration. Try again.');
         }
-      } catch (err) {
-        if (!request.signal.aborted) setError(err instanceof ApiError && err.status >= 500
-          ? 'Could not check the saved adapter configuration. Check the server configuration, then return to this page to retry.'
-          : requestMessage(err, 'Could not check the saved adapter configuration. Return to this page to retry.'));
       } finally {
         if (!request.signal.aborted) setChecking(false);
       }
@@ -59,9 +60,13 @@ export function UseAdapter({ run }: { run: Run }) {
     void check();
     window.addEventListener('focus', check);
     return () => { controller?.abort(); window.removeEventListener('focus', check); };
-  }, [run.workflow_id, run.run_id]);
+  }, [run.workflow_id, run.run_id, attempt]);
   async function useAdapter() {
     if (busy || checking || configured) return;
+    if (configured === null) {
+      setAttempt(value => value + 1);
+      return;
+    }
     const warning = notAccepted(run) ? 'This adapter did not meet the evaluation requirements. ' : '';
     changing.current = true;
     if (!window.confirm(`${warning}Configure this adapter on the existing model, replacing any configured adapters? You will need to restart the server to use it.`)) {
@@ -74,16 +79,17 @@ export function UseAdapter({ run }: { run: Run }) {
       await api.useTrainingAdapter(run.workflow_id, run.run_id);
       setConfigured(true);
     } catch (err) {
-      setError(err instanceof ApiError && err.status >= 500
-        ? 'The adapter could not be configured. The server has not been restarted. Check the server configuration, then try again.'
-        : requestMessage(err, 'The setup request could not be confirmed. The server has not been restarted. Retry to confirm the configuration.'));
+      setConfigured(null);
+      setError(err instanceof ApiError && err.status < 500
+        ? requestMessage(err, 'The adapter could not be configured.')
+        : 'Could not confirm whether the adapter was configured. Retry the check.');
     } finally {
       changing.current = false;
       setBusy(false);
     }
   }
   return <div className="done-actions">
-    <button className="btn btn-primary" type="button" disabled={busy || checking || configured} onClick={useAdapter}>{busy ? 'Configuring adapter…' : checking ? 'Checking configuration…' : configured ? 'Adapter configured' : 'Use adapter'}</button>
+    <button className="btn btn-primary" type="button" disabled={busy || checking || configured === true} onClick={useAdapter}>{busy ? 'Configuring adapter…' : checking ? 'Checking configuration…' : configured === null ? 'Retry check' : configured ? 'Adapter configured' : 'Use adapter'}</button>
     <p className="prep-copy" role="status">Changes to the adapter configuration require a server restart.</p>
     {error && <p className="fine-error" role="alert">{error}</p>}
   </div>;
@@ -240,16 +246,20 @@ export function DatasetTrainings({ runs, error, loading, trainPath, trainingRead
   </>;
 }
 
-const settingFields: [keyof TrainingOptions, string, 'fineTuningMaximumEpochs' | 'fineTuningLearningRate' | 'fineTuningBatchSize' | 'fineTuningLoRARank' | 'fineTuningLoRAAlpha' | 'fineTuningShuffleSeed', string][] = [
-  ['maximum_epochs', 'Maximum epochs', 'fineTuningMaximumEpochs', '1'], ['learning_rate', 'Learning rate', 'fineTuningLearningRate', 'any'], ['batch_size', 'Batch size', 'fineTuningBatchSize', '1'],
-  ['lora_rank', 'LoRA rank', 'fineTuningLoRARank', '1'], ['lora_alpha', 'LoRA alpha', 'fineTuningLoRAAlpha', 'any'], ['seed', 'Random seed', 'fineTuningShuffleSeed', '1'],
-];
+const settingFields = [
+  ['maximum_epochs', 'Maximum epochs', 'fineTuningMaximumEpochs', 1, 100, 'Enter 1 to 100 whole epochs.'],
+  ['learning_rate', 'Learning rate', 'fineTuningLearningRate', 'any', 1, 'Enter a learning rate greater than 0 and at most 1.'],
+  ['batch_size', 'Batch size', 'fineTuningBatchSize', 1, 128, 'Enter a whole batch size from 1 to 128.'],
+  ['lora_rank', 'LoRA rank', 'fineTuningLoRARank', 1, undefined, 'Enter a positive whole number for LoRA rank.'],
+  ['lora_alpha', 'LoRA alpha', 'fineTuningLoRAAlpha', 'any', undefined, 'Enter a positive LoRA alpha.'],
+  ['seed', 'Random seed', 'fineTuningShuffleSeed', 1, undefined, 'Enter a whole number of 0 or more for the random seed.'],
+] as const;
 
 // TrainingSetup starts a training run on one saved dataset version.
 export function TrainingSetup({ visible }: { visible: boolean }) {
   const [params] = useSearchParams();
   const navigate = useNavigate();
-  const { models, loading: modelsLoading, loadModels } = useModelList();
+  const { models, loading: modelsLoading, error: modelError, loadModels } = useModelList();
   const { submitting, error, trainingActivity, adopting, adoptionError, refreshRuns, startDatasetTraining } = useFineTuningRunner();
   const datasetID = params.get('dataset') ?? '';
   const version = Number(params.get('version'));
@@ -257,6 +267,7 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
   const [loadError, setLoadError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [training, setTraining] = useState<TrainingOptions>(DEFAULT_TRAINING_OPTIONS);
+  const [attempted, setAttempted] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => { void loadModels(); }, [loadModels]);
@@ -276,29 +287,46 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
   }, [visible, datasetID, version, attempt]);
   useEffect(() => { if (visible) heading.current?.focus(); }, [visible]);
 
-  const back = params.get('preparation') && params.get('run') ? { to: `/fine-tuning?${new URLSearchParams({ preparation: params.get('preparation')!, run: params.get('run')!, details: 'trainings' })}`, label: `${dataset?.name ?? 'Dataset'} · training runs` }
+  const preparation = params.get('preparation');
+  const runID = params.get('run');
+  const preparationPath = preparation && runID ? `/fine-tuning?${new URLSearchParams({ preparation, run: runID })}` : '';
+  const back = preparationPath ? { to: `${preparationPath}&details=trainings`, label: `${dataset?.name ?? 'Dataset'} · training runs` }
     : params.get('training') && params.get('run') ? { to: `/fine-tuning?${new URLSearchParams({ training: params.get('training')!, run: params.get('run')! })}`, label: 'Training run' }
       : { to: '/fine-tuning', label: 'Dashboard' };
   // Only the requested snapshot can supply training counts and readiness.
   const latest = !!dataset && dataset.version === version;
   const evaluation = dataset ? Math.min(dataset.validation_questions, dataset.validation_needed) + Math.min(dataset.test_questions, dataset.test_needed) : 0;
   const evaluationNeeded = dataset ? dataset.validation_needed + dataset.test_needed : 0;
-  const modelInstalled = !!models?.data.some((model) => model.id === FINE_TUNING_MODEL_ID);
-  const invalidSetting = settingFields.find(([key]) => !Number.isFinite(training[key]) || training[key] <= 0);
-  const issues: { message: string; link?: ReactNode }[] = [];
+  const checkingModel = modelsLoading || (!models && !modelError);
+  const modelInstalled = !checkingModel && !modelError && models?.data.some((model) => model.id === FINE_TUNING_MODEL_ID);
+  const issues: { message: string; link?: ReactNode; field?: keyof TrainingOptions }[] = [];
   if (!datasetID || !Number.isInteger(version) || version < 1) issues.push({ message: 'Open training from a dataset with a saved version.', link: <Link to="/fine-tuning">Go to the dashboard</Link> });
   else if (!dataset) issues.push({ message: loadError ? 'The dataset could not be loaded.' : 'Wait for the dataset to load.' });
   else if (latest && !dataset.training_ready) issues.push({ message: `This version has ${records(dataset.training_records)} for training; training needs 20.`, link: <Link to={addDocumentsPath(dataset.id)}>Add documents</Link> });
-  if (!modelsLoading && !modelInstalled) issues.push({ message: `Install ${baseModelName} from the Catalog.`, link: <Link to="/catalog">Open the Catalog</Link> });
-  if (invalidSetting) issues.push({ message: `Enter a positive ${invalidSetting[1].toLowerCase()}.` });
+  if (checkingModel) issues.push({ message: 'Checking the base model…' });
+  else if (!modelError && !modelInstalled) issues.push({ message: `Install ${baseModelName} from the Catalog.`, link: <Link to="/catalog">Open the Catalog</Link> });
+  for (const [key, , , step, max, message] of settingFields) {
+    const value = training[key];
+    if (!Number.isFinite(value) || (step === 1 && !Number.isSafeInteger(value)) || (key === 'seed' ? value < 0 : value <= 0) || (max !== undefined && value > max)) {
+      issues.push({ message, field: key });
+    }
+  }
   if (trainingActivity?.path) issues.push({ message: 'Another training is already queued or running; one training runs at a time.', link: <Link to={trainingActivity.path}>Open it</Link> });
   if (adoptionError) issues.push({ message: `Could not check for trainings in progress: ${adoptionError}`, link: <button className="prep-inline-link" type="button" onClick={refreshRuns}>Refresh</button> });
   else if (adopting) issues.push({ message: 'Checking for trainings in progress…' });
-  const ready = !issues.length && !submitting;
+  const ready = !modelError && !issues.length && !submitting;
+
+  const focusSetting = (key: keyof TrainingOptions) => {
+    const input = document.getElementById(`train-${key}`);
+    const details = input?.closest('details');
+    if (details) details.open = true;
+    input?.focus();
+  };
 
   const start = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!ready || !dataset) return;
+    setAttempted(true);
     const run = await startDatasetTraining(training, { id: dataset.id, version });
     if (run) navigate(trainingPath(run));
   };
@@ -310,6 +338,19 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
     </div>
     <div className="fine-setup-wrapper">
       <form className="fine-configure-view" onSubmit={start}>
+        <div className="fine-preview-action-bar" aria-label="Start training">
+          {modelError ? <div className="fine-preview-errors" role="alert">
+            <span>Could not check the base model. <button className="prep-inline-link" type="button" onClick={loadModels}>Retry</button></span>
+          </div> : attempted && error && ready ? <div className="fine-preview-errors" role="alert">Could not start training: {error}</div> : <div className={ready ? 'fine-preview-ready' : 'fine-preview-requirements'} aria-live="polite">
+            <strong>{ready ? 'Ready to start training' : issues.length ? `${issues.length} ${issues.length === 1 ? 'requirement' : 'requirements'} remaining` : 'Starting…'}</strong>
+            {issues.length > 0 ? <div className="fine-preview-remaining">
+              {issues.map(({ message, field, link }) => field
+                ? <button key={field} className="fine-readiness-link" type="button" onClick={() => focusSetting(field)}>{message}</button>
+                : <span key={message}>{message} {link}</span>)}
+            </div> : <span>Trains on {dataset?.name} version {version}{latest ? ` (${records(dataset.training_records)})` : ''}. You can leave this screen; training keeps running.</span>}
+          </div>}
+          <button className="btn btn-primary" type="submit" disabled={!ready}>{submitting ? 'Starting…' : 'Start training'}</button>
+        </div>
         <div className="fine-preparation-fields">
           <section className="fine-panel" aria-labelledby="train-dataset-title">
             <div className="fine-panel-heading"><div><span>Training dataset</span><h3 id="train-dataset-title">{dataset ? `${dataset.name} · version ${version}` : 'Dataset'}</h3></div>{dataset && latest && <span className={`fine-status ${dataset.training_ready ? 'fine-status-completed' : 'fine-status-stopped'}`}>{dataset.training_ready ? '✓ Ready for training' : 'Not ready'}</span>}</div>
@@ -318,8 +359,12 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
             {dataset && <>
               {latest ? <p className="fine-panel-copy">{records(dataset.training_records)} for training from {dataset.documents.length} {dataset.documents.length === 1 ? 'document' : 'documents'} · {evaluationNeeded ? `${evaluation} of ${evaluationNeeded} evaluation questions` : 'no evaluation questions'}</p>
                 : <p className="fine-panel-copy">Training uses version {version} as it was saved. The latest version is {dataset.version}.</p>}
-              {latest && evaluationNeeded > 0 && evaluation < evaluationNeeded && <p className="fine-action-note">Without all its evaluation questions, the adapter is trained without being compared with the base model. Add documents to the dataset to add them.</p>}
-              <div className="fine-actions"><Link className="btn btn-secondary" to={back.to}>View dataset</Link></div>
+              {preparationPath ? <div className="fine-actions"><Link className="btn btn-secondary" to={`${preparationPath}&details=dataset`}>View dataset</Link></div>
+                : <details className="fine-recipe-details">
+                  <summary>View dataset</summary>
+                  <h4>Dataset contents</h4>
+                  <ul>{dataset.documents.map(doc => <li key={doc.id}>{doc.name} · {records(doc.record_count)}</li>)}</ul>
+                </details>}
             </>}
           </section>
 
@@ -327,12 +372,15 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
             <div className="fine-panel-heading"><div><span>Settings</span><h3 id="train-settings-title">Base model and settings</h3></div></div>
             <div className="fine-supported-model">
               <div><strong>{baseModelName}</strong><code>{FINE_TUNING_MODEL_ID}</code></div>
-              <span className={`fine-status ${modelInstalled ? 'fine-status-completed' : 'fine-status-stopped'}`}>{modelsLoading ? 'Checking' : modelInstalled ? 'Installed' : 'Not installed'}</span>
+              <span className={`fine-status ${modelInstalled ? 'fine-status-completed' : 'fine-status-stopped'}`}>{checkingModel ? 'Checking' : modelError ? 'Check failed' : modelInstalled ? 'Installed' : 'Not installed'}</span>
             </div>
             {(() => {
-              const field = ([key, label, tooltip, step]: typeof settingFields[number]) => <div className="form-group" key={key}>
+              const field = ([key, label, tooltip, step, max]: typeof settingFields[number]) => <div className="form-group" key={key}>
                 <FieldLabel htmlFor={`train-${key}`} tooltipKey={tooltip}>{label}</FieldLabel>
-                <input id={`train-${key}`} className="form-input" type="number" required min={0} step={step} value={Number.isNaN(training[key]) ? '' : training[key]} disabled={submitting} onChange={(event) => setTraining((current) => ({ ...current, [key]: event.target.valueAsNumber }))} />
+                <input id={`train-${key}`} className="form-input" type="number" required min={step === 1 && key !== 'seed' ? 1 : 0} max={max} step={step} value={Number.isNaN(training[key]) ? '' : training[key]} disabled={submitting} onChange={(event) => {
+                  const value = event.target.valueAsNumber;
+                  setTraining(current => ({ ...current, [key]: value }));
+                }} />
               </div>;
               return <>
                 <div className="fine-recipe-columns">{settingFields.slice(0, 3).map(field)}</div>
@@ -344,14 +392,6 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
               </>;
             })()}
           </section>
-          {error && <p className="fine-error" role="alert">Could not start training: {error}</p>}
-        </div>
-        <div className="fine-preview-action-bar" aria-label="Start training">
-          <div aria-live="polite">
-            <strong>{ready ? 'Ready to start training' : issues.length ? `${issues.length} ${issues.length === 1 ? 'requirement' : 'requirements'} remaining` : 'Starting…'}</strong>
-            {issues[0] ? <span>{issues[0].message} {issues[0].link}</span> : <span>Trains on {dataset?.name} version {version}{latest ? ` (${records(dataset.training_records)})` : ''}. You can leave this screen; training keeps running.</span>}
-          </div>
-          <button className="btn btn-primary" type="submit" disabled={!ready}>{submitting ? 'Starting…' : 'Start training'}</button>
         </div>
       </form>
     </div>
@@ -426,11 +466,11 @@ function TrainingRunView({ run, visible, onRefresh }: { run: Run; visible: boole
   const [detailTab, setDetailTab] = useState('');
   const [busy, setBusy] = useState('');
   const [notice, setNotice] = useState('');
-  const [actionError, setActionError] = useState('');
+  const [actionError, setActionError] = useState<{ revision: number; message: string } | null>(null);
   const [requestedRevision, setRequestedRevision] = useState(0);
   const paused = runStopState(run) === 'stopped';
   const pausing = runStopState(run) === 'stopping' || busy === 'pause' || (!paused && requestedRevision > run.control_revision);
-  const disabled = !!busy || run.state_stale || requestedRevision > run.control_revision || pausing;
+  const disabled = !!busy || requestedRevision > run.control_revision || pausing;
   useEffect(() => { setNotice(''); }, [run.status, run.control_revision]);
 
   async function control(action: 'pause' | 'resume') {
@@ -440,7 +480,7 @@ function TrainingRunView({ run, visible, onRefresh }: { run: Run; visible: boole
     const id = trainingControlIDs.get(key) ?? `control-${crypto.randomUUID()}`;
     trainingControlIDs.set(key, id);
     setBusy(action);
-    setActionError('');
+    setActionError(null);
     try {
       const receipt = await api.controlTraining(run.workflow_id, run.run_id, action, { request_id: id, expected_revision: run.control_revision });
       trainingControlIDs.delete(key);
@@ -448,7 +488,10 @@ function TrainingRunView({ run, visible, onRefresh }: { run: Run; visible: boole
       setNotice(action === 'pause' ? 'Stop requested. Waiting for the worker to save its progress.' : 'Resume requested. Waiting for the worker.');
     } catch (err) {
       if (err instanceof ApiError && (err.status === 400 || err.status === 409)) trainingControlIDs.delete(key);
-      setActionError(err instanceof ApiError && err.status === 409 ? 'The run changed. Refreshing its status before you try again.' : requestMessage(err, 'The request could not be confirmed. Check the run status before retrying.'));
+      const message = err instanceof ApiError && err.status === 409 ? 'The run changed. Refreshing its status before you try again.'
+        : err instanceof ApiError && err.status < 500 ? requestMessage(err, 'The request was rejected.')
+          : `Could not confirm the ${action === 'pause' ? 'stop' : 'resume'} request. Checking training status…`;
+      setActionError({ revision: run.control_revision, message });
     } finally {
       setBusy('');
       onRefresh();
@@ -527,15 +570,16 @@ function TrainingRunView({ run, visible, onRefresh }: { run: Run; visible: boole
         <h3 id="train-card-title" tabIndex={-1}>{queued ? 'Waiting for a worker' : trainingStepLabels[run.step ?? ''] ?? 'Training'}</h3>
         <p className="prep-copy">{paused ? 'Training is stopped. Resume continues from the last saved progress. For older runs that keep their worker in memory, keep the server running; those runs are not restart-safe.' : pausing ? 'The current batch or operation finishes and saves before training stops. Wait for Stopped before resuming.' : queued ? 'Training starts on its own when the earlier training finishes. One training runs at a time; preparations do not hold it up.' : stepCopy[run.step ?? ''] ?? 'This training keeps going while you browse.'}</p>
         {progress && <p className="live-count"><strong>{progress.completed} of {progress.total}</strong> {run.step === 'train' ? 'training steps' : run.step === 'evaluate' ? 'answers · the base model answers every question, then the adapter' : ''}{settings && run.step === 'train' ? ` · up to ${settings.maximum_epochs} ${settings.maximum_epochs === 1 ? 'epoch' : 'epochs'}` : ''}</p>}
+        {run.control_stage === 'training' && <div className="prep-actions prep-run-actions">
+          <button className={`btn btn-secondary btn-compact prep-run-stop${!paused && !disabled ? ' btn-quiet-danger' : ''}`} type="button" disabled={disabled} title={paused ? 'Resume this run from its saved progress' : 'Stop after saving progress; this run can be resumed'} onClick={() => void control(paused ? 'resume' : 'pause')}>
+            {!paused && <span aria-hidden="true">■</span>}
+            {pausing ? 'Stopping…' : busy === 'resume' ? 'Sending…' : paused ? 'Resume' : 'Stop'}
+          </button>
+        </div>}
       </div>
       <div className="live-steps">{chips}</div>
       <div className="live-foot">
         <p>{[queued ? `Queued ${duration(now - Date.parse(run.started_at))} ago` : `Started ${duration(now - Date.parse(run.started_at))} ago`, `${trainedOn(run)}${run.training_dataset_version ? ` v${run.training_dataset_version}` : ''}`, baseModelName].join(' · ')}</p>
-        <div className="live-controls">
-          {run.control_stage === 'training' && <button className={`btn btn-secondary btn-compact${!paused && !disabled ? ' btn-quiet-danger' : ''}`} type="button" disabled={disabled} title={paused ? 'Resume this run from its saved progress' : 'Stop after saving progress; this run can be resumed'} onClick={() => void control(paused ? 'resume' : 'pause')}>
-            {pausing ? 'Stopping…' : busy === 'resume' ? 'Sending…' : paused ? 'Resume' : 'Stop'}
-          </button>}
-        </div>
       </div>
     </section>;
   }
@@ -551,7 +595,7 @@ function TrainingRunView({ run, visible, onRefresh }: { run: Run; visible: boole
   return <div className="prep-detail prep-run-detail">
     {run.state_stale && active(run) && <p className="prep-warning" role="status">Showing the last saved status{run.observed_at ? ` from ${date(run.observed_at)}` : ''}. The training worker is not reporting right now.</p>}
     {active(run) && notice && <p className="prep-warning" role="status">{notice}</p>}
-    {active(run) && actionError && <p className="fine-error" role="alert">{actionError}</p>}
+    {active(run) && actionError?.revision === run.control_revision && <p className="fine-error" role="alert">{actionError.message}</p>}
     {card}
     <RunActivity key={runKey(run)} run={run} now={now} />
     <DetailTabs tabs={tabs} shown={shownTab} onSelect={setDetailTab}>
