@@ -233,7 +233,7 @@ func init() {
 
 		genaiServerRequestDuration: auto.NewHistogramVec(prometheus.HistogramOpts{
 			Name:        "gen_ai_server_request_duration_seconds",
-			Help:        "GenAI request duration in seconds (gen_ai.server.request.duration). error_type is empty on success; runtime is batch|batchseq|context_pool.",
+			Help:        "GenAI request duration in seconds (gen_ai.server.request.duration). error_type is empty on success; active runtimes are batch|batchseq; context_pool is a historical label.",
 			Buckets:     genaiDurationBuckets,
 			ConstLabels: genaiProvider,
 		}, append(append([]string{}, genaiLabels...), "error_type", "runtime")),
@@ -766,8 +766,9 @@ func ObserveChatQueueWait(modelID string, d time.Duration) {
 }
 
 // ObserveInferenceRequest records one completed embedding or reranking request.
-// Operation values are "embedding" and "rerank"; runtime values are
-// "batchseq" and "context_pool"; status values are "ok", "error", and
+// Operation values are "embedding" and "rerank"; the active runtime is
+// "batchseq". "context_pool" is a historical label retained for dashboard
+// compatibility, not an active runtime. Status values are "ok", "error", and
 // "cancel". Duration and prompt tokens land in the shared GenAI instruments.
 func ObserveInferenceRequest(modelID, operation, runtimeName, status string, d time.Duration, promptTokens int) {
 	id := normalizeModelID(modelID)

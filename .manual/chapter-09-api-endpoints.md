@@ -469,12 +469,22 @@ non-streaming responses use the same mapping.
 
 The response contains `object`, `created`, `model`, a `data` array, and
 `usage`. Each data item has an `index` and an `embedding` vector. Use an
-embedding model; models not marked as embedding models are rejected.
+embedding model with sequence pooling. A filename containing `embedding` does
+not make a generation model compatible. Models without sequence pooling fail
+to load for embedding.
 
 Inputs exceeding the model's effective token limit are rejected by default.
 Set `truncate: true` to truncate them; the default
 `truncate_direction: "right"` drops the end, while `"left"` drops the beginning.
 The effective limit can include batch limits as well as the context window.
+Kronk includes the vocabulary's special tokens in the limit and in `usage`.
+Do not manually append an end token. Truncation preserves required beginning
+and end tokens, including a final separator for WordPiece models.
+
+Omit `dimensions` for the full vector. For models that support shorter vectors,
+set it to a positive integer no larger than the model's output width. Kronk
+selects the first `dimensions` values before L2 normalization. Invalid inputs
+and dimensions return HTTP 400.
 
 ### 9.7 Reranking
 
@@ -514,8 +524,10 @@ Results are sorted by descending relevance and returned in `data`, not
 ```
 
 Documents are omitted from results by default. Set `return_documents` to
-`true` when the response should include their text. `top_n` defaults to all
-documents.
+`true` when the response should include their text. Omit `top_n` to return all
+documents or set it to a positive integer. Values larger than the document
+count return all documents. Invalid queries, document arrays, oversized pairs
+and invalid `top_n` values return HTTP 400.
 
 #### Model compatibility and scores
 

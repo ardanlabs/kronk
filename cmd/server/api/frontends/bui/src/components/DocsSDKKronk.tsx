@@ -398,8 +398,8 @@ export default function DocsSDKKronk() {
                 <code>func (krn *Kronk) Embeddings(ctx context.Context, d model.D) (model.EmbedReponse, error)</code>
               </pre>
               <p className="doc-description">Embeddings provides support to interact with an embedding model.</p>
-              <p className="doc-description">Supported options in d: - input (string): the text to embed (required) - truncate (bool): if true, truncate input to fit context window (default: false) - truncate_direction (string): "right" (default) or "left" - dimensions (int): reduce output to first N dimensions (for Matryoshka models)</p>
-              <p className="doc-description">Each model instance processes calls sequentially (llama.cpp only supports sequence 0 for embedding extraction). Use NSeqMax &gt; 1 to create multiple model instances for concurrent request handling. Batch multiple texts in the input parameter for better performance within a single request.</p>
+              <p className="doc-description">Supported options in d: - input (string, []string, or []any of strings): the text or texts to embed (required) - truncate (bool): if true, truncate input to fit context window (default: false) - truncate_direction (string): "right" (default) or "left" - dimensions (int): reduce output to first N dimensions (for Matryoshka models)</p>
+              <p className="doc-description">One model instance uses a shared context and sequence-batch engine. NSeqMax limits admitted requests and the number of complete inputs in each batch; QueueDepth does not multiply this admission limit. A multi-input request can span batches, and overlapping calls can share a batch. PrefillBatchSize limits combined batch tokens independently of NSeqMax. Each input must fit the context window and effective native batch limits, or use truncation.</p>
             </div>
 
             <div className="doc-section" id="method-kronk-embeddingshttp">
@@ -464,8 +464,8 @@ export default function DocsSDKKronk() {
                 <code>func (krn *Kronk) Rerank(ctx context.Context, d model.D) (model.RerankResponse, error)</code>
               </pre>
               <p className="doc-description">Rerank provides support to interact with a reranker model.</p>
-              <p className="doc-description">Supported options in d: - query (string): the query to rank documents against (required) - documents ([]string): the documents to rank (required) - top_n (int): return only the top N results (optional, default: all) - return_documents (bool): include document text in results (default: false)</p>
-              <p className="doc-description">Each model instance processes calls sequentially (llama.cpp only supports sequence 0 for rerank extraction). Use NSeqMax &gt; 1 to create multiple model instances for concurrent request handling. Batch multiple texts in the input parameter for better performance within a single request.</p>
+              <p className="doc-description">Supported options in d: - query (string): the query to rank documents against (required) - documents ([]string or []any of strings): the documents to rank (required) - top_n (int): return only the top N results (optional, default: all) - return_documents (bool): include document text in results (default: false)</p>
+              <p className="doc-description">One model instance uses a shared context and sequence-batch engine. NSeqMax limits admitted requests and the number of complete query-document pairs in each batch; QueueDepth does not multiply this admission limit. A request with multiple documents can span batches, and overlapping calls can share a batch. PrefillBatchSize limits combined batch tokens independently of NSeqMax. Each formatted query-document pair must fit the context window and effective native batch limits; oversized pairs are rejected rather than truncated.</p>
             </div>
 
             <div className="doc-section" id="method-kronk-rerankhttp">

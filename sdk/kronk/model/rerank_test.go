@@ -80,7 +80,7 @@ func TestRerankRelevance(t *testing.T) {
 				}
 			})
 
-			check := func(t *testing.T) {
+			t.Run("batchseq", func(t *testing.T) {
 				documents := []string{
 					"Paris is the capital and most populous city of France.",
 					"Berlin is the capital of Germany.",
@@ -135,22 +135,6 @@ func TestRerankRelevance(t *testing.T) {
 				if len(response.Data) != 1 || response.Data[0].Index != 2 || response.Data[0].RelevanceScore < 0.9 {
 					t.Errorf("second query: got %+v, want Berlin only with score >= 0.9", response.Data)
 				}
-			}
-			t.Run("batchseq", check)
-			t.Run("context_pool", func(t *testing.T) {
-				pool, err := newContextPool(t.Context(), m.model, m.ctxParams, m.log, 1)
-				if err != nil {
-					t.Fatal(err)
-				}
-				engine := m.batchSeq
-				m.batchSeq, m.pool = nil, pool
-				t.Cleanup(func() {
-					m.batchSeq, m.pool = engine, nil
-					if err := pool.close(); err != nil {
-						t.Errorf("close fallback pool: %v", err)
-					}
-				})
-				check(t)
 			})
 		})
 	}

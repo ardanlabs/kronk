@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ardanlabs/kronk/sdk/kronk/applog"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
@@ -60,7 +61,7 @@ func TestBatchSeqEngineRun(t *testing.T) {
 	})
 	e.start()
 	defer func() {
-		if err := e.stop(); err != nil {
+		if err := e.stop(t.Context()); err != nil {
 			t.Errorf("stop: unexpected error: %v", err)
 		}
 	}()
@@ -92,7 +93,7 @@ func TestBatchSeqEngineCoalescesQueuedRequests(t *testing.T) {
 	e.requestQ <- second
 	e.start()
 	defer func() {
-		if err := e.stop(); err != nil {
+		if err := e.stop(t.Context()); err != nil {
 			t.Errorf("stop: unexpected error: %v", err)
 		}
 	}()
@@ -132,7 +133,7 @@ func TestBatchSeqEngineCancellationDoesNotCorruptSharedBatch(t *testing.T) {
 	e.requestQ <- second
 	e.start()
 	defer func() {
-		if err := e.stop(); err != nil {
+		if err := e.stop(t.Context()); err != nil {
 			t.Errorf("stop: unexpected error: %v", err)
 		}
 	}()
@@ -191,7 +192,7 @@ func TestBatchSeqEngineRoundRobinAcrossBatches(t *testing.T) {
 	e.requestQ <- second
 	e.start()
 	defer func() {
-		if err := e.stop(); err != nil {
+		if err := e.stop(t.Context()); err != nil {
 			t.Errorf("stop: unexpected error: %v", err)
 		}
 	}()
@@ -234,7 +235,7 @@ func TestBatchSeqEngineSeparatesOutputWidths(t *testing.T) {
 	e.requestQ <- second
 	e.start()
 	defer func() {
-		if err := e.stop(); err != nil {
+		if err := e.stop(t.Context()); err != nil {
 			t.Errorf("stop: unexpected error: %v", err)
 		}
 	}()
@@ -294,7 +295,7 @@ func TestBatchSeqEngineCancellationDiscardsPartialOutputs(t *testing.T) {
 	e.requestQ <- second
 	e.start()
 	defer func() {
-		if err := e.stop(); err != nil {
+		if err := e.stop(t.Context()); err != nil {
 			t.Errorf("stop: unexpected error: %v", err)
 		}
 	}()
@@ -350,7 +351,7 @@ func TestBatchSeqEngineFatalErrorReachesBacklog(t *testing.T) {
 	if _, err := e.run(context.Background(), []batchSeqItem{{index: 40, tokens: []llama.Token{4}}}, 1); !errors.Is(err, wantErr) {
 		t.Errorf("future run error: got %v, want %v", err, wantErr)
 	}
-	if err := e.stop(); err != nil {
+	if err := e.stop(t.Context()); err != nil {
 		t.Errorf("stop: unexpected error: %v", err)
 	}
 }
@@ -398,7 +399,7 @@ func TestBatchSeqEngineFatalError(t *testing.T) {
 		t.Fatalf("second run error: got %v, want %v", err, wantErr)
 	}
 
-	if err := e.stop(); err != nil {
+	if err := e.stop(t.Context()); err != nil {
 		t.Fatalf("stop: unexpected error: %v", err)
 	}
 }
@@ -435,7 +436,7 @@ func TestBatchSeqEngineShutdownDrainsQueue(t *testing.T) {
 
 	stopCh := make(chan error, 1)
 	go func() {
-		stopCh <- e.stop()
+		stopCh <- e.stop(t.Context())
 	}()
 	<-e.shutdownCh
 	close(release)
@@ -589,7 +590,7 @@ func TestBatchSeqEngineShutdownReleasesBlockedSubmitter(t *testing.T) {
 
 	stopCh := make(chan error, 1)
 	go func() {
-		stopCh <- e.stop()
+		stopCh <- e.stop(t.Context())
 	}()
 	<-e.shutdownCh
 
@@ -639,7 +640,7 @@ func TestBatchSeqEngineStopRejectsNextQueuedJob(t *testing.T) {
 	e.submitMu.Lock()
 	stopCh := make(chan error, 1)
 	go func() {
-		stopCh <- e.stop()
+		stopCh <- e.stop(t.Context())
 	}()
 
 	deadline := time.Now().Add(time.Second)
@@ -669,6 +670,41 @@ func TestBatchSeqEngineStopRejectsNextQueuedJob(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Errorf("evaluation calls: got %d, want %d", got, 1)
+	}
+}
+
+func TestBatchSeqUnloadRetry(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	e := newTestBatchSeqEngine(1, func(batchSeqSchedule) ([][]float32, bool, error) {
+		close(started)
+		<-release
+		return [][]float32{{1}}, false, nil
+	})
+	m := Model{batchSeq: e, log: applog.DiscardLogger, modelInfo: ModelInfo{IsEmbedModel: true}}
+	e.start()
+	ctx, cancel := context.WithCancel(t.Context())
+	result := make(chan error, 1)
+	go func() {
+		_, err := e.run(ctx, []batchSeqItem{{tokens: []llama.Token{1}}}, 1)
+		result <- err
+	}()
+	<-started
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Errorf("request: got %v, want canceled", err)
+	}
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	if err := m.Unload(expired); !errors.Is(err, context.DeadlineExceeded) || e.batchFreed.Load() {
+		t.Errorf("unload: got %v, freed %t, want timeout without freeing", err, e.batchFreed.Load())
+	}
+	if _, err := m.Embeddings(t.Context(), D{"input": "text"}); err == nil {
+		t.Error("accepted request during shutdown")
+	}
+	close(release)
+	if err := m.Unload(t.Context()); err != nil || !e.batchFreed.Load() || m.batchSeq != nil {
+		t.Errorf("retry: got %v, want completed cleanup", err)
 	}
 }
 

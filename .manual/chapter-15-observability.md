@@ -146,8 +146,8 @@ The `gen_ai_server_request_duration_seconds` histogram includes successful,
 failed and cancelled operations. Its `error_type` is empty on success.
 Separate cancellations such as `context-cancelled` or `cancel` from other
 failures before attributing a rise in errors to the model. The `runtime`
-label is `batch` for chat and `batchseq` or `context_pool` for embedding
-and reranking.
+label is `batch` for chat and `batchseq` for embedding and reranking.
+Historical metrics may also contain `context_pool`.
 
 #### 15.2.3 Latency
 
@@ -224,8 +224,7 @@ for the GenAI metrics. Both use `rerank` for reranking.
 
 For `batchseq`, compare `batchseq_queue_wait_seconds` with batch width
 (`batchseq_items`) and batch count (`batchseq_batches_total`). A wider batch
-can increase throughput while requests wait longer. A `context_pool` workload
-does not produce sequence batches.
+can increase throughput while requests wait longer.
 
 #### 15.2.7 IMC Sessions
 

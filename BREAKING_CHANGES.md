@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.5](#v1335)
+  - [Embedding Vectors and Sequence Requests](#v1335-embedding-vectors-and-sequence-requests)
   - [AutoTune Placement and Precision](#v1335-autotune-placement-and-precision)
   - [Automatic Drafter Selection](#v1335-automatic-drafter-selection)
   - [IMC Cache Hit Logs](#v1335-imc-cache-hit-logs)
@@ -90,6 +91,24 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.5
+
+### v1.33.5: Embedding Vectors and Sequence Requests
+
+Embedding tokenization now includes the vocabulary's required end token even
+when it has no beginning token. This changes vectors and token counts for
+models such as Qwen3-Embedding. Truncation also preserves required boundary
+tokens. Inputs at the old limit may need shortening or `truncate: true`.
+
+**Migration:** Re-embed affected documents with the same model and settings
+used for queries. Build a separate index and switch queries and index together.
+Remove any manually appended end token used to compensate for the old behavior.
+Models without sequence pooling now fail at load time instead of failing on
+the first embedding request. Use a GGUF converted for sentence embeddings.
+
+For embeddings and reranking, omit `dimensions` or `top_n` to request the
+default. If provided, each must be a positive integer. Invalid inputs, including
+oversized inputs without truncation, now return HTTP 400 instead of 500.
+SDK callers can match `model.ErrInvalidRequest` with `errors.Is`.
 
 ### v1.33.5: AutoTune Placement and Precision
 

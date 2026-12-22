@@ -2,8 +2,10 @@ package model
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -57,6 +59,15 @@ func TestEmbeddingsOutputWidth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("full embeddings: %v", err)
 	}
+	if llama.GetVocabType(m.vocab) == llama.VocabTypeWPM {
+		tokens := llama.Tokenize(m.vocab, inputs[1], true, true)
+		for _, direction := range []string{"left", "right"} {
+			got, err := m.truncateEmbedding(tokens, 3, direction)
+			if err != nil || len(got) != 3 || got[0] != llama.VocabBOS(m.vocab) || got[2] != llama.VocabSEP(m.vocab) {
+				t.Errorf("%s: got %v, %v, want BOS, content, SEP", direction, got, err)
+			}
+		}
+	}
 	for _, tc := range []struct {
 		name      string
 		reduced   any
@@ -109,22 +120,111 @@ func TestEmbeddingsOutputWidth(t *testing.T) {
 	}
 }
 
-func TestEmbeddingVector(t *testing.T) {
-	raw := []float32{3, 4, 12}
-
-	got := embeddingVector(raw, 2)
-	want := []float32{0.6, 0.8}
-	if len(got) != len(want) {
-		t.Fatalf("length: got %d, want %d", len(got), len(want))
+func TestEmbeddingRejectsNameWithoutPooling(t *testing.T) {
+	if testing.Short() {
+		t.Skip("model loading skipped in short mode")
 	}
-	for i := range want {
-		if math.Abs(float64(got[i]-want[i])) > 1e-6 {
-			t.Errorf("embedding[%d]: got %f, want %f", i, got[i], want[i])
+	file := installedTestModel(t, "KRONK_TEST_MODEL", "Qwen3-0.6B-Q8_0.gguf")
+	alias := filepath.Join(t.TempDir(), "embedding.gguf")
+	if err := os.Symlink(file, alias); err != nil {
+		t.Fatal(err)
+	}
+	loadYzmaBindings(t)
+	llama.LogSet(llama.LogSilent())
+	m, err := NewModel(t.Context(), NewConfig(WithModelFiles([]string{alias}), WithContextWindow(512)))
+	if err == nil {
+		t.Errorf("accepted generation model with pooling %v", llama.GetPoolingType(m.lctx))
+		if err := m.Unload(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if !strings.Contains(err.Error(), "requires sequence pooling") {
+		t.Errorf("load: got %v, want missing pooling error", err)
+	}
+}
+
+func TestEmbeddingEOS(t *testing.T) {
+	file := os.Getenv("KRONK_TEST_QWEN_EMBED_MODEL")
+	if testing.Short() || file == "" {
+		t.Skip("set KRONK_TEST_QWEN_EMBED_MODEL to Qwen3-Embedding-0.6B-Q8_0.gguf")
+	}
+	m := newSequenceTestModel(t, file)
+	if llama.VocabGetAddBOS(m.vocab) || !llama.VocabGetAddEOS(m.vocab) {
+		t.Fatal("expected an EOS-only vocabulary")
+	}
+	input := "The capital of France is Paris."
+	tokens := append(llama.Tokenize(m.vocab, input, false, false), llama.VocabEOS(m.vocab))
+	ref, err := m.batchSeq.run(t.Context(), []batchSeqItem{{tokens: tokens}}, int(llama.ModelNEmbdOut(m.model)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := m.Embeddings(t.Context(), D{"input": input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dot, norm float64
+	for i, v := range ref[0] {
+		dot += float64(v) * float64(resp.Data[0].Embedding[i])
+		norm += float64(v) * float64(v)
+	}
+	cosine := dot / math.Sqrt(norm)
+	t.Logf("prompt tokens: %d, reference: %d, cosine with explicit EOS: %.8f", resp.Usage.PromptTokens, len(tokens), cosine)
+	if resp.Usage.PromptTokens != len(tokens) || !(cosine > 0.9999) {
+		t.Error("embedding differs from explicit EOS reference")
+	}
+
+	// Each space-prefixed word is one token in this fixture. Compare both
+	// boundaries with the corresponding untruncated text at the exact limit.
+	middle := strings.Repeat(" cat", 510)
+	long := " dog" + middle + " fox"
+	if _, err := m.Embeddings(t.Context(), D{"input": long}); !errors.Is(err, ErrInvalidRequest) {
+		t.Fatalf("over limit: got %v, want invalid request", err)
+	}
+	for _, tc := range []struct{ direction, want string }{{"right", " dog" + middle}, {"left", middle + " fox"}} {
+		want, err := m.Embeddings(t.Context(), D{"input": tc.want})
+		if err != nil || want.Usage.PromptTokens != 512 {
+			t.Fatalf("exact limit: got %d tokens, %v, want 512", want.Usage.PromptTokens, err)
+		}
+		got, err := m.Embeddings(t.Context(), D{"input": long, "truncate": true, "truncate_direction": tc.direction})
+		if err != nil || got.Usage != want.Usage || !slices.EqualFunc(got.Data[0].Embedding, want.Data[0].Embedding, func(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-5 }) {
+			t.Errorf("%s: got %v, %v, want exact-limit embedding with EOS", tc.direction, got.Usage, err)
 		}
 	}
+}
 
-	if !slices.Equal(raw, []float32{3, 4, 12}) {
-		t.Errorf("raw vector: got %v, want [3 4 12]", raw)
+func TestNormalizeVector(t *testing.T) {
+	for _, scale := range []float32{1, 1e20, 1e-30} {
+		vec := []float32{3 * scale, 4 * scale}
+		if err := normalizeVector(vec); err != nil || !slices.Equal(vec, []float32{0.6, 0.8}) {
+			t.Errorf("scale %g: got %v, %v, want [0.6 0.8]", scale, vec, err)
+		}
+	}
+	for _, v := range []float64{math.NaN(), math.Inf(1)} {
+		if err := normalizeVector([]float32{float32(v)}); err == nil {
+			t.Errorf("expected rejection of %v", v)
+		}
+	}
+}
+
+func TestSequenceRequestValidation(t *testing.T) {
+	embed := Model{modelInfo: ModelInfo{IsEmbedModel: true}}
+	rank := Model{modelInfo: ModelInfo{IsRerankModel: true}}
+	for _, value := range []any{0, -1, 0.5, 1e40, math.NaN(), math.Inf(1), "1", false, nil} {
+		if _, err := embed.Embeddings(t.Context(), D{"input": "text", "dimensions": value}); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("dimensions %v: got %v, want invalid request", value, err)
+		}
+		if _, err := rank.Rerank(t.Context(), D{"query": "q", "documents": []any{"doc"}, "top_n": value}); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("top_n %v: got %v, want invalid request", value, err)
+		}
+	}
+	for _, value := range []any{nil, []string{}, []any{"text", 1}} {
+		if _, err := embed.Embeddings(t.Context(), D{"input": value}); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("input %v: got %v, want invalid request", value, err)
+		}
+		if _, err := rank.Rerank(t.Context(), D{"query": "q", "documents": value}); !errors.Is(err, ErrInvalidRequest) {
+			t.Errorf("documents %v: got %v, want invalid request", value, err)
+		}
 	}
 }
 

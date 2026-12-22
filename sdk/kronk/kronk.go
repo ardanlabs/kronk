@@ -78,7 +78,7 @@ func NewWithContext(ctx context.Context, opts ...model.Option) (*Kronk, error) {
 
 	// -------------------------------------------------------------------------
 	// Embed/rerank models cap concurrent admissions at NSeqMax. Their model
-	// runtime selects either sequence batching or the context-pool fallback.
+	// runtime batches complete inputs from admitted calls on one shared context.
 	// Text/vision/audio models use the generation batch engine with queue depth.
 
 	var semCapacity int

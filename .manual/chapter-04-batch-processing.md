@@ -206,12 +206,16 @@ model's individual limits:
 | 8 × 2048 tokens |           16384 | No, too many tokens |
 
 Splitting a request across batches cannot make a single oversized input fit.
-Each input must fit the context window and the effective batch limits,
-including `physical-batch-size`.
+Each input must fit the context window and the effective native batch limits.
+Embedding and reranking use `prefill-batch-size` for both logical and physical
+capacity. The generation setting `physical-batch-size` does not override it.
+If a complete input cannot fit in the remaining space, smaller inputs may fill
+that space. Deferred inputs take priority in the next batch.
 
 - Embeddings reject oversized inputs by default. Set `truncate: true` to
   discard tokens from the end, or also set `truncate_direction: "left"`
-  to discard tokens from the beginning.
+  to discard tokens from the beginning. Required boundary tokens count toward
+  the limit and survive truncation.
 - Reranking rejects oversized pairs. Shorten the query or split the document,
   allowing room for the model's formatting and special tokens.
 

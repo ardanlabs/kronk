@@ -2,7 +2,6 @@ package model
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/vram"
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -25,12 +24,6 @@ func (m *Model) recordNativeMemory(ctx context.Context, estimate *vram.Result) {
 	}
 	m.log(ctx, "model-memory", args...)
 
-	if m.pool != nil {
-		for i, lctx := range m.pool.contexts {
-			m.recordContextMemory(ctx, fmt.Sprintf("pool-%d", i), lctx, i > 0)
-		}
-		return
-	}
 	m.recordContextMemory(ctx, "target", m.lctx, false)
 	if m.draft != nil {
 		draft := m.draft.core().lctx

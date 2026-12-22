@@ -8,8 +8,9 @@ import (
 )
 
 type batchSeqItem struct {
-	index  int
-	tokens []llama.Token
+	index      int
+	tokens     []llama.Token
+	dimensions int // Optional embedding prefix to retain from the native output.
 }
 
 type batchSeqScheduledEntry struct {
@@ -49,8 +50,10 @@ func scheduleBatchSeq(jobs []*batchSeqJob, maxSequences, maxTokens int) (batchSe
 		entries:     make([]batchSeqScheduledEntry, 0, maxSequences),
 		outputWidth: jobs[0].outputWidth,
 	}
+	// A skipped item cannot fit later in this batch. Reserve its place
+	// ahead of jobs that got a turn, while still filling the remaining space.
 	pending := slices.Clone(jobs)
-	deferred := 0
+	next := jobs[:0]
 
 	for len(pending) > 0 && len(schedule.entries) < maxSequences {
 		job := pending[0]
@@ -59,16 +62,11 @@ func scheduleBatchSeq(jobs []*batchSeqJob, maxSequences, maxTokens int) (batchSe
 
 		if job.next >= len(job.items) {
 			schedule.done = append(schedule.done, job)
-			deferred = 0
 			continue
 		}
 
 		if job.outputWidth != schedule.outputWidth {
-			pending = append(pending, job)
-			deferred++
-			if deferred >= len(pending) {
-				break
-			}
+			next = append(next, job)
 			continue
 		}
 
@@ -79,7 +77,6 @@ func scheduleBatchSeq(jobs []*batchSeqJob, maxSequences, maxTokens int) (batchSe
 				job: job,
 				err: fmt.Errorf("schedule-batchseq: item[%d] has no tokens", item.index),
 			})
-			deferred = 0
 			continue
 
 		case len(item.tokens) > maxTokens:
@@ -87,15 +84,10 @@ func scheduleBatchSeq(jobs []*batchSeqJob, maxSequences, maxTokens int) (batchSe
 				job: job,
 				err: fmt.Errorf("schedule-batchseq: item[%d] has %d tokens but limit is %d", item.index, len(item.tokens), maxTokens),
 			})
-			deferred = 0
 			continue
 
 		case schedule.nTokens+len(item.tokens) > maxTokens:
-			pending = append(pending, job)
-			deferred++
-			if deferred >= len(pending) {
-				return schedule, pending, nil
-			}
+			next = append(next, job)
 			continue
 		}
 
@@ -106,7 +98,6 @@ func scheduleBatchSeq(jobs []*batchSeqJob, maxSequences, maxTokens int) (batchSe
 		})
 		schedule.nTokens += len(item.tokens)
 		job.next++
-		deferred = 0
 
 		if job.next == len(job.items) {
 			schedule.done = append(schedule.done, job)
@@ -115,5 +106,7 @@ func scheduleBatchSeq(jobs []*batchSeqJob, maxSequences, maxTokens int) (batchSe
 		}
 	}
 
-	return schedule, pending, nil
+	next = append(next, pending...)
+	clear(jobs[len(next):])
+	return schedule, next, nil
 }

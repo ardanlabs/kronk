@@ -67,7 +67,6 @@ type batchSeqEngine struct {
 	admissionCh chan struct{}
 	shutdownCh  chan struct{}
 	doneCh      chan struct{}
-	wg          sync.WaitGroup
 	stopped     atomic.Bool
 	batchFreed  atomic.Bool
 
@@ -91,6 +90,12 @@ func initBatchSeqRuntime(ctx context.Context, m *Model) error {
 	lctx, err := llama.InitFromModel(m.model, m.ctxParams)
 	if err != nil {
 		return fmt.Errorf("init-batchseq-runtime: init context: %w", err)
+	}
+
+	// Name hints can classify a generation GGUF as an embedding model.
+	// Only pooled outputs have a vector per sequence to read back.
+	if m.modelInfo.IsEmbedModel && llama.GetPoolingType(lctx) == llama.PoolingTypeNone {
+		return errors.Join(errors.New("init-batchseq-runtime: embedding model requires sequence pooling"), freeBatchSeqContext(lctx))
 	}
 
 	mem, err := llama.GetMemory(lctx)
@@ -191,19 +196,33 @@ func newBatchSeqEngine(lctx llama.Context, mem llama.Memory, queueDepth int) (*b
 	return &e, nil
 }
 
+func (m *Model) finishSequenceRequest(operation string, started time.Time, tokens int, err error) {
+	metrics.AddInferenceActiveRequests(m.modelInfo.ID, operation, "batchseq", -1)
+	status := "ok"
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		status = "cancel"
+	case err != nil:
+		status = "error"
+	}
+	metrics.ObserveInferenceRequest(m.modelInfo.ID, operation, "batchseq", status, time.Since(started), tokens)
+}
+
 func (e *batchSeqEngine) start() {
-	e.wg.Add(1)
 	go e.processLoop()
 }
 
-func (e *batchSeqEngine) stop() error {
+func (e *batchSeqEngine) stop(ctx context.Context) error {
 	if e.stopped.CompareAndSwap(false, true) {
 		e.closeAdmission(errBatchSeqStopped)
 		close(e.shutdownCh)
 	}
-	e.wg.Wait()
-
-	return e.freeBatch()
+	select {
+	case <-e.doneCh:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("stop batchseq engine: %w", ctx.Err())
+	}
 }
 
 func (e *batchSeqEngine) freeBatch() error {
@@ -266,7 +285,6 @@ func (e *batchSeqEngine) enqueue(ctx context.Context, job *batchSeqJob) error {
 }
 
 func (e *batchSeqEngine) processLoop() {
-	defer e.wg.Done()
 	defer close(e.doneCh)
 
 	active := make([]*batchSeqJob, 0, e.maxSeq)
@@ -467,6 +485,9 @@ func (e *batchSeqEngine) evaluateSchedule(schedule batchSeqSchedule) ([][]float3
 		}
 		if len(raw) != schedule.outputWidth {
 			return nil, true, fmt.Errorf("batchseq-evaluate: item[%d] returned %d outputs, expected %d", entry.item.index, len(raw), schedule.outputWidth)
+		}
+		if n := entry.item.dimensions; n > 0 {
+			raw = raw[:n]
 		}
 		outputs[i] = slices.Clone(raw)
 	}

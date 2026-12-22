@@ -29,6 +29,7 @@ func TestAdjustConfigUsesOneBatchDefault(t *testing.T) {
 		{"MoE CPU experts", NewConfig(WithContextWindow(8192), WithNSeqMax(4), WithMoE(&MoEConfig{Mode: MoEModeExpertsCPU})), false, DefaultPrefillBatchSize + 4, DefaultPrefillBatchSize},
 		{"embedding", NewConfig(WithModelFiles([]string{"all-MiniLM-L6-v2.gguf"}), WithContextWindow(8192), WithNSeqMax(4)), true, DefaultPrefillBatchSize, DefaultPrefillBatchSize},
 		{"rerank", NewConfig(WithModelFiles([]string{"bge-reranker-v2-m3-Q8_0.gguf"}), WithContextWindow(8192), WithNSeqMax(4)), true, DefaultPrefillBatchSize, DefaultPrefillBatchSize},
+		{"sequence ignores generation physical size", NewConfig(WithContextWindow(8192), WithPhysicalBatchSize(128)), true, DefaultPrefillBatchSize, DefaultPrefillBatchSize},
 	}
 
 	for _, tt := range tests {
