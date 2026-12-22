@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/ardanlabs/kronk/cmd/kronk/config/source"
+	"github.com/ardanlabs/kronk/sdk/kronk/vram"
 )
 
 // Question groups, shown as headings in the answers list. The questions are
@@ -390,6 +391,26 @@ func Chat() []Question {
 			Def:     text("own slice per request"),
 			Same:    "partitioned",
 			show:    func(f source.Facts, a *Answers) bool { return requests(f, a) > 1 },
+		},
+		{
+			Key: "kv-cache-offload.enabled", Group: gThroughput, Kind: kindBool, generation: true,
+			Title:   "Offload sparse attention KV cache to disk?",
+			About:   "Use temporary files for the target model's sparse attention cache on Linux or macOS. Draft models are not offloaded.",
+			Options: yesNo,
+			Def:     text("no"),
+			Same:    "false",
+			show: func(f source.Facts, _ *Answers) bool {
+				return vram.SupportsKVCacheOffload(f.Analysis.Model.Architecture)
+			},
+		},
+		{
+			Key: "kv-cache-offload.directory", Group: gThroughput, Kind: kindText, generation: true,
+			Title: "Where should Kronk store the offloaded KV cache?",
+			About: "Enter an absolute path or leave blank to use the kv-cache-offload directory under the Kronk base directory.",
+			Def:   text("<Kronk base>/kv-cache-offload"),
+			show: func(f source.Facts, a *Answers) bool {
+				return vram.SupportsKVCacheOffload(f.Analysis.Model.Architecture) && a.Value("kv-cache-offload.enabled") == "true"
+			},
 		},
 		{
 			Key: "nthreads", Group: gThroughput, Kind: kindInt, min: 1,

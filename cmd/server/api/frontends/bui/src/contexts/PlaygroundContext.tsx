@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, useMemo, type ReactNode } from 'react';
 import type { DisplayMessage } from './ChatContext';
-import type { KVCacheMode, ModelLoadMode, PlaygroundSessionResponse } from '../types';
+import type { KVCacheMode, KVCacheOffload, ModelLoadMode, PlaygroundSessionResponse } from '../types';
 import { DEFAULT_PREFILL_BATCH_SIZE } from '../lib/modelDefaults';
 
 interface PlaygroundState {
@@ -62,6 +62,10 @@ interface PlaygroundState {
   setCacheType: React.Dispatch<React.SetStateAction<string>>;
   kvCacheMode: KVCacheMode;
   setKVCacheMode: React.Dispatch<React.SetStateAction<KVCacheMode>>;
+  kvCacheOffload?: KVCacheOffload;
+  setKVCacheOffload: React.Dispatch<React.SetStateAction<KVCacheOffload | undefined>>;
+  inheritedOffload?: KVCacheOffload;
+  setInheritedOffload: React.Dispatch<React.SetStateAction<KVCacheOffload | undefined>>;
   loadMode: ModelLoadMode;
   setLoadMode: React.Dispatch<React.SetStateAction<ModelLoadMode>>;
   cacheMode: string;
@@ -102,6 +106,8 @@ export function PlaygroundProvider({ children }: { children: ReactNode }) {
   const [flashAttention, setFlashAttention] = useState('auto');
   const [cacheType, setCacheType] = useState('');
   const [kvCacheMode, setKVCacheMode] = useState<KVCacheMode>('partitioned');
+  const [kvCacheOffload, setKVCacheOffload] = useState<KVCacheOffload>();
+  const [inheritedOffload, setInheritedOffload] = useState<KVCacheOffload>();
   const [loadMode, setLoadMode] = useState<ModelLoadMode>('auto');
   const [cacheMode, setCacheMode] = useState('none');
   const [moeMode, setMoeMode] = useState('');
@@ -130,6 +136,7 @@ export function PlaygroundProvider({ children }: { children: ReactNode }) {
     flashAttention, setFlashAttention,
     cacheType, setCacheType,
     kvCacheMode, setKVCacheMode,
+    kvCacheOffload, setKVCacheOffload, inheritedOffload, setInheritedOffload,
     loadMode, setLoadMode,
     cacheMode, setCacheMode,
     moeMode, setMoeMode,
@@ -140,7 +147,8 @@ export function PlaygroundProvider({ children }: { children: ReactNode }) {
     session, chatMessages, selectedModel, playgroundMode, sweepMode, activeTab, systemPrompt, grammar, lastTPS,
     templateMode, selectedTemplate, customScript, contextWindow, prefillBatchSize, physicalBatchSize,
     prefillBatchSizeWhileGenerating,
-    nSeqMax, flashAttention, cacheType, kvCacheMode, loadMode, cacheMode, moeMode, moeKeepTopN, tensorBuftOverrides, hydratedModelId,
+    nSeqMax, flashAttention, cacheType, kvCacheMode, kvCacheOffload, inheritedOffload,
+    loadMode, cacheMode, moeMode, moeKeepTopN, tensorBuftOverrides, hydratedModelId,
   ]);
 
   return (

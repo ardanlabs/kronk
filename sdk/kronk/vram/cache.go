@@ -70,11 +70,20 @@ func genericCache(input Input) gguf.KVCache {
 	return kv
 }
 
-// placeCache assigns per-layer attention/recurrent state to the same device
-// as its transformer block, unless all cache is explicitly kept on CPU.
-func placeCache(input Input, kv gguf.KVCache, gpuLayers int64) (gpu, cpu int64) {
+// placeCache assigns state to its transformer block's device, except for
+// file-backed tensors and cache explicitly kept on the CPU.
+func placeCache(input Input, kv gguf.KVCache, gpuLayers int64) (gpu, cpu, mapped int64) {
+	var keys, values []int64
+	if input.KVCacheOffload && !input.MTPContext && SupportsKVCacheOffload(input.Architecture) {
+		keys, values = mappedCacheTensors(input)
+	}
 	gpuLayerStart := cacheBlockCount(input) - gpuLayers
 	for layer, bytes := range kv.LayerMemory {
+		if layer < len(keys) {
+			bytes -= keys[layer] + values[layer]
+			// b13623 rounds each non-view tensor up to a separate 4 KiB page.
+			mapped += (keys[layer]+4095)/4096*4096 + (values[layer]+4095)/4096*4096
+		}
 		if !input.KVCacheOnCPU && int64(layer) >= gpuLayerStart {
 			gpu += bytes
 		} else {
@@ -82,7 +91,7 @@ func placeCache(input Input, kv gguf.KVCache, gpuLayers int64) (gpu, cpu int64) 
 		}
 	}
 
-	return gpu, cpu
+	return gpu, cpu + mapped, mapped
 }
 
 // cacheBlockCount includes independent loop passes without counting their

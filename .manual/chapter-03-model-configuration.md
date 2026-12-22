@@ -328,6 +328,54 @@ Shared mode can improve throughput for concurrent requests but can also use
 more working memory and slow down long conversations. Compare both modes
 with your workload. Restart the server after changing the YAML setting.
 
+#### File-backed KV cache
+
+On Linux and macOS, `kv-cache-offload` can move the target model's sparse
+attention keys and values into a temporary memory-mapped file. This can free
+GPU memory for longer contexts. It is **off by default**. Enable it for an
+individual model in `model_config.yaml`, then restart the server:
+
+```yaml
+unsloth/Qwen4-35B-A3B-UD-Q2_K_XL:
+  context-window: 8192
+  nseq-max: 2
+  kv-cache-offload:
+    enabled: true
+    directory: ""
+```
+
+An empty or omitted `directory` uses `kv-cache-offload` under the Kronk base
+directory, normally `~/.kronk/kv-cache-offload`. `KRONK_BASE_PATH` changes
+that root. To use another drive, specify an absolute path on the server, for
+example `directory: /mnt/ssd/kronk-kv`. In a container, use the mounted path
+inside the container. Set `enabled: false` to ignore the directory without
+removing it from the configuration.
+
+The SDK equivalent is `model.WithKVCacheOffload(model.KVCacheOffload{Enabled: true})`.
+Set `Directory` for a custom location. `model.WithBasePath` takes precedence
+over `KRONK_BASE_PATH` for the default location.
+
+The model must have eligible sparse layers. Supported GGUF architectures are
+`qwen4exp`, `nemochonk`, `kimi-k31`, `deepseek32`, `glm-dsa`, `dots3note`,
+`hy_v4` and `mistral-large4`. Not every checkpoint has eligible layers.
+Other KV rows retain their normal placement. Indexers, recurrent state and
+draft contexts do not move into the file. The setting does not change slot
+isolation, the per-request context limit or IMC persistence.
+
+Kronk creates missing directories and checks that the server can create and
+remove files and has space for the estimated mapping. Loading fails if these
+checks fail or the model is unsupported. Free space is **not reserved**.
+Leave room for other models and disk activity: running out of space while
+writing mapped pages can crash the process. Use a private, fast local volume.
+The file can contain request data. It is unlinked when opened and its space
+is released when the context closes. It cannot restore a conversation.
+
+The VRAM calculator counts the mapped bytes toward host RAM because the OS
+can keep those pages resident. Do not add the file size to the RAM estimate
+again. On unified memory, plan for the full working set. Page faults and disk
+I/O can slow generation, especially with concurrent requests. Compare the
+same workload with offload disabled before increasing the context window.
+
 #### Flash Attention
 
 Flash Attention can reduce attention memory traffic and improve performance,
@@ -1062,6 +1110,8 @@ refer to nested YAML fields. Hardware-dependent defaults follow
 | `context-window`                                                          | Positive token count                                                                      | Per-sequence context capacity                                                                                                 |
 | `cache-type-k`, `cache-type-v`                                            | `auto` (default), `f32`, `f16`, `bf16`, `f8_e4m3`, `q8_0`, `q5_0`, `q5_1`, `q4_0`, `q4_1` | Independent key and value precision, subject to model and backend support                                                     |
 | `kv-cache-mode`                                                           | `partitioned` (default), `shared`                                                         | Dedicated slot partitions or shared aggregate KV capacity                                                                     |
+| `kv-cache-offload.enabled`                                                | Boolean, default `false`                                                                  | Map eligible sparse KV rows to a temporary file on Linux or macOS                                                              |
+| `kv-cache-offload.directory`                                              | Absolute path, default `""`                                                               | Empty uses `kv-cache-offload` under the Kronk base directory; ignored when disabled                                            |
 | `flash-attention`                                                         | `enabled`, `disabled`, `auto`                                                             | Tuning selects `auto` with GPU support, `disabled` on CPU alone. Quantized V caches require `auto` or `enabled`.              |
 | `nseq-max`                                                                | Positive integer, balanced default `1`                                                    | Active generation requests or embedding/reranking batch width                                                                 |
 | `admission-timeout`                                                       | Non-negative duration, default `3m`                                                       | Maximum wait for admission, separate from `KRONK_WEB_INFERENCE_TIMEOUT` (default `60m`)                                       |

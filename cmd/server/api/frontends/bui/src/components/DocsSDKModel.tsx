@@ -464,6 +464,7 @@ export default function DocsSDKModel() {
 	JinjaFile                          string
 	JinjaScript                        string
 	PtrKVCacheMode                     *KVCacheMode
+	PtrKVCacheOffload                  *KVCacheOffload
 	LazyMode                           LazyMode
 	LoadMode                           LoadMode
 	Log                                applog.Logger
@@ -512,7 +513,7 @@ export default function DocsSDKModel() {
               <p className="doc-description">AdmissionTimeout limits how long a request waits for an admission permit. The timeout applies only to admission, not request processing after a permit is acquired. When unset or set to 0, the default is 3 minutes.</p>
               <p className="doc-description">AutoTune, when true, asks kronk.New to run a hardware-aware analysis of the model (architecture, size, and available devices) and seed unset settings (context window, KV cache type, slots, flash attention, split mode, etc.) before loading. It is off by default for backwards compatibility, and any option the caller sets explicitly always wins over the analysis. It has no effect when using the low-level model package directly (only kronk.New applies it).</p>
               <p className="doc-description">AutoTuned records that an upstream owner such as the Kronk Model Server has already applied AutoTune. When AutoTune and AutoTuned are both true, kronk.New preserves the enabled state for diagnostics without repeating the hardware analysis.</p>
-              <p className="doc-description">BasePath sets the root for automatic chat-template discovery in &lt;BasePath&gt;/jinja. When empty, KRONK_BASE_PATH is used, falling back to ~/.kronk. An explicit path takes precedence over the environment and does not search other roots. It does not change model-file paths or separately configured library managers.</p>
+              <p className="doc-description">BasePath sets the root for automatic chat-template discovery in &lt;BasePath&gt;/jinja and the default file-backed KV directory in &lt;BasePath&gt;/kv-cache-offload. When empty, KRONK_BASE_PATH is used, falling back to ~/.kronk. An explicit path takes precedence over the environment and does not search other roots. It does not change model-file paths or separately configured library managers.</p>
               <p className="doc-description">CacheMinTokens sets the minimum token count required before caching. Messages shorter than this threshold are not cached, as the overhead of cache management may outweigh the prefill savings. When set to 0, defaults to 100 tokens.</p>
               <p className="doc-description">CacheTypeK is the data type for the K (key) cache. This controls the precision of the key vectors in the KV cache. Lower precision types (like Q8_0 or Q4_0) reduce memory usage but may slightly affect quality. When left as the zero value (GGMLTypeAuto), the default llama.cpp value is used.</p>
               <p className="doc-description">CacheTypeV is the data type for the V (value) cache. This controls the precision of the value vectors in the KV cache. When left as the zero value (GGMLTypeAuto), the default llama.cpp value is used.</p>
@@ -844,6 +845,17 @@ export default function DocsSDKModel() {
 }`}</code>
               </pre>
               <p className="doc-description">KVCacheMode controls whether slots use dedicated partitions or shared capacity. The zero value is unset; Config defaults a nil pointer to partitioned.</p>
+            </div>
+
+            <div className="doc-section" id="type-kvcacheoffload">
+              <h4>KVCacheOffload</h4>
+              <pre className="code-block">
+                <code>{`type KVCacheOffload struct {
+	Enabled   bool   \`yaml:"enabled" json:"enabled"\`
+	Directory string \`yaml:"directory" json:"directory"\`
+}`}</code>
+              </pre>
+              <p className="doc-description">KVCacheOffload configures temporary file storage for sparse attention KV rows on Linux and macOS. An empty directory uses kv-cache-offload under the Kronk base directory. The directory is ignored when disabled.</p>
             </div>
 
             <div className="doc-section" id="type-lazymode">
@@ -1734,6 +1746,14 @@ export default function DocsSDKModel() {
                 <code>func (cfg Config) KVCacheMode() KVCacheMode</code>
               </pre>
               <p className="doc-description">KVCacheMode returns the cache layout, defaulting to partitioned.</p>
+            </div>
+
+            <div className="doc-section" id="method-config-kvcacheoffload">
+              <h4>Config.KVCacheOffload</h4>
+              <pre className="code-block">
+                <code>func (cfg Config) KVCacheOffload() KVCacheOffload</code>
+              </pre>
+              <p className="doc-description">KVCacheOffload returns the file-backed cache settings, disabled by default.</p>
             </div>
 
             <div className="doc-section" id="method-config-maingpu">
@@ -3428,6 +3448,7 @@ export default function DocsSDKModel() {
                 <li><a href="#type-imcsystemcachedetail">IMCSystemCacheDetail</a></li>
                 <li><a href="#type-inputcapabilities">InputCapabilities</a></li>
                 <li><a href="#type-kvcachemode">KVCacheMode</a></li>
+                <li><a href="#type-kvcacheoffload">KVCacheOffload</a></li>
                 <li><a href="#type-lazymode">LazyMode</a></li>
                 <li><a href="#type-loadmode">LoadMode</a></li>
                 <li><a href="#type-logprobs">Logprobs</a></li>
@@ -3503,6 +3524,7 @@ export default function DocsSDKModel() {
                 <li><a href="#method-config-incrementalcache">Config.IncrementalCache</a></li>
                 <li><a href="#method-config-insecurelogging">Config.InsecureLogging</a></li>
                 <li><a href="#method-config-kvcachemode">Config.KVCacheMode</a></li>
+                <li><a href="#method-config-kvcacheoffload">Config.KVCacheOffload</a></li>
                 <li><a href="#method-config-maingpu">Config.MainGPU</a></li>
                 <li><a href="#method-config-moecachecpushare">Config.MoECacheCPUShare</a></li>
                 <li><a href="#method-config-moecachesize">Config.MoECacheSize</a></li>

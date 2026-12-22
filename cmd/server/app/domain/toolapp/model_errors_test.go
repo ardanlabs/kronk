@@ -115,6 +115,38 @@ func TestMoECacheCPUShareEncoding(t *testing.T) {
 	}
 }
 
+func TestKVCacheOffloadContract(t *testing.T) {
+	var req VRAMRequest
+	if err := req.Decode([]byte(`{"kv_cache_offload":{"enabled":true,"directory":"/srv/kv"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	want := model.KVCacheOffload{Enabled: true, Directory: "/srv/kv"}
+	if req.KVCacheOffload == nil || *req.KVCacheOffload != want {
+		t.Fatalf("request: got %+v, want %+v", req.KVCacheOffload, want)
+	}
+	rmc := llamamodels.ModelConfig{PtrKVCacheOffload: req.KVCacheOffload}
+	info := toModelInfo(llamamodels.FileInfo{}, llamamodels.ModelInfo{}, rmc, nil)
+	data, _, err := info.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"kv-cache-offload":{"enabled":true,"directory":"/srv/kv"}`)) {
+		t.Errorf("missing offload configuration: %s", data)
+	}
+	cfg := vramConfigFromRMC(rmc)
+	resp := toVRAMResponse(vram.Result{
+		Input:               vram.Input{KVCacheOffload: cfg.KVCacheOffload},
+		KVCacheOffloadBytes: 4096,
+	}, nil)
+	data, _, err = resp.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"kv_cache_offload":{"enabled":true`)) || !bytes.Contains(data, []byte(`"kv_cache_offload_bytes":4096`)) {
+		t.Errorf("missing calculator offload fields: %s", data)
+	}
+}
+
 func TestVRAMResponsePreservesZeroExpertLayers(t *testing.T) {
 	resp := toVRAMResponse(vram.Result{
 		Input: vram.Input{ExpertLayersOnGPU: 0},

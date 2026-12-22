@@ -179,12 +179,16 @@ func TestBuildProfileUsesLayerSplitDefault(t *testing.T) {
 }
 
 func TestAnalyzeIndexedWorkspaceMatchesCalculator(t *testing.T) {
-	for _, indexed := range []bool{false, true} {
-		name := "non-indexed control"
-		if indexed {
-			name = "indexed"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		indexed bool
+		offload bool
+	}{
+		{"non-indexed control", false, false},
+		{"indexed", true, false},
+		{"indexed with offload", true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			info := ModelInfo{
 				ID: "Qwen4Exp", Size: 80 << 30,
 				Metadata: map[string]string{
@@ -213,10 +217,13 @@ func TestAnalyzeIndexedWorkspaceMatchesCalculator(t *testing.T) {
 			for layer := range input.RecurrentPattern {
 				input.RecurrentPattern[layer] = (layer+1)%4 != 0
 			}
-			if indexed {
+			if tt.indexed {
 				info.Metadata["qwen4exp.attention.indexer.key_length"] = "128"
 				info.Metadata["qwen4exp.attention.indexer.top_k"] = "2048"
 				info.Metadata["qwen4exp.attention.compress_ratios"] = "[0 0 0 4]"
+				input.Architecture = "qwen4exp"
+				input.CompressRatios = []int64{0, 0, 0, 4}
+				input.KVCacheOffload = tt.offload
 				input.ComputeKind = modelprofile.ComputeIndexed
 				input.IndexerKeyLength = 256 // One raw and one pooled 128-value key.
 				input.IndexerCompression = 4
@@ -227,7 +234,11 @@ func TestAnalyzeIndexedWorkspaceMatchesCalculator(t *testing.T) {
 				SupportsGPUOffload: true,
 				Devices:            []devices.DeviceInfo{{Name: "GPU", Type: "gpu_cuda", FreeBytes: 240 << 30, TotalBytes: 256 << 30}},
 			}
-			analysis, err := Analyze(info, devs)
+			var constraints ModelConfig
+			if tt.offload {
+				constraints.PtrKVCacheOffload = &model.KVCacheOffload{Enabled: true}
+			}
+			analysis, err := AnalyzeWithConfig(info, devs, constraints)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -241,6 +252,9 @@ func TestAnalyzeIndexedWorkspaceMatchesCalculator(t *testing.T) {
 				_, physical := cfg.GenerationBatchSizes(1, false)
 				input.NUBatch = int64(physical)
 				want := vram.Calculate(input)
+				if tt.offload && want.KVCacheOffloadBytes == 0 {
+					t.Fatal("indexed control did not offload any KV")
+				}
 				if rec.EstimatedVRAMBytes != want.TotalVRAM {
 					t.Errorf("%s VRAM: got %d, want direct calculator %d", rec.Name, rec.EstimatedVRAMBytes, want.TotalVRAM)
 				}

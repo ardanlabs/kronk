@@ -53,6 +53,7 @@ export default function VRAMCalculatorPanel({
         <VRAMResults
           totalVram={resultsProps.vramResult.totalVram}
           slotMemory={resultsProps.vramResult.slotMemory}
+          kvCacheOffloadBytes={resultsProps.vramResult.kvCacheOffloadBytes}
           kvPerSlot={resultsProps.vramResult.kvPerSlot}
           kvPerTokenPerLayer={resultsProps.vramResult.kvPerTokenPerLayer}
           input={resultsProps.input}

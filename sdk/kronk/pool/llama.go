@@ -152,6 +152,7 @@ func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRe
 		GPULayers:              int64(cfg.NGpuLayers()),
 		KVCacheOnCPU:           cfg.PtrOffloadKQV != nil && !*cfg.PtrOffloadKQV,
 		KVUnified:              cfg.KVCacheMode() == model.KVCacheShared,
+		KVCacheOffload:         cfg.KVCacheOffload().Enabled,
 		SWAFull:                cfg.SWAFull(),
 		VTransposed:            cfg.FlashAttention() == model.FlashAttentionDisabled,
 		RecurrentStateCopies:   model.RecurrentStateCopies(cfg, false),
@@ -250,6 +251,10 @@ func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRe
 }
 
 func (l *Llama) additionalMemory(plan *resman.PlanRequest, cfg model.Config, targetCfg vram.Config, target vram.Result) error {
+	// Only the target uses disk-backed KV, never a projector or drafter.
+	targetCfg.KVCacheOffload = false
+	cfg.PtrKVCacheOffload = nil
+
 	addFile := func(path string, onCPU bool, names []string, split []float32, main int) error {
 		if path == "" {
 			return nil
@@ -652,6 +657,9 @@ func (l *Llama) resolveConfig(req loader.LoadRequest) (model.Config, error) {
 		cfg, ok := req.Custom.(model.Config)
 		if !ok {
 			return model.Config{}, fmt.Errorf("resolve-config: custom config is %T, want model.Config", req.Custom)
+		}
+		if cfg.BasePath == "" && cfg.KVCacheOffload().Enabled && l.models != nil {
+			cfg.BasePath = l.models.BasePath()
 		}
 		// Preserve the existing planning/load error path when metadata cannot
 		// be read; only positively classified speech changes configuration here.

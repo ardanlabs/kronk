@@ -15,6 +15,7 @@ export interface CatalogConfigDefaults {
 interface VRAMResultsProps {
   totalVram: number;
   slotMemory: number;
+  kvCacheOffloadBytes?: number;
   kvPerSlot: number;
   kvPerTokenPerLayer: number;
   input: VRAMInput;
@@ -49,6 +50,7 @@ interface VRAMResultsProps {
 export default function VRAMResults({
   totalVram,
   slotMemory,
+  kvCacheOffloadBytes,
   kvPerSlot,
   kvPerTokenPerLayer,
   input,
@@ -80,7 +82,7 @@ export default function VRAMResults({
 }: VRAMResultsProps) {
   const isMoE = moe?.is_moe === true && weights != null;
   const kvOnCPU = kvCacheOnCPU ?? false;
-  const kvCacheLocation = kvOnCPU ? 'System RAM' : 'GPU';
+  const kvCacheLocation = input.kv_cache_offload?.enabled ? 'all slots' : kvOnCPU ? 'System RAM' : 'GPU';
   const isPartialGPU = gpuLayers != null && gpuLayers < input.block_count + 1;
   const cpuBlocks = input.block_count - Math.max(0, (gpuLayers ?? input.block_count + 1) - 1);
 
@@ -125,6 +127,10 @@ export default function VRAMResults({
   if (isMoE) {
     breakdownRows.push({ label: labelWithTip('MoE Expert Cache (budget)', 'moeCacheSize'), value: formatBytes(moeCacheBytes ?? 0) });
     breakdownRows.push({ label: labelWithTip('MoE Cache CPU Share', 'moeCacheCPUShare'), value: String(input.moe_cache_cpu_share ?? 0) });
+  }
+
+  if (kvCacheOffloadBytes || input.kv_cache_offload?.enabled) {
+    breakdownRows.push({ label: labelWithTip('KV Cache Offload (disk)', 'kvCacheOffloadBytes'), value: formatBytes(kvCacheOffloadBytes ?? 0) });
   }
 
   const headerRows: { label: ReactNode; value: string }[] = [
@@ -353,6 +359,7 @@ export function getCatalogConfigDefaults(recommended?: AutoTuneRecommendation): 
 
 export interface VramComputedConfig {
   kvCacheMode: KVCacheMode;
+  kvCacheOffload?: VRAMInput['kv_cache_offload'];
   contextWindow: number;
   nseqMax: number;
   cacheTypeK: string;
@@ -417,6 +424,7 @@ function buildComputedCatalogConfig(
   return {
     contextWindow: input.context_window,
     kvCacheMode: input.kv_cache_mode || 'partitioned',
+    kvCacheOffload: input.kv_cache_offload,
     nseqMax: input.slots,
     cacheTypeK: cacheType,
     cacheTypeV: cacheType,
@@ -441,6 +449,11 @@ function configToYAML(config: VramComputedConfig, configName?: string, defaults?
   const lines: string[] = [];
   lines.push(`${configName ?? 'model-name/variant'}:`);
   lines.push(`  kv-cache-mode: ${config.kvCacheMode}`);
+  if (config.kvCacheOffload) {
+    lines.push('  kv-cache-offload:');
+    lines.push(`    enabled: ${config.kvCacheOffload.enabled}`);
+    lines.push(`    directory: ${JSON.stringify(config.kvCacheOffload.directory ?? '')}`);
+  }
   lines.push(`  context-window: ${config.contextWindow}${defaultComment(config.contextWindow === defaults?.contextWindow)}`);
   lines.push(`  nseq-max: ${config.nseqMax}${defaultComment(config.nseqMax === defaults?.nseqMax)}`);
   lines.push(`  cache-type-k: ${config.cacheTypeK}${defaultComment(config.cacheTypeK === defaults?.cacheTypeK)}`);

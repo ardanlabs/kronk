@@ -62,6 +62,9 @@ func buildFromMetadata(metadata map[string]string, shards [][]gguf.TensorInfo, m
 		return Result{}, err
 	}
 
+	if cfg.KVCacheOffload && !cfg.MTPContext {
+		PrepareKVCacheOffload(&profile, metadata)
+	}
 	input := inputFromProfile(profile, shards, tensors, modelSizeBytes, cfg)
 	if err := configureArchitectureInput(&input, profile, metadata, tensors); err != nil {
 		return Result{}, fmt.Errorf("build-from-metadata: %w", err)
@@ -291,6 +294,7 @@ func inputFromProfile(profile modelprofile.Profile, shards [][]gguf.TensorInfo, 
 		ExpertLayersOnGPU:           cfg.ExpertLayersOnGPU,
 		MoECacheSize:                cfg.MoECacheSize,
 		KVCacheOnCPU:                cfg.KVCacheOnCPU,
+		KVCacheOffload:              cfg.KVCacheOffload,
 		SWAFull:                     cfg.SWAFull,
 		VTransposed:                 cfg.VTransposed,
 	}

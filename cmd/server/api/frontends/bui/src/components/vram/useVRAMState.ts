@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import type { KVCacheMode, VRAMCalculatorResponse, DeviceInfo, PerDeviceVRAM, VRAMRequest, FitAssessment } from '../../types';
+import type { KVCacheMode, KVCacheOffload, VRAMCalculatorResponse, DeviceInfo, PerDeviceVRAM, VRAMRequest, FitAssessment } from '../../types';
 import { api } from '../../services/api';
 import { useDevicesInfo } from './devices';
 import { EXPERTS_ALL_ON_GPU } from './constants';
@@ -50,6 +50,8 @@ function gpuLayersForControl(gpuLayers: number, blockCount: number): number {
 export interface VRAMControlsState {
   kvCacheMode: KVCacheMode;
   onKVCacheModeChange: (v: KVCacheMode) => void;
+  kvCacheOffload?: KVCacheOffload;
+  onKVCacheOffloadChange: (v: KVCacheOffload) => void;
   contextWindow: number;
   onContextWindowChange: (v: number) => void;
   bytesPerElement: number;
@@ -114,6 +116,7 @@ export interface VRAMResultView {
   expertCPUBytes: number;
   kvVramBytes: number;
   kvCpuBytes: number;
+  kvCacheOffloadBytes?: number;
   totalSystemRamEst: number;
   unifiedFootprint: number;
 }
@@ -156,6 +159,7 @@ function viewFromResponse(resp: VRAMCalculatorResponse): VRAMResultView {
     expertCPUBytes: resp.expert_cpu_bytes ?? 0,
     kvVramBytes: resp.kv_vram_bytes ?? 0,
     kvCpuBytes: resp.kv_cpu_bytes ?? 0,
+    kvCacheOffloadBytes: resp.kv_cache_offload_bytes,
     totalSystemRamEst: resp.total_system_ram_est ?? 0,
     unifiedFootprint: resp.unified_footprint,
   };
@@ -179,6 +183,7 @@ export default function useVRAMState(opts: UseVRAMStateOptions = {}) {
   const [bytesPerElement, setBytesPerElement] = useState(initialBytesPerElement);
   const [slots, setSlots] = useState(initialSlots);
   const [kvCacheMode, setKVCacheMode] = useState<KVCacheMode>('partitioned');
+  const [kvCacheOffload, setKVCacheOffload] = useState<KVCacheOffload>();
   const [gpuLayers, setGpuLayers] = useState(0);
   // Default to the "all experts on GPU" sentinel so the first request
   // mirrors the runtime baseline. After the first response the seed
@@ -257,13 +262,15 @@ export default function useVRAMState(opts: UseVRAMStateOptions = {}) {
       setBytesPerElement(input.bytes_per_element);
       setSlots(input.slots);
       setKVCacheMode(input.kv_cache_mode || 'partitioned');
+      // The standalone calculator accepts edits while it fetches the model header.
+      setKVCacheOffload(current => enableHardwareOverrides ? current ?? input.kv_cache_offload : input.kv_cache_offload);
       setGpuLayers(gpuLayersForControl(input.gpu_layers, input.block_count));
       setExpertLayersOnGPU(input.expert_layers_on_gpu);
       setMoECacheSize(input.moe_cache_size ?? 0);
       setMoECacheCPUShare(input.moe_cache_cpu_share ?? configuredMoECacheCPUShare ?? 0);
       setSwaFull(input.swa_full ?? true);
     }
-  }, [serverResponse, configuredMoECacheCPUShare]);
+  }, [serverResponse, configuredMoECacheCPUShare, enableHardwareOverrides]);
 
   const parsedTensorSplit = useMemo(() => {
     if (!tensorSplit) return [];
@@ -311,7 +318,9 @@ export default function useVRAMState(opts: UseVRAMStateOptions = {}) {
     // seed responses need one recompute so Go can provide that assessment.
     if (!initialSeededRef.current) {
       initialSeededRef.current = true;
-      if (serverResponse?.fit_assessment) return;
+      const seed = serverResponse?.input.kv_cache_offload;
+      if (serverResponse?.fit_assessment && seed?.enabled === kvCacheOffload?.enabled &&
+          seed?.directory === kvCacheOffload?.directory) return;
     }
 
     setAutoFitError(null);
@@ -329,6 +338,7 @@ export default function useVRAMState(opts: UseVRAMStateOptions = {}) {
         bytes_per_element: bytesPerElement,
         slots,
         kv_cache_mode: kvCacheMode,
+        kv_cache_offload: kvCacheOffload,
         gpu_layers: gpuLayers === 0 ? -1 : gpuLayers,
         expert_layers_on_gpu: expertLayersOnGPU,
         moe_cache_size: moeCacheSize,
@@ -348,9 +358,12 @@ export default function useVRAMState(opts: UseVRAMStateOptions = {}) {
           setLiveResponse(resp);
           setRecomputing(false);
         }
-      } catch {
-        // Ignore transient errors; the previous result remains visible.
+      } catch (err) {
         if (latestRequestIdRef.current === id) {
+          if (kvCacheOffload?.enabled) {
+            const message = err instanceof Error ? err.message : 'Unable to estimate KV cache offload.';
+            setAutoFitError(`${message} Showing the previous estimate.`);
+          }
           setRecomputing(false);
         }
       }
@@ -365,7 +378,7 @@ export default function useVRAMState(opts: UseVRAMStateOptions = {}) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     modelUrl, modelUrls, modelId,
-    contextWindow, bytesPerElement, slots, kvCacheMode,
+    contextWindow, bytesPerElement, slots, kvCacheMode, kvCacheOffload,
     gpuLayers, expertLayersOnGPU, moeCacheSize, moeCacheCPUShare, kvCacheOnCPU, swaFull,
     effectiveDeviceCount, parsedTensorSplit, effectiveGpuDevices,
     effectiveGpuTotalBytes, effectiveSystemRAMBytes, isUnifiedMemory,
@@ -395,6 +408,7 @@ export default function useVRAMState(opts: UseVRAMStateOptions = {}) {
       bytes_per_element: bytesPerElement,
       slots,
       kv_cache_mode: kvCacheMode,
+      kv_cache_offload: kvCacheOffload,
       kv_cache_on_cpu: kvCacheOnCPU,
       moe_cache_size: moeCacheSize,
       moe_cache_cpu_share: moeCacheCPUShare,
@@ -433,7 +447,7 @@ export default function useVRAMState(opts: UseVRAMStateOptions = {}) {
     liveResponse, serverResponse, modelUrl, modelUrls, modelId,
     recomputing, isUnifiedMemory, effectiveSystemRAMBytes, effectiveDeviceCount,
     effectiveGpuDevices, effectiveGpuTotalBytes, contextWindow,
-    bytesPerElement, slots, kvCacheMode, moeCacheSize, moeCacheCPUShare, kvCacheOnCPU, swaFull, parsedTensorSplit,
+    bytesPerElement, slots, kvCacheMode, kvCacheOffload, moeCacheSize, moeCacheCPUShare, kvCacheOnCPU, swaFull, parsedTensorSplit,
   ]);
 
   // ── Derived view ────────────────────────────────────────────────────────
@@ -451,6 +465,8 @@ export default function useVRAMState(opts: UseVRAMStateOptions = {}) {
   const controlsProps: VRAMControlsState = {
     kvCacheMode,
     onKVCacheModeChange: setKVCacheMode,
+    kvCacheOffload,
+    onKVCacheOffloadChange: setKVCacheOffload,
     contextWindow,
     onContextWindowChange: setContextWindow,
     bytesPerElement,

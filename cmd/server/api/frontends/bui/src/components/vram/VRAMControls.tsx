@@ -3,7 +3,8 @@ import { CONTEXT_WINDOW_OPTIONS, BYTES_PER_ELEMENT_OPTIONS, SLOT_OPTIONS } from 
 import { FieldLabel, ParamTooltip } from '../ParamTooltips';
 import { formatBytes } from '../../lib/format';
 import type { ContextInfo } from '../../lib/context';
-import type { KVCacheMode } from '../../types';
+import type { KVCacheMode, KVCacheOffload } from '../../types';
+import KVCacheOffloadFields from '../KVCacheOffloadFields';
 import { formatContextHint } from '../../lib/context';
 
 type OffloadStrategy = 'layer' | 'expert';
@@ -216,6 +217,8 @@ function gpuCountOptions(maxDeviceCount?: number): number[] {
 interface VRAMControlsProps {
   kvCacheMode: KVCacheMode;
   onKVCacheModeChange: (v: KVCacheMode) => void;
+  kvCacheOffload?: KVCacheOffload;
+  onKVCacheOffloadChange: (v: KVCacheOffload) => void;
   contextWindow: number;
   onContextWindowChange: (v: number) => void;
   bytesPerElement: number;
@@ -270,6 +273,7 @@ interface VRAMControlsProps {
 
 export default function VRAMControls({
   kvCacheMode, onKVCacheModeChange,
+  kvCacheOffload, onKVCacheOffloadChange,
   contextWindow, onContextWindowChange,
   bytesPerElement, onBytesPerElementChange,
   slots, onSlotsChange,
@@ -438,6 +442,7 @@ export default function VRAMControls({
           {moeCacheControl}
           {moeCacheCPUShareControl}
           {layoutControl}
+          <KVCacheOffloadFields variant={variant} value={kvCacheOffload} onChange={onKVCacheOffloadChange} />
           <CompactAdvancedToggle
             open={compactAdvancedOpen}
             onToggle={() => setCompactAdvancedOpen(!compactAdvancedOpen)}
@@ -502,6 +507,7 @@ export default function VRAMControls({
   return (
     <div className="playground-sweep-params">
       {layoutControl}
+      <KVCacheOffloadFields variant={variant} value={kvCacheOffload} onChange={onKVCacheOffloadChange} />
       <div className="playground-sweep-param">
         <FieldLabel className="playground-sweep-param-toggle" htmlFor="vram-contextWindow" tooltipKey="contextWindow">Context Window</FieldLabel>
         <select

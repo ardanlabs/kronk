@@ -35,6 +35,15 @@ func validateConfig(ctx context.Context, cfg Config, log applog.Logger) error {
 		return fmt.Errorf("validate-config: %w", err)
 	}
 
+	if offload := cfg.KVCacheOffload(); offload.Enabled {
+		switch {
+		case runtime.GOOS != "linux" && runtime.GOOS != "darwin":
+			return fmt.Errorf("kv-cache-offload requires Linux or macOS")
+		case offload.Directory != "" && (!filepath.IsAbs(offload.Directory) || strings.IndexByte(offload.Directory, 0) >= 0):
+			return fmt.Errorf("kv-cache-offload directory must be an absolute path without NUL bytes: %q", offload.Directory)
+		}
+	}
+
 	if !cfg.DecisionProtocol.IsZero() {
 		if !decision.Supports(cfg.DecisionProtocol.String()) {
 			return fmt.Errorf("validate-config: unsupported decision protocol %q", cfg.DecisionProtocol)

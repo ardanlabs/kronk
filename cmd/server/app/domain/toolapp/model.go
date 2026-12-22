@@ -300,6 +300,8 @@ func toModelInfo(fi models.FileInfo, mi models.ModelInfo, rmc models.ModelConfig
 		admissionCapacity = nSeqMax
 	}
 
+	kronkConfig := rmc.ToKronkConfig()
+
 	mir := ModelInfoResponse{
 		ID:            fi.ID,
 		Object:        fi.Object,
@@ -323,7 +325,8 @@ func toModelInfo(fi models.FileInfo, mi models.ModelInfo, rmc models.ModelConfig
 			PtrNThreadsBatch:                   rmc.PtrNThreadsBatch,
 			CacheTypeK:                         rmc.CacheTypeK,
 			CacheTypeV:                         rmc.CacheTypeV,
-			KVCacheMode:                        rmc.ToKronkConfig().KVCacheMode(),
+			KVCacheMode:                        kronkConfig.KVCacheMode(),
+			KVCacheOffload:                     kronkConfig.KVCacheOffload(),
 			LoadMode:                           model.DerefLoadMode(rmc.PtrLoadMode),
 			NUMA:                               rmc.NUMA,
 			FlashAttention:                     model.DerefFlashAttention(rmc.FlashAttention),

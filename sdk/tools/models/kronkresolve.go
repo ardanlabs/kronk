@@ -469,6 +469,9 @@ func MergeModelConfig(dst *ModelConfig, src ModelConfig) {
 	if src.PtrKVCacheMode != nil {
 		dst.PtrKVCacheMode = src.PtrKVCacheMode
 	}
+	if src.PtrKVCacheOffload != nil {
+		dst.PtrKVCacheOffload = src.PtrKVCacheOffload
+	}
 	if !src.NUMA.IsZero() {
 		dst.NUMA = src.NUMA
 	}

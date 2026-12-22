@@ -23,6 +23,7 @@ import PlaygroundHistory from './PlaygroundHistory';
 import { autoTestTools } from '../services/autoTestRunner';
 import type { SamplingParams } from '../contexts/SamplingContext';
 import { PARAM_TOOLTIPS, FieldLabel } from './ParamTooltips';
+import KVCacheOffloadFields from './KVCacheOffloadFields';
 import { formatBytes } from '../lib/format';
 import { extractContextInfo, formatContextHint } from '../lib/context';
 import { DEFAULT_PREFILL_BATCH_SIZE } from '../lib/modelDefaults';
@@ -62,6 +63,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
     flashAttention, setFlashAttention,
     cacheType, setCacheType,
     kvCacheMode, setKVCacheMode,
+    kvCacheOffload, setKVCacheOffload, inheritedOffload, setInheritedOffload,
     loadMode, setLoadMode,
     cacheMode, setCacheMode,
     moeMode, setMoeMode,
@@ -177,10 +179,13 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
 
     let cancelled = false;
     setConfigLoading(true);
+    setInheritedOffload(undefined);
+    setKVCacheOffload(undefined);
     api.showModel(selectedModel)
       .then((info) => {
         if (cancelled) return;
         const mc = info.model_config;
+        setInheritedOffload(mc?.['kv-cache-offload'] ?? undefined);
         setGrammar(mc?.['sampling-parameters']?.grammar || null);
         setPrefillBatchSizeWhileGenerating(mc?.['prefill-batch-size-while-generating'] ?? undefined);
         setPhysicalBatchSize(mc?.['physical-batch-size'] ?? undefined);
@@ -311,6 +316,9 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
       }
       if (!catalogConfig || kvCacheMode !== (catalogConfig['kv-cache-mode'] || 'partitioned')) {
         config['kv_cache_mode'] = kvCacheMode;
+      }
+      if (kvCacheOffload) {
+        config['kv_cache_offload'] = kvCacheOffload;
       }
       const catalogCacheMode = catalogConfig?.['incremental-cache'] ? 'imc' : 'none';
       if (!catalogConfig || cacheMode !== catalogCacheMode) {
@@ -769,6 +777,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
                     cache_type_k: cacheType || undefined,
                     cache_type_v: cacheType || undefined,
                     kv_cache_mode: kvCacheMode,
+                    kv_cache_offload: kvCacheOffload,
                     load_mode: loadMode,
                     incremental_cache: cacheMode === 'imc',
                     moe_mode: moeMode || undefined,
@@ -923,6 +932,16 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
                 <option value="shared">Shared</option>
               </select>
             </div>
+            <KVCacheOffloadFields
+              variant="playground"
+              value={session?.effective_config?.kv_cache_offload ?? kvCacheOffload ?? inheritedOffload}
+              disabled={!!session || configLoading}
+              onChange={next => {
+                const unchanged = next.enabled === (inheritedOffload?.enabled ?? false) &&
+                  next.directory === (inheritedOffload?.directory ?? '');
+                setKVCacheOffload(unchanged ? undefined : next);
+              }}
+            />
             <div className="form-group">
               <FieldLabel htmlFor="pg-load-mode" tooltipKey="loadMode">Load Mode</FieldLabel>
               <select
@@ -1147,7 +1166,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
                     {Object.entries(session.effective_config).map(([key, value]) => (
                       <div key={key} className="playground-config-item">
                         <span className="playground-config-key">{key}:</span>{' '}
-                        <span className="playground-config-value">{String(value)}</span>
+                        <span className="playground-config-value">{typeof value === 'object' ? JSON.stringify(value) : String(value)}</span>
                       </div>
                     ))}
                   </div>

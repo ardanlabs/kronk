@@ -67,6 +67,7 @@ type SessionConfig struct {
 	CacheTypeK                      *model.GGMLType           `json:"cache_type_k"`
 	CacheTypeV                      *model.GGMLType           `json:"cache_type_v"`
 	KVCacheMode                     *model.KVCacheMode        `json:"kv_cache_mode"`
+	KVCacheOffload                  *model.KVCacheOffload     `json:"kv_cache_offload"`
 	LoadMode                        *model.LoadMode           `json:"load_mode"`
 	NGpuLayers                      *int                      `json:"ngpu_layers"`
 	IncrementalCache                *bool                     `json:"incremental_cache"`
@@ -122,6 +123,9 @@ func (sc SessionConfig) ApplyTo(cfg model.Config) model.Config {
 	}
 	if sc.KVCacheMode != nil {
 		cfg.PtrKVCacheMode = sc.KVCacheMode
+	}
+	if sc.KVCacheOffload != nil {
+		cfg.PtrKVCacheOffload = sc.KVCacheOffload
 	}
 	if sc.LoadMode != nil {
 		cfg.LoadMode = *sc.LoadMode
@@ -206,6 +210,7 @@ func (sc SessionConfig) HasOverrides() bool {
 		sc.CacheTypeK != nil ||
 		sc.CacheTypeV != nil ||
 		sc.KVCacheMode != nil ||
+		sc.KVCacheOffload != nil ||
 		sc.LoadMode != nil ||
 		sc.NGpuLayers != nil ||
 		sc.IncrementalCache != nil ||

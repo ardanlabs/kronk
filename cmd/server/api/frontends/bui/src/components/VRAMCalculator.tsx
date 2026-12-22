@@ -148,6 +148,7 @@ export default function VRAMCalculator() {
         {
           model_id: localID,
           kv_cache_mode: controlsProps.kvCacheMode,
+          kv_cache_offload: controlsProps.kvCacheOffload,
           context_window: controlsProps.contextWindow,
           bytes_per_element: controlsProps.bytesPerElement,
           slots: controlsProps.slots,
@@ -196,6 +197,7 @@ export default function VRAMCalculator() {
       controlsProps.bytesPerElement,
       controlsProps.slots,
       controlsProps.kvCacheMode,
+      JSON.stringify(controlsProps.kvCacheOffload),
       controlsProps.gpuLayers,
       controlsProps.expertLayersOnGPU,
       controlsProps.moeCacheSize,
@@ -218,6 +220,7 @@ export default function VRAMCalculator() {
         {
           model_url: url,
           kv_cache_mode: controlsProps.kvCacheMode,
+          kv_cache_offload: controlsProps.kvCacheOffload,
           context_window: controlsProps.contextWindow,
           bytes_per_element: controlsProps.bytesPerElement,
           slots: controlsProps.slots,

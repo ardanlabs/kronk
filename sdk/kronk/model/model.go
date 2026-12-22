@@ -279,6 +279,10 @@ func NewModel(ctx context.Context, cfg Config) (_ *Model, err error) {
 		return nil, err
 	}
 
+	if m.cfg.KVCacheOffload().Enabled && !vram.SupportsKVCacheOffload(m.modelInfo.profile.Architecture) {
+		return nil, fmt.Errorf("kv-cache-offload: unsupported model architecture %q", m.modelInfo.profile.Architecture)
+	}
+
 	// Speech uses its own context and decoder, without a chat template.
 	var estimate *vram.Result
 	if m.modelInfo.IsSpeechModel {
@@ -296,6 +300,17 @@ func NewModel(ctx context.Context, cfg Config) (_ *Model, err error) {
 
 		if err := m.resolveModelParameters(ctx); err != nil {
 			return nil, err
+		}
+		if m.cfg.KVCacheOffload().Enabled {
+			if estimate == nil || estimate.KVCacheOffloadBytes <= 0 {
+				return nil, fmt.Errorf("kv-cache-offload: unable to estimate file-backed KV storage for %q", m.modelInfo.ID)
+			}
+			dir, err := m.cfg.prepareKVCacheOffload(estimate.KVCacheOffloadBytes)
+			if err != nil {
+				return nil, fmt.Errorf("kv-cache-offload: %w", err)
+			}
+			m.ctxParams.KvOffloadDir = dir
+			m.log(ctx, "kv-cache-offload", "model_id", m.modelInfo.ID, "estimated_file_bytes", estimate.KVCacheOffloadBytes)
 		}
 		if err := m.loadAdapters(ctx); err != nil {
 			return nil, err
@@ -826,6 +841,9 @@ func logModelParamsTrace(ctx context.Context, params llama.ModelParams, deviceNa
 // any partial state it created, but leaves m.model for the caller to free.
 func initGenerationRuntime(ctx context.Context, m *Model, nSlots int, plan internalspec.Plan) error {
 	lctx, err := llama.InitFromModel(m.model, m.ctxParams)
+	// llama.cpp copies the path during initialization. Draft contexts that
+	// inherit target parameters must not inherit its file mapping policy.
+	m.ctxParams.KvOffloadDir = nil
 	if err != nil {
 		return fmt.Errorf("init-from-model: unable to init context: %w", err)
 	}
@@ -1734,6 +1752,7 @@ func calculateVRAMDiag(cfg Config, mi ModelInfo) (*vram.Result, string) {
 		MoECacheSize:           cfg.MoECacheSize(),
 		GPULayers:              int64(cfg.NGpuLayers()),
 		KVCacheOnCPU:           cfg.PtrOffloadKQV != nil && !*cfg.PtrOffloadKQV,
+		KVCacheOffload:         cfg.KVCacheOffload().Enabled,
 		KVUnified:              cfg.KVCacheMode() == KVCacheShared,
 		VTransposed:            cfg.FlashAttention() == FlashAttentionDisabled,
 		SWAFull:                cfg.SWAFull(),
