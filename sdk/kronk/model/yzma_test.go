@@ -13,7 +13,7 @@ import (
 	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
-func loadYzmaBindings(t *testing.T) {
+func loadYzmaBindings(t testing.TB) {
 	t.Helper()
 	path := libs.Path(os.Getenv("KRONK_TEST_LIB_PATH"))
 	if err := llama.Load(path); err != nil {
@@ -324,7 +324,7 @@ func TestYzmaStateSeqCompatID(t *testing.T) {
 
 // installedTestModel resolves an installed fixture unless an explicit path is
 // supplied. Missing fixtures fail in CI and remain optional for local runs.
-func installedTestModel(t *testing.T, env, name string) string {
+func installedTestModel(t testing.TB, env, name string) string {
 	t.Helper()
 	if file := os.Getenv(env); file != "" {
 		return file

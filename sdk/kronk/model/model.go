@@ -216,6 +216,7 @@ type Model struct {
 	paramsResolved   bool
 	activeStreams    atomic.Int32
 	unloaded         atomic.Bool
+	retryUnload      atomic.Bool // Resume interrupted cleanup without reopening admission.
 	decodeMu         sync.Mutex
 	pendingDecode    bool // Protected by decodeMu; submitted target work may still be executing.
 	graphAllocations graphAllocationLog
@@ -224,8 +225,7 @@ type Model struct {
 	imcSystemCaches  []*imcSystemCache // Immutable system-prompt preload pool with the same capacity as imcSessions.
 	imcCompatibility [32]byte          // Persistent checkpoint identity; zero disables storage after initialization failure.
 	addBOSToken      bool              // Whether to add BOS token (from model metadata)
-	pool             *contextPool      // Context pool for parallel embed/rerank
-	batchSeq         *batchSeqEngine   // Sequence-batch engine for supported embed/rerank models.
+	batchSeq         *batchSeqEngine   // Sequence-batch engine for embed/rerank models.
 	rerank           rerankSpec        // Validated input and scoring contract for reranking.
 	parser           Parser            // Selected via selectParser at load time; nil for embed/rerank.
 	draft            drafter           // Speculative-decoding strategy (nil, classic, or MTP); see draft.go
@@ -237,7 +237,7 @@ type Model struct {
 // GGUF load, and discovers model/projector capabilities before resolving
 // runtime configuration, VRAM/KV diagnostics, and the chat template.
 // It then initializes the per-model runtime —
-// either the sequence-batch runtime or context-pool fallback for embed/rerank
+// the sequence-batch runtime for embed/rerank
 // models, a dedicated speech runtime, or a batch engine plus parser plugin and
 // optional draft model for generation models.
 //
@@ -552,20 +552,8 @@ func (m *Model) initRuntime(ctx context.Context) error {
 			return errors.Join(err, batchErr)
 		}
 
-	case supportsBatchSeq(m.modelInfo):
-		return initBatchSeqRuntime(ctx, m)
-
 	case m.modelInfo.IsEmbedModel || m.modelInfo.IsRerankModel:
-		pool, err := newContextPool(ctx, m.model, m.ctxParams, m.log, nSlots)
-		if err != nil {
-			return fmt.Errorf("new-context-pool: unable to create context pool: %w", err)
-		}
-		m.pool = pool
-		if err := m.applyAdaptersToPool(); err != nil {
-			poolErr := m.pool.close()
-			m.pool = nil
-			return errors.Join(err, poolErr)
-		}
+		return initBatchSeqRuntime(ctx, m)
 
 	default:
 		return initGenerationRuntime(ctx, m, nSlots, m.cfg.speculationPlan)
@@ -1374,7 +1362,7 @@ func (m *Model) endActiveOperation() {
 }
 
 func (m *Model) Unload(ctx context.Context) error {
-	if !m.unloaded.CompareAndSwap(false, true) {
+	if !m.unloaded.CompareAndSwap(false, true) && !m.retryUnload.CompareAndSwap(true, false) {
 		return nil // Already unloaded
 	}
 
@@ -1394,9 +1382,11 @@ func (m *Model) Unload(ctx context.Context) error {
 	}
 
 	hasBatchSeq := m.batchSeq != nil
-	var batchSeqErr error
 	if hasBatchSeq {
-		batchSeqErr = m.batchSeq.stop()
+		if err := m.batchSeq.stop(ctx); err != nil {
+			m.retryUnload.Store(true)
+			return fmt.Errorf("unload: %w", err)
+		}
 	}
 
 	hasDecision := m.decision != nil
@@ -1416,7 +1406,11 @@ func (m *Model) Unload(ctx context.Context) error {
 	for m.activeStreams.Load() > 0 {
 		select {
 		case <-ctx.Done():
-			m.unloaded.Store(false)
+			if hasBatchSeq {
+				m.retryUnload.Store(true)
+			} else {
+				m.unloaded.Store(false)
+			}
 			return fmt.Errorf("unload: cannot unload %d active streams: %w", m.activeStreams.Load(), ctx.Err())
 
 		case <-time.After(100 * time.Millisecond):
@@ -1443,10 +1437,9 @@ func (m *Model) Unload(ctx context.Context) error {
 		decisionBatchErr = m.decision.batch.free()
 	}
 
-	// Close the context pool if running (embed/rerank models).
-	var poolErr error
-	if m.pool != nil {
-		poolErr = m.pool.close()
+	var batchSeqErr error
+	if hasBatchSeq {
+		batchSeqErr = m.batchSeq.freeBatch()
 	}
 
 	// Speech helpers borrow both the primary context and shared decoder.
@@ -1528,7 +1521,7 @@ func (m *Model) Unload(ctx context.Context) error {
 	adapterErr := m.freeAdapters()
 	llama.ModelFree(m.model)
 
-	if err := errors.Join(batchSeqErr, batchSeqContextErr, decisionBatchErr, poolErr, adapterErr); err != nil {
+	if err := errors.Join(batchSeqErr, batchSeqContextErr, decisionBatchErr, adapterErr); err != nil {
 		return fmt.Errorf("unload: %w", err)
 	}
 

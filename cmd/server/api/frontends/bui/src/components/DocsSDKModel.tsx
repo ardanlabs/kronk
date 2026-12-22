@@ -542,7 +542,7 @@ export default function DocsSDKModel() {
               <p className="doc-description">ImageBatchTokenCapacity provides an independent image-capacity floor for native batches without increasing the text prefill contribution or changing image preprocessing. The default is zero (no extra floor). Oversized non-causal image chunks return an error instead of being split.</p>
               <p className="doc-description">ImageTokenBudget explicitly sets the preprocessing token budget for supported projectors. Lower values can reduce image resolution and detail. When unset, the projector's default is preserved. Explicit values must be positive and also contribute to native batch capacity. Not all projectors honor the budget, and final chunk sizes are still checked before decoding.</p>
               <p className="doc-description">NGpuLayers is the number of model layers to offload to the GPU. When set to 0, all layers are offloaded (default). Set to -1 to keep all layers on CPU. Any positive value specifies the exact number of layers to offload.</p>
-              <p className="doc-description">NSeqMax controls concurrency behavior based on model type. For text inference models (including vision/audio), it sets the maximum number of generation slots. For supported embedding and reranking architectures, it sets the maximum sequence width of the sequence-batch engine. Other embedding and reranking architectures use it as the context-pool size. For decision models, it sets the maximum number of work items evaluated together on one context. When set to 0, a default of 1 is used.</p>
+              <p className="doc-description">NSeqMax controls concurrency behavior based on model type. For text inference models (including vision/audio), it sets the maximum number of generation slots. For embedding and reranking, it limits admitted requests without a QueueDepth multiplier and the number of complete inputs or query-document pairs in a sequence batch on one shared context. Requests can span batches, and overlapping requests can share a batch. PrefillBatchSize independently limits combined batch tokens; each item must fit the context window and effective native batch limits. For decision models, it sets the maximum number of work items evaluated together on one context. When set to 0, a default of 1 is used.</p>
               <p className="doc-description">NThreads is the number of threads to use for generation. When unset or set to 0, it defaults to the greater of 4 and runtime.GOMAXPROCS(0).</p>
               <p className="doc-description">NThreadsBatch is the number of threads to use for batch processing. When unset or set to 0, it defaults to the greater of 4 and runtime.GOMAXPROCS(0).</p>
               <p className="doc-description">NUMA controls the NUMA (Non-Uniform Memory Access) strategy. This matters most when expert tensors are on CPU and the system has multiple NUMA nodes. Valid values: "" (disabled), "distribute", "isolate", "numactl", "mirror". "distribute" is recommended for multi-socket MoE setups; without it, cross-socket memory access can cause significant bandwidth collapse.</p>
@@ -2613,9 +2613,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>func (m *Model) Embeddings(ctx context.Context, d D) (response EmbedReponse, err error)</code>
               </pre>
-              <p className="doc-description">Embeddings performs embedding for one or more inputs.</p>
-              <p className="doc-description">Supported options in d: - input ([]string): the texts to embed (required) - truncate (bool): if true, truncate inputs to fit context window (default: false) - truncate_direction (string): "right" (default) or "left" - dimensions (int): reduce output to first N dimensions (for Matryoshka models)</p>
-              <p className="doc-description">Supported models process inputs together as a multi-sequence batch. Other models use the context-pool fallback.</p>
+              <p className="doc-description">Embeddings embeds one string or a nonempty array of strings in input. Set truncate to discard excess content from the right (default) or set truncate_direction to "left" to discard it from the beginning. Set dimensions to a positive integer to select a vector prefix before normalization.</p>
             </div>
 
             <div className="doc-section" id="method-model-imcsessions">
@@ -2656,7 +2654,7 @@ export default function DocsSDKModel() {
               </pre>
               <p className="doc-description">Rerank performs reranking for a query against multiple documents. It scores each document's relevance to the query and returns results sorted by relevance score (highest first).</p>
               <p className="doc-description">Supported options in d: - query (string): the query to rank documents against (required) - documents ([]string): the documents to rank (required) - top_n (int): return only the top N results (optional, default: all) - return_documents (bool): include document text in results (default: false)</p>
-              <p className="doc-description">Supported models process documents together as a multi-sequence batch. Other models use the context-pool fallback.</p>
+              <p className="doc-description">Documents share sequence batches with other requests on the same model.</p>
             </div>
 
             <div className="doc-section" id="method-model-speech">

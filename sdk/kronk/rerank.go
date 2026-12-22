@@ -13,14 +13,17 @@ import (
 //
 // Supported options in d:
 //   - query (string): the query to rank documents against (required)
-//   - documents ([]string): the documents to rank (required)
+//   - documents ([]string or []any of strings): the documents to rank (required)
 //   - top_n (int): return only the top N results (optional, default: all)
 //   - return_documents (bool): include document text in results (default: false)
 //
-// Each model instance processes calls sequentially (llama.cpp only supports
-// sequence 0 for rerank extraction). Use NSeqMax > 1 to create multiple
-// model instances for concurrent request handling. Batch multiple texts in the
-// input parameter for better performance within a single request.
+// One model instance uses a shared context and sequence-batch engine. NSeqMax
+// limits admitted requests and the number of complete query-document pairs in
+// each batch; QueueDepth does not multiply this admission limit. A request with
+// multiple documents can span batches, and overlapping calls can share a batch.
+// PrefillBatchSize limits combined batch tokens independently of NSeqMax. Each
+// formatted query-document pair must fit the context window and effective native
+// batch limits; oversized pairs are rejected rather than truncated.
 func (krn *Kronk) Rerank(ctx context.Context, d model.D) (model.RerankResponse, error) {
 	if !krn.ModelInfo().IsRerankModel {
 		return model.RerankResponse{}, fmt.Errorf("rerank: model doesn't support reranking")

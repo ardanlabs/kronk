@@ -7,6 +7,22 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
+func TestScheduleBatchSeqDeferredPriority(t *testing.T) {
+	short := batchSeqItem{tokens: make([]llama.Token, 4)}
+	long := batchSeqItem{tokens: make([]llama.Token, 8)}
+	a := newBatchSeqJob(t.Context(), []batchSeqItem{short, short, short}, 1)
+	b := newBatchSeqJob(t.Context(), []batchSeqItem{long}, 1)
+	c := newBatchSeqJob(t.Context(), []batchSeqItem{short, short, short}, 1)
+	first, pending, err := scheduleBatchSeq([]*batchSeqJob{a, b, c}, 3, 8)
+	if err != nil || len(first.entries) != 2 || first.entries[0].job != a || first.entries[1].job != c {
+		t.Fatalf("first batch: got %+v, %v, want A and C", first, err)
+	}
+	second, _, err := scheduleBatchSeq(pending, 3, 8)
+	if err != nil || len(second.entries) != 1 || second.entries[0].job != b {
+		t.Fatalf("second batch: got %+v, %v, want deferred B", second, err)
+	}
+}
+
 func TestScheduleBatchSeqSingleJob(t *testing.T) {
 	items := []batchSeqItem{
 		{index: 10, tokens: []llama.Token{1, 2}},

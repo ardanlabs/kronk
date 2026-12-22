@@ -378,6 +378,45 @@ func parseFloat32(fieldName string, val any) (float32, error) {
 	return result, nil
 }
 
+func sequenceStrings(field string, value any) ([]string, error) {
+	var texts []string
+	switch v := value.(type) {
+	case []string:
+		texts = v
+	case []any:
+		texts = make([]string, len(v))
+		for i, item := range v {
+			text, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("%w: %s[%d] is not a string", ErrInvalidRequest, field, i)
+			}
+			texts[i] = text
+		}
+	}
+	if len(texts) == 0 {
+		return nil, fmt.Errorf("%w: %s requires at least one string", ErrInvalidRequest, field)
+	}
+	return texts, nil
+}
+
+func sequenceCount(d D, field string) (int, error) {
+	v, exists := d[field]
+	if !exists {
+		return 0, nil
+	}
+	if _, quoted := v.(string); quoted {
+		return 0, fmt.Errorf("%w: %s must be a positive integer", ErrInvalidRequest, field)
+	}
+	n, err := parseInt[int](field, v)
+	if err != nil {
+		return 0, err
+	}
+	if n <= 0 {
+		return 0, fmt.Errorf("%w: %s must be positive", ErrInvalidRequest, field)
+	}
+	return n, nil
+}
+
 func parseInt[T int | int32 | uint32](fieldName string, val any) (T, error) {
 	lo, hi := int64(math.MinInt), int64(math.MaxInt)
 	switch any(T(0)).(type) {

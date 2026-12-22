@@ -1,11 +1,12 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -93,8 +94,7 @@ func loadRerankSpec(files []string, mi ModelInfo, mdl llama.Model) (rerankSpec, 
 //   - top_n (int): return only the top N results (optional, default: all)
 //   - return_documents (bool): include document text in results (default: false)
 //
-// Supported models process documents together as a multi-sequence batch.
-// Other models use the context-pool fallback.
+// Documents share sequence batches with other requests on the same model.
 func (m *Model) Rerank(ctx context.Context, d D) (response RerankResponse, err error) {
 	if !m.modelInfo.IsRerankModel {
 		return RerankResponse{}, fmt.Errorf("rerank: model doesn't support reranking")
@@ -105,82 +105,30 @@ func (m *Model) Rerank(ctx context.Context, d D) (response RerankResponse, err e
 	defer m.endActiveOperation()
 
 	started := time.Now()
-	runtimeName := "context_pool"
-	if m.batchSeq != nil {
-		runtimeName = "batchseq"
-	}
-	totalPromptTokens := 0
-	metrics.AddInferenceActiveRequests(m.modelInfo.ID, "rerank", runtimeName, 1)
+	metrics.AddInferenceActiveRequests(m.modelInfo.ID, "rerank", "batchseq", 1)
 	defer func() {
-		metrics.AddInferenceActiveRequests(m.modelInfo.ID, "rerank", runtimeName, -1)
-		status := "ok"
-		if err != nil {
-			status = "error"
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				status = "cancel"
-			}
-		}
-		metrics.ObserveInferenceRequest(m.modelInfo.ID, "rerank", runtimeName, status, time.Since(started), totalPromptTokens)
+		m.finishSequenceRequest("rerank", started, response.Usage.PromptTokens, err)
 	}()
 
 	query, ok := d["query"].(string)
 	if !ok || query == "" {
-		return RerankResponse{}, fmt.Errorf("rerank: missing or invalid query parameter")
+		return RerankResponse{}, fmt.Errorf("%w: rerank: missing or invalid query parameter", ErrInvalidRequest)
 	}
 
-	var documents []string
-
-	switch v := d["documents"].(type) {
-	case []string:
-		documents = v
-
-	case []any:
-		documents = make([]string, len(v))
-		for i, item := range v {
-			s, ok := item.(string)
-			if !ok {
-				return RerankResponse{}, fmt.Errorf("rerank: documents[%d] is not a string", i)
-			}
-			documents[i] = s
-		}
-
-	default:
-		return RerankResponse{}, fmt.Errorf("rerank: missing or invalid documents parameter (expected []string)")
+	documents, err := sequenceStrings("documents", d["documents"])
+	if err != nil {
+		return RerankResponse{}, fmt.Errorf("rerank: %w", err)
 	}
-
-	if len(documents) == 0 {
-		return RerankResponse{}, fmt.Errorf("rerank: documents cannot be empty")
-	}
-
-	topN := len(documents)
-	if n, ok := d["top_n"].(float64); ok && n > 0 {
-		topN = int(n)
-	}
-
-	if n, ok := d["top_n"].(int); ok && n > 0 {
-		topN = n
+	topN, err := sequenceCount(d, "top_n")
+	if err != nil {
+		return RerankResponse{}, fmt.Errorf("rerank: %w", err)
 	}
 
 	returnDocuments, _ := d["return_documents"].(bool)
 
 	// -------------------------------------------------------------------------
 
-	var results []RerankResult
-
-	if m.batchSeq != nil {
-		results, totalPromptTokens, err = m.processRerankBatchSeq(ctx, query, documents, returnDocuments)
-	} else {
-		// The fallback runtime processes concurrent requests on independent
-		// single-sequence contexts.
-		pc, acquireErr := m.pool.acquire(ctx)
-		if acquireErr != nil {
-			return RerankResponse{}, acquireErr
-		}
-		defer m.pool.release(pc)
-		defer m.pool.graphAllocations[pc.idx].record(ctx, m.log, m.modelInfo.ID, "target", pc.lctx)
-
-		results, totalPromptTokens, err = m.processRerank(ctx, pc, query, documents, returnDocuments)
-	}
+	results, totalPromptTokens, err := m.processRerankBatchSeq(ctx, query, documents, returnDocuments)
 	if err != nil {
 		return RerankResponse{}, err
 	}
@@ -188,12 +136,12 @@ func (m *Model) Rerank(ctx context.Context, d D) (response RerankResponse, err e
 	// -------------------------------------------------------------------------
 
 	// Sort results by relevance score (descending).
-	sort.Slice(results, func(i, j int) bool {
-		return results[i].RelevanceScore > results[j].RelevanceScore
+	slices.SortFunc(results, func(a, b RerankResult) int {
+		return cmp.Compare(b.RelevanceScore, a.RelevanceScore)
 	})
 
 	// Apply top_n limit.
-	if topN < len(results) {
+	if topN > 0 && topN < len(results) {
 		results = results[:topN]
 	}
 
@@ -218,6 +166,10 @@ func (m *Model) Rerank(ctx context.Context, d D) (response RerankResponse, err e
 func (m *Model) processRerankBatchSeq(ctx context.Context, query string, documents []string, returnDocuments bool) ([]RerankResult, int, error) {
 	maxTokens := rerankTokenLimit(m.batchSeq.maxTokens, m.cfg.ContextWindow())
 
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	tokenize := m.rerankTokenizer(query)
 	items := make([]batchSeqItem, len(documents))
 	totalTokens := 0
 	for i, doc := range documents {
@@ -225,9 +177,12 @@ func (m *Model) processRerankBatchSeq(ctx context.Context, query string, documen
 			return nil, 0, err
 		}
 
-		tokens := m.rerankTokens(query, doc)
+		tokens := tokenize(doc)
+		if len(tokens) == 0 {
+			return nil, 0, fmt.Errorf("%w: rerank: document[%d] pair has no tokens", ErrInvalidRequest, i)
+		}
 		if len(tokens) > maxTokens {
-			return nil, 0, fmt.Errorf("rerank: document[%d] pair has %d tokens, exceeds limit %d; shorten the query or document", i, len(tokens), maxTokens)
+			return nil, 0, fmt.Errorf("%w: rerank: document[%d] pair has %d tokens, exceeds limit %d; shorten the query or document", ErrInvalidRequest, i, len(tokens), maxTokens)
 		}
 
 		items[i] = batchSeqItem{index: i, tokens: tokens}
@@ -258,76 +213,15 @@ func (m *Model) processRerankBatchSeq(ctx context.Context, query string, documen
 	return results, totalTokens, nil
 }
 
-// processRerank processes all documents on a single context.
-func (m *Model) processRerank(ctx context.Context, pc poolContext, query string, documents []string, returnDocuments bool) ([]RerankResult, int, error) {
-	maxTokens := rerankTokenLimit(min(int(llama.NBatch(pc.lctx)), int(llama.NUBatch(pc.lctx))), m.cfg.ContextWindow())
-
-	results := make([]RerankResult, len(documents))
-	totalTokens := 0
-
-	for i, doc := range documents {
-		select {
-		case <-ctx.Done():
-			return nil, 0, ctx.Err()
-
-		default:
-		}
-
-		tokens := m.rerankTokens(query, doc)
-		if len(tokens) > maxTokens {
-			return nil, 0, fmt.Errorf("rerank: document[%d] pair has %d tokens, exceeds limit %d; shorten the query or document", i, len(tokens), maxTokens)
-		}
-
-		totalTokens += len(tokens)
-
-		pc.batch.clear()
-		for pos, token := range tokens {
-			if _, err := pc.batch.addToken(token, llama.Pos(pos), []llama.SeqId{0}, extendedBatchOutputEmbeddings); err != nil {
-				return nil, 0, fmt.Errorf("rerank: add token %d for document[%d]: %w", pos, i, err)
-			}
-		}
-
-		ret, err := pc.batch.process(llama.ProcessTypeDecode)
-		if err != nil {
-			return nil, 0, fmt.Errorf("rerank: decode failed for document[%d]: %w", i, err)
-		}
-
-		if ret != 0 {
-			return nil, 0, fmt.Errorf("rerank: decode returned non-zero for document[%d]: %d", i, ret)
-		}
-
-		// Get the rank output.
-		rawScore, err := llama.GetEmbeddingsSeq(pc.lctx, 0, int32(m.rerank.outputs))
-		if err != nil {
-			return nil, 0, fmt.Errorf("rerank: unable to get score for document[%d]: %w", i, err)
-		}
-
-		score, err := m.rerank.score(rawScore)
-		if err != nil {
-			return nil, 0, fmt.Errorf("rerank: document[%d]: %w", i, err)
-		}
-
-		results[i] = RerankResult{
-			Index:          i,
-			RelevanceScore: score,
-		}
-
-		if returnDocuments {
-			results[i].Document = doc
-		}
-
-		// Clear KV cache before next document.
-		llama.MemoryClear(pc.mem, true)
-	}
-
-	return results, totalTokens, nil
-}
-
-func (m *Model) rerankTokens(query, document string) []llama.Token {
+// Only the vocabulary-based pair format has an independent query prefix.
+// Template substitutions can change token boundaries in the assembled prompt.
+func (m *Model) rerankTokenizer(query string) func(string) []llama.Token {
 	if m.rerank.template != "" {
-		// Replace in one pass so placeholders in user text remain literal.
-		prompt := strings.NewReplacer("{query}", query, "{document}", document).Replace(m.rerank.template)
-		return llama.Tokenize(m.vocab, prompt, false, true)
+		return func(document string) []llama.Token {
+			// Replace in one pass so placeholders in user text remain literal.
+			prompt := strings.NewReplacer("{query}", query, "{document}", document).Replace(m.rerank.template)
+			return llama.Tokenize(m.vocab, prompt, false, true)
+		}
 	}
 
 	// Match llama.cpp's pair formatter, including vocabulary-default specials.
@@ -335,22 +229,21 @@ func (m *Model) rerankTokens(query, document string) []llama.Token {
 	if eos == -1 {
 		eos = llama.VocabSEP(m.vocab)
 	}
-	var tokens []llama.Token
+	var prefix, suffix []llama.Token
 	if llama.VocabGetAddBOS(m.vocab) {
-		tokens = append(tokens, llama.VocabBOS(m.vocab))
+		prefix = append(prefix, llama.VocabBOS(m.vocab))
 	}
-	tokens = append(tokens, llama.Tokenize(m.vocab, query, false, false)...)
+	prefix = append(prefix, llama.Tokenize(m.vocab, query, false, false)...)
 	if llama.VocabGetAddEOS(m.vocab) {
-		tokens = append(tokens, eos)
+		prefix = append(prefix, eos)
+		suffix = []llama.Token{eos}
 	}
 	if llama.VocabGetAddSEP(m.vocab) {
-		tokens = append(tokens, llama.VocabSEP(m.vocab))
+		prefix = append(prefix, llama.VocabSEP(m.vocab))
 	}
-	tokens = append(tokens, llama.Tokenize(m.vocab, document, false, false)...)
-	if llama.VocabGetAddEOS(m.vocab) {
-		tokens = append(tokens, eos)
+	return func(document string) []llama.Token {
+		return slices.Concat(prefix, llama.Tokenize(m.vocab, document, false, false), suffix)
 	}
-	return tokens
 }
 
 func (spec rerankSpec) score(output []float32) (float32, error) {

@@ -57,22 +57,6 @@ func (m *Model) applyAdapters(lctx llama.Context) error {
 	return nil
 }
 
-// applyAdaptersToPool applies the target model's adapters to every context in
-// the embedding/reranking pool. The caller owns pool cleanup on failure.
-func (m *Model) applyAdaptersToPool() error {
-	if m.pool == nil {
-		return nil
-	}
-
-	for i, lctx := range m.pool.contexts {
-		if err := m.applyAdapters(lctx); err != nil {
-			return fmt.Errorf("apply-adapters-to-pool: context[%d]: %w", i, err)
-		}
-	}
-
-	return nil
-}
-
 // adapterDraftContext returns the embedded MTP context backed by the target
 // model. Drafts backed by a separate model intentionally return zero.
 func adapterDraftContext(draft drafter) llama.Context {

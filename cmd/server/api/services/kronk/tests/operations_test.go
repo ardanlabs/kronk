@@ -50,6 +50,16 @@ func TestCompareEmbeddingVectors(t *testing.T) {
 	}
 }
 
+type disconnectedWriter struct {
+	*httptest.ResponseRecorder
+	writes int
+}
+
+func (w *disconnectedWriter) Write([]byte) (int, error) {
+	w.writes++
+	return 0, io.ErrClosedPipe
+}
+
 // Operation checks run inside their existing serial model groups. Concurrent
 // calls here exercise request isolation, not concurrent model loading.
 func operationIntegrity(t *testing.T, test *apitest.Test, token, id, path string) {
@@ -62,6 +72,40 @@ func operationIntegrity(t *testing.T, test *apitest.Test, token, id, path string
 	}
 	t.Logf("operation %s: %s / %s / %s; %s", id, krn.ModelInfo().Type,
 		krn.ModelInfo().SequenceProcessing, krn.ModelInfo().Architecture, krn.ModelConfig().String())
+
+	t.Run("response-errors", func(t *testing.T) {
+		d := model.D{"model": id, "input": "Paris"}
+		field := "dimensions"
+		if path == "/v1/rerank" {
+			d = model.D{"model": id, "query": "capital of France", "documents": []string{"Paris", "Berlin"}}
+			field = "top_n"
+		}
+
+		serve := func(w http.ResponseWriter) {
+			body, err := json.Marshal(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+			r.Header.Set("Authorization", "Bearer "+token)
+			r.Header.Set("Content-Type", "application/json")
+			test.ServeHTTP(w, r)
+		}
+
+		d[field] = 1.5
+		bad := httptest.NewRecorder()
+		serve(bad)
+		if bad.Code != http.StatusBadRequest {
+			t.Errorf("fractional %s: got %d, want 400: %s", field, bad.Code, bad.Body)
+		}
+
+		delete(d, field)
+		w := disconnectedWriter{ResponseRecorder: httptest.NewRecorder()}
+		serve(&w)
+		if w.Code != http.StatusOK || w.writes != 1 {
+			t.Errorf("disconnected client: got status %d and %d writes, want 200 and one write", w.Code, w.writes)
+		}
+	})
 
 	var handlers atomic.Int64
 	victimFinished := make(chan error, 1)

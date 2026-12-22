@@ -318,10 +318,13 @@ separate sequences. They do not consume generation slots. Keep result order,
 pooling and normalization independent of batching. Test a mixed-length batch
 against the individual inputs, including cancellation of one participant.
 
-The model owns selection between sequence batching and a context-pool fallback.
-Require compatibility evidence, an isolation test and performance measurements
-before changing that selection. A native failure may terminate the process,
-so catching a decode error and retrying is not a safe compatibility test.
+One owner goroutine evaluates sequence batches on one context. Copy pooled
+outputs before the next evaluation. A cancelled caller can return while the
+owner is still running. If unload times out, retry with a fresh context;
+do not free the native batch or reopen admission in the meantime.
+Check token IDs against the vocabulary's special-token policy independently
+of batch comparisons. A native failure may terminate the process, so catching
+a decode error and retrying is not a safe compatibility test.
 
 ### 20.6 Core Inference Invariants
 

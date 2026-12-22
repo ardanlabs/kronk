@@ -286,11 +286,14 @@ type AdapterConfig struct {
 //
 // NSeqMax controls concurrency behavior based on model type. For text inference
 // models (including vision/audio), it sets the maximum number of generation
-// slots. For supported embedding and reranking architectures, it sets the
-// maximum sequence width of the sequence-batch engine. Other embedding and
-// reranking architectures use it as the context-pool size. For decision
-// models, it sets the maximum number of work items evaluated together on one
-// context. When set to 0, a default of 1 is used.
+// slots. For embedding and reranking, it limits admitted requests without a
+// QueueDepth multiplier and the number of complete inputs or query-document
+// pairs in a sequence batch on one shared context. Requests can span batches,
+// and overlapping requests can share a batch. PrefillBatchSize independently
+// limits combined batch tokens; each item must fit the context window and
+// effective native batch limits. For decision models, it sets the maximum
+// number of work items evaluated together on one context. When set to 0,
+// a default of 1 is used.
 //
 // NThreads is the number of threads to use for generation. When unset or set
 // to 0, it defaults to the greater of 4 and runtime.GOMAXPROCS(0).

@@ -12,15 +12,17 @@ import (
 // Embeddings provides support to interact with an embedding model.
 //
 // Supported options in d:
-//   - input (string): the text to embed (required)
+//   - input (string, []string, or []any of strings): the text or texts to embed (required)
 //   - truncate (bool): if true, truncate input to fit context window (default: false)
 //   - truncate_direction (string): "right" (default) or "left"
 //   - dimensions (int): reduce output to first N dimensions (for Matryoshka models)
 //
-// Each model instance processes calls sequentially (llama.cpp only supports
-// sequence 0 for embedding extraction). Use NSeqMax > 1 to create multiple
-// model instances for concurrent request handling. Batch multiple texts in the
-// input parameter for better performance within a single request.
+// One model instance uses a shared context and sequence-batch engine. NSeqMax
+// limits admitted requests and the number of complete inputs in each batch;
+// QueueDepth does not multiply this admission limit. A multi-input request can
+// span batches, and overlapping calls can share a batch. PrefillBatchSize limits
+// combined batch tokens independently of NSeqMax. Each input must fit the
+// context window and effective native batch limits, or use truncation.
 func (krn *Kronk) Embeddings(ctx context.Context, d model.D) (model.EmbedReponse, error) {
 	if !krn.ModelInfo().IsEmbedModel {
 		return model.EmbedReponse{}, fmt.Errorf("embeddings: model doesn't support embedding")
