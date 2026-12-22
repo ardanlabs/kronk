@@ -7,6 +7,9 @@ import (
 	"github.com/ardanlabs/kronk/sdk/malina/model"
 )
 
+// ErrUpscalerBusy indicates that the upscaler or the native runtime is in use.
+var ErrUpscalerBusy = model.ErrUpscalerBusy
+
 // UpscalerConfig controls loading a standalone ESRGAN upscaler.
 type UpscalerConfig = model.UpscalerConfig
 

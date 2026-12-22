@@ -5,11 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"math"
 	"strings"
 	"sync"
 
 	"github.com/ardanlabs/malina/pkg/sd"
 )
+
+// ErrUpscalerBusy indicates that the upscaler or the native runtime is in use.
+var ErrUpscalerBusy = errors.New("unload upscaler: Malina is busy; retry after native work completes")
 
 // UpscalerConfig controls loading a standalone ESRGAN upscaler. Diffusion-based
 // Kandinsky ImageSR weights require a different workflow and cannot be used here.
@@ -185,21 +189,25 @@ func (u *Upscaler) UpscaleWithInfo(ctx context.Context, input image.Image) ([]Up
 }
 
 // Unload releases the native upscaler context exactly once.
+// If the upscaler or another Malina operation is busy, Unload returns
+// ErrUpscalerBusy without releasing the context. Retry after that work ends.
 func (u *Upscaler) Unload() error {
-	u.mu.Lock()
+	if !u.mu.TryLock() {
+		return ErrUpscalerBusy
+	}
 	defer u.mu.Unlock()
 
 	if u.unloaded {
 		return nil
 	}
 
-	if err := withNative(context.Background(), func() error {
-		sd.FreeUpscalerContext(u.ctx)
-		return nil
-	}); err != nil {
-		return fmt.Errorf("unload upscaler: %w", err)
+	// A synchronous progress callback cannot wait for its own generation.
+	if !nativeGate.TryAcquire(math.MaxInt64) {
+		return ErrUpscalerBusy
 	}
+	defer nativeGate.Release(math.MaxInt64)
 
+	sd.FreeUpscalerContext(u.ctx)
 	u.ctx = 0
 	u.factor = 0
 	u.unloaded = true

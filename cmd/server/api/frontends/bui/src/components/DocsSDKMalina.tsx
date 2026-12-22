@@ -300,6 +300,14 @@ export default function DocsSDKMalina() {
               <p className="doc-description">DiscardLogger discards logging.</p>
             </div>
 
+            <div className="doc-section" id="var-errupscalerbusy">
+              <h4>ErrUpscalerBusy</h4>
+              <pre className="code-block">
+                <code>{`var ErrUpscalerBusy = model.ErrUpscalerBusy`}</code>
+              </pre>
+              <p className="doc-description">ErrUpscalerBusy indicates that the upscaler or the native runtime is in use.</p>
+            </div>
+
             <div className="doc-section" id="var-fmtlogger">
               <h4>FmtLogger</h4>
               <pre className="code-block">
@@ -364,6 +372,7 @@ export default function DocsSDKMalina() {
                 <li><a href="#var-variable">Variable</a></li>
                 <li><a href="#var-variable">Variable</a></li>
                 <li><a href="#var-discardlogger">DiscardLogger</a></li>
+                <li><a href="#var-errupscalerbusy">ErrUpscalerBusy</a></li>
                 <li><a href="#var-fmtlogger">FmtLogger</a></li>
               </ul>
             </div>
