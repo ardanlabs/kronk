@@ -278,6 +278,9 @@ Model-specific examples:
 
 - Strict Mistral templates that support only `none` and `high` treat other
   nonempty efforts as `high`.
+- NemoChonk Nano accepts `low`, `high` (default), and `max`. Its template
+  cannot disable thinking. Kronk maps `none` and `minimal` to `low`, `xhigh`
+  to `max`, and other unsupported efforts such as `medium` to `high`.
 - Beam treats `none` as `minimal`.
 - Kimi K3/K3.1 uses `thinking` and `thinking_effort` in `chat_template_kwargs`.
   It defaults to thinking enabled and effort `max`. Supported efforts are

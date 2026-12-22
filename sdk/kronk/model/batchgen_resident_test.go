@@ -7,6 +7,40 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
+func TestResidentSlotAffinity(t *testing.T) {
+	prompt := []llama.Token{1, 2, 3, 4, 5, 6}
+	job := chatJob{object: ObjectChatText, imcTokenPlan: true, imcCacheHit: true, imcSessionID: 7,
+		imcRestorePosition: 2, imcNewCachedTokens: prompt[:5], samplerPromptTokens: prompt}
+	prior := slot{id: 1, resident: &residentSequence{sessionID: 7, tokens: []llama.Token{1, 2, 3, 4, 9}}}
+	other := slot{}
+	e := batchEngine{model: &Model{draft: &separateMTPDrafter{}}, slots: []*slot{&other, &prior}}
+	if e.selectIdleSlot(&job) != &prior || e.matchResident(&prior, &job).position != 0 {
+		t.Fatal("rewritten tool call should stay on its previous slot but require a restore")
+	}
+	prior.active = true
+	if e.selectIdleSlot(&job) != &other {
+		t.Fatal("affinity blocked an available slot")
+	}
+	prior.active = false
+	job.imcSessionID = 8
+	if e.selectIdleSlot(&job) != &other {
+		t.Fatal("unrelated session displaced an idle resident")
+	}
+	job.imcSessionID = 7
+	other.resident = &residentSequence{sessionID: 7, tokens: []llama.Token{1, 2, 9}}
+	if e.selectIdleSlot(&job) != &prior {
+		t.Fatal("stale resident won over a longer continuation")
+	}
+	other.resident.tokens = prompt[:3]
+	if e.selectIdleSlot(&job) != &other {
+		t.Fatal("affinity outranked a reusable prefix")
+	}
+	prior.resident.recovery = &residentRecovery{position: 4}
+	if e.selectIdleSlot(&job) != &prior {
+		t.Fatal("longer recovery point lost to a shorter usable prefix")
+	}
+}
+
 func TestResidentSidecarBoundaries(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
@@ -57,16 +91,30 @@ func TestResidentSidecarBoundaries(t *testing.T) {
 
 func TestResidentRecoveryBeforeForcedClose(t *testing.T) {
 	for _, tt := range []struct {
-		name      string
-		draft     drafter
-		remaining int
+		name              string
+		arch, open, close string
+		minimum           int
+		draft             drafter
+		remaining         int
 	}{
-		{"ordinary", nil, 2},
-		{"three drafts", &mtpDrafter{mtpAdapter{c: &draftCore{nDraft: 3}}}, 5},
+		{"ordinary", "qwen4exp", "<think>", "</think>", 512, nil, 2},
+		{"embedded", "qwen4exp", "<think>", "</think>", 512, &mtpDrafter{mtpAdapter{c: &draftCore{nDraft: 3}}}, 5},
+		{"companion", "nemochonk", "[THINK]", "[/THINK]", 256, &separateMTPDrafter{mtpAdapter{c: &draftCore{nDraft: 3}}}, 5},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			e := batchEngine{model: &Model{draft: tt.draft}}
-			s := slot{reasoning: &reasoningBudget{marker: "</think>"}}
+			state := selectDefaultParser(Fingerprint{Architecture: tt.arch}).NewStateMachine()
+			primeReasoningPrefix(state, tt.open)
+			s := slot{stateMachine: state, reasonTokens: tt.minimum, reasoning: &reasoningBudget{marker: tt.close}}
+			if e.nearReasoningEnd(&s, tt.close) {
+				t.Fatal("unqualified profile requested capture")
+			}
+			e.model.modelInfo.profile.ResidentRecovery.MinReasoningTokens = tt.minimum
+			s.reasonTokens--
+			if e.nearReasoningEnd(&s, tt.close) {
+				t.Fatal("requested capture below minimum")
+			}
+			s.reasonTokens++
 			for left := 10; left >= 0; left-- {
 				s.reasoning.remaining = left
 				if got := e.nearReasoningEnd(&s, "word"); got != (left == tt.remaining) {
@@ -74,7 +122,7 @@ func TestResidentRecoveryBeforeForcedClose(t *testing.T) {
 				}
 			}
 			s.reasoning = nil
-			if !e.nearReasoningEnd(&s, "</think>") || e.nearReasoningEnd(&s, "word") {
+			if !e.nearReasoningEnd(&s, tt.close) || e.nearReasoningEnd(&s, "word") {
 				t.Error("without a budget only the natural closer should request capture")
 			}
 		})

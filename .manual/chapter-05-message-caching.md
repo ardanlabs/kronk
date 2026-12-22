@@ -91,13 +91,17 @@ when the client reformats a completed tool call. The formatted tokens must
 match from the start of the prompt through the recovery point. Omitting the
 reasoning or summarizing earlier messages can break that match.
 
-Recovery is automatic for eligible text-only IMC requests on Metal with the
-`qwen4exp` GGUF architecture and either embedded Multi-Token Prediction (MTP)
-or speculative decoding disabled. The request must provide tools and allow
-tool calls. Neither `imc_readonly: true` nor `imc_ignore: true` allows recovery.
+Recovery is automatic for eligible text-only IMC requests on Metal. The
+request must provide tools and allow tool calls. Neither `imc_readonly: true`
+nor `imc_ignore: true` allows recovery.
 
-After at least 512 reasoning tokens, Kronk can save a recovery point near
-the end of reasoning, slightly before `max_reasoning_tokens` if the model
+| GGUF architecture | Minimum reasoning tokens | Supported decoding |
+| --- | ---: | --- |
+| `qwen4exp` | 512 | Target alone or embedded MTP |
+| `nemochonk` | 256 | Target alone or a separate MTP companion |
+
+Once the minimum is met, Kronk can save a recovery point near the end of
+reasoning, slightly before `max_reasoning_tokens` if the model
 approaches that limit. Kronk keeps the point only after a tool call or a
 length stop. If the entire live sequence still matches, Kronk prefers to
 continue it directly. Otherwise, it uses the recovery point only when it
@@ -139,11 +143,12 @@ Kronk can resume at any message boundary. A change near the beginning of
 the document can prevent this kind of reuse.
 
 Rollback applies to text-only history on models with GGUF architecture
-`qwen35`, `qwen35moe`, `qwen4exp`, `gemma4`, or `nemotron_h_moe`, with
-speculative decoding disabled or with supported Multi-Token Prediction
+`qwen35`, `qwen35moe`, `qwen4exp`, `gemma4`, `nemotron_h_moe`, or `nemochonk`,
+with speculative decoding disabled or with supported Multi-Token Prediction
 (MTP). Other speculative methods and conversations containing media do not
-support rollback. Earlier points require additional host RAM and disappear
-on model unload or restart, even with optional persistence.
+support rollback.
+Earlier points require additional host RAM and disappear on model unload or
+restart, even with optional persistence.
 
 When Kronk uses an earlier checkpoint, the branch is automatically read-only.
 It does not replace the original conversation or save the branch. If no

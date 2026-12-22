@@ -1735,8 +1735,29 @@ prefill-batch-size-while-generating: 512`}</code></pre>
           <p>A match requires compatible history that is available when the request runs. If two requests arrive together, one may process a prompt that the other is still preparing. Sending requests concurrently does not guarantee that they will share the work.</p>
           <h4 id="reusing-reasoning-when-a-tool-call-changes">Reusing reasoning when a tool call changes</h4>
           <p>Suppose an agent keeps the assistant's reasoning but replaces an unfinished tool call with empty arguments and an error result. Kronk can resume near the end of the reasoning instead of processing it all again. This also works when the client reformats a completed tool call. The formatted tokens must match from the start of the prompt through the recovery point. Omitting the reasoning or summarizing earlier messages can break that match.</p>
-          <p>Recovery is automatic for eligible text-only IMC requests on Metal with the <code>qwen4exp</code> GGUF architecture and either embedded Multi-Token Prediction (MTP) or speculative decoding disabled. The request must provide tools and allow tool calls. Neither <code>imc_readonly: true</code> nor <code>imc_ignore: true</code> allows recovery.</p>
-          <p>After at least 512 reasoning tokens, Kronk can save a recovery point near the end of reasoning, slightly before <code>max_reasoning_tokens</code> if the model approaches that limit. Kronk keeps the point only after a tool call or a length stop. If the entire live sequence still matches, Kronk prefers to continue it directly. Otherwise, it uses the recovery point only when it can reuse more tokens than the ordinary cache would allow.</p>
+          <p>Recovery is automatic for eligible text-only IMC requests on Metal. The request must provide tools and allow tool calls. Neither <code>imc_readonly: true</code> nor <code>imc_ignore: true</code> allows recovery.</p>
+          <table className="flags-table">
+            <thead>
+              <tr>
+                <th>GGUF architecture</th>
+                <th>Minimum reasoning tokens</th>
+                <th>Supported decoding</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>qwen4exp</code></td>
+                <td>512</td>
+                <td>Target alone or embedded MTP</td>
+              </tr>
+              <tr>
+                <td><code>nemochonk</code></td>
+                <td>256</td>
+                <td>Target alone or a separate MTP companion</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>Once the minimum is met, Kronk can save a recovery point near the end of reasoning, slightly before <code>max_reasoning_tokens</code> if the model approaches that limit. Kronk keeps the point only after a tool call or a length stop. If the entire live sequence still matches, Kronk prefers to continue it directly. Otherwise, it uses the recovery point only when it can reuse more tokens than the ordinary cache would allow.</p>
           <h3 id="53-system-prompts-and-conversation-branches">5.3 System Prompts and Conversation Branches</h3>
           <p>Kronk can reuse a <strong>system prompt</strong> across conversations that have different user messages. For example, two agents can share the same long coding instructions while working on different files. When the conversation history no longer matches, Kronk may still skip processing those instructions.</p>
           <p>The formatted system prompt must meet <code>cache-min-tokens</code> and match the beginning of the conversation prompt. A template that formats system instructions differently when user messages are present can prevent this reuse. The System cache covers system instructions only. It does not grow to include the first user message or a document supplied in that message.</p>
@@ -1751,7 +1772,7 @@ prefill-batch-size-while-generating: 512`}</code></pre>
     Summarize the risks      List the deadlines
     Main conversation        Read-only branch`}</code></pre>
           <p>Kronk can retain one earlier point per eligible conversation. Everything before that point must match. You cannot select the point or assume that Kronk can resume at any message boundary. A change near the beginning of the document can prevent this kind of reuse.</p>
-          <p>Rollback applies to text-only history on models with GGUF architecture <code>qwen35</code>, <code>qwen35moe</code>, <code>qwen4exp</code>, <code>gemma4</code>, or <code>nemotron_h_moe</code>, with speculative decoding disabled or with supported Multi-Token Prediction (MTP). Other speculative methods and conversations containing media do not support rollback. Earlier points require additional host RAM and disappear on model unload or restart, even with optional persistence.</p>
+          <p>Rollback applies to text-only history on models with GGUF architecture <code>qwen35</code>, <code>qwen35moe</code>, <code>qwen4exp</code>, <code>gemma4</code>, <code>nemotron_h_moe</code>, or <code>nemochonk</code>, with speculative decoding disabled or with supported Multi-Token Prediction (MTP). Other speculative methods and conversations containing media do not support rollback. Earlier points require additional host RAM and disappear on model unload or restart, even with optional persistence.</p>
           <p>When Kronk uses an earlier checkpoint, the branch is automatically read-only. It does not replace the original conversation or save the branch. If no earlier point matches, a normal request can still create or update a cache entry. Set <code>imc_readonly: true</code> whenever a side request must leave the cache unchanged regardless of whether it matches.</p>
           <h3 id="54-media-requests">5.4 Media Requests</h3>
           <p>For image and audio inputs, Kronk checks the content, order, and placement of the media relative to the text. A follow-up question can reuse earlier media processing even though the client must send the media again.</p>
@@ -2081,7 +2102,7 @@ Response so far      The capital of France is Paris and it is`}</code></pre>
           <p><strong>Requiring a method makes a missing or incompatible drafter a model-load error.</strong> Do not supply a classic <code>draft-model.model-id</code> when requiring MTP, DFlash2, or DSpark. Automatic selection can skip an unsupported method, but errors loading an already selected drafter can still prevent the model from loading. A successful load does not guarantee drafting on every request.</p>
           <h4 id="mtp-compatibility">MTP compatibility</h4>
           <p>Check the exact downloaded GGUF and the installed llama.cpp library. Some files retain MTP metadata even though the publisher removed the prediction weights. Neither an MTP filename nor a larger <code>ndraft</code> supplies missing weights. If the library lacks MTP support, <code>auto</code> can run the target alone; <code>speculation: mtp</code> fails to load it.</p>
-          <p><code>ndraft</code> limits proposed tokens per round. Supported Qwen and Nemotron models reuse one MTP block for every proposal, so <code>ndraft: 3</code> does not require three blocks. A Gemma4 assistant runs all its layers for each proposal.</p>
+          <p><code>ndraft</code> limits proposed tokens per round. Supported Qwen, NemoChonk, and Nemotron models reuse one MTP block for every proposal, so <code>ndraft: 3</code> does not require three blocks. A Gemma4 assistant runs all its layers for each proposal.</p>
           <table className="flags-table">
             <thead>
               <tr>
@@ -2109,6 +2130,10 @@ Response so far      The capital of France is Paris and it is`}</code></pre>
               <tr>
                 <td>NVIDIA Nemotron 3 Super (<code>nemotron_h_moe</code>)</td>
                 <td>Embedded MTP. Separate Nemotron MTPv2 companions and Nemotron Puzzle MTP are unsupported.</td>
+              </tr>
+              <tr>
+                <td>NemoChonk Nano (<code>nemochonk</code>)</td>
+                <td>Separate MTP companion only. For Nano 95B A7B Preview MXFP4, use <code>mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf</code>.</td>
               </tr>
               <tr>
                 <td>GLM5 Next</td>
@@ -5398,6 +5423,7 @@ Lowest    Kronk baseline`}</code></pre>
           <p>Model-specific examples:</p>
           <ul>
             <li>Strict Mistral templates that support only <code>none</code> and <code>high</code> treat other nonempty efforts as <code>high</code>.</li>
+            <li>NemoChonk Nano accepts <code>low</code>, <code>high</code> (default), and <code>max</code>. Its template cannot disable thinking. Kronk maps <code>none</code> and <code>minimal</code> to <code>low</code>, <code>xhigh</code> to <code>max</code>, and other unsupported efforts such as <code>medium</code> to <code>high</code>.</li>
             <li>Beam treats <code>none</code> as <code>minimal</code>.</li>
             <li>Kimi K3/K3.1 uses <code>thinking</code> and <code>thinking_effort</code> in <code>chat_template_kwargs</code>. It defaults to thinking enabled and effort <code>max</code>. Supported efforts are <code>low</code>, <code>high</code>, and <code>max</code>. Kronk does not translate <code>enable_thinking</code> or <code>reasoning_effort</code> into these variables. To disable thinking, even for structured output, send <code>"chat_template_kwargs": &#123;"thinking": false&#125;</code>.</li>
           </ul>

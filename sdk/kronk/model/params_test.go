@@ -54,6 +54,35 @@ func TestParseParamsAcceptsModelSpecificReasoningEffort(t *testing.T) {
 	}
 }
 
+func TestNemoChonkReasoningEffort(t *testing.T) {
+	withCleanRegistry(t)
+	fp := Fingerprint{Architecture: "nemochonk", ChatTemplate: "[THINK] [TOOL_CALLS]name[ARGS]"}
+	m := Model{log: noopLog, parser: selectParser(fp)}
+	if got := m.parser.Name(); got != "nemochonk" {
+		t.Fatalf("parser: got %q, want nemochonk", got)
+	}
+
+	for _, tc := range []struct{ input, want string }{
+		{"", ""}, {"low", "low"}, {"high", "high"}, {"max", "max"},
+		{"none", "low"}, {"minimal", "low"}, {"medium", "high"},
+		{"xhigh", "max"}, {"unknown", "high"},
+	} {
+		d := D{"messages": []D{{"role": "user", "content": "hello"}}}
+		if tc.input != "" {
+			d["reasoning_effort"] = tc.input
+		}
+
+		_, normalized, err := m.validateOwnedDocument(t.Context(), d)
+		if err != nil {
+			t.Fatalf("effort %q: %v", tc.input, err)
+		}
+		got, exists := normalized["reasoning_effort"]
+		if exists != (tc.want != "") || (exists && got != tc.want) {
+			t.Errorf("effort %q: got %v, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
 func TestChatIMCControlParams(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

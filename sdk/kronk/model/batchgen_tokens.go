@@ -156,7 +156,7 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 	}
 
 	s.sampled = token
-	if s.reasonFlag > 0 && s.reasonTokens >= 512 && s.recovery == nil && e.nearReasoningEnd(s, content) {
+	if s.reasonFlag > 0 && s.recovery == nil && e.nearReasoningEnd(s, content) {
 		s.recoveryRequested = true
 	}
 	if b := s.reasoning; b != nil && (b.lookahead != nil || content == "") {

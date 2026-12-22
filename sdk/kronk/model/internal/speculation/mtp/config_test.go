@@ -8,6 +8,36 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 )
 
+func TestNemoChonkCompanion(t *testing.T) {
+	metadata := map[string]string{"general.architecture": "nemochonk", "nemochonk.embedding_length": "3072", "tokenizer.ggml.model": "gpt2"}
+	target := Artifact{Metadata: metadata, TokenTable: []byte("abc")}
+	draft := Artifact{Metadata: map[string]string{
+		"general.architecture": "nemochonk", "nemochonk.embedding_length": "3072", "tokenizer.ggml.model": "gpt2",
+		"nemochonk.block_count": "41", "nemochonk.nextn_predict_layers": "1",
+	}, TokenTable: target.TokenTable}
+	architecture, err := ResolveArtifactArchitecture(draft.Metadata, func(name string) (bool, error) {
+		return name == "blk.40.nextn.eh_proj.weight", nil
+	})
+	if err != nil || architecture != modelprofile.MTPArchitectureNemoChonkOwnKV {
+		t.Fatalf("projection: got %v, %v, want NemoChonk", architecture, err)
+	}
+	draft.Architecture = architecture
+	cfg := speculation.Config{Mode: speculation.ModeAuto, MTPAvailable: true, MTPNDraft: 3}
+	plan, err := ResolvePlan(t.Context(), nil, "mtp.gguf", target, draft, cfg)
+	if err != nil || !plan.Active() || plan.MTPArchitecture != speculation.MTPArchitectureNemoChonkOwnKV || plan.MTPArtifact != speculation.MTPArtifactCompanion || plan.LoadMTP {
+		t.Fatalf("auto: got %+v, %v, want companion only", plan, err)
+	}
+	plan, err = ResolvePlan(t.Context(), nil, "", draft, Artifact{}, cfg)
+	if err != nil || plan.Active() || plan.LoadMTP {
+		t.Fatalf("embedded: got %+v, %v, want target only", plan, err)
+	}
+	draft.TokenTable = []byte("bac")
+	cfg.Mode = speculation.ModeMTP
+	if _, err := ResolvePlan(t.Context(), nil, "mtp.gguf", target, draft, cfg); err == nil || !strings.Contains(err.Error(), "token-ID") {
+		t.Fatalf("different token order: got %v, want token-ID mismatch", err)
+	}
+}
+
 func TestMetadataHasMTP(t *testing.T) {
 	tests := []struct {
 		name     string

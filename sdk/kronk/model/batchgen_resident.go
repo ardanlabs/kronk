@@ -15,6 +15,7 @@ import (
 // request-owned state is transferred here without copying.
 type residentSequence struct {
 	tokens        []llama.Token
+	sessionID     int // Scheduling hint only; the session pool can recycle IDs.
 	draftPosition llama.Pos
 	draftState    []float32
 	recovery      *residentRecovery
@@ -224,7 +225,7 @@ func (e *batchEngine) finishResidentSequence(s *slot, requestErr error, delivere
 			draftPosition = s.nPast
 		}
 		s.resident = &residentSequence{
-			tokens: s.decodedTokens, draftPosition: draftPosition, draftState: draftState,
+			tokens: s.decodedTokens, sessionID: s.job.imcSessionID, draftPosition: draftPosition, draftState: draftState,
 		}
 		// Tool completion is inferred from the parsed calls at delivery.
 		if s.finishReason == FinishReasonLength || (s.finishReason == "" && len(s.respToolCalls) > 0) {

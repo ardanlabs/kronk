@@ -16,6 +16,7 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/lfm"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/llama"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/mistral"
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/nemochonk"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/nemotron"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/qwen"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/toolcall"
@@ -40,6 +41,7 @@ func selectDefaultParser(fp Fingerprint) Parser {
 		toolcall.New,
 		gemma.New,
 		glm.New,
+		nemochonk.New,
 		mistral.New,
 		fallback.New,
 	}

@@ -297,7 +297,8 @@ func (l *Llama) additionalMemory(plan *resman.PlanRequest, cfg model.Config, tar
 			fileCfg.RecurrentStateCopies = 1
 			fileCfg.EmbeddedMTPStateCopies = 1
 			fileCfg.MoECacheSize = 0
-			fileCfg.MTPContext = target.Input.ComputeKind == modelprofile.ComputeIndexed || target.Input.ComputeKind == modelprofile.ComputeQwen35
+			fileCfg.MTPContext = target.Input.ComputeKind == modelprofile.ComputeIndexed ||
+				target.Input.ComputeKind == modelprofile.ComputeQwen35 || target.Input.ComputeKind == modelprofile.ComputeNemoChonk
 
 			result, err = vram.FromFiles([]string{path}, fileCfg)
 			if err != nil {

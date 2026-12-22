@@ -26,6 +26,23 @@
                         "output": 16384
                     }
                 },
+                "ggml-org/NemoChonk-Nano-95B-A7B-Preview-MXFP4/AGENT": {
+                    "name": "NemoChonk Nano 95B A7B Preview MXFP4",
+                    "capabilities": {
+                        "tools": true,
+                        "input": [
+                            "text",
+                            "image"
+                        ],
+                        "output": [
+                            "text"
+                        ]
+                    },
+                    "limit": {
+                        "context": 131072,
+                        "output": 16384
+                    }
+                },
                 "unsloth/Inkling-2-Mini-UD-Q8_K_XL/AGENT": {
                     "name": "Inkling 2 Mini Q8_0",
                     "capabilities": {

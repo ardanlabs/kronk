@@ -14,8 +14,12 @@ import (
 )
 
 func TestIMCRollbackForkPreservesParent(t *testing.T) {
-	for _, architecture := range []string{"qwen35", "qwen35moe", "qwen4exp", "gemma4", "nemotron_h_moe"} {
-		for _, draft := range []drafter{nil, &mtpDrafter{}, &separateMTPDrafter{}, &sharedMTPDrafter{}} {
+	for _, architecture := range []string{"qwen35", "qwen35moe", "qwen4exp", "gemma4", "nemotron_h_moe", "nemochonk"} {
+		drafts := []drafter{nil, &mtpDrafter{}, &separateMTPDrafter{}, &sharedMTPDrafter{}}
+		if architecture == "nemochonk" {
+			drafts = []drafter{nil, &separateMTPDrafter{}}
+		}
+		for _, draft := range drafts {
 			name := "target-only"
 			if draft != nil {
 				name = draft.kind().String()
@@ -86,6 +90,11 @@ func TestIMCRollbackForkPreservesParent(t *testing.T) {
 }
 
 func TestIMCRollbackUnsupportedPaths(t *testing.T) {
+	nemo := Model{modelInfo: ModelInfo{profile: modelprofile.Profile{Architecture: "nemochonk"}}, draft: &mtpDrafter{}}
+	if nemo.imcRollbackEligible() {
+		t.Fatal("NemoChonk rollback accepted an embedded MTP head")
+	}
+
 	for _, tt := range []struct {
 		name    string
 		profile modelprofile.Profile

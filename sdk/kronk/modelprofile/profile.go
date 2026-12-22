@@ -44,6 +44,13 @@ type BatchCapabilities struct {
 	InputMixing BatchInputMixing
 }
 
+// ResidentRecovery describes qualified Metal reasoning checkpoints. Zero
+// disables capture. With MTP, the draft must own its KV and match the artifact.
+type ResidentRecovery struct {
+	MinReasoningTokens int
+	CompanionMTP       bool
+}
+
 // Profile is the normalized view of one model artifact.
 type Profile struct {
 	Architecture           string
@@ -61,8 +68,10 @@ type Profile struct {
 	Speculation            Speculation
 	Modalities             Modalities
 	Batch                  BatchCapabilities
+	ResidentRecovery       ResidentRecovery
 	FileType               int64
 	HasChatTemplate        bool
+	MediaGenerationSuffix  string // Trailing text to leave for generation when building a media cache prefix.
 	RequiresFileMetadata   bool
 	SupportsTensorParallel bool
 	TiedOutputFallback     bool

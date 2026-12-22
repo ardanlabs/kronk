@@ -105,7 +105,7 @@ weights. Neither an MTP filename nor a larger `ndraft` supplies missing
 weights. If the library lacks MTP support, `auto` can run the target alone;
 `speculation: mtp` fails to load it.
 
-`ndraft` limits proposed tokens per round. Supported Qwen and Nemotron
+`ndraft` limits proposed tokens per round. Supported Qwen, NemoChonk, and Nemotron
 models reuse one MTP block for every proposal, so `ndraft: 3` does not
 require three blocks. A Gemma4 assistant runs all its layers for each proposal.
 
@@ -116,6 +116,7 @@ require three blocks. A Gemma4 assistant runs all its layers for each proposal.
 | Qwen3.8 Flash Next (`qwen4exp`)            | An embedded head or self-contained MTP companion. Companions that depend on shared target tensors are incompatible. |
 | Gemma4                                     | The matching model-specific MTP assistant.                                                                          |
 | NVIDIA Nemotron 3 Super (`nemotron_h_moe`) | Embedded MTP. Separate Nemotron MTPv2 companions and Nemotron Puzzle MTP are unsupported.                           |
+| NemoChonk Nano (`nemochonk`)               | Separate MTP companion only. For Nano 95B A7B Preview MXFP4, use `mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf`. |
 | GLM5 Next                                  | Runs target-only in `auto` without another drafter. Requiring `mtp` fails.                                          |
 
 On a fresh Hugging Face pull, Kronk can discover an MTP companion at the

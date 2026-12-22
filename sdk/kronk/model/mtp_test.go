@@ -194,8 +194,8 @@ func TestModelFilesLoadMTPUsesFirstShard(t *testing.T) {
 	}
 }
 
-func TestSpeculationRejectsStrippedQwenMTP(t *testing.T) {
-	for _, arch := range []string{"qwen35", "qwen35moe"} {
+func TestSpeculationRejectsStrippedMTP(t *testing.T) {
+	for _, arch := range []string{"qwen35", "qwen35moe", "nemochonk"} {
 		t.Run(arch, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "model.gguf")
 			writeTestGGUF(t, file, map[string]any{

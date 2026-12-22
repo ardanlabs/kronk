@@ -25,6 +25,9 @@ func (m *Model) imcRollbackEligible() bool {
 		}
 	}
 	switch m.modelInfo.profile.Architecture {
+	case "nemochonk":
+		_, companion := m.draft.(*separateMTPDrafter)
+		return m.draft == nil || companion
 	case "qwen35", "qwen35moe", "qwen4exp", "gemma4", "nemotron_h_moe":
 		return true
 	default:

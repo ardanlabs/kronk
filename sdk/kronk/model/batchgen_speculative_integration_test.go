@@ -16,6 +16,8 @@ import (
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
 
+const nemoChonkMXFP4 = "ggml-org/NemoChonk-Nano-95B-A7B-Preview-MXFP4"
+
 func TestMTPIMCRollbackForks(t *testing.T) {
 	if testing.Short() {
 		t.Skip("model inference skipped in short mode")
@@ -30,6 +32,7 @@ func TestMTPIMCRollbackForks(t *testing.T) {
 		"unsloth/gemma-4-E4B-it-Q4_K_M",
 		"unsloth/gemma-4-26B-A4B-it-UD-Q4_K_M",
 		"unsloth/NVIDIA-Nemotron-3.5-Super-VL-120B-A12B-UD-Q4_K_XL",
+		nemoChonkMXFP4,
 	} {
 		for _, swaFull := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/swa-full=%t", id, swaFull), func(t *testing.T) {
@@ -39,6 +42,9 @@ func TestMTPIMCRollbackForks(t *testing.T) {
 				path, err := mdls.FullPath(id)
 				if err != nil || len(path.ModelFiles) == 0 {
 					t.Skip("target model not downloaded")
+				}
+				if id == nemoChonkMXFP4 && path.DraftFile == "" {
+					t.Skip("NemoChonk MTP companion not downloaded")
 				}
 				if err := kronk.Init(); err != nil {
 					t.Fatal(err)
@@ -94,10 +100,16 @@ func TestMTPIMCRollbackForks(t *testing.T) {
 				defer cancel()
 				document := strings.Repeat("Archive record: the orchard has seven rows of trees and three irrigation channels.\n", 160) +
 					"North code: COBALT-294\nSouth code: MAGENTA-731\n"
+				limit := 64
+				if krn.ModelInfo().Architecture == "nemochonk" {
+					// NemoChonk cannot disable thinking. Leave room for reasoning
+					// before the answer on multi-turn prompts.
+					limit = 256
+				}
 				request := func(direction string) model.D {
 					return model.D{"messages": model.Messages(model.TextMessage(model.RoleUser,
 						document+"\nWhat is the "+direction+" code? Reply with only its value.")),
-						"temperature": 0, "top_k": 1, "seed": 73, "enable_thinking": false, "max_tokens": 64}
+						"temperature": 0, "top_k": 1, "seed": 73, "enable_thinking": false, "max_tokens": limit}
 				}
 				run := func(name string, d model.D, want string, cached bool) {
 					t.Helper()
@@ -117,7 +129,7 @@ func TestMTPIMCRollbackForks(t *testing.T) {
 					if (u.PromptTokensDetails.CachedTokens > 0) != cached {
 						t.Errorf("%s: got cached tokens %d, want cache reuse %t", name, u.PromptTokensDetails.CachedTokens, cached)
 					}
-					t.Logf("%s: cached=%d drafted=%d accepted=%d", name, u.PromptTokensDetails.CachedTokens, u.DraftTokens, u.DraftAcceptedTokens)
+					t.Logf("%s: cached=%d drafted=%d accepted=%d generated=%d", name, u.PromptTokensDetails.CachedTokens, u.DraftTokens, u.DraftAcceptedTokens, u.CompletionTokens)
 				}
 				run("parent", request("north"), "COBALT-294", false)
 				parent := krn.IMCSessions()
@@ -481,7 +493,7 @@ func TestMTPCompletionBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"unsloth/Qwen3.8-Flash-Next-UD-Q2_K_XL", "unsloth/gemma-4-E4B-it-Q4_K_M"} {
+	for _, id := range []string{"unsloth/Qwen3.8-Flash-Next-UD-Q2_K_XL", "unsloth/gemma-4-E4B-it-Q4_K_M", nemoChonkMXFP4} {
 		t.Run(id, func(t *testing.T) {
 			path, err := mdls.FullPath(id)
 			if err != nil || len(path.ModelFiles) == 0 || path.DraftFile == "" {
@@ -520,6 +532,11 @@ func TestMTPCompletionBoundaries(t *testing.T) {
 					}
 					if tc.stop != "" {
 						doc["stop"] = []string{tc.stop}
+						if krn.ModelInfo().Architecture == "nemochonk" {
+							// Otherwise NemoChonk repeats the stop phrase during
+							// reasoning, before the answer boundary under test.
+							doc["max_reasoning_tokens"] = 2
+						}
 					}
 					resp, err := krn.Chat(ctx, doc)
 					if err != nil {

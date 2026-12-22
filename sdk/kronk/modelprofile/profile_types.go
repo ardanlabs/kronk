@@ -213,6 +213,8 @@ var (
 	MTPArchitectureQwen4ExpOwnKV = newMTPArchitecture("qwen4exp-own-kv")
 	// MTPArchitectureNemotronOwnKV identifies Nemotron own-KV MTP.
 	MTPArchitectureNemotronOwnKV = newMTPArchitecture("nemotron-own-kv")
+	// MTPArchitectureNemoChonkOwnKV identifies NemoChonk indexed own-KV MTP.
+	MTPArchitectureNemoChonkOwnKV = newMTPArchitecture("nemochonk-own-kv")
 	// MTPArchitectureGemmaSharedKV identifies Gemma shared-KV MTP.
 	MTPArchitectureGemmaSharedKV = newMTPArchitecture("gemma-shared-kv")
 	// MTPArchitectureGLM5Next identifies GLM5 Next MTP.
@@ -268,7 +270,8 @@ func MustParseMTPArchitecture(value string) MTPArchitecture {
 // MTPEnabled reports whether Kronk enables an identified MTP runtime.
 func MTPEnabled(architecture MTPArchitecture) bool {
 	switch architecture {
-	case MTPArchitectureQwen35OwnKV, MTPArchitectureQwen4ExpOwnKV, MTPArchitectureNemotronOwnKV, MTPArchitectureGemmaSharedKV:
+	case MTPArchitectureQwen35OwnKV, MTPArchitectureQwen4ExpOwnKV, MTPArchitectureNemotronOwnKV,
+		MTPArchitectureNemoChonkOwnKV, MTPArchitectureGemmaSharedKV:
 		return true
 	default:
 		return false
@@ -333,6 +336,8 @@ var (
 	ComputeInkling = newComputeKind(23)
 	// ComputeClefOmni identifies Clef-omni's batch-local attention and routed MoE workspaces.
 	ComputeClefOmni = newComputeKind(24)
+	// ComputeNemoChonk identifies NemoChonk's GDP and indexed MQA workspaces.
+	ComputeNemoChonk = newComputeKind(25)
 )
 
 func newComputeKind(value uint8) ComputeKind {

@@ -46,7 +46,7 @@ func modelFilesMTPArchitecture(modelFiles []string) (modelprofile.MTPArchitectur
 
 // readMTPArtifact reports the MTP runtime contract declared by the
 // first GGUF shard, including recognized contracts that Kronk does not enable.
-// Qwen35 also requires its first MTP block's projection in the tensor directory
+// Qwen35 and NemoChonk require the first MTP block's projection in the directory
 // of one of the shards: converted models can retain NextN metadata after
 // stripping the MTP weights. This check must run before llama loads the model:
 // llama.cpp skips gated MTP tensors unless ModelParams.LoadMTP is enabled.

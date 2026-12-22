@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"cmp"
+	"time"
+)
 
 // hasActiveSlots returns true if any generation slot is currently processing.
 func (e *batchEngine) hasActiveSlots() bool {
@@ -128,19 +131,7 @@ assign:
 			continue
 		}
 
-		var selected *slot
-		var bestPrefix int
-		for _, s := range e.slots {
-			if !e.slotAvailable(s) {
-				continue
-			}
-			prefix := e.matchResident(s, job).position
-			if selected == nil || prefix > bestPrefix ||
-				(prefix == 0 && bestPrefix == 0 && selected.resident != nil && s.resident == nil) {
-				selected, bestPrefix = s, prefix
-			}
-		}
-
+		selected := e.selectIdleSlot(job)
 		if selected == nil {
 			full = true
 			remaining = append(remaining, job)
@@ -150,4 +141,31 @@ assign:
 	}
 	clear(e.pendingJobs[len(remaining):])
 	e.pendingJobs = remaining
+}
+
+// selectIdleSlot prefers the longest usable prefix. If every slot needs a
+// restore, keep a continuation on its previous slot instead of displacing
+// another conversation. A session ID alone never establishes continuity.
+func (e *batchEngine) selectIdleSlot(job *chatJob) *slot {
+	var first, empty, continuation, reusable *slot
+	var bestPrefix int
+	overlap := int(job.imcRestorePosition)
+	for _, s := range e.slots {
+		if !e.slotAvailable(s) {
+			continue
+		}
+		first = cmp.Or(first, s)
+		if s.resident == nil {
+			empty = cmp.Or(empty, s)
+			continue
+		}
+		match := e.matchResident(s, job)
+		if match.position > bestPrefix {
+			reusable, bestPrefix = s, match.position
+		}
+		if job.imcRestorePosition > 0 && s.resident.sessionID == job.imcSessionID && match.commonPrefix > overlap {
+			continuation, overlap = s, match.commonPrefix
+		}
+	}
+	return cmp.Or(reusable, continuation, empty, first)
 }
