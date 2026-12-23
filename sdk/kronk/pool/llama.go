@@ -10,6 +10,7 @@ package pool
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -93,7 +94,28 @@ func (l *Llama) ResolvedKronkConfig(modelID string) (model.Config, error) {
 
 // Prepare resolves the model configuration once for both planning and loading.
 func (l *Llama) Prepare(ctx context.Context, req loader.LoadRequest) (any, error) {
-	return l.configForRequest(ctx, req)
+	cfg, err := l.resolveConfig(req)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err = model.ResolveCompanionConfig(ctx, l.log, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("resolve speculation: %w", err)
+	}
+	placed, err := l.preparePlacement(cfg)
+	if err != nil {
+		return nil, err
+	}
+	targetAuto := len(placed.TensorSplit) > 1 && hasSplit(placed.TensorSplit) && !hasSplit(cfg.TensorSplit)
+	var draftAuto bool
+	if draft := placed.PtrDraftModel; draft != nil && len(draft.TensorSplit) > 1 {
+		draftAuto = hasSplit(draft.TensorSplit) && !hasSplit(cfg.PtrDraftModel.TensorSplit)
+	}
+	if targetAuto || draftAuto {
+		auto := automaticPlacement{cfg: placed, target: targetAuto, draft: draftAuto}
+		return &auto, nil
+	}
+	return placed, nil
 }
 
 // Plan implements loader.Loader.Plan for the llama backend.
@@ -106,7 +128,7 @@ func (l *Llama) Prepare(ctx context.Context, req loader.LoadRequest) (any, error
 // resident footprint and exposing the pool to OOM on multi-load
 // scenarios.
 func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRequest, error) {
-	cfg, err := l.configForRequest(ctx, req)
+	cfg, err := l.configForRequest(ctx, &req)
 	if err != nil {
 		return resman.PlanRequest{}, fmt.Errorf("plan: %w", err)
 	}
@@ -184,10 +206,28 @@ func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRe
 		input.ComputeContexts = 1
 		result = vram.Calculate(input)
 	}
-	planReq := resman.PlanRequest{Key: req.Key}
-	l.addResult(&planReq, result, cfg.NGpuLayers() != -1, cfg.Devices, cfg.TensorSplit, cfg.MainGPU())
-	if err := l.additionalMemory(&planReq, cfg, vramCfg, result); err != nil {
-		return resman.PlanRequest{}, fmt.Errorf("plan: additional memory: %w", err)
+	placementPlan := func(cfg model.Config) (resman.PlanRequest, error) {
+		plan := resman.PlanRequest{Key: req.Key}
+		l.addResult(&plan, result, cfg.NGpuLayers() != -1, cfg.Devices, cfg.TensorSplit, cfg.MainGPU())
+		if err := l.additionalMemory(&plan, cfg, vramCfg, result); err != nil {
+			return resman.PlanRequest{}, fmt.Errorf("plan: additional memory: %w", err)
+		}
+		return plan, nil
+	}
+	planReq, err := placementPlan(cfg)
+	if err != nil {
+		return resman.PlanRequest{}, err
+	}
+	if auto, ok := req.Prepared.(*automaticPlacement); ok && errors.Is(l.resman.VRAMFeasible(planReq), resman.ErrNoCapacity) {
+		candidate := auto.byBudget(l.resman.Usage().Devices)
+		fallback, err := placementPlan(candidate)
+		if err != nil {
+			return resman.PlanRequest{}, err
+		}
+		if l.resman.VRAMFeasible(fallback) == nil {
+			cfg, planReq = candidate, fallback
+			auto.cfg = candidate
+		}
 	}
 
 	memoryTopology := "cpu-only"
@@ -358,7 +398,7 @@ func (l *Llama) additionalMemory(plan *resman.PlanRequest, cfg model.Config, tar
 
 // Load implements loader.Loader.Load for the llama backend.
 func (l *Llama) Load(ctx context.Context, req loader.LoadRequest) (*kronk.Kronk, error) {
-	cfg, err := l.configForRequest(ctx, req)
+	cfg, err := l.configForRequest(ctx, &req)
 	if err != nil {
 		return nil, fmt.Errorf("load: %w", err)
 	}
@@ -442,7 +482,7 @@ func (l *Llama) Load(ctx context.Context, req loader.LoadRequest) (*kronk.Kronk,
 // Vulkan also remains advisory because drivers without VK_EXT_memory_budget
 // report the whole heap as free.
 func (l *Llama) Validate(ctx context.Context, req loader.LoadRequest, _ *kronk.Kronk) error {
-	cfg, err := l.configForRequest(ctx, req)
+	cfg, err := l.configForRequest(ctx, &req)
 	if err != nil {
 		return fmt.Errorf("validate: %w", err)
 	}
@@ -675,25 +715,22 @@ func (l *Llama) resolveConfig(req loader.LoadRequest) (model.Config, error) {
 	return cfg, nil
 }
 
-func (l *Llama) configForRequest(ctx context.Context, req loader.LoadRequest) (model.Config, error) {
+func (l *Llama) configForRequest(ctx context.Context, req *loader.LoadRequest) (model.Config, error) {
 	if req.Prepared == nil {
-		cfg, err := l.resolveConfig(req)
+		prepared, err := l.Prepare(ctx, *req)
 		if err != nil {
-			return cfg, err
+			return model.Config{}, err
 		}
-		cfg, err = model.ResolveCompanionConfig(ctx, l.log, cfg)
-		if err != nil {
-			return cfg, fmt.Errorf("resolve speculation: %w", err)
-		}
-		return l.preparePlacement(cfg)
+		req.Prepared = prepared
 	}
-
-	cfg, ok := req.Prepared.(model.Config)
-	if !ok {
+	switch cfg := req.Prepared.(type) {
+	case model.Config:
+		return cfg, nil
+	case *automaticPlacement:
+		return cfg.cfg, nil
+	default:
 		return model.Config{}, fmt.Errorf("prepared config is %T, want model.Config", req.Prepared)
 	}
-
-	return cfg, nil
 }
 
 func (l *Llama) autoTuneBudget(modelID string) models.AutoTuneBudget {

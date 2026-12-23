@@ -11,6 +11,7 @@ package pool
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/applog"
@@ -75,6 +76,10 @@ func (w *Whisper) Plan(ctx context.Context, req loader.LoadRequest) (resman.Plan
 	size, err := w.modelSize(req.ModelID)
 	if err != nil {
 		return resman.PlanRequest{}, fmt.Errorf("plan: %w", err)
+	}
+
+	if int64(cfg.NSeqMax) > (math.MaxInt64-size)/whisperStateOverhead {
+		return resman.PlanRequest{}, fmt.Errorf("plan: n-seq-max[%d] exceeds memory estimate range: %w", cfg.NSeqMax, resman.ErrInvalidPlan)
 	}
 
 	planReq := resman.PlanRequest{

@@ -161,10 +161,8 @@ func (p *Pool) InvalidateSync(ctx context.Context, key string) error {
 }
 
 // ModelStatus returns information about the bucky models currently
-// represented in the pool. Loaded models come from the engine cache;
-// in-flight loads come from the shared resman, filtered by
-// engine.HasTicket so this pool does not surface another backend's
-// reservations.
+// represented in the pool, including reserved loads. If the catalog cannot
+// be read, it returns the pool details without file sizes and an error.
 //
 // VRAMTotal on each entry reports the bytes the resman has actually
 // charged for the model (model weights + planner overhead). Bucky
@@ -173,25 +171,20 @@ func (p *Pool) InvalidateSync(ctx context.Context, key string) error {
 // faithful proxy for the live memory footprint.
 func (p *Pool) ModelStatus() ([]ModelDetail, error) {
 	files, err := p.models.Files()
-	if err != nil {
-		return nil, fmt.Errorf("model-status: files: %w", err)
-	}
-
 	sizeByID := make(map[string]int64, len(files))
 	for _, f := range files {
 		sizeByID[f.ID] = f.Size
 	}
 
-	usage := p.resman.Usage()
+	entries, loading, usage := p.engine.StatusSnapshot()
 	reservedByKey := make(map[string]int64, len(usage.Reservations))
 	for _, r := range usage.Reservations {
 		reservedByKey[r.Key] = r.VRAMBytes + r.RAMBytes
 	}
 
-	ps := make([]ModelDetail, 0)
-	loaded := make(map[string]struct{})
+	ps := make([]ModelDetail, 0, len(entries)+len(loading))
 
-	for entry := range p.engine.Coldest() {
+	for _, entry := range entries {
 		b := entry.Value
 		mi := b.ModelInfo()
 		cfg := b.ModelConfig()
@@ -208,17 +201,9 @@ func (p *Pool) ModelStatus() ([]ModelDetail, error) {
 			ModelType:     mi.Type,
 			Multilingual:  mi.IsMultilingual,
 		})
-		loaded[entry.Key] = struct{}{}
 	}
 
-	for _, r := range usage.Reservations {
-		if _, ok := loaded[r.Key]; ok {
-			continue
-		}
-		if !p.engine.HasTicket(r.Key) {
-			continue
-		}
-
+	for _, r := range loading {
 		ps = append(ps, ModelDetail{
 			ID:        r.Key,
 			Backend:   "bucky",
@@ -228,5 +213,8 @@ func (p *Pool) ModelStatus() ([]ModelDetail, error) {
 		})
 	}
 
+	if err != nil {
+		return ps, fmt.Errorf("model-status: files: %w", err)
+	}
 	return ps, nil
 }

@@ -249,11 +249,7 @@ func customModelID(key string) (string, error) {
 		return "", fmt.Errorf("acquire-custom: key %q collides with a catalog model id", key)
 	}
 
-	modelID := strings.TrimSuffix(key, "/custom/accuracy")
-	modelID = strings.TrimSuffix(modelID, "/custom/efficiency")
-	if before, _, found := strings.Cut(modelID, "/playground/"); found {
-		modelID = before
-	}
+	modelID := catalogModelID(key)
 	if modelID == key {
 		return "", fmt.Errorf("acquire-custom: invalid key %q", key)
 	}
@@ -324,21 +320,28 @@ func (p *Pool) InvalidateSync(ctx context.Context, key string) error {
 // Status=ModelStatusLoading so BUI/observability can show them as
 // occupying budget while still being unavailable to serve requests.
 //
-// Cache keys use provider/modelID or provider/modelID/profile. The catalog
-// resolver recovers the physical model metadata without discarding a profile.
+// IDs retain profiles and workload suffixes. If the catalog cannot be read,
+// ModelStatus returns the pool details without catalog metadata and an error.
 func (p *Pool) ModelStatus() ([]ModelDetail, error) {
-	ps := make([]ModelDetail, 0)
-	loadedKeys := make(map[string]struct{})
-	entries := slices.Collect(p.engine.Coldest())
-	usage := p.resman.Usage()
+	entries, loading, usage := p.engine.StatusSnapshot()
+	ps := make([]ModelDetail, 0, len(entries)+len(loading))
 
 	// Build the catalog view once per status request. Looking it up for every
 	// loaded key rereads and decodes the index and stats every installed model.
-	filesByID := make(map[string]models.File)
-	if files, err := p.models.Files(); err == nil {
-		for _, file := range files {
-			filesByID[file.OwnedBy+"/"+file.ID] = file
+	files, filesErr := p.models.Files()
+	filesByID := make(map[string]models.File, len(files))
+	for _, file := range files {
+		filesByID[file.OwnedBy+"/"+file.ID] = file
+	}
+	metadata := func(key string) (string, models.File) {
+		id, err := models.ParseModelID(catalogModelID(key))
+		if err != nil {
+			filesErr = errors.Join(filesErr, err)
+			return key, models.File{}
 		}
+		file := filesByID[id.Base()]
+		file.OwnedBy = id.Provider
+		return id.Base(), file
 	}
 
 	reservationBytes := make(map[string]int64, len(usage.Reservations))
@@ -347,18 +350,9 @@ func (p *Pool) ModelStatus() ([]ModelDetail, error) {
 	}
 
 	for _, entry := range entries {
-		modelID, err := models.ParseModelID(catalogModelID(entry.Key))
-		if err != nil {
-			continue
-		}
-
-		mi, ok := filesByID[modelID.Base()]
-		if !ok {
-			continue
-		}
-
+		base, mi := metadata(entry.Key)
 		krn := entry.Value
-		disp := p.llama.Display(krn, modelID.Base())
+		disp := p.llama.Display(krn, base)
 
 		if usage.UnifiedMemory {
 			if bytes, exists := reservationBytes[entry.Key]; exists {
@@ -379,53 +373,39 @@ func (p *Pool) ModelStatus() ([]ModelDetail, error) {
 			ActiveStreams: krn.ActiveStreams(),
 			Status:        ModelStatusLoaded,
 		})
-		loadedKeys[entry.Key] = struct{}{}
 	}
 
-	// Surface any in-flight reservations (memory accounted for by the
-	// resource manager but the underlying kronk.Kronk has not finished
-	// loading and is not yet in the cache). Without this, the
-	// "Active Reservations" panel and the "Running Models" grid
-	// disagree during the SHA-verify + GGUF-read window.
-	//
-	// The resman is shared across backends, so filter by
-	// p.engine.HasTicket to only surface kronk's own in-flight loads.
-	// Without this guard, bucky reservations leak in as fake "loading"
-	// kronk entries with no size/owner/family populated.
-	for _, r := range usage.Reservations {
-		if _, ok := loadedKeys[r.Key]; ok {
-			continue
-		}
-		if !p.engine.HasTicket(r.Key) {
-			continue
-		}
-
-		var ownedBy, modelFamily string
-		var size int64
-		if modelID, err := models.ParseModelID(catalogModelID(r.Key)); err == nil {
-			if mi, ok := filesByID[modelID.Base()]; ok {
-				ownedBy = mi.OwnedBy
-				modelFamily = mi.ModelFamily
-				size = mi.Size
-			}
-		}
-
+	for _, r := range loading {
+		_, mi := metadata(r.Key)
 		ps = append(ps, ModelDetail{
 			ID:          r.Key,
 			Backend:     "kronk",
-			OwnedBy:     ownedBy,
-			ModelFamily: modelFamily,
-			Size:        size,
+			OwnedBy:     mi.OwnedBy,
+			ModelFamily: mi.ModelFamily,
+			Size:        mi.Size,
 			VRAMTotal:   r.VRAMBytes + r.RAMBytes,
 			Status:      ModelStatusLoading,
 		})
 	}
 
+	if filesErr != nil {
+		return ps, fmt.Errorf("model-status: files: %w", filesErr)
+	}
 	return ps, nil
 }
 
 func catalogModelID(key string) string {
-	if modelID, _, found := strings.Cut(key, "/playground/"); found {
+	// A catalog model or profile can itself be named playground or custom.
+	if strings.Count(key, "/") < 3 {
+		return key
+	}
+	if modelID, found := strings.CutSuffix(key, "/custom/accuracy"); found {
+		return modelID
+	}
+	if modelID, found := strings.CutSuffix(key, "/custom/efficiency"); found {
+		return modelID
+	}
+	if modelID, _, found := strings.CutLast(key, "/playground/"); found {
 		return modelID
 	}
 	return key

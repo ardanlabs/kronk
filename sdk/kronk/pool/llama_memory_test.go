@@ -254,6 +254,80 @@ func TestPlanFallbackReservesUnifiedModelWeights(t *testing.T) {
 	}
 }
 
+func TestPlanImplicitSplitUnderPressure(t *testing.T) {
+	// The GGUF lacks sizing metadata, so its 14 KiB file size is the entire
+	// reservation. Two 10 KiB devices have 1 and 10 KiB currently free.
+	path := filepath.Join(t.TempDir(), "target.gguf")
+	var data bytes.Buffer
+	for _, v := range []any{gguf.Magic, uint32(3), uint64(0), uint64(0)} {
+		if err := binary.Write(&data, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, 14<<10); err != nil {
+		t.Fatal(err)
+	}
+	devs := devices.Devices{Devices: []devices.DeviceInfo{
+		{Name: "GPU0", Type: "gpu_cuda", TotalBytes: 10 << 10, FreeBytes: 1 << 10},
+		{Name: "GPU1", Type: "gpu_cuda", TotalBytes: 10 << 10, FreeBytes: 10 << 10},
+	}}
+	rm, err := resman.New(resman.Config{Snapshot: resman.FromDevices(devs)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, _, err := rm.Reserve(resman.PlanRequest{Key: "idle", Devices: []string{"GPU0"}, VRAMBytes: 9 << 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rm.Release(ticket)
+	l := newLlama(func(context.Context, string, ...any) {}, nil, nil, rm, devs, false)
+	for _, tt := range []struct {
+		name    string
+		split   []float32
+		wantErr error
+	}{
+		{"automatic", nil, nil},
+		{"all zero", []float32{0, 0}, nil},
+		{"explicit", []float32{1, 10}, resman.ErrNoCapacity},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := model.Config{ModelFiles: []string{path}, PtrSWAFull: new(true), TensorSplit: tt.split}
+			req := loader.LoadRequest{Key: "new", ModelID: "test/target", Custom: cfg}
+			prepared, err := l.Prepare(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Prepared = prepared
+			plan, err := l.Plan(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := rm.VRAMFeasible(plan); !errors.Is(err, tt.wantErr) {
+				t.Fatalf("plan %v: got %v, want %v", plan.DeviceBytes, err, tt.wantErr)
+			}
+			load, err := l.configForRequest(t.Context(), &req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.wantErr != nil {
+				if !reflect.DeepEqual(load.TensorSplit, tt.split) {
+					t.Fatalf("changed explicit split to %v", load.TensorSplit)
+				}
+				return
+			}
+			if !reflect.DeepEqual(plan.DeviceBytes, []int64{7 << 10, 7 << 10}) || load.TensorSplit[0] != load.TensorSplit[1] {
+				t.Fatalf("plan %v, load split %v, want equal shares", plan.DeviceBytes, load.TensorSplit)
+			}
+			if key, _, err := rm.ReclaimCandidate(plan, []string{"idle"}); err != nil || key != "idle" {
+				t.Fatalf("reclaim: got %q, %v, want idle", key, err)
+			}
+		})
+	}
+}
+
 func TestBackendMemoryChecks(t *testing.T) {
 	const gib = uint64(1 << 30)
 	snapshot := devices.Devices{Devices: []devices.DeviceInfo{

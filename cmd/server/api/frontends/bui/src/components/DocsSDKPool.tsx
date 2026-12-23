@@ -50,6 +50,14 @@ export default function DocsSDKPool() {
               <p className="doc-description">HumanBytes formats a byte count using binary (IEC) units. It aliases the core helper so existing callers of pool.HumanBytes keep working.</p>
             </div>
 
+            <div className="doc-section" id="func-isplacementoverrideerror">
+              <h4>IsPlacementOverrideError</h4>
+              <pre className="code-block">
+                <code>func IsPlacementOverrideError(err error, overrides model.Config) bool</code>
+              </pre>
+              <p className="doc-description">IsPlacementOverrideError reports whether an explicit target override was involved in a placement failure. Pass only overrides, without base defaults.</p>
+            </div>
+
             <div className="doc-section" id="func-new">
               <h4>New</h4>
               <pre className="code-block">
@@ -321,7 +329,7 @@ export default function DocsSDKPool() {
               </pre>
               <p className="doc-description">ModelStatus returns information about the current models in the pool.</p>
               <p className="doc-description">The result includes both fully loaded models (entries currently in the cache) and in-flight loads (memory reservations that have not yet completed their GGUF read). The latter are returned with Status=ModelStatusLoading so BUI/observability can show them as occupying budget while still being unavailable to serve requests.</p>
-              <p className="doc-description">Cache keys use provider/modelID or provider/modelID/profile. The catalog resolver recovers the physical model metadata without discarding a profile.</p>
+              <p className="doc-description">IDs retain profiles and workload suffixes. If the catalog cannot be read, ModelStatus returns the pool details without catalog metadata and an error.</p>
             </div>
 
             <div className="doc-section" id="method-pool-resolvedkronkconfig">
@@ -413,6 +421,7 @@ export default function DocsSDKPool() {
               <a href="#functions" className="doc-index-header">Functions</a>
               <ul>
                 <li><a href="#func-humanbytes">HumanBytes</a></li>
+                <li><a href="#func-isplacementoverrideerror">IsPlacementOverrideError</a></li>
                 <li><a href="#func-new">New</a></li>
               </ul>
             </div>

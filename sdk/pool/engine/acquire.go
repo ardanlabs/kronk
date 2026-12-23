@@ -149,8 +149,12 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 
 		h, err := c.loader.Load(loadCtx, req)
 		if err != nil {
+			c.ticketsMu.Lock()
+			delete(c.loading, req.Key)
 			c.resman.Release(ticket)
-			c.releaseSlot()
+			c.pendingLoads--
+			c.ticketsMu.Unlock()
+			c.PublishMetrics()
 			c.log(loadCtx, "acquire",
 				"status", "load-failed-reservation-released",
 				"key", req.Key,
@@ -164,8 +168,10 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		if validator, ok := c.loader.(loader.Validator[H]); ok {
 			if err := validator.Validate(loadCtx, req, h); err != nil {
 				c.ticketsMu.Lock()
+				delete(c.loading, req.Key)
 				c.rejected[req.Key] = rejectedLoad{handle: h, reservation: ticket}
 				c.ticketsMu.Unlock()
+				c.PublishMetrics()
 
 				unloadErr := c.unloadRejected(context.WithoutCancel(loadCtx), req.Key)
 				status := "validation-failed-reservation-released"
@@ -259,8 +265,6 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 	span.SetAttributes(attribute.String("result", acquireResult))
 	metrics.ObservePoolAcquireDuration("miss", time.Since(start))
 
-	c.PublishMetrics()
-
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -345,8 +349,14 @@ func (c *Pool[H]) reserveWithEviction(ctx context.Context, newKey string, req re
 			continue
 		}
 
+		c.ticketsMu.Lock()
 		ticket, plan, err := c.resman.Reserve(req)
 		if err == nil {
+			c.loading[newKey] = struct{}{}
+		}
+		c.ticketsMu.Unlock()
+		if err == nil {
+			c.PublishMetrics()
 			c.log(ctx, "reserve",
 				"status", "success",
 				"key", newKey,

@@ -3,6 +3,7 @@ package pool
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,30 +113,57 @@ func TestPlanScalesMemoryByBuckyConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resman.New: %v", err)
 	}
-	nSeqMax := 3
-	queueDepth := 7
-	w := newWhisper(func(context.Context, string, ...any) {}, models, map[string]modelconfig.BuckyModelConfig{
-		"tiny": {
-			NSeqMax:    &nSeqMax,
-			QueueDepth: &queueDepth,
-		},
-	}, rm)
-	req := loader.LoadRequest{ModelID: "tiny", Key: "tiny"}
-	req.Prepared, err = w.Prepare(t.Context(), req)
-	if err != nil {
-		t.Fatalf("Prepare: %v", err)
-	}
 
-	plan, err := w.Plan(t.Context(), req)
-	if err != nil {
-		t.Fatalf("Plan: %v", err)
-	}
-	want := int64(len(modelData)) + whisperStateOverhead*int64(nSeqMax)
-	if plan.RAMBytes != want {
-		t.Errorf("RAMBytes: got %d, want %d", plan.RAMBytes, want)
-	}
-	if plan.VRAMBytes != 0 {
-		t.Errorf("VRAMBytes: got %d, want 0", plan.VRAMBytes)
+	safeStates := (math.MaxInt64 - int64(len(modelData))) / whisperStateOverhead
+	for _, tt := range []struct {
+		name    string
+		nSeqMax int64
+		wantErr error
+	}{
+		{"two states", 2, nil},
+		{"three states", 3, nil},
+		{"maximum safe states", safeStates, nil},
+		{"above safe states", safeStates + 1, resman.ErrInvalidPlan},
+		{"wraps to zero", 1 << 41, resman.ErrInvalidPlan},
+		{"maximum 32-bit int", math.MaxInt32, nil},
+		{"maximum 64-bit int", math.MaxInt64, resman.ErrInvalidPlan},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.nSeqMax > int64(math.MaxInt) {
+				t.Skip("state count exceeds platform int range")
+			}
+			nSeqMax := int(tt.nSeqMax)
+			queueDepth := 7
+			w := newWhisper(applog.DiscardLogger, models, map[string]modelconfig.BuckyModelConfig{
+				"tiny": {
+					NSeqMax:    &nSeqMax,
+					QueueDepth: &queueDepth,
+				},
+			}, rm)
+			req := loader.LoadRequest{ModelID: "tiny", Key: "tiny"}
+			req.Prepared, err = w.Prepare(t.Context(), req)
+			if err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+
+			plan, err := w.Plan(t.Context(), req)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Plan: got %v, want %v", err, tt.wantErr)
+			}
+			if err != nil {
+				if plan.RAMBytes != 0 || plan.VRAMBytes != 0 {
+					t.Errorf("plan: got %+v, want no memory charge", plan)
+				}
+				return
+			}
+			want := int64(len(modelData)) + whisperStateOverhead*tt.nSeqMax
+			if plan.RAMBytes != want {
+				t.Errorf("RAMBytes: got %d, want %d", plan.RAMBytes, want)
+			}
+			if plan.VRAMBytes != 0 {
+				t.Errorf("VRAMBytes: got %d, want 0", plan.VRAMBytes)
+			}
+		})
 	}
 }
 

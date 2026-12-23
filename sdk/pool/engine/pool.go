@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -93,7 +94,8 @@ type Pool[H loader.Handle] struct {
 	cleanup      chan struct{} // One shutdown worker can own rejected handles at a time.
 	ticketsMu    sync.Mutex
 	tickets      map[string]*poolTicket
-	pendingLoads int // Slots held by loads in progress or awaiting cleanup; guarded by ticketsMu.
+	loading      map[string]struct{} // Reserved loads through validation; guarded by ticketsMu.
+	pendingLoads int                 // Slots held by loads in progress or awaiting cleanup; guarded by ticketsMu.
 	rejected     map[string]rejectedLoad
 	evictionErrs map[string]error
 }
@@ -149,6 +151,7 @@ func New[H loader.Handle](cfg Config, l loader.Loader[H]) (*Pool[H], error) {
 		cancelLoads:  cancelLoads,
 		cleanup:      make(chan struct{}, 1),
 		tickets:      make(map[string]*poolTicket),
+		loading:      make(map[string]struct{}),
 		rejected:     make(map[string]rejectedLoad),
 		evictionErrs: make(map[string]error),
 	}
@@ -366,21 +369,24 @@ func (c *Pool[H]) unloadRejected(ctx context.Context, key string) error {
 	}
 
 	c.ticketsMu.Lock()
-	defer c.ticketsMu.Unlock()
 	c.resman.Release(r.reservation)
 	c.pendingLoads--
 	delete(c.rejected, key)
+	c.ticketsMu.Unlock()
+	c.PublishMetrics()
 	return nil
 }
 
 // storeLoaded publishes the handle or leaves it and its pending slot for
 // Shutdown to clean up after all loads drain.
 func (c *Pool[H]) storeLoaded(key string, ticket resman.Ticket, h H) bool {
+	defer c.PublishMetrics()
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
 
 	c.ticketsMu.Lock()
 	defer c.ticketsMu.Unlock()
+	delete(c.loading, key)
 	if c.shuttingDown {
 		c.rejected[key] = rejectedLoad{handle: h, reservation: ticket}
 		return false
@@ -462,18 +468,24 @@ func (c *Pool[H]) firstEvictionError() (string, error) {
 	return "", nil
 }
 
-// HasTicket reports whether this engine currently owns a reservation
-// for key. Backend wrappers use this to filter the shared resman's
-// Reservations slice down to entries that belong to this pool so they
-// don't surface another backend's in-flight loads as their own.
+// HasTicket reports whether key has a published or evicting handle.
 func (c *Pool[H]) HasTicket(key string) bool {
 	return c.ticket(key) != nil
 }
 
-// activeTicketCount returns the number of currently tracked tickets.
-// Used by metrics publishing to compute inflight loads.
-func (c *Pool[H]) activeTicketCount() int {
+// StatusSnapshot returns coldest-first residents, this pool's reserved loads
+// and shared resource usage. Snapshot both sides of publication together so a
+// load cannot disappear or appear twice while a wrapper enriches its metadata.
+func (c *Pool[H]) StatusSnapshot() ([]otter.Entry[string, H], []resman.LoadPlan, resman.Usage) {
 	c.ticketsMu.Lock()
 	defer c.ticketsMu.Unlock()
-	return len(c.tickets)
+	entries := slices.Collect(c.cache.Coldest())
+	usage := c.resman.Usage()
+	loading := make([]resman.LoadPlan, 0, len(c.loading))
+	for _, r := range usage.Reservations {
+		if _, ok := c.loading[r.Key]; ok {
+			loading = append(loading, r)
+		}
+	}
+	return entries, loading, usage
 }

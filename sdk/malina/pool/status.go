@@ -7,16 +7,15 @@ import (
 
 // ModelStatus returns loaded and in-flight Malina models.
 func (p *Pool) ModelStatus() ([]ModelDetail, error) {
-	usage := p.resman.Usage()
+	entries, loading, usage := p.engine.StatusSnapshot()
 	reservedByKey := make(map[string]int64, len(usage.Reservations))
 	for _, reservation := range usage.Reservations {
 		reservedByKey[reservation.Key] = reservation.VRAMBytes + reservation.RAMBytes
 	}
 
-	details := make([]ModelDetail, 0)
-	loaded := make(map[string]struct{})
+	details := make([]ModelDetail, 0, len(entries)+len(loading))
 
-	for entry := range p.engine.Coldest() {
+	for _, entry := range entries {
 		handle := entry.Value
 		display := p.loader.Display(handle, entry.Key)
 		size, err := p.modelSize(entry.Key)
@@ -39,14 +38,9 @@ func (p *Pool) ModelStatus() ([]ModelDetail, error) {
 			ActiveGenerations: handle.ActiveGenerations(),
 			Status:            ModelStatusLoaded,
 		})
-		loaded[entry.Key] = struct{}{}
 	}
 
-	for _, reservation := range usage.Reservations {
-		if _, exists := loaded[reservation.Key]; exists || !p.engine.HasTicket(reservation.Key) {
-			continue
-		}
-
+	for _, reservation := range loading {
 		size, err := p.modelSize(reservation.Key)
 		if err != nil {
 			p.loader.log(context.Background(), "malina-model-status",

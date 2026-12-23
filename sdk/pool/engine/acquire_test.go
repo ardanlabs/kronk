@@ -203,6 +203,9 @@ func TestRejectedHandleCleanup(t *testing.T) {
 			if _, ok := p.GetExisting(req.Key); ok {
 				t.Fatal("rejected handle published")
 			}
+			if entries, loading, _ := p.StatusSnapshot(); len(entries)+len(loading) != 0 {
+				t.Error("rejected handle reported as resident or loading")
+			}
 			if got := rm.Usage().RAMUsed; got != 100 {
 				t.Errorf("RAM after rejection: got %d, want 100", got)
 			}
@@ -349,6 +352,9 @@ func TestAcquireDuringUnload(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				go acquire(ctx)
 				synctest.Wait()
+				if _, loading, _ := p.StatusSnapshot(); len(loading) != 0 {
+					t.Errorf("during unload: got loading %v, want none", loading)
+				}
 				go acquire(t.Context())
 				go acquire(t.Context())
 				synctest.Wait()
