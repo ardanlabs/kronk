@@ -22,11 +22,7 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 	s.job = job
 	s.stopGate = newStopGate(job.params.Stop)
 	job.imcUsageVersion = e.model.imcBeginRequestUsage(job.imcSession)
-	s.suppressTools = job.d["tool_choice"] == "none"
-	if stateMachine, ok := s.stateMachine.(ToolAwareStateMachine); ok {
-		tools, _ := job.d["tools"].([]D)
-		stateMachine.SetTools(tools)
-	}
+	s.configureTools()
 	s.primeReasoning(e.model.parser)
 	if job.params.MaxReasoningTokens > 0 {
 		if err := s.startReasoningBudget(e.model.parser, e.reasoningClosers); err != nil {

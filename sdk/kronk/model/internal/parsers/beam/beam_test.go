@@ -224,6 +224,30 @@ func TestParameterTypes(t *testing.T) {
 	}
 }
 
+func TestUnframedRecipientEverySplit(t *testing.T) {
+	for _, end := range []string{"", "<|return|>"} {
+		for _, answer := range []string{"Set to=alice in the form.", " to=alice in the form."} {
+			wire := answer + end
+			for split := range len(wire) + 1 {
+				got := stream(t, []string{wire[:split], wire[split:]}, "")
+				if got[parsers.ChannelAnswer] != answer || got[parsers.ChannelTool] != "" {
+					t.Fatalf("%q split %d: got %+v, want only %q", wire, split, got, answer)
+				}
+			}
+		}
+		for _, role := range []string{"", "<|start|>assistant"} {
+			wire := role + " to=write<|channel|>analysis <|constrain|>xml" + end
+			for split := range len(wire) + 1 {
+				got := stream(t, []string{wire[:split], wire[split:]}, "")
+				calls := (beam.Parser{}).ToolCall(t.Context(), nil, got[parsers.ChannelTool])
+				if got[parsers.ChannelAnswer] != "" || got[parsers.ChannelTool] == "" || len(calls) != 1 || calls[0].Status == 0 {
+					t.Fatalf("%q split %d: got %+v, calls %+v, want failed tool", wire, split, got, calls)
+				}
+			}
+		}
+	}
+}
+
 func TestGenerationEnd(t *testing.T) {
 	for _, end := range []string{"<|call|>", "<|return|>", "<|endoftext|>", "<|im_end|>", "<|fim_pad|>", "<|repo_name|>", "<|file_sep|>"} {
 		sm := (beam.Parser{}).NewStateMachine()

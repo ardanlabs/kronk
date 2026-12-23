@@ -22,6 +22,10 @@ const (
 	tokenToolPrefix = "\x00gemma:"
 )
 
+func decodeTokenText(content string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(content, tokenQuote, gemmaQuote), "\x000", "\x00")
+}
+
 // tokenQuotedJSON converts only genuine quote delimiters to JSON strings.
 // Literal NUL bytes are escaped by the state machine, so payload cannot forge
 // these private delimiters, even when it spans several decoded pieces.
@@ -51,25 +55,36 @@ func tokenQuotedJSON(content string) (string, error) {
 // Format: call:get_weather{location:<|"|>New York City, NY<|"|>}
 // Multiple calls may appear separated by newlines or back-to-back.
 func parseGemma(ctx context.Context, log applog.Logger, content string) []parsers.ResponseToolCall {
-	var toolCalls []parsers.ResponseToolCall
-	raw := content
+	body, encoded := strings.CutPrefix(content, tokenToolPrefix)
+	raw := strings.ReplaceAll(body, tokenToolPrefix, "")
 	quote := gemmaQuote
-	if strings.HasPrefix(content, tokenToolPrefix) {
-		raw = strings.NewReplacer(tokenQuote, gemmaQuote, "\x000", "\x00").Replace(strings.ReplaceAll(content, tokenToolPrefix, ""))
-		var converted strings.Builder
-		for frame := range strings.SplitSeq(content[len(tokenToolPrefix):], tokenToolPrefix) {
-			text, err := tokenQuotedJSON(frame)
-			if err != nil {
-				return []parsers.ResponseToolCall{failedGemmaToolCall(raw, err)}
-			}
-			converted.WriteString(text)
-		}
-		content = converted.String()
-		// Native quotes are now JSON strings. Marker spellings left in the
-		// payload must never regain delimiter meaning during final parsing.
+	if encoded {
+		raw = decodeTokenText(raw)
 		quote = ""
 	}
 
+	var toolCalls []parsers.ResponseToolCall
+	for frame := range strings.SplitSeq(body, tokenToolPrefix) {
+		if encoded {
+			// Convert native quotes only. Literal marker spellings in the
+			// payload must not become delimiters during final parsing.
+			var err error
+			frame, err = tokenQuotedJSON(frame)
+			if err != nil {
+				return []parsers.ResponseToolCall{failedGemmaToolCall(raw, err)}
+			}
+		}
+		calls := parseGemmaFrame(ctx, log, frame, raw, quote)
+		if calls[0].Status != 0 {
+			return calls
+		}
+		toolCalls = append(toolCalls, calls...)
+	}
+	return toolCalls
+}
+
+func parseGemmaFrame(ctx context.Context, log applog.Logger, content, raw, quote string) []parsers.ResponseToolCall {
+	var toolCalls []parsers.ResponseToolCall
 	remaining := strings.TrimSpace(content)
 	if remaining == "" {
 		return []parsers.ResponseToolCall{failedGemmaToolCall(raw, errors.New("parse gemma: tool call is empty"))}

@@ -432,6 +432,7 @@ func TestNativeTokenToolPayloads(t *testing.T) {
 		{"malformed sibling", []token{open, {`f()`, false}, close, open, {`g(x=)`, false}, close}, 0},
 		{"missing closer", []token{open, {`f()`, false}}, 0},
 		{"empty sibling", []token{open, {`f()`, false}, close, open, close}, 0},
+		{"trailing reasoning", []token{open, {`f()`, false}, close, {`<think>why`, false}}, 0},
 		{"split special opener is not native", []token{{toolOpen[:5], true}, {toolOpen[5:], true}, {`f()`, false}, close}, -1},
 		{"coalesced special wrapper is not native", []token{{toolOpen + `f()` + toolClose, true}}, -1},
 		{"trailing partial reasoning marker", []token{open, {`f()`, false}, close, {`<thi`, false}}, 0},
@@ -441,20 +442,31 @@ func TestNativeTokenToolPayloads(t *testing.T) {
 			sm := Parser{}.NewStateMachine().(*stateMachine)
 			sm.SetTokenVocabulary(func(marker string) bool { return marker == toolOpen || marker == toolClose })
 			for reuse := range 2 {
-				var tooling strings.Builder
+				var tooling, literal, input strings.Builder
+				collect := func(result parsers.Result) {
+					if result.Channel != parsers.ChannelTool {
+						return
+					}
+					tooling.WriteString(result.Content)
+					if result.LiteralSet {
+						literal.WriteString(result.Literal)
+						return
+					}
+					literal.WriteString(result.Content)
+				}
 				for _, token := range tt.tokens {
+					input.WriteString(token.text)
 					result, eog := sm.ClassifyToken(token.text, token.special)
 					if eog {
 						t.Fatal("unexpected EOG")
 					}
-					if result.Channel == parsers.ChannelTool {
-						tooling.WriteString(result.Content)
-					}
+					collect(result)
 				}
 				for result := sm.Flush(); result != (parsers.Result{}); result = sm.Flush() {
-					if result.Channel == parsers.ChannelTool {
-						tooling.WriteString(result.Content)
-					}
+					collect(result)
+				}
+				if tt.want >= 0 && literal.String() != input.String() {
+					t.Errorf("literal: got %q, want %q", literal.String(), input.String())
 				}
 				if tt.want < 0 {
 					if tooling.Len() != 0 || len(sm.StartedToolCalls()) != 0 {

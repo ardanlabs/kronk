@@ -25,6 +25,7 @@ type stateMachine struct {
 	toolFuncName      string
 	toolChannel       bool
 	toolCallBuf       strings.Builder
+	toolFailure       string
 	inputBuf          string
 	results           []parsers.Result
 	toolCallDeltas    []parsers.ResponseToolCallDelta
@@ -46,7 +47,9 @@ func (sm *stateMachine) ReasoningEndMarker() string {
 
 // Reset returns the stateMachine to its initial state.
 func (sm *stateMachine) Reset() {
-	*sm = stateMachine{status: parsers.ChannelNone}
+	// A generated start marker replaces the prompt's prefilled role.
+	*sm = stateMachine{status: parsers.ChannelNone, awaitingHeader: true}
+	sm.headerBuf.WriteString("assistant")
 }
 
 // Classify consumes an arbitrary stream chunk and returns the first available result.
@@ -109,7 +112,7 @@ func (sm *stateMachine) consume(flush bool) bool {
 		if sm.consumeMarker(marker) {
 			eog = true
 			if sm.toolCallBuf.Len() > 0 && trimASCIIWhitespace(sm.inputBuf) != "" {
-				sm.toolCallBuf.WriteString("<|post-eog|>")
+				sm.toolFailure = "<|post-eog|>"
 				sm.toolCallBuf.WriteString(sm.inputBuf)
 			}
 			sm.inputBuf = ""
@@ -136,11 +139,6 @@ func (sm *stateMachine) consumeText(text string) {
 		return
 	}
 	if !sm.collecting {
-		// A prompt ending in assistant can leave just the recipient before
-		// the channel. It can arrive in pieces, without a start marker.
-		if trimASCIIWhitespace(text) != "" {
-			sm.hasRecipient = true
-		}
 		return
 	}
 	if sm.status == parsers.ChannelTool {
@@ -327,7 +325,8 @@ func (sm *stateMachine) preserveMalformed(marker string) {
 	if sm.toolCallBuf.Len() == 0 && sm.toolFuncName != "" {
 		sm.toolCallBuf.WriteByte('.')
 		sm.toolCallBuf.WriteString(sm.toolFuncName)
-		sm.toolCallBuf.WriteString(" <|invalid-framing|>")
+		sm.toolCallBuf.WriteByte(' ')
+		sm.toolFailure = "<|invalid-framing|>"
 	} else if sm.toolCallBuf.Len() == 0 && strings.HasPrefix(channel, "commentary") {
 		sm.toolCallBuf.WriteString(channel)
 	}
@@ -352,7 +351,13 @@ func (sm *stateMachine) queueToolCall() {
 	if sm.toolCallBuf.Len() == 0 {
 		return
 	}
-	sm.results = append(sm.results, parsers.Result{Channel: parsers.ChannelTool, Content: sm.toolCallBuf.String()})
+	r := parsers.Result{Channel: parsers.ChannelTool, Content: sm.toolCallBuf.String()}
+	if sm.toolFailure != "" {
+		r.Literal, r.LiteralSet = r.Content, true
+		r.Content += sm.toolFailure
+		sm.toolFailure = ""
+	}
+	sm.results = append(sm.results, r)
 	sm.toolCallBuf.Reset()
 }
 
@@ -381,10 +386,12 @@ func (sm *stateMachine) Flush() parsers.Result {
 		sm.toolCallBuf.WriteString(sm.toolFuncName)
 		sm.toolFuncName = ""
 	}
-	if sm.collecting && sm.status == parsers.ChannelTool && completeToolArguments(sm.toolCallBuf.String()) {
-		sm.toolCallBuf.WriteString("<|missing-end|>")
-	}
 	if sm.toolCallBuf.Len() > 0 {
+		// Even text that looks like a sequence of complete calls is still
+		// one unfinished message until a native call marker closes it.
+		if sm.collecting && sm.status == parsers.ChannelTool {
+			sm.toolFailure = "<|missing-end|>"
+		}
 		sm.queueToolCall()
 	}
 	return sm.nextResult()

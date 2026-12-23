@@ -3,6 +3,7 @@ package parsers
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 )
@@ -107,6 +108,59 @@ func decodeJSONWithNumber(data string, value any) error {
 		return err
 	}
 	return nil
+}
+
+// ReadUniqueJSON reads one value without consuming the next frame. Unlike
+// decoding into a map, it rejects duplicate keys at every nesting level.
+func ReadUniqueJSON(dec *json.Decoder) (any, error) {
+	token, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+
+	switch token {
+	case json.Delim('{'):
+		object := make(map[string]any)
+		for dec.More() {
+			name, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, ok := name.(string)
+			if !ok {
+				return nil, errors.New("expected JSON object key")
+			}
+			if _, exists := object[key]; exists {
+				return nil, fmt.Errorf("duplicate key %q", key)
+			}
+			value, err := ReadUniqueJSON(dec)
+			if err != nil {
+				return nil, err
+			}
+			object[key] = value
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, err
+		}
+		return object, nil
+
+	case json.Delim('['):
+		array := []any{}
+		for dec.More() {
+			value, err := ReadUniqueJSON(dec)
+			if err != nil {
+				return nil, err
+			}
+			array = append(array, value)
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, err
+		}
+		return array, nil
+
+	default:
+		return token, nil
+	}
 }
 
 // ResponseToolCallFunction carries a function name and parsed arguments.

@@ -109,13 +109,15 @@ func (sm *stateMachine) process(text string, tokenAware bool, markerAt func(stri
 			sm.tool.WriteString(text[:closeAt])
 			body := sm.tool.String()
 			sm.updateDeltas(body)
+			literal := toolOpen + body + toolClose
+			content := literal
 			// Validate before textual serialization can erase native boundaries.
 			if tokenAware {
 				if _, err := parseToolPayloadStrict(body); err != nil {
-					body = "<invalid-tool-payload>" + body
+					content = toolOpen + "<invalid-tool-payload>" + body + toolClose
 				}
 			}
-			sm.enqueue(parsers.ChannelTool, toolOpen+body+toolClose)
+			sm.enqueue(toolResult(content, literal))
 			sm.tool.Reset()
 			sm.inTool = false
 			sm.toolDone = true
@@ -137,7 +139,7 @@ func (sm *stateMachine) process(text string, tokenAware bool, markerAt func(stri
 		}
 		sm.enqueueText(text[:at], tokenAware)
 		if tokenAware && sm.toolDone && marker != toolOpen {
-			sm.enqueue(parsers.ChannelTool, "<unexpected-content-after-tool>"+marker)
+			sm.enqueue(toolResult("<unexpected-content-after-tool>"+marker, marker))
 		}
 		text = text[at+len(marker):]
 		switch marker {
@@ -183,22 +185,27 @@ func (sm *stateMachine) toolCloser(text string, markerAt func(string, int, int) 
 func (sm *stateMachine) enqueueText(content string, tokenAware bool) {
 	if tokenAware && sm.toolDone {
 		if strings.TrimSpace(content) != "" {
-			sm.enqueue(parsers.ChannelTool, "<unexpected-content-after-tool>"+content)
+			sm.enqueue(toolResult("<unexpected-content-after-tool>"+content, content))
 		}
 		return
 	}
-	sm.enqueue(sm.channel, content)
+	sm.enqueue(parsers.Result{Channel: sm.channel, Content: content})
 }
 
-func (sm *stateMachine) enqueue(channel parsers.Channel, content string) {
-	if content == "" {
+func toolResult(content, literal string) parsers.Result {
+	return parsers.Result{Channel: parsers.ChannelTool, Content: content, Literal: literal, LiteralSet: true}
+}
+
+func (sm *stateMachine) enqueue(result parsers.Result) {
+	if result.Content == "" {
 		return
 	}
-	if len(sm.queue) > 0 && sm.queue[len(sm.queue)-1].Channel == channel {
-		sm.queue[len(sm.queue)-1].Content += content
+	if n := len(sm.queue); n > 0 && sm.queue[n-1].Channel == result.Channel {
+		sm.queue[n-1].Content += result.Content
+		sm.queue[n-1].Literal += result.Literal
 		return
 	}
-	sm.queue = append(sm.queue, parsers.Result{Channel: channel, Content: content})
+	sm.queue = append(sm.queue, result)
 }
 
 // Flush drains queued content or an incomplete marker or tool block.
@@ -209,7 +216,8 @@ func (sm *stateMachine) Flush() parsers.Result {
 		return result
 	}
 	if sm.inTool {
-		content := toolOpen + sm.tool.String() + sm.pending
+		literal := toolOpen + sm.tool.String() + sm.pending
+		content := literal
 		if sm.tokenAware {
 			content += "<missing-tool-close>"
 		}
@@ -218,7 +226,7 @@ func (sm *stateMachine) Flush() parsers.Result {
 		sm.inTool = false
 		sm.quote = 0
 		sm.escaped = false
-		return parsers.Result{Channel: parsers.ChannelTool, Content: content}
+		return toolResult(content, literal)
 	}
 	if sm.pending == "" {
 		return parsers.Result{}
@@ -226,7 +234,7 @@ func (sm *stateMachine) Flush() parsers.Result {
 	content := sm.pending
 	sm.pending = ""
 	if sm.tokenAware && sm.toolDone {
-		return parsers.Result{Channel: parsers.ChannelTool, Content: "<unexpected-content-after-tool>" + content}
+		return toolResult("<unexpected-content-after-tool>"+content, content)
 	}
 	return parsers.Result{Channel: sm.channel, Content: content}
 }

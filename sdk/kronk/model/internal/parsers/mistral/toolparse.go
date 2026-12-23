@@ -77,6 +77,9 @@ func parseCallsWithMarkers(content string, allowed func(string, int) bool) ([]pa
 			return nil, errTokenProvenance
 		}
 		name := strings.Trim(content[cursor:cursor+argsOffset], " \t\r\n")
+		if strings.Contains(name, toolCallsMarker) {
+			return nil, errors.New("tool call arguments marker is missing before next call")
+		}
 		if strings.TrimSpace(name) == "" {
 			return nil, errors.New("tool call name is empty")
 		}

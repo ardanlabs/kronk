@@ -42,6 +42,67 @@ func TestNew(t *testing.T) {
 	}
 }
 
+func TestPythonTagProvenance(t *testing.T) {
+	const call = `{"name":"get_weather","parameters":{"location":"<|python_tag|>"}}`
+	sm := &stateMachine{}
+	for _, tc := range []struct {
+		name                              string
+		dedicated, native, bare, declared bool
+		want                              parsers.Channel
+	}{
+		{"literal", true, false, false, true, parsers.ChannelAnswer},
+		{"native", true, true, false, true, parsers.ChannelTool},
+		{"native undeclared", true, true, false, false, parsers.ChannelAnswer},
+		{"text", false, false, false, true, parsers.ChannelTool},
+		{"text undeclared", false, false, false, false, parsers.ChannelAnswer},
+		{"bare", true, false, true, true, parsers.ChannelTool},
+		{"bare undeclared", true, false, true, false, parsers.ChannelAnswer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sm.SetTokenVocabulary(func(string) bool { return tc.dedicated })
+			splits := len(pythonTag) + 1
+			if tc.native || tc.bare {
+				splits = 1
+			}
+			for split := range splits {
+				sm.Reset()
+				if tc.declared {
+					sm.SetTools(testTools())
+				}
+				got := map[parsers.Channel]string{}
+				feed := func(piece string, special bool) {
+					r, _ := sm.ClassifyToken(piece, special)
+					got[r.Channel] += r.Content
+				}
+				want := pythonTag + call
+				switch {
+				case tc.bare:
+					want = call
+					feed(call, false)
+				case tc.native:
+					feed(pythonTag, true)
+					feed(call, false)
+				default:
+					feed(pythonTag[:split], false)
+					feed(pythonTag[split:]+call, false)
+				}
+				for r := sm.Flush(); r != (parsers.Result{}); r = sm.Flush() {
+					got[r.Channel] += r.Content
+				}
+				if got[tc.want] != want {
+					t.Fatalf("split %d: got %q, want %v %q", split, got, tc.want, want)
+				}
+				if tc.want == parsers.ChannelTool {
+					calls := Parser{}.ToolCall(t.Context(), nil, got[tc.want])
+					if len(calls) != 1 || calls[0].Function.Arguments["location"] != pythonTag {
+						t.Fatalf("got %+v, want literal python tag argument", calls)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestBareJSONRequiresMatchingDeclaredTool(t *testing.T) {
 	tests := []struct {
 		name    string

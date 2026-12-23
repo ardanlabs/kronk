@@ -13,6 +13,10 @@ const (
 	thinkClose = "</think>"
 )
 
+type dedicatedMarkers struct {
+	python, open, close bool
+}
+
 // stateMachine recognizes Llama markers without depending on tokenizer chunk
 // boundaries. Tool candidates are retained until EOS so only complete output
 // can be classified as executable.
@@ -23,6 +27,7 @@ type stateMachine struct {
 	answerStarted bool
 	marked        bool
 	queue         []parsers.Result
+	dedicated     dedicatedMarkers
 }
 
 // ReasoningPrefixes lists assistant prefixes that open reasoning.
@@ -56,9 +61,29 @@ func (sm *stateMachine) SetTools(tools []parsers.D) {
 	}
 }
 
-// Classify classifies one decoded piece.
+// SetTokenVocabulary records which markers require native controls.
+func (sm *stateMachine) SetTokenVocabulary(isSpecial func(string) bool) {
+	sm.dedicated = dedicatedMarkers{python: isSpecial(pythonTag), open: isSpecial(thinkOpen), close: isSpecial(thinkClose)}
+}
+
+// ClassifyToken treats dedicated markers as literal unless the entire token matches.
+func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Result, bool) {
+	literal := sm.dedicated
+	if special {
+		literal.python = literal.python && content != pythonTag
+		literal.open = literal.open && content != thinkOpen
+		literal.close = literal.close && content != thinkClose
+	}
+	return sm.classify(content, literal)
+}
+
+// Classify recognizes text markers and synthetic reasoning prefixes.
 func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
-	sm.process(content)
+	return sm.classify(content, dedicatedMarkers{})
+}
+
+func (sm *stateMachine) classify(content string, literal dedicatedMarkers) (parsers.Result, bool) {
+	sm.process(content, literal)
 	if len(sm.queue) == 0 {
 		return parsers.Result{}, false
 	}
@@ -68,13 +93,13 @@ func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
 	return result, false
 }
 
-func (sm *stateMachine) process(content string) {
+func (sm *stateMachine) process(content string, literal dedicatedMarkers) {
 	if sm.marked {
 		sm.pending.WriteString(content)
 		return
 	}
 	if sm.status == parsers.ChannelReasoning {
-		sm.processReasoning(content)
+		sm.processReasoning(content, literal)
 		return
 	}
 	if sm.answerStarted {
@@ -87,23 +112,23 @@ func (sm *stateMachine) process(content string) {
 	trimmed := strings.TrimLeft(candidate, " \t\r\n")
 	leading := candidate[:len(candidate)-len(trimmed)]
 
-	if strings.HasPrefix(pythonTag, trimmed) && len(trimmed) < len(pythonTag) {
+	if !literal.python && strings.HasPrefix(pythonTag, trimmed) && len(trimmed) < len(pythonTag) {
 		return
 	}
-	if strings.HasPrefix(trimmed, pythonTag) {
+	if !literal.python && strings.HasPrefix(trimmed, pythonTag) {
 		sm.marked = true
 		sm.status = parsers.ChannelTool
 		return
 	}
-	if strings.HasPrefix(thinkOpen, trimmed) && len(trimmed) < len(thinkOpen) {
+	if !literal.open && strings.HasPrefix(thinkOpen, trimmed) && len(trimmed) < len(thinkOpen) {
 		return
 	}
-	if strings.HasPrefix(trimmed, thinkOpen) {
+	if !literal.open && strings.HasPrefix(trimmed, thinkOpen) {
 		sm.pending.Reset()
 		sm.status = parsers.ChannelReasoning
 		remainder := trimmed[len(thinkOpen):]
 		sm.enqueue(parsers.ChannelAnswer, leading)
-		sm.processReasoning(remainder)
+		sm.processReasoning(remainder, literal)
 		return
 	}
 	if trimmed == "" {
@@ -135,14 +160,18 @@ func firstJSONValueComplete(content string) bool {
 	return decoder.Decode(&value) == nil
 }
 
-func (sm *stateMachine) processReasoning(content string) {
+func (sm *stateMachine) processReasoning(content string, literal dedicatedMarkers) {
+	if literal.close {
+		sm.enqueue(parsers.ChannelReasoning, content)
+		return
+	}
 	sm.pending.WriteString(content)
 	candidate := sm.pending.String()
 	if before, after, ok := strings.Cut(candidate, thinkClose); ok {
 		sm.pending.Reset()
 		sm.status = parsers.ChannelAnswer
 		sm.enqueue(parsers.ChannelReasoning, before)
-		sm.process(after)
+		sm.process(after, literal)
 		return
 	}
 

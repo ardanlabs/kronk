@@ -227,6 +227,43 @@ func TestParser_TokenNativeCloserRequiresProvenance(t *testing.T) {
 	}
 }
 
+func TestToolLiteralEverySplit(t *testing.T) {
+	const body = `{"name":"echo","arguments":{"text":"<empty-tool-call>"}}`
+	for _, tt := range []struct{ input, want string }{
+		{"<tool_call>" + body + "</tool_call><tool_call>bad</tool_call>", body + "bad"},
+		{"<tool_call></tool_call>", ""},
+		{"<|tool_call> \t<tool_call|>", " \t"},
+		{"<tool_call>", ""},
+		{"<tool_call>" + body + "</tool", body + "</tool"},
+		{"<tool_call>" + body + "</tool_call>junk", body + "junk"},
+		{"<tool_call>" + body + "</tool_call><tool", body + "<tool"},
+	} {
+		for split := range len(tt.input) + 1 {
+			sm := Parser{}.NewStateMachine().(*stateMachine)
+			var literal string
+			collect := func(result parsers.Result) {
+				if result == (parsers.Result{}) {
+					return
+				}
+				if result.Channel != parsers.ChannelTool || !result.LiteralSet {
+					t.Fatalf("%q split %d: got %+v, want tool literal", tt.input, split, result)
+				}
+				literal += result.Literal
+			}
+			for _, piece := range []string{tt.input[:split], tt.input[split:]} {
+				result, _ := sm.ClassifyToken(piece, false)
+				collect(result)
+			}
+			for result := sm.Flush(); result != (parsers.Result{}); result = sm.Flush() {
+				collect(result)
+			}
+			if literal != tt.want {
+				t.Fatalf("%q split %d: got %q, want %q", tt.input, split, literal, tt.want)
+			}
+		}
+	}
+}
+
 func TestParser_TokenMalformedFramingEveryOrdinarySplit(t *testing.T) {
 	for _, input := range []string{
 		`<tool_call>{"name":"ok","arguments":{}}</tool_call><tool_call></tool_call>`,

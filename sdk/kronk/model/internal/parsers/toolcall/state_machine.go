@@ -78,12 +78,13 @@ func (sm *stateMachine) classify(content string, tokenAware, special bool) (pars
 				sm.tool.Reset()
 				sm.inTool = false
 				sm.toolDone = true
+				literal := body
 				if strings.Trim(body, " \t\r\n") == "" {
 					body = "<empty-tool-call>"
 				} else if !completeObjectSequence(body) {
 					body += "<invalid-tool-call-boundary>"
 				}
-				sm.enqueue(parsers.ChannelTool, body+"\n")
+				sm.enqueue(toolResult(body+"\n", literal))
 				continue
 			}
 			if !sm.inString && partial {
@@ -108,7 +109,7 @@ func (sm *stateMachine) classify(content string, tokenAware, special bool) (pars
 			continue
 		}
 		if sm.toolDone {
-			sm.enqueue(parsers.ChannelTool, "<unexpected-content-after-tool>"+sm.pending)
+			sm.enqueue(toolResult("<unexpected-content-after-tool>"+sm.pending, sm.pending))
 			sm.pending = ""
 			break
 		}
@@ -126,7 +127,7 @@ func (sm *stateMachine) classify(content string, tokenAware, special bool) (pars
 		if partial {
 			break
 		}
-		sm.enqueue(sm.status, sm.pending[:1])
+		sm.enqueue(parsers.Result{Channel: sm.status, Content: sm.pending[:1]})
 		sm.pending = sm.pending[1:]
 	}
 
@@ -190,15 +191,17 @@ func (sm *stateMachine) consumeToolByte(c byte) {
 	}
 }
 
-func (sm *stateMachine) enqueue(channel parsers.Channel, content string) {
-	if content == "" {
+func toolResult(content, literal string) parsers.Result {
+	return parsers.Result{Channel: parsers.ChannelTool, Content: content, Literal: literal, LiteralSet: true}
+}
+
+func (sm *stateMachine) enqueue(result parsers.Result) {
+	if n := len(sm.queue); n > 0 && sm.queue[n-1].Channel == result.Channel {
+		sm.queue[n-1].Content += result.Content
+		sm.queue[n-1].Literal += result.Literal
 		return
 	}
-	if len(sm.queue) > 0 && sm.queue[len(sm.queue)-1].Channel == channel {
-		sm.queue[len(sm.queue)-1].Content += content
-		return
-	}
-	sm.queue = append(sm.queue, parsers.Result{Channel: channel, Content: content})
+	sm.queue = append(sm.queue, result)
 }
 
 func (sm *stateMachine) dequeue() parsers.Result {
@@ -220,7 +223,7 @@ func (sm *stateMachine) Flush() parsers.Result {
 			content := sm.pending
 			sm.pending = ""
 			if sm.toolDone {
-				return parsers.Result{Channel: parsers.ChannelTool, Content: "<unexpected-content-after-tool>" + content}
+				return toolResult("<unexpected-content-after-tool>"+content, content)
 			}
 			return parsers.Result{Channel: sm.status, Content: content}
 		}
@@ -231,9 +234,7 @@ func (sm *stateMachine) Flush() parsers.Result {
 	sm.pending = ""
 	sm.inTool = false
 	if body == "" {
-		body = "<tool_call>"
-	} else {
-		body += "<missing-tool-call-close>"
+		return toolResult("<tool_call>", "")
 	}
-	return parsers.Result{Channel: parsers.ChannelTool, Content: body}
+	return toolResult(body+"<missing-tool-call-close>", body)
 }

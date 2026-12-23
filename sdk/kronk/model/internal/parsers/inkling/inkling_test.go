@@ -225,6 +225,8 @@ func TestMalformedToolsAreAtomic(t *testing.T) {
 		{"arguments-not-args", frame("ping", `{"name":"ping","arguments":{}}`)},
 		{"duplicate-name", frame("ping", `{"name":"other","name":"ping","args":{}}`)},
 		{"duplicate-args", frame("ping", `{"name":"ping","args":{},"args":{}}`)},
+		{"duplicate-key", frame("ping", `{"name":"ping","args":{"id":1,"id":2}}`)},
+		{"duplicate-nested-key", valid + frame("ping", `{"name":"ping","args":{"items":[{"id":1,"\u0069d":2}]}}`)},
 		{"truncated-json", frame("ping", `{"name":"ping","args":{`)},
 		{"unterminated-string", frame("ping", `{"name":"ping","args":{"s":"broken`)},
 		{"invalid-json", frame("ping", `{"name":"ping","args":{"x":}}`)},

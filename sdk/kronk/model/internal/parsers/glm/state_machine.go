@@ -23,6 +23,7 @@ type stateMachine struct {
 	pendingEnvelope  strings.Builder
 	inToolCall       bool
 	pendingAfterTool bool
+	emittedFrame     bool
 	toolCallDeltas   []parsers.ResponseToolCallDelta
 	startedCalls     []parsers.ResponseToolCallDelta
 	detectedCalls    int
@@ -52,6 +53,7 @@ func (sm *stateMachine) Reset() {
 	sm.pendingEnvelope.Reset()
 	sm.inToolCall = false
 	sm.pendingAfterTool = false
+	sm.emittedFrame = false
 	sm.toolCallDeltas = nil
 	sm.startedCalls = nil
 	sm.detectedCalls = 0
@@ -173,7 +175,7 @@ func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
 		}
 		if sm.pendingAfterTool {
 			sm.pendingAfterTool = false
-			return parsers.Result{Channel: parsers.ChannelTool, Content: "\n</tool_call>" + candidate}, false
+			return sm.toolResult("\n</tool_call>"+candidate, candidate), false
 		}
 		return parsers.Result{Channel: sm.status, Content: candidate}, false
 	}
@@ -199,7 +201,7 @@ func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
 			return parsers.Result{}, false
 		}
 		sm.pendingAfterTool = false
-		return parsers.Result{Channel: parsers.ChannelTool, Content: "\n</tool_call>" + content}, false
+		return sm.toolResult("\n</tool_call>"+content, content), false
 	}
 
 	switch content {
@@ -245,6 +247,13 @@ func (sm *stateMachine) startToolCall() {
 	sm.detectedCalls = 0
 }
 
+func (sm *stateMachine) toolResult(content, literal string) parsers.Result {
+	if sm.tokenMode {
+		literal = decodeTokenText(literal)
+	}
+	return parsers.Result{Channel: parsers.ChannelTool, Content: content, Literal: literal, LiteralSet: true}
+}
+
 func (sm *stateMachine) consumeToolContent(content string) parsers.Result {
 	sm.toolCallBuf.WriteString(content)
 	sm.updateToolCallDeltas()
@@ -259,30 +268,37 @@ func (sm *stateMachine) consumeToolContent(content string) parsers.Result {
 	if strings.TrimSpace(body) == "" {
 		complete = "</tool_call>\n"
 	}
-	if sm.tokenMode {
+	// Preserve boundaries even for text-only callers with a plain first body.
+	if sm.tokenMode || sm.emittedFrame {
 		complete = tokenToolPrefix + complete
 	}
+	sm.emittedFrame = true
 	remainder := strings.TrimLeft(buffered[closeAt+len(closer):], " \t\r\n")
 	sm.toolCallBuf.Reset()
 	sm.inToolCall = false
 	sm.pendingAfterTool = true
+	result := sm.toolResult(complete, buffered[:closeAt])
 	if remainder == "" {
-		return parsers.Result{Channel: parsers.ChannelTool, Content: complete}
+		return result
 	}
 	for _, opener := range glmOpeners {
 		if strings.HasPrefix(remainder, opener) {
 			sm.pendingAfterTool = false
 			sm.startToolCall()
 			next := sm.consumeToolContent(remainder[len(opener):])
-			return parsers.Result{Channel: parsers.ChannelTool, Content: complete + next.Content}
+			result.Content += next.Content
+			result.Literal += next.Literal
+			return result
 		}
 	}
 	if isGLMOpenerPrefix(remainder) {
 		sm.pendingEnvelope.WriteString(remainder)
-		return parsers.Result{Channel: parsers.ChannelTool, Content: complete}
+		return result
 	}
 	sm.pendingAfterTool = false
-	return parsers.Result{Channel: parsers.ChannelTool, Content: complete + "</tool_call>" + remainder}
+	result.Content += "</tool_call>" + remainder
+	result.Literal += remainder
+	return result
 }
 
 func firstGLMCloser(content string) (int, string) {
@@ -348,13 +364,14 @@ func (sm *stateMachine) Flush() parsers.Result {
 		}
 	}
 	if sm.inToolCall {
-		content := strings.Trim(sm.toolCallBuf.String(), "\n")
+		body := sm.toolCallBuf.String()
+		content := strings.Trim(body, "\n")
 		sm.toolCallBuf.Reset()
 		sm.inToolCall = false
-		if sm.tokenMode {
+		if sm.tokenMode || sm.emittedFrame {
 			content = tokenToolPrefix + content
 		}
-		return parsers.Result{Channel: parsers.ChannelTool, Content: content + "\n</tool_call>"}
+		return sm.toolResult(content+"\n</tool_call>", body)
 	}
 	if sm.pendingEnvelope.Len() > 0 {
 		content := sm.pendingEnvelope.String()

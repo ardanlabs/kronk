@@ -51,6 +51,23 @@ func TestStateMachineReasoningThenAnswer(t *testing.T) {
 	assertResult(t, sm, "answer", parsers.ChannelAnswer, "answer", false)
 }
 
+func TestReasoningCloserBeforeDSML(t *testing.T) {
+	const block = toolCallsOpen + invokeOpen + ` name="echo">` + parameterOpen + ` name="text" string="true"></think>` + parameterClose + invokeClose + toolCallsClose
+	sm := Parser{}.NewStateMachine()
+	for split := 1; split < len(thinkClose); split++ {
+		sm.Reset()
+		assertResult(t, sm, thinkOpen+"plan"+thinkClose[:split], parsers.ChannelReasoning, "plan", false)
+		if got := sm.(parsers.ReasoningEnder).ReasoningEndMarker(); got != thinkClose {
+			t.Fatalf("split %d: got closer %q, want %q", split, got, thinkClose)
+		}
+		assertResult(t, sm, thinkClose[split:]+"answer"+block, parsers.ChannelAnswer, "answer", false)
+		got := sm.(parsers.StateMachineFlusher).Flush()
+		if got.Channel != parsers.ChannelTool || got.Content != block {
+			t.Fatalf("split %d: got %+v, want intact tool block %q", split, got, block)
+		}
+	}
+}
+
 func TestStateMachineSplitDSMLBlock(t *testing.T) {
 	sm := Parser{}.NewStateMachine()
 	fragments := []string{

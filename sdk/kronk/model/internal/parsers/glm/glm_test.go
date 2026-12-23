@@ -10,6 +10,49 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 )
 
+func TestParser_FrameBoundaries(t *testing.T) {
+	const first = "first<arg_key>x</arg_key><arg_value>1"
+	const second = "second<arg_key>y</arg_key><arg_value>2</arg_value>"
+	for _, tokenMode := range []bool{true, false} {
+		sm := Parser{}.NewStateMachine().(*stateMachine)
+		classify := sm.Classify
+		if tokenMode {
+			classify = func(text string) (parsers.Result, bool) { return sm.ClassifyToken(text, false) }
+		}
+		a, _ := classify("<tool_call>" + first + "</tool_call>")
+		b, _ := classify("<tool_call>" + second + "</tool_call>")
+		starts := sm.StartedToolCalls()
+		calls := parseGLM(a.Content + b.Content)
+		if len(starts) != 2 || starts[0].Function.Name != "first" || starts[1].Function.Name != "second" || len(calls) != 1 || calls[0].Status != 2 || calls[0].Function.Name != "" || calls[0].Raw != first+"\n"+second+"\n" {
+			t.Fatalf("token mode %t: got starts %+v and calls %+v, want two starts and atomic failure", tokenMode, starts, calls)
+		}
+	}
+}
+
+func TestParser_ToolLiteral(t *testing.T) {
+	for _, closed := range []bool{true, false} {
+		for _, body := range []string{"", "echo<arg_key>x</arg_key><arg_value>a<b\x00l</arg_value>"} {
+			sm := Parser{}.NewStateMachine().(*stateMachine)
+			sm.ClassifyToken("<tool_call>"+body, false)
+			var r parsers.Result
+			if closed {
+				r, _ = sm.ClassifyToken("</tool_call>", false)
+			} else {
+				r = sm.Flush()
+			}
+			if !r.LiteralSet || r.Literal != body {
+				t.Fatalf("closed %t: got %+v, want literal %q", closed, r, body)
+			}
+			if closed {
+				r, _ = sm.ClassifyToken("bare<text>", false)
+				if !r.LiteralSet || r.Literal != "bare<text>" {
+					t.Fatalf("got %+v, want bare continuation", r)
+				}
+			}
+		}
+	}
+}
+
 func TestParser_TokenFraming(t *testing.T) {
 	type piece struct {
 		text    string

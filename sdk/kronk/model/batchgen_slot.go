@@ -262,6 +262,21 @@ type slotRequest struct {
 	ttft             time.Duration // Time to first token (prefill duration)
 }
 
+func (s *slot) configureTools() {
+	s.suppressTools = s.job.d["tool_choice"] == "none"
+	if s.suppressTools {
+		// Built-ins can carry private framing through the tool channel.
+		// Select literal text before the slot routes it to the answer.
+		if sm, ok := s.stateMachine.(interface{ suppressToolFraming() }); ok {
+			sm.suppressToolFraming()
+		}
+	}
+	if sm, ok := s.stateMachine.(ToolAwareStateMachine); ok {
+		tools, _ := s.job.d["tools"].([]D)
+		sm.SetTools(tools)
+	}
+}
+
 func (s *slot) reset() {
 	s.slotRequest = slotRequest{iBatch: -1}
 	s.classic.Reset()

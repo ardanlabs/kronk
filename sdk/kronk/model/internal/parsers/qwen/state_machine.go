@@ -109,13 +109,8 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 	sm.pending = ""
 	for content != "" {
 		if sm.inToolCall {
-			// Repeated standalone opener inside an open block — skip.
-			if (content == "<tool_call>" || content == "<|tool_call>") && markerAt(content, 0) {
-				return
-			}
 			previousLen := sm.toolCallBuf.Len()
 			sm.toolCallBuf.WriteString(content)
-			sm.updateToolCallDeltas()
 			accumulated := sm.toolCallBuf.String()
 			markers := []string{"</function>"}
 			if sm.wrappedTool {
@@ -126,6 +121,19 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 			for i := previousLen; i < len(accumulated) && closer == ""; i++ {
 				if sm.wrappedTool {
 					sm.frame.advance(accumulated[i])
+				}
+				if accumulated[i] != '>' && accumulated[i] != '=' {
+					continue
+				}
+				if sm.frame.first != '{' && tokenAware {
+					marker := "</function>"
+					if accumulated[i] == '=' {
+						marker = "<function="
+					}
+					offset := i + 1 - len(marker)
+					if sm.specialMarkers[marker] && strings.HasSuffix(accumulated[:i+1], marker) && !markerAt(marker, offset-previousLen) {
+						sm.frame.literalXML = append(sm.frame.literalXML, offset)
+					}
 				}
 				if accumulated[i] != '>' {
 					continue
@@ -139,6 +147,7 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 				}
 			}
 			if closer == "" {
+				sm.updateToolCallDeltas()
 				return
 			}
 			payloadEnd := end
@@ -147,6 +156,7 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 			}
 			sm.toolCallBuf.Reset()
 			sm.toolCallBuf.WriteString(accumulated[:payloadEnd])
+			sm.updateToolCallDeltas()
 			sm.results = append(sm.results, sm.completeToolCall())
 			tokenStart -= end + len(closer) - previousLen
 			content = accumulated[end+len(closer):]
@@ -204,7 +214,13 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 			// Once tooling starts, unexpected continuation belongs to the
 			// tool parser, not answer text. Never discard a failed prefix.
 			if sm.status == parsers.ChannelTool {
-				sm.emit(content)
+				// A bare object or ordinary dedicated opener could otherwise
+				// parse as another sibling after concatenation.
+				if content[0] == '{' || (content[0] == '<' && tokenAware && sm.specialMarkers["<function="]) {
+					sm.results = append(sm.results, toolResult("!"+content, content))
+				} else {
+					sm.emit(content)
+				}
 				sm.toolCallDone = false
 				return
 			}
@@ -219,9 +235,10 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 // toolFrame tracks quotes only in JSON envelopes. Wrapped XML parameter
 // values may contain unmatched quotes without affecting their delimiters.
 type toolFrame struct {
-	first   byte
-	quoted  bool
-	escaped bool
+	first      byte
+	quoted     bool
+	escaped    bool
+	literalXML []int // Offsets of ordinary spellings of dedicated XML controls.
 }
 
 func (f *toolFrame) advance(c byte) {
@@ -282,9 +299,19 @@ func (sm *stateMachine) startToolCall(wrapped bool, content string) {
 }
 
 func (sm *stateMachine) completeToolCall() parsers.Result {
-	content := strings.Trim(sm.toolCallBuf.String(), "\n")
-	if content != "" {
-		content += "\n"
+	raw := sm.toolCallBuf.String()
+	literal := strings.Trim(raw, "\n")
+	if literal != "" {
+		literal += "\n"
+	}
+	content := literal
+	if len(sm.frame.literalXML) > 0 || (sm.frame.first != '{' && strings.Contains(raw, "<\x00")) {
+		content = strings.Trim(sm.frame.escapeXML(raw), "\n") + "\n"
+	}
+	if !completeFrame(content) {
+		// Neither grammar accepts '!' between calls. A lone opener or
+		// empty wrapper must also leave nonempty evidence at finish.
+		content = "!" + content
 	}
 
 	sm.toolCallBuf.Reset()
@@ -295,7 +322,54 @@ func (sm *stateMachine) completeToolCall() parsers.Result {
 		sm.deltaCallIndex++
 	}
 
-	return parsers.Result{Channel: parsers.ChannelTool, Content: content}
+	return toolResult(content, literal)
+}
+
+func toolResult(content, literal string) parsers.Result {
+	result := parsers.Result{Channel: parsers.ChannelTool, Content: content}
+	if literal != content {
+		result.Literal = literal
+		result.LiteralSet = true
+	}
+	return result
+}
+
+// completeFrame checks boundaries before the engine concatenates payloads.
+// JSON decoding and escape repair still belong to the terminal parser.
+func completeFrame(content string) bool {
+	content = strings.TrimLeft(content, " \t\r\n")
+	if strings.HasPrefix(content, "<function=") {
+		return parseQwenXML(content)[0].Status == 0
+	}
+	if content == "" {
+		return false
+	}
+	for content != "" {
+		if content[0] != '{' {
+			return false
+		}
+		end := findJSONObjectEnd(content)
+		if end < 0 {
+			return false
+		}
+		content = strings.TrimLeft(content[end:], " \t\r\n")
+	}
+	return true
+}
+
+// escapeXML keeps ordinary marker text out of the terminal XML grammar. Quote
+// an existing escape too, so arbitrary parameter text survives the round trip.
+func (f *toolFrame) escapeXML(raw string) string {
+	var escaped strings.Builder
+	escaped.Grow(len(raw) + len(f.literalXML))
+	start := 0
+	for _, offset := range f.literalXML {
+		escaped.WriteString(strings.ReplaceAll(raw[start:offset], "<\x00", "<\x00\x00"))
+		escaped.WriteString("<\x00")
+		start = offset + 1
+	}
+	escaped.WriteString(strings.ReplaceAll(raw[start:], "<\x00", "<\x00\x00"))
+	return escaped.String()
 }
 
 // ToolCallDeltas drains OpenAI-compatible tool-call deltas produced by the
@@ -314,6 +388,9 @@ func (sm *stateMachine) StartedToolCalls() []parsers.ResponseToolCallDelta {
 
 func (sm *stateMachine) updateToolCallDeltas() {
 	if sm.deltaCallID != "" {
+		return
+	}
+	if len(sm.frame.literalXML) != 0 && strings.TrimSpace(sm.toolCallBuf.String()[:sm.frame.literalXML[0]]) == "" {
 		return
 	}
 

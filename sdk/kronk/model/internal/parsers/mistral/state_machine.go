@@ -200,6 +200,7 @@ func (sm *stateMachine) Flush() parsers.Result {
 	}
 	if sm.toolCallBuf.Len() > 0 {
 		content := sm.toolCallBuf.String()
+		result := parsers.Result{Channel: parsers.ChannelTool, Content: content}
 		if sm.tokenAware {
 			_, err := parseCallsWithMarkers(content, func(marker string, offset int) bool {
 				return !sm.specialMarkers[marker] || sm.toolMarkers[offset]
@@ -207,13 +208,14 @@ func (sm *stateMachine) Flush() parsers.Result {
 			if errors.Is(err, errTokenProvenance) {
 				// The final parser has no token metadata. Carry failure across
 				// that boundary without allowing textual reparsing to bless it.
-				content = invalidTokenFrame + content
+				result.Literal, result.LiteralSet = content, true
+				result.Content = invalidTokenFrame + content
 			}
 			// Other syntax errors are reported by the final parser verbatim.
 		}
 		sm.toolCallBuf.Reset()
 		sm.inToolCall = false
-		return parsers.Result{Channel: parsers.ChannelTool, Content: content}
+		return result
 	}
 	if sm.pending.Len() > 0 {
 		content := sm.pending.String()

@@ -40,6 +40,11 @@ func (c Channel) String() string {
 type Result struct {
 	Channel Channel
 	Content string
+
+	// Literal replaces parser-private tool framing when tool_choice is none.
+	// LiteralSet distinguishes a deliberately empty rendering from Content.
+	Literal    string
+	LiteralSet bool
 }
 
 // StateMachine classifies streaming content for a single slot. Reset must be

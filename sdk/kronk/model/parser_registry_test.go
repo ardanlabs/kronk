@@ -398,7 +398,9 @@ func TestBuiltinParser_TokenProvenance(t *testing.T) {
 		{Fingerprint{Architecture: "gemma3", ChatTemplate: `<tool_call>{"name":"echo","arguments":{}}</tool_call>`}, true},
 		{Fingerprint{Architecture: "ricursive", ChatTemplate: `<tool_call>{"name":"echo","arguments":{}}</tool_call>`}, true},
 		{Fingerprint{Architecture: "beam"}, false},
-		{Fingerprint{}, false},
+		{Fingerprint{Architecture: "kimi-k3"}, true},
+		{Fingerprint{ChatTemplate: "<|python_tag|>"}, true},
+		{Fingerprint{}, true},
 	} {
 		sm := selectParser(tt.fp).NewStateMachine()
 		if _, ok := sm.(TokenStateMachine); ok != tt.aware {

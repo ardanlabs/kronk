@@ -73,14 +73,19 @@ func (sm *stateMachine) consume(flush bool) bool {
 			if idx < 0 {
 				// As in llama.cpp, unchanneled output is answer text. Do not
 				// reinterpret an incomplete recipient header as an answer.
-				if !strings.Contains(sm.header+sm.input, " to=") {
-					if at, marker := nextFrame(sm.input); flush || at >= 0 && marker != startMarker {
-						sm.channel = parsers.ChannelAnswer
-						sm.inHeader = false
-						continue
-					}
+				if at, marker := nextFrame(sm.input); !flush && (at < 0 || marker == startMarker) {
+					return false
 				}
-				return false
+				if recipientPrefix(sm.header + sm.input) {
+					if flush {
+						sm.tooling = startMarker + sm.header + sm.input
+						sm.header, sm.input = "", ""
+					}
+					return false
+				}
+				sm.channel = parsers.ChannelAnswer
+				sm.inHeader = false
+				continue
 			}
 			sm.header += sm.input[:idx]
 			sm.input = sm.input[idx+len(messageMarker):]
@@ -173,11 +178,13 @@ func (sm *stateMachine) Flush() parsers.Result {
 		sm.output = append(sm.output, parsers.Result{Channel: parsers.ChannelTool, Content: sm.tooling})
 		sm.tooling = ""
 	}
-	if sm.inHeader && strings.Contains(sm.header+sm.input, " to=") {
-		sm.output = append(sm.output, parsers.Result{Channel: parsers.ChannelTool, Content: startMarker + sm.header + sm.input})
-		sm.header, sm.input = "", ""
-	}
 	return sm.pop()
+}
+
+func recipientPrefix(header string) bool {
+	role, _, _ := strings.Cut(header, "<")
+	name, ok := strings.CutPrefix(role, "assistant to=")
+	return ok && name != "" && !strings.ContainsAny(name, " \t\r\n>\"")
 }
 
 func nextFrame(s string) (int, string) {

@@ -47,7 +47,9 @@ func (Parser) Name() string { return name }
 
 // NewStateMachine returns a fresh per-slot streaming state machine.
 func (Parser) NewStateMachine() parsers.StateMachine {
-	return &stateMachine{status: parsers.ChannelNone}
+	sm := &stateMachine{}
+	sm.Reset()
+	return sm
 }
 
 // ToolCall extracts JSON tool calls from the GPT-OSS Harmony format and

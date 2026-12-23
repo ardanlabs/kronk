@@ -16,6 +16,7 @@ type stateMachine struct {
 	status  parsers.Channel
 	pending string
 	queue   []parsers.Result
+	special map[string]bool
 }
 
 // ReasoningPrefixes lists assistant prefixes that open reasoning.
@@ -31,14 +32,34 @@ func (sm *stateMachine) ReasoningEndMarker() string {
 
 // Reset returns the state machine to answer mode.
 func (sm *stateMachine) Reset() {
-	*sm = stateMachine{status: parsers.ChannelAnswer}
+	*sm = stateMachine{status: parsers.ChannelAnswer, special: sm.special}
 }
 
-// Classify classifies one decoded token.
+// SetTokenVocabulary records which reasoning markers require native controls.
+func (sm *stateMachine) SetTokenVocabulary(isSpecial func(string) bool) {
+	sm.special = map[string]bool{thinkOpen: isSpecial(thinkOpen), thinkClose: isSpecial(thinkClose)}
+}
+
+// Classify recognizes text markers and synthetic reasoning prefixes.
 func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
+	return sm.classify(content, []string{thinkOpen, thinkClose})
+}
+
+// ClassifyToken matches dedicated markers only as complete special tokens.
+func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Result, bool) {
+	markers := make([]string, 0, 2)
+	for _, marker := range [...]string{thinkOpen, thinkClose} {
+		if !sm.special[marker] || special && content == marker {
+			markers = append(markers, marker)
+		}
+	}
+	return sm.classify(content, markers)
+}
+
+func (sm *stateMachine) classify(content string, markers []string) (parsers.Result, bool) {
 	sm.pending += content
 	for sm.pending != "" {
-		at, marker := nextReasoningMarker(sm.pending)
+		at, marker := nextReasoningMarker(sm.pending, markers)
 		if at >= 0 {
 			sm.enqueue(sm.status, sm.pending[:at])
 			sm.pending = sm.pending[at+len(marker):]
@@ -50,7 +71,7 @@ func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
 			continue
 		}
 
-		keep := partialReasoningMarkerSuffix(sm.pending)
+		keep := partialReasoningMarkerSuffix(sm.pending, markers)
 		sm.enqueue(sm.status, sm.pending[:len(sm.pending)-keep])
 		sm.pending = sm.pending[len(sm.pending)-keep:]
 		break
@@ -59,10 +80,10 @@ func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
 	return sm.dequeue(), false
 }
 
-func nextReasoningMarker(content string) (int, string) {
+func nextReasoningMarker(content string, markers []string) (int, string) {
 	best := -1
 	var marker string
-	for _, candidate := range [...]string{thinkOpen, thinkClose} {
+	for _, candidate := range markers {
 		if at := strings.Index(content, candidate); at >= 0 && (best == -1 || at < best) {
 			best = at
 			marker = candidate
@@ -71,9 +92,9 @@ func nextReasoningMarker(content string) (int, string) {
 	return best, marker
 }
 
-func partialReasoningMarkerSuffix(content string) int {
+func partialReasoningMarkerSuffix(content string, markers []string) int {
 	best := 0
-	for _, marker := range [...]string{thinkOpen, thinkClose} {
+	for _, marker := range markers {
 		for size := 1; size < len(marker) && size <= len(content); size++ {
 			if strings.HasSuffix(content, marker[:size]) {
 				best = max(best, size)
