@@ -373,7 +373,9 @@ func stageDecisionParts(batch *extendedBatch, parts []decisionPart) ([][]int32, 
 			if allRows {
 				row.output = extendedBatchOutputEmbeddings
 			}
-			_, err := batch.addEntry(row, sequenceIDs)
+			// prepareDecisionMedia already copied the projector output. The
+			// scheduler owns these immutable Go rows through the decode.
+			_, err := batch.addOwnedEntry(row, sequenceIDs)
 			if err != nil {
 				return nil, fmt.Errorf("add part[%d] prefix row: %w", partIndex, err)
 			}

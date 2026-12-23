@@ -60,6 +60,40 @@ func decisionD1Labels(typ DecisionQuestionType, options []systemOneOption, choic
 		return true
 	}
 	var pool []string
+	for i, option := range options {
+		var code string
+		switch {
+		case letters:
+			code = option.name
+		case len(options) <= 26:
+			code = string(rune('A' + i))
+		default:
+			code = choiceCode(i)
+		}
+		if take(code) {
+			continue
+		}
+		if pool == nil {
+			pool = d1FallbackLabels()
+		}
+		idx := slices.IndexFunc(pool, take)
+		if idx < 0 {
+			return nil, nil, fmt.Errorf("%w: no single-token label left for %d options", ErrDecisionRequest, len(options))
+		}
+		// Rejected tokens cannot become available as the used set grows.
+		pool = pool[idx+1:]
+	}
+	// Reserve every bare label before accepting optional space-prefixed forms.
+	for i, label := range labels {
+		if token, ok := takeToken(" " + label); ok {
+			groups[i] = append(groups[i], token)
+		}
+	}
+	return labels, groups, nil
+}
+
+func d1FallbackLabels() []string {
+	pool := make([]string, 0, 26+100+26+200+26*26)
 	for c := 'A'; c <= 'Z'; c++ {
 		pool = append(pool, string(c))
 	}
@@ -77,26 +111,5 @@ func decisionD1Labels(typ DecisionQuestionType, options []systemOneOption, choic
 			pool = append(pool, string([]rune{a, b}))
 		}
 	}
-	for i, option := range options {
-		code := choiceCode(i)
-		if letters {
-			code = option.name
-		} else if len(options) <= 26 {
-			code = string(rune('A' + i))
-		}
-		if take(code) {
-			continue
-		}
-		found := slices.ContainsFunc(pool, take)
-		if !found {
-			return nil, nil, fmt.Errorf("%w: no single-token label left for %d options", ErrDecisionRequest, len(options))
-		}
-	}
-	// Reserve every bare label before accepting optional space-prefixed forms.
-	for i, label := range labels {
-		if token, ok := takeToken(" " + label); ok {
-			groups[i] = append(groups[i], token)
-		}
-	}
-	return labels, groups, nil
+	return pool
 }

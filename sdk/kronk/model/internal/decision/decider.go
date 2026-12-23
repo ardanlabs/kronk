@@ -39,6 +39,9 @@ func newFinalTokenRunner(m *Runtime) (finalTokenRunner, error) {
 func (r *finalTokenRunner) run(ctx context.Context, req DecisionRequest, questions []finalTokenQuestion, answer func(DecisionQuestion, []systemOneOption, []float64) DecisionAnswer) (DecisionResponse, error) {
 	work := make([]Work, len(questions))
 	for i, question := range questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		item, err := r.prepareQuestion(ctx, question)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", req.Questions[i].ID, err)
@@ -128,9 +131,12 @@ func newLabelDecider(m *Runtime) (labelDecider, error) {
 	return d, nil
 }
 
-func (d *labelDecider) questions(req DecisionRequest, state any) ([]finalTokenQuestion, error) {
+func (d *labelDecider) questions(ctx context.Context, req DecisionRequest, state any) ([]finalTokenQuestion, error) {
 	questions := make([]finalTokenQuestion, len(req.Questions))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		options, err := decisionDeciderOptions(question, false)
 		if err != nil {
 			return nil, fmt.Errorf("decision: question %q: %w", question.ID, err)

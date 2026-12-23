@@ -43,6 +43,9 @@ func (p *nimbleProtocol) Decide(ctx context.Context, req DecisionRequest) (Decis
 	questions := make([]jinja.Value, len(req.Questions))
 	optionsByQuestion := make([][]systemOneOption, len(req.Questions))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		options := decisionRawSystemOneOptions(question, false)
 		if len(options) > len(p.labelTokens) {
 			return DecisionResponse{}, fmt.Errorf("%w: question %q has %d options, nimble supports at most %d", ErrDecisionRequest, question.ID, len(options), len(p.labelTokens))
@@ -63,6 +66,9 @@ func (p *nimbleProtocol) Decide(ctx context.Context, req DecisionRequest) (Decis
 	work := make([]Work, len(req.Questions))
 	all := jinja.NewList(questions)
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		instructions, _ := questions[i].AsDict().Get("instructions")
 		options, _ := questions[i].AsDict().Get("options")
 		prompt, err := p.template.renderValues(D{

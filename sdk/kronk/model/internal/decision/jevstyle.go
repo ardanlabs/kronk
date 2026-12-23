@@ -3,6 +3,7 @@ package decision
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -71,10 +72,14 @@ func (p *jevStyleProtocol) Decide(ctx context.Context, req DecisionRequest) (Dec
 		return DecisionResponse{}, fmt.Errorf("decision: serialize state: %w", err)
 	}
 
+	prefix := p.renderer.stateTokens(state)
 	rendered := make([]jevStyleRendered, len(req.Questions))
 	work := make([]Work, len(req.Questions))
 	for i, question := range req.Questions {
-		rendered[i], err = p.renderer.render(state, question)
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
+		rendered[i], err = p.renderer.render(prefix, question)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
@@ -109,7 +114,13 @@ func (p *jevStyleProtocol) Decide(ctx context.Context, req DecisionRequest) (Dec
 	}, nil
 }
 
-func (r jevStyleRenderer) render(state string, question DecisionQuestion) (jevStyleRendered, error) {
+func (r jevStyleRenderer) stateTokens(state string) []llama.Token {
+	tokens := r.encode("State:\n")
+	tokens = append(tokens, r.encode(state)...)
+	return append(tokens, r.encode("\n\n")...)
+}
+
+func (r jevStyleRenderer) render(prefix []llama.Token, question DecisionQuestion) (jevStyleRendered, error) {
 	instructions, err := jevStyleText(question.Instructions)
 	if err != nil {
 		return jevStyleRendered{}, err
@@ -145,11 +156,8 @@ func (r jevStyleRenderer) render(state string, question DecisionQuestion) (jevSt
 		return jevStyleRendered{}, fmt.Errorf("%w: question and options need %d tokens, head limit is %d", ErrDecisionBudget, len(head), r.headMax)
 	}
 
-	tokens := r.encode("State:\n")
-	tokens = append(tokens, r.encode(state)...)
-	tokens = append(tokens, r.encode("\n\n")...)
-	prefixLen := len(tokens)
-	tokens = append(tokens, head...)
+	prefixLen := len(prefix)
+	tokens := slices.Concat(prefix, head)
 	if len(tokens) > r.maxLen {
 		return jevStyleRendered{}, fmt.Errorf("%w: input needs %d tokens (state %d, head %d), limit is %d", ErrDecisionBudget, len(tokens), prefixLen, len(head), r.maxLen)
 	}

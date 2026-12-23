@@ -1,8 +1,11 @@
 package decision
 
 import (
+	"context"
+	"errors"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
@@ -21,7 +24,7 @@ func TestJevStyleRenderer(t *testing.T) {
 	}
 	renderer := jevStyleRenderer{encode: encode, maxLen: 1_000, headMax: 500}
 
-	got, err := renderer.render("customer is angry", DecisionQuestionChoice(
+	got, err := renderer.render(renderer.stateTokens("customer is angry"), DecisionQuestionChoice(
 		"route",
 		"Where should this go?",
 		DecisionQuestionOpt("billing", "money"),
@@ -46,6 +49,57 @@ func TestJevStyleRenderer(t *testing.T) {
 	}
 	if got.work.PrefixLen <= 0 || got.headTokens <= 0 || got.work.PrefixLen+got.headTokens != len(got.work.Tokens) {
 		t.Fatalf("token accounting: prefix=%d head=%d total=%d", got.work.PrefixLen, got.headTokens, len(got.work.Tokens))
+	}
+}
+
+func TestJevStyleSharedState(t *testing.T) {
+	req := DecisionRequest{State: "shared", Questions: []DecisionQuestion{
+		DecisionQuestionNoul("a", "first?", nil),
+		DecisionQuestionNoul("b", "second?", nil),
+	}}
+	for _, stop := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var states, heads int
+		encode := func(text string) []llama.Token {
+			switch {
+			case text == "shared":
+				states++
+				return []llama.Token{10}
+			case strings.HasPrefix(text, "Question "):
+				heads++
+				if stop {
+					cancel()
+				}
+				return []llama.Token{llama.Token(heads)}
+			}
+			return []llama.Token{0}
+		}
+		run := func(ctx context.Context, work []Work) ([][][]float32, error) {
+			if stop || len(work) != 2 {
+				t.Fatalf("run: canceled=%v, got %d questions, want two uncanceled questions", stop, len(work))
+			}
+			for i, w := range work {
+				if w.PrefixLen != 3 || w.Tokens[1] != 10 || w.Tokens[3] != llama.Token(i+1) {
+					t.Fatalf("question %d: got prefix length %d, tokens %v", i, w.PrefixLen, w.Tokens)
+				}
+			}
+			return [][][]float32{{{1, 0}, {0, 1}}, {{0, 1}, {1, 0}}}, nil
+		}
+		p := jevStyleProtocol{runtime: &Runtime{Run: run}, renderer: jevStyleRenderer{encode: encode, maxLen: 100, headMax: 50}}
+		resp, err := p.Decide(ctx, req)
+		if states != 1 {
+			t.Fatalf("state encodes: got %d, want 1", states)
+		}
+		if stop {
+			if !errors.Is(err, context.Canceled) || heads != 1 {
+				t.Fatalf("got %d heads, %v, want cancellation after first head", heads, err)
+			}
+			continue
+		}
+		if err != nil || resp.Answers["a"].Noul >= .5 || resp.Answers["b"].Noul <= .5 {
+			t.Fatalf("got %+v, %v, want opposite answers", resp, err)
+		}
 	}
 }
 

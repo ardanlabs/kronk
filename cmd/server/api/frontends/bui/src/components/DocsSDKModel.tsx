@@ -2603,7 +2603,7 @@ export default function DocsSDKModel() {
             <div className="doc-section" id="method-model-decision">
               <h4>Model.Decision</h4>
               <pre className="code-block">
-                <code>func (m *Model) Decision(ctx context.Context, req DecisionRequest) (DecisionResponse, error)</code>
+                <code>func (m *Model) Decision(ctx context.Context, req DecisionRequest) (_ DecisionResponse, err error)</code>
               </pre>
               <p className="doc-description">Decision evaluates a set of decision questions against shared state.</p>
             </div>

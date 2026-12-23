@@ -24,7 +24,7 @@ func (p *pplxDeciderProtocol) Decide(ctx context.Context, req DecisionRequest) (
 	if err != nil {
 		return DecisionResponse{}, fmt.Errorf("decision: serialize state: %w", err)
 	}
-	questions, err := p.questions(req, escapeDecisionSpecial(text))
+	questions, err := p.questions(ctx, req, escapeDecisionSpecial(text))
 	if err != nil {
 		return DecisionResponse{}, err
 	}

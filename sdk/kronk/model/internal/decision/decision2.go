@@ -49,6 +49,9 @@ func (p *decision2Protocol) Decide(ctx context.Context, req DecisionRequest) (De
 	work := make([]Work, len(req.Questions))
 	optionsByQuestion := make([][]systemOneOption, len(work))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		options, err := decisionDeciderOptions(question, false)
 		if err != nil {
 			return DecisionResponse{}, err

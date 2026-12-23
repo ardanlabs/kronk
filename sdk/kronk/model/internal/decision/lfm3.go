@@ -42,7 +42,7 @@ func newLFM3D1Protocol(m *Runtime) (*lfm3D1Protocol, error) {
 }
 
 func (p *lfm3D1Protocol) Decide(ctx context.Context, req DecisionRequest) (DecisionResponse, error) {
-	questions, err := p.questions(req)
+	questions, err := p.questions(ctx, req)
 	if err != nil {
 		return DecisionResponse{}, err
 	}
@@ -137,9 +137,12 @@ func (p *lfm3D1Protocol) runQuestions(ctx context.Context, req DecisionRequest, 
 	return p.runWork(ctx, req, questions, work, answerLFM3D1Question)
 }
 
-func (p *lfm3D1Protocol) questions(req DecisionRequest) ([]finalTokenQuestion, error) {
+func (p *lfm3D1Protocol) questions(ctx context.Context, req DecisionRequest) ([]finalTokenQuestion, error) {
 	questions := make([]finalTokenQuestion, len(req.Questions))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		options, err := decisionDeciderOptions(question, true)
 		if err != nil {
 			return nil, fmt.Errorf("decision: question %q: %w", question.ID, err)

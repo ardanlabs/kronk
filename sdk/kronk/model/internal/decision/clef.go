@@ -71,6 +71,9 @@ func (p *clefProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 	optionsByQuestion := make([][]systemOneOption, len(req.Questions))
 	totalOptions := 0
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		if _, spoken := question.Instructions.(DecisionAudioInstructions); spoken {
 			return DecisionResponse{}, fmt.Errorf("%w: Clef requires text or structured instructions; audio is supported only in state files", ErrDecisionRequest)
 		}
@@ -140,6 +143,9 @@ func (p *clefProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 	questionIndex := 0
 	optionCount := 0
 	for _, piece := range pieces {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		if len(files) > 0 && strings.Contains(piece, marker) {
 			return DecisionResponse{}, fmt.Errorf("%w: image marker outside the decision media prefix", ErrDecisionRequest)
 		}

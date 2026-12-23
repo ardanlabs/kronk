@@ -72,6 +72,9 @@ func (p *openJEVProtocol) Decide(ctx context.Context, req DecisionRequest) (Deci
 	var passes []openJEVPass
 	var work []Work
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		plan, err := prepareOpenJEVQuestion(question)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)

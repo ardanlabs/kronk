@@ -47,6 +47,9 @@ func (p *lfm2D1OmniProtocol) Decide(ctx context.Context, req DecisionRequest) (D
 	optionsByQuestion := make([][]systemOneOption, len(req.Questions))
 	work := make([]Work, len(req.Questions))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		options := question.Options
 		switch question.Type {
 		case DecisionQuestionTypeScore:

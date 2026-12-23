@@ -41,12 +41,15 @@ func (p *lfm3D1OmniProtocol) Decide(ctx context.Context, req DecisionRequest) (D
 			text.Questions[i].Instructions = ""
 		}
 	}
-	questions, err := p.questions(text)
+	questions, err := p.questions(ctx, text)
 	if err != nil {
 		return DecisionResponse{}, err
 	}
 	stateFiles := slices.Concat(req.Images, req.Files)
 	for i := range questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		files := stateFiles
 		audio, spoken := req.Questions[i].Instructions.(DecisionAudioInstructions)
 		if spoken {

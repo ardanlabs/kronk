@@ -62,6 +62,9 @@ func (p *layaProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 	optionsByQuestion := make([][]systemOneOption, len(req.Questions))
 	work := make([]Work, len(req.Questions))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		options, err := decisionSystemOneOptions(question)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
