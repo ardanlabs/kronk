@@ -258,7 +258,7 @@ how to recognize successful and interrupted streams.
 
 | JSON key               | Type    | Baseline         | Behavior                                                                                        |
 | ---------------------- | ------- | ---------------- | ----------------------------------------------------------------------------------------------- |
-| `enable_thinking`      | boolean | `true`           | Requests or suppresses thinking on compatible models. Structured output changes the default.    |
+| `enable_thinking`      | boolean | template default | Requests or suppresses thinking on compatible models. Structured output changes the default.    |
 | `reasoning_effort`     | string  | template default | Requests a model-specific level such as `none`, `minimal`, `low`, `medium`, `high`, or `xhigh`. |
 | `chat_template_kwargs` | object  | model defaults   | Supplies variables used by the selected chat template.                                          |
 
@@ -276,6 +276,13 @@ not change sampling. Put sampling controls at the top level.
 
 Model-specific examples:
 
+- Gemma 4 and Qwen3.5-0.8B templates in the catalog default to thinking off.
+  Send `"enable_thinking": true` to request thinking.
+- Qwen4 accepts `off`, `low`, `high`, and `xhigh`. With `enable_thinking`
+  unset, `"reasoning_effort": "off"` disables thinking. If the model config
+  sets `reasoning_effort: low`, override it with `"off"` when disabling
+  thinking, including for JSON schema requests. The template rejects `none`
+  and conflicting settings.
 - Strict Mistral templates that support only `none` and `high` treat other
   nonempty efforts as `high`.
 - NemoChonk Nano accepts `low`, `high` (default), and `max`. Its template

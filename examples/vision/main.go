@@ -170,11 +170,12 @@ func performChat(ctx context.Context, krn *kronk.Kronk, question string, imageFi
 	fmt.Printf("\nQuestion: %s\n", question)
 
 	d := model.D{
-		"messages":    model.ImageMessage(question, image, "jpg"),
-		"temperature": 0.7,
-		"top_p":       0.9,
-		"top_k":       40,
-		"max_tokens":  2048,
+		"messages":        model.ImageMessage(question, image, "jpg"),
+		"enable_thinking": true,
+		"temperature":     0.7,
+		"top_p":           0.9,
+		"top_k":           40,
+		"max_tokens":      2048,
 		"stream_options": model.D{
 			"include_usage": true,
 		},

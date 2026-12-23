@@ -188,11 +188,12 @@ func acquireAndSee(p *pool.Pool) error {
 	fmt.Printf("\nQuestion: %s\n", question)
 
 	d := model.D{
-		"messages":    model.ImageMessage(question, image, "jpeg"),
-		"temperature": 0.7,
-		"top_p":       0.9,
-		"top_k":       40,
-		"max_tokens":  2048,
+		"messages":        model.ImageMessage(question, image, "jpeg"),
+		"enable_thinking": true,
+		"temperature":     0.7,
+		"top_p":           0.9,
+		"top_k":           40,
+		"max_tokens":      2048,
 	}
 
 	ch, err := krn.ChatStreaming(ctx, d)

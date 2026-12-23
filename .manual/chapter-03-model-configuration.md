@@ -1032,10 +1032,14 @@ remain top-level and are resolved separately:
 
 ```yaml
 unsloth/gemma-4-26B-A4B-it-UD-Q8_K_XL:
+  sampling-parameters:
+    enable_thinking: true
   chat-template-kwargs:
     preserve_thinking: true
 ```
 
+`enable_thinking` requests thinking for the next answer. Omit it to let the
+template choose when the request does not specify a value or constrain output.
 `preserve_thinking` is template-only. Requests should send it inside
 `chat_template_kwargs`; it is not a sampling parameter.
 

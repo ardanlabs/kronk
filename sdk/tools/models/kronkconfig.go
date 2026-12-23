@@ -132,7 +132,6 @@ func (s SamplingConfig) WithDefaults() SamplingConfig {
 		XtcProbability: model.DefXtcProbability,
 		XtcThreshold:   model.DefXtcThreshold,
 		XtcMinKeep:     model.DefXtcMinKeep,
-		EnableThinking: model.DefEnableThinking,
 	}
 
 	if s.Temperature == 0 {
@@ -173,9 +172,6 @@ func (s SamplingConfig) WithDefaults() SamplingConfig {
 	}
 	if s.XtcMinKeep == 0 {
 		s.XtcMinKeep = defaults.XtcMinKeep
-	}
-	if s.EnableThinking == "" {
-		s.EnableThinking = defaults.EnableThinking
 	}
 	return s
 }
@@ -218,9 +214,6 @@ func (s SamplingConfig) WithMetadataDefaults(metadata map[string]string) Samplin
 	}
 	if s.XtcMinKeep == 0 {
 		s.XtcMinKeep = model.DefXtcMinKeep
-	}
-	if s.EnableThinking == "" {
-		s.EnableThinking = model.DefEnableThinking
 	}
 	return s
 }

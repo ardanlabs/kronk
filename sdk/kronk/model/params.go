@@ -33,10 +33,8 @@ const (
 	// of -1 uses the full context.
 	DefDryPenaltyLast = -1
 
-	// DefEnableThinking determines if the model should think or not. It is used for
-	// most non-GPT models. It accepts 1, t, T, TRUE, true, True, 0, f, F, FALSE,
-	// false, False.
-	DefEnableThinking = ThinkingEnabled
+	// DefEnableThinking leaves the choice to the chat template.
+	DefEnableThinking = ""
 
 	// DefFrequencyPenalty penalizes tokens proportionally to how often they have
 	// appeared in the output. Higher values more strongly discourage frequent
@@ -245,9 +243,8 @@ type Params struct {
 	// probability distribution of possible next tokens. Default is 1.0.
 	Temperature float32 `json:"temperature"`
 
-	// Thinking determines if the model should think or not. It is used for most
-	// non-GPT models. It accepts 1, t, T, TRUE, true, True, 0, f, F, FALSE,
-	// false, False. Default is "true".
+	// Thinking requests ThinkingEnabled or ThinkingDisabled. An empty value
+	// leaves the choice to the chat template unless a grammar disables thinking.
 	Thinking string `json:"enable_thinking"`
 
 	// TopK limits the pool of possible next tokens to the K number of most
@@ -468,12 +465,6 @@ func (m *Model) adjustParams(p Params, request D) Params {
 			p.Temperature = m.cfg.DefaultParams.Temperature
 		}
 	}
-	if p.Thinking == "" {
-		p.Thinking = DefEnableThinking
-		if m.paramsResolved {
-			p.Thinking = m.cfg.DefaultParams.Thinking
-		}
-	}
 	if !requested("top_k") && !m.paramsResolved && p.TopK == 0 {
 		p.TopK = DefTopK
 	}
@@ -543,9 +534,6 @@ func resolveSamplingDefaults(p Params, metadata map[string]string, contextWindow
 	}
 	if p.Temperature == 0 {
 		p.Temperature = samplingMetadataFloat32(metadata, "general.sampling.temp", DefTemp)
-	}
-	if p.Thinking == "" {
-		p.Thinking = DefEnableThinking
 	}
 	if p.TopK == 0 {
 		p.TopK = samplingMetadataInt32(metadata, "general.sampling.top_k", DefTopK)

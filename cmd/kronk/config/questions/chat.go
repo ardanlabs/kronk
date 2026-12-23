@@ -91,8 +91,7 @@ func Chat() []Question {
 			About:   "Used when a request doesn't say. A request can still turn thinking on or off.",
 			Tip:     "Thinking helps with hard problems and code, but answers take longer and use more tokens.",
 			Options: yesNo,
-			Def:     text("yes"),
-			Same:    "true",
+			Def:     text("the template's choice"),
 			show:    func(f source.Facts, a *Answers) bool { return f.Template(a.Value("template")).Reads("enable_thinking") },
 		},
 		{

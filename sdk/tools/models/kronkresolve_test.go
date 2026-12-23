@@ -709,6 +709,9 @@ func TestSamplingConfigWithMetadataDefaults(t *testing.T) {
 	if want := int32(-1); got.DryPenaltyLast != want {
 		t.Errorf("DryPenaltyLast: got %d, want Kronk fallback %d", got.DryPenaltyLast, want)
 	}
+	if got.EnableThinking != "" {
+		t.Errorf("EnableThinking: got %q, want template default", got.EnableThinking)
+	}
 	if got.ReasoningEffort != "" {
 		t.Errorf("ReasoningEffort: got %q, want template default", got.ReasoningEffort)
 	}
@@ -729,8 +732,11 @@ func TestSamplingConfigWithMetadataDefaults(t *testing.T) {
 	}
 }
 
-func TestSamplingConfigWithDefaultsLeavesReasoningEffortUnset(t *testing.T) {
+func TestSamplingConfigWithDefaultsLeavesThinkingAndEffortUnset(t *testing.T) {
 	got := (SamplingConfig{}).WithDefaults()
+	if got.EnableThinking != "" {
+		t.Errorf("EnableThinking: got %q, want template default", got.EnableThinking)
+	}
 	if got.ReasoningEffort != "" {
 		t.Errorf("ReasoningEffort: got %q, want template default", got.ReasoningEffort)
 	}

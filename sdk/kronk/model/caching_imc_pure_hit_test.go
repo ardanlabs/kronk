@@ -124,7 +124,7 @@ func TestIMCRenderFingerprintChangesWithInputs(t *testing.T) {
 	baseTools := []D{{"type": "function", "function": D{"name": "get_weather"}}}
 	baseD := D{
 		"tools":                baseTools,
-		"enable_thinking":      true,
+		"enable_thinking":      false,
 		"reasoning_effort":     ReasoningEffortMedium,
 		"chat_template_kwargs": D{"custom_mode": "a", "preserve_thinking": true},
 	}
@@ -150,7 +150,15 @@ func TestIMCRenderFingerprintChangesWithInputs(t *testing.T) {
 			name: "enable_thinking flips",
 			mut: func() (*Model, D, []D) {
 				d := maps.Clone(baseD)
-				d["enable_thinking"] = false
+				d["enable_thinking"] = true
+				return m, d, baseMsgs
+			},
+		},
+		{
+			name: "enable_thinking omitted",
+			mut: func() (*Model, D, []D) {
+				d := maps.Clone(baseD)
+				delete(d, "enable_thinking")
 				return m, d, baseMsgs
 			},
 		},

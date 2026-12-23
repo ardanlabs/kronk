@@ -1098,9 +1098,8 @@ export default function DocsSDKModel() {
 	// probability distribution of possible next tokens. Default is 1.0.
 	Temperature float32 \`json:"temperature"\`
 
-	// Thinking determines if the model should think or not. It is used for most
-	// non-GPT models. It accepts 1, t, T, TRUE, true, True, 0, f, F, FALSE,
-	// false, False. Default is "true".
+	// Thinking requests ThinkingEnabled or ThinkingDisabled. An empty value
+	// leaves the choice to the chat template unless a grammar disables thinking.
 	Thinking string \`json:"enable_thinking"\`
 
 	// TopK limits the pool of possible next tokens to the K number of most
@@ -3006,10 +3005,8 @@ export default function DocsSDKModel() {
 	// of -1 uses the full context.
 	DefDryPenaltyLast = -1
 
-	// DefEnableThinking determines if the model should think or not. It is used for
-	// most non-GPT models. It accepts 1, t, T, TRUE, true, True, 0, f, F, FALSE,
-	// false, False.
-	DefEnableThinking = ThinkingEnabled
+	// DefEnableThinking leaves the choice to the chat template.
+	DefEnableThinking = ""
 
 	// DefFrequencyPenalty penalizes tokens proportionally to how often they have
 	// appeared in the output. Higher values more strongly discourage frequent

@@ -1165,9 +1165,11 @@ malina-models:
           <h4 id="per-model-chat-template-defaults">Per-model chat-template defaults</h4>
           <p><code>chat-template-kwargs</code> supplies model-specific Jinja variables independently from sampling defaults. Request-level <code>chat_template_kwargs</code> override matching model defaults. First-class request parameters such as <code>reasoning_effort</code> remain top-level and are resolved separately:</p>
           <pre className="code-block"><code className="language-yaml">{`unsloth/gemma-4-26B-A4B-it-UD-Q8_K_XL:
+  sampling-parameters:
+    enable_thinking: true
   chat-template-kwargs:
     preserve_thinking: true`}</code></pre>
-          <p><code>preserve_thinking</code> is template-only. Requests should send it inside <code>chat_template_kwargs</code>; it is not a sampling parameter.</p>
+          <p><code>enable_thinking</code> requests thinking for the next answer. Omit it to let the template choose when the request does not specify a value or constrain output. <code>preserve_thinking</code> is template-only. Requests should send it inside <code>chat_template_kwargs</code>; it is not a sampling parameter.</p>
           <p>Only templates that reference a key respond to it. For example, Gemma 4 uses <code>preserve_thinking</code> to retain reasoning from earlier assistant messages that contain tool calls. This can make rendered prompts more stable across user turns, but it increases input-token use and does not change Gemma's separate look-ahead behavior at some assistant/tool boundaries.</p>
           <p><code>MODEL-CONFIG</code> and per-request <code>FINAL-PARAMS</code> logs include the effective template-kwarg keys. Boolean values are shown directly so settings such as <code>preserve_thinking=true</code> can be verified; arbitrary non-boolean values are reported as <code>configured</code> instead of being written to logs.</p>
           <h3 id="38-complete-example-and-key-reference">3.8 Complete Example and Key Reference</h3>
@@ -5433,7 +5435,7 @@ Lowest    Kronk baseline`}</code></pre>
               <tr>
                 <td><code>enable_thinking</code></td>
                 <td>boolean</td>
-                <td><code>true</code></td>
+                <td>template default</td>
                 <td>Requests or suppresses thinking on compatible models. Structured output changes the default.</td>
               </tr>
               <tr>
@@ -5454,6 +5456,8 @@ Lowest    Kronk baseline`}</code></pre>
           <p>Request <code>chat_template_kwargs</code> override matching keys in the model's <code>chat-template-kwargs</code>. The object cannot contain another <code>chat_template_kwargs</code> key. Top-level <code>enable_thinking</code> wins over <code>enable_thinking</code> in the merged template arguments. Other template variables only affect templates that use them. For example, setting <code>temperature</code> inside <code>chat_template_kwargs</code> does not change sampling. Put sampling controls at the top level.</p>
           <p>Model-specific examples:</p>
           <ul>
+            <li>Gemma 4 and Qwen3.5-0.8B templates in the catalog default to thinking off. Send <code>"enable_thinking": true</code> to request thinking.</li>
+            <li>Qwen4 accepts <code>off</code>, <code>low</code>, <code>high</code>, and <code>xhigh</code>. With <code>enable_thinking</code> unset, <code>"reasoning_effort": "off"</code> disables thinking. If the model config sets <code>reasoning_effort: low</code>, override it with <code>"off"</code> when disabling thinking, including for JSON schema requests. The template rejects <code>none</code> and conflicting settings.</li>
             <li>Strict Mistral templates that support only <code>none</code> and <code>high</code> treat other nonempty efforts as <code>high</code>.</li>
             <li>NemoChonk Nano accepts <code>low</code>, <code>high</code> (default), and <code>max</code>. Its template cannot disable thinking. Kronk maps <code>none</code> and <code>minimal</code> to <code>low</code>, <code>xhigh</code> to <code>max</code>, and other unsupported efforts such as <code>medium</code> to <code>high</code>.</li>
             <li>Beam treats <code>none</code> as <code>minimal</code>.</li>

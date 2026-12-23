@@ -321,11 +321,10 @@ func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
 
 	p = m.adjustParams(p, d)
 
-	// Mirror the resolved enable_thinking into d as a normalized bool. The
-	// Jinja chat template reads d["enable_thinking"] directly to decide
-	// whether to inject <think> tokens into the prompt, and Jinja's
-	// "is true"/"is false" tests require a real bool, not a string.
-	d["enable_thinking"] = p.Thinking == ThinkingEnabled
+	// Templates distinguish an undefined enable_thinking from both boolean values.
+	if p.Thinking != "" {
+		d["enable_thinking"] = p.Thinking == ThinkingEnabled
+	}
 
 	// Mirror an explicitly configured reasoning_effort back into d so any
 	// parser-level coercion is visible to the Jinja template, which reads
