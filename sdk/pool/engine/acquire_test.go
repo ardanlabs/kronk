@@ -986,6 +986,41 @@ func TestTTLDisabled(t *testing.T) {
 	}
 }
 
+type ramBudgetLoader struct{ preparedLoader }
+
+func (pl *ramBudgetLoader) Plan(_ context.Context, req loader.LoadRequest) (resman.PlanRequest, error) {
+	return resman.PlanRequest{Key: req.Key, RAMBytes: pl.ramBytes}, nil
+}
+
+func TestAcquireZeroRAMBudgetKeepsResident(t *testing.T) {
+	rm, err := resman.New(resman.Config{
+		Snapshot:      resman.Snapshot{RAMBytes: 16 * GiB, UnifiedMemory: true},
+		BudgetPercent: 5,
+	})
+	if err != nil {
+		t.Fatalf("resman.New: %v", err)
+	}
+	pl := &ramBudgetLoader{}
+	pl.handles = make(map[string]*preparedHandle)
+	p, err := New(Config{Log: func(context.Context, string, ...any) {}, Resman: rm, MaxItems: 1}, pl)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "resident", Key: "resident"}); err != nil {
+		t.Fatalf("Acquire resident: %v", err)
+	}
+	pl.ramBytes = 20 * GiB
+	if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "large", Key: "large"}); !errors.Is(err, resman.ErrNoCapacity) {
+		t.Errorf("Acquire large: got %v, want ErrNoCapacity", err)
+	}
+	if got := pl.handles["resident"].unloadCalls.Load(); got != 0 || pl.handles["large"] != nil {
+		t.Errorf("got %d unloads and large handle %p, want 0 and nil", got, pl.handles["large"])
+	}
+	if err := p.Shutdown(t.Context()); err != nil {
+		t.Errorf("Shutdown: %v", err)
+	}
+}
+
 func TestTTLDisabledStillAllowsCapacityEviction(t *testing.T) {
 	pl := &preparedLoader{handles: make(map[string]*preparedHandle)}
 	p, err := New(Config{

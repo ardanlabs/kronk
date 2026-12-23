@@ -199,9 +199,8 @@ func (m *Manager) Reserve(req PlanRequest) (Ticket, LoadPlan, error) {
 		return Ticket{}, LoadPlan{}, err
 	}
 
-	if plan.RAMBytes > 0 && m.ramBudget > 0 && m.ramUsed+plan.RAMBytes > m.ramBudget {
-		return Ticket{}, LoadPlan{}, fmt.Errorf("reserve: RAM[used=%d + need=%d > budget=%d]: %w",
-			m.ramUsed, plan.RAMBytes, m.ramBudget, ErrNoCapacity)
+	if err := m.checkRAM(plan.RAMBytes, m.ramUsed); err != nil {
+		return Ticket{}, LoadPlan{}, fmt.Errorf("reserve: %w", err)
 	}
 
 	for _, alloc := range plan.Per {
@@ -280,6 +279,19 @@ func (m *Manager) Usage() Usage {
 
 // =============================================================================
 
+// RAMFeasible reports whether req fits the RAM budget with no reservations.
+// An unknown RAM total imposes no limit, unlike a known zero budget.
+func (m *Manager) RAMFeasible(req PlanRequest) error {
+	return m.checkRAM(req.RAMBytes, 0)
+}
+
+func (m *Manager) checkRAM(need, used int64) error {
+	if m.ramTotal > 0 && need > m.ramBudget-used {
+		return fmt.Errorf("RAM[used=%d + need=%d > budget=%d]: %w", used, need, m.ramBudget, ErrNoCapacity)
+	}
+	return nil
+}
+
 // VRAMFeasible reports whether req's VRAM footprint could ever be placed
 // if the manager held no other reservations — i.e. it runs the exact same
 // placement logic as Reserve, but against each device's full budget rather
@@ -295,7 +307,7 @@ func (m *Manager) Usage() Usage {
 // split the manager would compute (single-device, pinned, explicit split,
 // or auto-split across all GPUs).
 //
-// RAM is the caller's concern; VRAMFeasible only reasons about GPU memory.
+// Use RAMFeasible separately for system memory.
 func (m *Manager) VRAMFeasible(req PlanRequest) error {
 	if req.VRAMBytes <= 0 && len(req.DeviceBytes) == 0 {
 		return nil
@@ -400,6 +412,25 @@ func (m *Manager) planLocked(req PlanRequest, avail []int64) (LoadPlan, error) {
 	return plan, nil
 }
 
+// resolveDevicesLocked ensures each GPU is charged at most once before
+// comparing any individual allocation against its available capacity.
+func (m *Manager) resolveDevicesLocked(names []string) ([]DeviceAllocation, error) {
+	per := make([]DeviceAllocation, len(names))
+	seen := make(map[int]bool, len(names))
+	for i, name := range names {
+		idx, ok := m.deviceByName[name]
+		if !ok {
+			return nil, fmt.Errorf("plan: device[%s]: %w", name, ErrUnknownDevice)
+		}
+		if seen[idx] {
+			return nil, fmt.Errorf("plan: duplicate device[%s]: %w", name, ErrInvalidPlan)
+		}
+		seen[idx] = true
+		per[i] = DeviceAllocation{Index: idx, Name: name}
+	}
+	return per, nil
+}
+
 // planSplitLocked handles the multi-device case. When TensorSplit is supplied
 // it is used as the proportion vector; otherwise the request is split
 // proportional to each listed device's TotalBytes (matching llama.cpp's
@@ -410,6 +441,10 @@ func (m *Manager) planSplitLocked(req PlanRequest, plan LoadPlan, avail []int64)
 			len(req.Devices), len(req.TensorSplit), ErrInvalidPlan)
 	}
 
+	per, err := m.resolveDevicesLocked(req.Devices)
+	if err != nil {
+		return LoadPlan{}, err
+	}
 	weights := make([]float64, len(req.Devices))
 	var sum float64
 
@@ -425,13 +460,8 @@ func (m *Manager) planSplitLocked(req PlanRequest, plan LoadPlan, avail []int64)
 		}
 
 	default:
-		for i, name := range req.Devices {
-			idx, ok := m.deviceByName[name]
-			if !ok {
-				return LoadPlan{}, fmt.Errorf("plan: device[%s]: %w", name, ErrUnknownDevice)
-			}
-
-			weights[i] = float64(m.devices[idx].TotalBytes)
+		for i, alloc := range per {
+			weights[i] = float64(m.devices[alloc.Index].TotalBytes)
 			sum += weights[i]
 		}
 	}
@@ -440,15 +470,8 @@ func (m *Manager) planSplitLocked(req PlanRequest, plan LoadPlan, avail []int64)
 		return LoadPlan{}, fmt.Errorf("plan: tensor-split sum is zero: %w", ErrInvalidPlan)
 	}
 
-	plan.Per = make([]DeviceAllocation, 0, len(req.Devices))
 	var assigned int64
-
-	for i, name := range req.Devices {
-		idx, ok := m.deviceByName[name]
-		if !ok {
-			return LoadPlan{}, fmt.Errorf("plan: device[%s]: %w", name, ErrUnknownDevice)
-		}
-
+	for i, alloc := range per {
 		var bytes int64
 		if i == len(req.Devices)-1 {
 			// Assign the remainder to the last device so rounding never causes
@@ -459,13 +482,14 @@ func (m *Manager) planSplitLocked(req PlanRequest, plan LoadPlan, avail []int64)
 			assigned += bytes
 		}
 
-		if !fits(avail, idx, bytes) {
-			return LoadPlan{}, m.noCapacityErr(name, idx, bytes, avail)
+		if !fits(avail, alloc.Index, bytes) {
+			return LoadPlan{}, m.noCapacityErr(alloc.Name, alloc.Index, bytes, avail)
 		}
 
-		plan.Per = append(plan.Per, DeviceAllocation{Index: idx, Name: m.devices[idx].Name, Bytes: bytes})
+		per[i].Bytes = bytes
 	}
 
+	plan.Per = per
 	return plan, nil
 }
 
@@ -476,24 +500,22 @@ func (m *Manager) planDevicesLocked(req PlanRequest, plan LoadPlan, avail []int6
 		return LoadPlan{}, fmt.Errorf("plan: devices[%d] != device-bytes[%d]: %w", len(req.Devices), len(req.DeviceBytes), ErrInvalidPlan)
 	}
 
-	seen := make(map[int]bool, len(req.Devices))
+	per, err := m.resolveDevicesLocked(req.Devices)
+	if err != nil {
+		return LoadPlan{}, err
+	}
 	var assigned int64
-	for i, name := range req.Devices {
-		idx, ok := m.deviceByName[name]
-		if !ok {
-			return LoadPlan{}, fmt.Errorf("plan: device[%s]: %w", name, ErrUnknownDevice)
+	for i, bytes := range req.DeviceBytes {
+		if bytes < 0 || bytes > req.VRAMBytes-assigned {
+			return LoadPlan{}, fmt.Errorf("plan: invalid allocation for device[%s]: %w", per[i].Name, ErrInvalidPlan)
 		}
-		bytes := req.DeviceBytes[i]
-		if seen[idx] || bytes < 0 || bytes > req.VRAMBytes-assigned {
-			return LoadPlan{}, fmt.Errorf("plan: invalid allocation for device[%s]: %w", name, ErrInvalidPlan)
-		}
-		seen[idx] = true
 		assigned += bytes
-		plan.Per = append(plan.Per, DeviceAllocation{Index: idx, Name: name, Bytes: bytes})
+		per[i].Bytes = bytes
 	}
 	if assigned != req.VRAMBytes {
 		return LoadPlan{}, fmt.Errorf("plan: device bytes[%d] != vram[%d]: %w", assigned, req.VRAMBytes, ErrInvalidPlan)
 	}
+	plan.Per = per
 	for _, allocation := range plan.Per {
 		if !fits(avail, allocation.Index, allocation.Bytes) {
 			return LoadPlan{}, m.noCapacityErr(allocation.Name, allocation.Index, allocation.Bytes, avail)

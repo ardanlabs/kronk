@@ -179,7 +179,7 @@ func TestPlanSpeechMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := newLlama(log, mdls, nil, rm, devices.Devices{}, false)
-	cfg, err := model.ResolveSpeechConfig(model.Config{PtrNSeqMax: new(3), PtrSWAFull: new(true), PtrSpeech: &model.SpeechConfig{MaxFrames: 137}})
+	cfg, err := model.ResolveSpeechConfig(model.Config{ModelFiles: []string{filepath.Join(dir, "speech.gguf")}, PtrNSeqMax: new(3), PtrSWAFull: new(true), PtrSpeech: &model.SpeechConfig{MaxFrames: 137}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,17 +222,35 @@ func TestPlanFallbackReservesUnifiedModelWeights(t *testing.T) {
 	if err := mdls.BuildIndex(log, false); err != nil {
 		t.Fatal(err)
 	}
-	rm, err := resman.New(resman.Config{Snapshot: resman.Snapshot{RAMBytes: 1 << 30, UnifiedMemory: true}})
+	rm, err := resman.New(resman.Config{Snapshot: resman.Snapshot{RAMBytes: 1024, UnifiedMemory: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	l := newLlama(log, mdls, nil, rm, devices.Devices{}, false)
-	plan, err := l.Plan(context.Background(), loader.LoadRequest{Key: "fallback", ModelID: "test/fallback", Prepared: model.Config{PtrSWAFull: new(true)}})
+	cfg := model.Config{ModelFiles: []string{filepath.Join(dir, "fallback.gguf")}, PtrSWAFull: new(true)}
+	plan, err := l.Plan(t.Context(), loader.LoadRequest{Key: "fallback", ModelID: "test/fallback", Prepared: cfg})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if plan.RAMBytes != int64(data.Len()) || plan.VRAMBytes != 0 {
 		t.Fatalf("fallback reservation: got RAM/VRAM %d/%d, want %d/0", plan.RAMBytes, plan.VRAMBytes, data.Len())
+	}
+
+	// The catalog file fits, but the custom target behind the same ID does not.
+	custom := filepath.Join(t.TempDir(), "custom.gguf")
+	if err := os.WriteFile(custom, data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(custom, 2048); err != nil {
+		t.Fatal(err)
+	}
+	cfg.ModelFiles = []string{custom}
+	plan, err = l.Plan(t.Context(), loader.LoadRequest{Key: "test/fallback/playground/large", ModelID: "test/fallback", Custom: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rm.Reserve(plan); !errors.Is(err, resman.ErrNoCapacity) {
+		t.Fatalf("custom target reserved %d bytes: got %v, want ErrNoCapacity", plan.RAMBytes, err)
 	}
 }
 
@@ -539,7 +557,7 @@ func TestPlanLlamaProjectorWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	l := newLlama(log, mdls, nil, rm, devices.Devices{}, false)
-	cfg := model.Config{PtrContextWindow: new(256), PtrNSeqMax: new(1), PtrSWAFull: new(true)}
+	cfg := model.Config{ModelFiles: []string{filepath.Join(dir, "target.gguf")}, PtrContextWindow: new(256), PtrNSeqMax: new(1), PtrSWAFull: new(true)}
 	base, err := l.Plan(context.Background(), loader.LoadRequest{Key: "model", ModelID: "test/target", Prepared: cfg})
 	if err != nil {
 		t.Fatal(err)
@@ -559,10 +577,14 @@ func TestPlanLlamaProjectorWorkspace(t *testing.T) {
 
 	// A CPU backbone can still run its projector on the GPU. Three media
 	// slots and the metadata context each reserve 1024 F32 rows of width 2560.
-	cfg = model.Config{PtrContextWindow: new(256), PtrNSeqMax: new(3), PtrNGpuLayers: new(-1)}
+	cfg = model.Config{ModelFiles: []string{filepath.Join(dir, "generic.gguf")}, PtrContextWindow: new(256), PtrNSeqMax: new(3), PtrNGpuLayers: new(-1)}
 	base, err = l.Plan(t.Context(), loader.LoadRequest{Key: "model", ModelID: "test/generic", Prepared: cfg})
 	if err != nil {
 		t.Fatal(err)
+	}
+	custom, err := l.Plan(t.Context(), loader.LoadRequest{Key: "test/target/playground/custom", ModelID: "test/target", Custom: cfg})
+	if err != nil || custom.RAMBytes != base.RAMBytes {
+		t.Fatalf("custom target: got %d bytes, %v, want %d bytes", custom.RAMBytes, err, base.RAMBytes)
 	}
 	cfg.ProjFile = filepath.Join(dir, "batch.gguf")
 	for _, tt := range []struct {

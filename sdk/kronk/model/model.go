@@ -352,6 +352,10 @@ func (m *Model) prepareModelConfig(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("resolve speculation: %w", err)
 	}
+	if m.cfg.companionPrepared && m.cfg.speculationPlan != plan {
+		return errors.New("resolve speculation: companion selection changed after memory planning")
+	}
+	m.cfg.companionPrepared = false
 	m.cfg.speculationPlan = plan
 	return nil
 }

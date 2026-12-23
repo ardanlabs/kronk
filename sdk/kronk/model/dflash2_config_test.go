@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"maps"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	internalspec "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	"github.com/ardanlabs/kronk/sdk/kronk/vram"
+	"github.com/ardanlabs/kronk/sdk/pool/engine/resman"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
@@ -100,6 +102,9 @@ func TestDFlash2SelectionCompatibility(t *testing.T) {
 			writeTestGGUFWithTensors(t, draft, metadata, tensors...)
 			cfg := NewConfig(WithModelFiles([]string{target}), WithDrafterFile(draft))
 			cfg.PtrDraftModel = &DraftModelConfig{NDraft: tt.requested}
+			if tt.wantErr == "" {
+				t.Run("reservation", func(t *testing.T) { testDFlash2Reservation(t, cfg, tt.want) })
+			}
 			plan, err := resolveSpeculationPlan(t.Context(), nil, cfg)
 			wantSource := internalspec.SourceDFlash2
 			wantRows := 1 + tt.want
@@ -146,6 +151,59 @@ func TestDFlash2SelectionCompatibility(t *testing.T) {
 				t.Error("explicit DSpark accepted a selector companion")
 			}
 		})
+	}
+}
+
+func testDFlash2Reservation(t *testing.T, cfg Config, nDraft int) {
+	var targetOnly int64
+	for _, mode := range []SpeculationMode{SpeculationDisabled, SpeculationDFlash2, SpeculationAuto} {
+		cfg.Speculation = mode
+		prepared, err := ResolveCompanionConfig(t.Context(), nil, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		copies := RecurrentStateCopies(prepared, false)
+		input := vram.Config{ContextWindow: 128, Slots: 2, BytesPerElement: 2, RecurrentStateCopies: copies}
+		target, err := vram.FromFiles(prepared.ModelFiles, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		companion, err := CompanionMemory(prepared, input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		need := target.UnifiedFootprint() + companion.UnifiedFootprint()
+		if mode == SpeculationDisabled {
+			targetOnly = target.UnifiedFootprint()
+			if need != targetOnly || copies != 1 {
+				t.Fatalf("disabled: got %d bytes, %d copies, want %d bytes, 1 copy", need, copies, targetOnly)
+			}
+			continue
+		}
+		if copies != int64(1+nDraft) || companion.UnifiedFootprint() <= 0 || need <= targetOnly {
+			t.Fatalf("%s: got %d copies, %d companion bytes, %d total, want %d copies and more than %d bytes", mode, copies, companion.UnifiedFootprint(), need, 1+nDraft, targetOnly)
+		}
+
+		// Five percentage points of RAM headroom leave exactly the target budget.
+		rm, err := resman.New(resman.Config{BudgetPercent: 55, Snapshot: resman.Snapshot{UnifiedMemory: true, RAMBytes: 2 * targetOnly}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := rm.Usage().RAMBudget; got != targetOnly {
+			t.Fatalf("RAM budget: got %d, want %d", got, targetOnly)
+		}
+		if _, _, err := rm.Reserve(resman.PlanRequest{Key: "pair", RAMBytes: need}); !errors.Is(err, resman.ErrNoCapacity) {
+			t.Errorf("%s target-only budget: got %v, want ErrNoCapacity", mode, err)
+		}
+		m := Model{cfg: prepared}
+		if err := m.prepareModelConfig(t.Context()); err != nil {
+			t.Fatalf("%s load preparation: %v", mode, err)
+		}
+		m.cfg = prepared
+		m.cfg.Speculation = SpeculationDisabled
+		if err := m.prepareModelConfig(t.Context()); err == nil {
+			t.Errorf("%s load accepted a different mode after planning", mode)
+		}
 	}
 }
 

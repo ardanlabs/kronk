@@ -212,7 +212,7 @@ export default function DocsSDKPool() {
             <div className="doc-section" id="method-llama-prepare">
               <h4>Llama.Prepare</h4>
               <pre className="code-block">
-                <code>func (l *Llama) Prepare(_ context.Context, req loader.LoadRequest) (any, error)</code>
+                <code>func (l *Llama) Prepare(ctx context.Context, req loader.LoadRequest) (any, error)</code>
               </pre>
               <p className="doc-description">Prepare resolves the model configuration once for both planning and loading.</p>
             </div>

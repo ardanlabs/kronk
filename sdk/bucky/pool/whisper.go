@@ -64,8 +64,8 @@ func (w *Whisper) Prepare(_ context.Context, req loader.LoadRequest) (any, error
 //
 // The resident footprint is the shared weight file plus a per-state allowance
 // for each configured sequence. Queue depth is excluded because waiting calls
-// do not allocate states. The estimate is charged to VRAM when the resman has
-// GPUs and to system RAM otherwise.
+// do not allocate states. Charge the selected GPU when offloading to a
+// separately budgeted device and system RAM otherwise.
 func (w *Whisper) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRequest, error) {
 	cfg, err := w.configForRequest(req)
 	if err != nil {
@@ -83,7 +83,14 @@ func (w *Whisper) Plan(ctx context.Context, req loader.LoadRequest) (resman.Plan
 
 	stateOverhead := whisperStateOverhead * int64(cfg.NSeqMax)
 	total := size + stateOverhead
-	if w.resman.HasGPUs() {
+	if cfg.UseGPU && w.resman.HasGPUs() && !w.resman.UnifiedMemory() {
+		// Whisper numbers GPUs and iGPUs in GGML enumeration order, skipping
+		// CPU entries, just like the resource manager's device inventory.
+		devices := w.resman.Usage().Devices
+		if cfg.GPUDevice < 0 || int(cfg.GPUDevice) >= len(devices) {
+			return resman.PlanRequest{}, fmt.Errorf("plan: gpu-device[%d]: %w", cfg.GPUDevice, resman.ErrUnknownDevice)
+		}
+		planReq.Devices = []string{devices[cfg.GPUDevice].Name}
 		planReq.VRAMBytes = total
 	} else {
 		planReq.RAMBytes = total

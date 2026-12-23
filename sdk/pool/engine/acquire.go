@@ -397,13 +397,6 @@ func (c *Pool[H]) reserveWithEviction(ctx context.Context, newKey string, req re
 // every other reservation were released. The core must refuse to evict
 // in that case; otherwise it would gut the cache for nothing.
 func (c *Pool[H]) checkRequestFitsBudget(newKey string, req resman.PlanRequest) error {
-	usage := c.resman.Usage()
-
-	if req.RAMBytes > 0 && usage.RAMBudget > 0 && req.RAMBytes > usage.RAMBudget {
-		return fmt.Errorf("request[%s] needs ram=%s but max ram budget is %s: %w",
-			newKey, HumanBytes(req.RAMBytes), HumanBytes(usage.RAMBudget), resman.ErrNoCapacity)
-	}
-
 	// Delegate the VRAM verdict to the resman so the feasibility check
 	// runs the exact same placement logic Reserve will use — single
 	// device, pinned, explicit tensor split, or auto-split across all
@@ -413,6 +406,10 @@ func (c *Pool[H]) checkRequestFitsBudget(newKey string, req resman.PlanRequest) 
 	if err := c.resman.VRAMFeasible(req); err != nil {
 		return fmt.Errorf("request[%s] needs vram=%s: %w",
 			newKey, HumanBytes(req.VRAMBytes), err)
+	}
+
+	if err := c.resman.RAMFeasible(req); err != nil {
+		return fmt.Errorf("request[%s] needs ram=%s: %w", newKey, HumanBytes(req.RAMBytes), err)
 	}
 
 	return nil

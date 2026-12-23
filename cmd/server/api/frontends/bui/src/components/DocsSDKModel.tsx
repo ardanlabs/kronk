@@ -137,6 +137,14 @@ export default function DocsSDKModel() {
               <p className="doc-description">ParseChannel parses a registered channel name.</p>
             </div>
 
+            <div className="doc-section" id="func-resolvecompanionconfig">
+              <h4>ResolveCompanionConfig</h4>
+              <pre className="code-block">
+                <code>func ResolveCompanionConfig(ctx context.Context, log applog.Logger, cfg Config) (Config, error)</code>
+              </pre>
+              <p className="doc-description">ResolveCompanionConfig returns a copy with the companion selection used for memory planning. Pass the same configuration to the loader, which verifies the selection again before allocating native resources.</p>
+            </div>
+
             <div className="doc-section" id="func-resolvespeechconfig">
               <h4>ResolveSpeechConfig</h4>
               <pre className="code-block">
@@ -3385,6 +3393,7 @@ export default function DocsSDKModel() {
                 <li><a href="#func-verifyartifact">VerifyArtifact</a></li>
                 <li><a href="#func-verifyartifactwithlogger">VerifyArtifactWithLogger</a></li>
                 <li><a href="#func-parsechannel">ParseChannel</a></li>
+                <li><a href="#func-resolvecompanionconfig">ResolveCompanionConfig</a></li>
                 <li><a href="#func-resolvespeechconfig">ResolveSpeechConfig</a></li>
                 <li><a href="#func-parsedecisionprotocol">ParseDecisionProtocol</a></li>
                 <li><a href="#func-parsedecisionquestiontype">ParseDecisionQuestionType</a></li>

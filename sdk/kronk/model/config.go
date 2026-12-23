@@ -470,6 +470,7 @@ type Config struct {
 	nBatch                             int
 	nUBatch                            int
 	speculationPlan                    internalspec.Plan
+	companionPrepared                  bool
 }
 
 func (cfg Config) AdmissionTimeout() time.Duration {

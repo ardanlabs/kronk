@@ -92,12 +92,8 @@ func (l *Llama) ResolvedKronkConfig(modelID string) (model.Config, error) {
 }
 
 // Prepare resolves the model configuration once for both planning and loading.
-func (l *Llama) Prepare(_ context.Context, req loader.LoadRequest) (any, error) {
-	cfg, err := l.resolveConfig(req)
-	if err != nil {
-		return nil, err
-	}
-	return l.preparePlacement(cfg)
+func (l *Llama) Prepare(ctx context.Context, req loader.LoadRequest) (any, error) {
+	return l.configForRequest(ctx, req)
 }
 
 // Plan implements loader.Loader.Plan for the llama backend.
@@ -110,7 +106,7 @@ func (l *Llama) Prepare(_ context.Context, req loader.LoadRequest) (any, error) 
 // resident footprint and exposing the pool to OOM on multi-load
 // scenarios.
 func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRequest, error) {
-	cfg, err := l.configForRequest(req)
+	cfg, err := l.configForRequest(ctx, req)
 	if err != nil {
 		return resman.PlanRequest{}, fmt.Errorf("plan: %w", err)
 	}
@@ -164,7 +160,7 @@ func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRe
 		vramCfg.Speech = &vram.SpeechConfig{MaxFrames: int64(cfg.SpeechMaxFrames())}
 	}
 
-	result, source, err := predictResult(l.models, req.ModelID, vramCfg)
+	result, source, err := predictResult(req.ModelID, cfg, vramCfg)
 	if err != nil {
 		return resman.PlanRequest{}, fmt.Errorf("plan: modelID[%s]: %w", req.ModelID, err)
 	}
@@ -362,7 +358,7 @@ func (l *Llama) additionalMemory(plan *resman.PlanRequest, cfg model.Config, tar
 
 // Load implements loader.Loader.Load for the llama backend.
 func (l *Llama) Load(ctx context.Context, req loader.LoadRequest) (*kronk.Kronk, error) {
-	cfg, err := l.configForRequest(req)
+	cfg, err := l.configForRequest(ctx, req)
 	if err != nil {
 		return nil, fmt.Errorf("load: %w", err)
 	}
@@ -446,7 +442,7 @@ func (l *Llama) Load(ctx context.Context, req loader.LoadRequest) (*kronk.Kronk,
 // Vulkan also remains advisory because drivers without VK_EXT_memory_budget
 // report the whole heap as free.
 func (l *Llama) Validate(ctx context.Context, req loader.LoadRequest, _ *kronk.Kronk) error {
-	cfg, err := l.configForRequest(req)
+	cfg, err := l.configForRequest(ctx, req)
 	if err != nil {
 		return fmt.Errorf("validate: %w", err)
 	}
@@ -679,11 +675,15 @@ func (l *Llama) resolveConfig(req loader.LoadRequest) (model.Config, error) {
 	return cfg, nil
 }
 
-func (l *Llama) configForRequest(req loader.LoadRequest) (model.Config, error) {
+func (l *Llama) configForRequest(ctx context.Context, req loader.LoadRequest) (model.Config, error) {
 	if req.Prepared == nil {
 		cfg, err := l.resolveConfig(req)
 		if err != nil {
 			return cfg, err
+		}
+		cfg, err = model.ResolveCompanionConfig(ctx, l.log, cfg)
+		if err != nil {
+			return cfg, fmt.Errorf("resolve speculation: %w", err)
 		}
 		return l.preparePlacement(cfg)
 	}
@@ -803,8 +803,9 @@ func autoTuneGPUCapacity(cfg model.Config, devs []resman.DeviceUsage, budgets []
 // rerankers and embedders). The raw on-disk size is returned in
 // TotalVRAM so the caller's bucket-mapping logic still gates
 // concurrent loads, even though the breakdown is unavailable.
-func predictResult(m *models.Models, modelID string, cfg vram.Config) (vram.Result, string, error) {
-	v, estimateErr := m.CalculateVRAM(modelID, cfg)
+func predictResult(modelID string, target model.Config, cfg vram.Config) (vram.Result, string, error) {
+	// A custom workload can use different files than its catalog ID.
+	v, estimateErr := vram.FromFiles(target.ModelFiles, cfg)
 	if estimateErr == nil {
 		if cfg.Speech != nil && v.Input.Speech == nil {
 			return vram.Result{}, "", fmt.Errorf("predict-result: resolved speech runtime has no supported allocation family")
@@ -816,7 +817,7 @@ func predictResult(m *models.Models, modelID string, cfg vram.Config) (vram.Resu
 		return vram.Result{}, "", fmt.Errorf("predict-result: speech memory: %w", estimateErr)
 	}
 
-	info, err := m.ModelInformation(modelID)
+	info, err := models.ModelInfoFromPath(modelID, target.ModelFiles, target.ProjFile, target.DrafterFile)
 	if err != nil {
 		return vram.Result{}, "", fmt.Errorf("predict-result: model-information: %w", err)
 	}
