@@ -50,7 +50,6 @@ type decisionScheduler struct {
 	admissionCh chan struct{}
 	shutdownCh  chan struct{}
 	doneCh      chan struct{}
-	wg          sync.WaitGroup
 	stopped     atomic.Bool
 
 	submitMu  sync.Mutex
@@ -74,16 +73,17 @@ func newDecisionScheduler(engine *decisionEngine, queueDepth int) *decisionSched
 }
 
 func (s *decisionScheduler) start() {
-	s.wg.Add(1)
 	go s.processLoop()
 }
 
-func (s *decisionScheduler) stop() {
+// stop closes admission and returns the worker's completion signal. The
+// caller must observe completion before freeing the batch or context.
+func (s *decisionScheduler) stop() <-chan struct{} {
 	if s.stopped.CompareAndSwap(false, true) {
 		s.closeAdmission(errDecisionEngineStopped)
 		close(s.shutdownCh)
 	}
-	s.wg.Wait()
+	return s.doneCh
 }
 
 func (s *decisionScheduler) run(ctx context.Context, work []decisionWork) ([][][]float32, error) {
@@ -129,7 +129,6 @@ func (s *decisionScheduler) enqueue(ctx context.Context, job *decisionJob) error
 }
 
 func (s *decisionScheduler) processLoop() {
-	defer s.wg.Done()
 	defer close(s.doneCh)
 
 	active := make([]*decisionJob, 0, s.engine.maxSequences)
@@ -250,6 +249,7 @@ func completeCanceledDecisionJobs(jobs []*decisionJob) []*decisionJob {
 		active = append(active, job)
 	}
 
+	clear(jobs[len(active):])
 	return active
 }
 
@@ -286,6 +286,7 @@ func removeDecisionJobs(jobs, removedJobs []*decisionJob) []*decisionJob {
 		}
 	}
 
+	clear(jobs[len(remaining):])
 	return remaining
 }
 

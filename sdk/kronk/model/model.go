@@ -215,8 +215,9 @@ type Model struct {
 	modelInfo        ModelInfo
 	paramsResolved   bool
 	activeStreams    atomic.Int32
-	unloaded         atomic.Bool
-	retryUnload      atomic.Bool // Resume interrupted cleanup without reopening admission.
+	unloaded         atomic.Bool // Admission stays closed across interrupted unloads.
+	unloadMu         sync.Mutex
+	unloadComplete   bool // Protected by unloadMu; native cleanup cannot be repeated.
 	decodeMu         sync.Mutex
 	pendingDecode    bool // Protected by decodeMu; submitted target work may still be executing.
 	graphAllocations graphAllocationLog
@@ -547,7 +548,7 @@ func (m *Model) initRuntime(ctx context.Context) error {
 			return err
 		}
 		if err := initDecisionProtocol(m); err != nil {
-			m.decision.scheduler.stop()
+			<-m.decision.scheduler.stop()
 			batchErr := m.decision.batch.free()
 			m.decision = nil
 			llama.Free(m.lctx)
@@ -1345,30 +1346,39 @@ func autoDiscoverTemplate(modelID string, basePath string) (Template, bool) {
 	return Template{}, false
 }
 
+var errModelUnloading = errors.New("model is unloading")
+
 func (m *Model) beginActiveOperation() error {
 	if m.unloaded.Load() {
-		return errors.New("model is unloading")
+		return errModelUnloading
 	}
 
 	m.activeStreams.Add(1)
 	if m.unloaded.Load() {
 		m.activeStreams.Add(-1)
-		return errors.New("model is unloading")
+		return errModelUnloading
 	}
 	metrics.AddPoolActiveStreams(m.modelInfo.ID, 1)
 
 	return nil
 }
 
-func (m *Model) endActiveOperation() {
-	m.activeStreams.Add(-1)
+func (m *Model) endActiveOperation() int32 {
+	remaining := m.activeStreams.Add(-1)
 	metrics.AddPoolActiveStreams(m.modelInfo.ID, -1)
+	return remaining
 }
 
 func (m *Model) Unload(ctx context.Context) error {
-	if !m.unloaded.CompareAndSwap(false, true) && !m.retryUnload.CompareAndSwap(true, false) {
-		return nil // Already unloaded
+	if !m.unloadMu.TryLock() {
+		return errors.New("unload: already in progress")
 	}
+	defer m.unloadMu.Unlock()
+
+	if m.unloadComplete {
+		return nil
+	}
+	m.unloaded.Store(true)
 
 	if _, exists := ctx.Deadline(); !exists {
 		var cancel context.CancelFunc
@@ -1380,7 +1390,6 @@ func (m *Model) Unload(ctx context.Context) error {
 	hasBatch := m.batch != nil
 	if hasBatch {
 		if err := m.batch.stop(ctx); err != nil {
-			m.unloaded.Store(false)
 			return fmt.Errorf("unload: %w", err)
 		}
 	}
@@ -1388,19 +1397,21 @@ func (m *Model) Unload(ctx context.Context) error {
 	hasBatchSeq := m.batchSeq != nil
 	if hasBatchSeq {
 		if err := m.batchSeq.stop(ctx); err != nil {
-			m.retryUnload.Store(true)
 			return fmt.Errorf("unload: %w", err)
 		}
 	}
 
 	hasDecision := m.decision != nil
 	if hasDecision {
-		m.decision.scheduler.stop()
+		select {
+		case <-m.decision.scheduler.stop():
+		case <-ctx.Done():
+			return fmt.Errorf("unload: stop decision engine: %w", ctx.Err())
+		}
 	}
 
 	if m.speech != nil {
 		if err := m.speech.stop(ctx); err != nil {
-			m.unloaded.Store(false)
 			return fmt.Errorf("unload: %w", err)
 		}
 	}
@@ -1410,11 +1421,6 @@ func (m *Model) Unload(ctx context.Context) error {
 	for m.activeStreams.Load() > 0 {
 		select {
 		case <-ctx.Done():
-			if hasBatchSeq {
-				m.retryUnload.Store(true)
-			} else {
-				m.unloaded.Store(false)
-			}
 			return fmt.Errorf("unload: cannot unload %d active streams: %w", m.activeStreams.Load(), ctx.Err())
 
 		case <-time.After(100 * time.Millisecond):
@@ -1524,6 +1530,7 @@ func (m *Model) Unload(ctx context.Context) error {
 
 	adapterErr := m.freeAdapters()
 	llama.ModelFree(m.model)
+	m.unloadComplete = true
 
 	if err := errors.Join(batchSeqErr, batchSeqContextErr, decisionBatchErr, adapterErr); err != nil {
 		return fmt.Errorf("unload: %w", err)

@@ -155,8 +155,7 @@ func (e *batchEngine) releaseSlot(s *slot, err error, delivered bool, elapsed ti
 	s.reset()
 
 	// Model.Unload must see the updated stream count before the caller sees EOF.
-	remaining := e.model.activeStreams.Add(-1)
-	metrics.AddPoolActiveStreams(e.model.modelInfo.ID, -1)
+	remaining := e.model.endActiveOperation()
 
 	var lifecycleElapsed time.Duration
 	if !stageStarted.IsZero() {
@@ -743,8 +742,7 @@ func (e *batchEngine) failJob(job *chatJob, err error) {
 	// defer for the full rationale: closing first leaves a race window
 	// where the next sequential request can hit ErrServerBusy while
 	// this stream's count is still in flight.
-	remaining := e.model.activeStreams.Add(-1)
-	metrics.AddPoolActiveStreams(e.model.modelInfo.ID, -1)
+	remaining := e.model.endActiveOperation()
 
 	e.model.log(job.ctx, "request-lifecycle",
 		"stage", 3,

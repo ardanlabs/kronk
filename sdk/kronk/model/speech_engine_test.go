@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/synctest"
 
+	"github.com/ardanlabs/kronk/sdk/applog"
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speech"
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -158,15 +160,91 @@ func TestSpeechEngineFatalDrain(t *testing.T) {
 	}
 }
 
+func TestSpeechSlotRollback(t *testing.T) {
+	allocationErr := errors.New("allocation failed")
+	for _, tt := range []struct {
+		name    string
+		wantErr error
+		want    []string
+	}{
+		{"second allocation fails", allocationErr, []string{"first", "context"}},
+		{"cancel after last allocation", context.Canceled, []string{"second", "first", "context"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var trace []string
+			adapter := testSpeechModel{allocate: func(id llama.SeqId) (speech.Execution, error) {
+				if id == 1 {
+					if errors.Is(tt.wantErr, allocationErr) {
+						return nil, allocationErr
+					}
+					cancel()
+				}
+				name := []string{"first", "second"}[id]
+				return &testSpeechExecution{free: func() { trace = append(trace, name) }}, nil
+			}}
+			e := speechEngine{adapter: adapter}
+			err := func() (err error) {
+				defer e.rollback(&err, 1, func(llama.Context) error {
+					trace = append(trace, "context")
+					return nil
+				})
+				return e.initSlots(ctx, noopLog, 2, speech.ExecutionConfig{Context: 1})
+			}()
+			if !errors.Is(err, tt.wantErr) || !slices.Equal(trace, tt.want) {
+				t.Errorf("rollback: got %v, %v, want %v, %v", err, trace, tt.wantErr, tt.want)
+			}
+			if e.slots != nil || e.accepting || e.doneCh != nil || e.model != nil {
+				t.Error("failed slot initialization retained slots or started the engine")
+			}
+		})
+	}
+}
+
+func TestSpeechUnloadRetry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		step := make(chan struct{})
+		var frees int
+		e := newTestSpeechEngine(t, &testSpeechExecution{step: step, free: func() { frees++ }})
+		m := e.model
+		m.log, m.speech, m.modelInfo.IsSpeechModel = noopLog, e, true
+		active := submitSpeech(t.Context(), e, "active")
+		expired, cancel := context.WithTimeout(t.Context(), 0)
+		defer cancel()
+		if err := m.Unload(expired); !errors.Is(err, context.DeadlineExceeded) || frees != 0 {
+			t.Errorf("unload: got %v, frees=%d, want timeout without freeing", err, frees)
+		}
+		if _, err := m.Speech(t.Context(), SpeechRequest{Input: "late"}); err == nil {
+			t.Error("accepted speech during shutdown")
+		}
+		close(step)
+		checkSpeechResult(t, active, "active", nil)
+		for range 2 {
+			if err := m.Unload(t.Context()); err != nil || frees != 1 || m.speech != nil {
+				t.Fatalf("retry: got %v, frees=%d, want one release", err, frees)
+			}
+		}
+	})
+}
+
 // =============================================================================
 
-type testSpeechModel struct{ speechModel }
+type testSpeechModel struct {
+	speechModel
+	allocate func(llama.SeqId) (speech.Execution, error)
+}
+
+func (m testSpeechModel) NewExecution(_ context.Context, _ applog.Logger, cfg speech.ExecutionConfig) (speech.Execution, error) {
+	return m.allocate(cfg.Input.SeqID)
+}
 
 func (testSpeechModel) Prepare(_ context.Context, _ llama.Vocab, prompt speech.Prompt, _ *mtmd.HelperGenAudioInput) (int, error) {
 	return len(prompt.Text), nil
 }
 
 type testSpeechExecution struct {
+	free     func()
 	yield    <-chan struct{}
 	step     <-chan struct{}
 	reset    <-chan struct{}
@@ -209,7 +287,11 @@ func (x *testSpeechExecution) Reset() error {
 	return x.resetErr
 }
 
-func (*testSpeechExecution) Free() {}
+func (x *testSpeechExecution) Free() {
+	if x.free != nil {
+		x.free()
+	}
+}
 
 func newTestSpeechEngine(t *testing.T, executions ...*testSpeechExecution) *speechEngine {
 	e := speechEngine{

@@ -94,10 +94,9 @@ func (m *Model) chatStreaming(ctx context.Context, d D, streaming bool) (out <-c
 	requestStart := time.Now()
 	id := "chatcmpl-" + uuid.New().String()
 
-	// Increment active streams before preparing the request to prevent Unload
-	// from freeing the model during template rendering or tokenization.
-	active := m.activeStreams.Add(1)
-	metrics.AddPoolActiveStreams(m.modelInfo.ID, 1)
+	if err := m.beginActiveOperation(); err != nil {
+		return nil, fmt.Errorf("chat: %w", err)
+	}
 
 	var prepared preparedChat
 	defer func() {
@@ -105,14 +104,13 @@ func (m *Model) chatStreaming(ctx context.Context, d D, streaming bool) (out <-c
 			return
 		}
 		m.releaseIMCReservationIfHeld(prepared.cache)
-		remaining := m.activeStreams.Add(-1)
-		metrics.AddPoolActiveStreams(m.modelInfo.ID, -1)
+		remaining := m.endActiveOperation()
 		if err != nil {
 			m.log(ctx, "chat-streaming", "status", "finished", "id", id, "active_streams", remaining)
 		}
 	}()
 
-	m.log(ctx, "chat-streaming", "status", "started", "id", id, "active_streams", active)
+	m.log(ctx, "chat-streaming", "status", "started", "id", id, "active_streams", m.activeStreams.Load())
 	m.log(ctx, "request-lifecycle",
 		"stage", 2,
 		"stage_name", "prepare-model-work",
@@ -163,8 +161,7 @@ func (m *Model) chatStreaming(ctx context.Context, d D, streaming bool) (out <-c
 
 			// A sequential caller can start as soon as it sees EOF. Make the
 			// model eligible for pool eviction before closing the channel.
-			remaining := m.activeStreams.Add(-1)
-			metrics.AddPoolActiveStreams(m.modelInfo.ID, -1)
+			remaining := m.endActiveOperation()
 			close(ch)
 			m.log(ctx, "chat-streaming", "status", "finished", "id", id, "active_streams", remaining)
 		}()

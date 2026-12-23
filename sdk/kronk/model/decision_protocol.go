@@ -88,6 +88,11 @@ func (m *Model) prepareProtocolMedia(ctx context.Context, prompt string, images 
 
 // Decision evaluates a set of decision questions against shared state.
 func (m *Model) Decision(ctx context.Context, req DecisionRequest) (_ DecisionResponse, err error) {
+	if err := m.beginActiveOperation(); err != nil {
+		return DecisionResponse{}, fmt.Errorf("decision: %w", err)
+	}
+	defer m.endActiveOperation()
+
 	if m.protocol == nil {
 		return DecisionResponse{}, fmt.Errorf("decision: protocol was not detected for model %q; configure model.WithDecisionProtocol(...) with the model's protocol", m.modelInfo.ID)
 	}

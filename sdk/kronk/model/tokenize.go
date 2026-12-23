@@ -26,6 +26,11 @@ func (m *Model) Tokenize(ctx context.Context, d D) (TokenizeResponse, error) {
 		return TokenizeResponse{}, fmt.Errorf("%w: tokenize: missing or invalid input parameter (expected non-empty string)", ErrInvalidRequest)
 	}
 
+	if err := m.beginActiveOperation(); err != nil {
+		return TokenizeResponse{}, fmt.Errorf("tokenize: %w", err)
+	}
+	defer m.endActiveOperation()
+
 	text := input
 
 	applyTemplate, _ := d["apply_template"].(bool)
