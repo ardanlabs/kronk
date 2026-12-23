@@ -787,6 +787,8 @@ With a compatible runtime, LFM3 d1 and LFM3 d1 Omni can evaluate up to 16
 questions together within one request. Groups also split at the context
 limit. `usage.input_tokens` counts shared state and media once per group.
 Probabilities and confidence can differ from asking each question separately.
+Changing one question can affect other answers in the same group, even when
+the replacement has the same token count.
 For independent comparisons, submit one question per request.
 
 Requests with spoken instructions and runtimes without grouping support

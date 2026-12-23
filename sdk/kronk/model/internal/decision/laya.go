@@ -178,16 +178,6 @@ func (p *layaProtocol) fit(tokens []llama.Token, optionCount int) ([]llama.Token
 	return out, markers, nil
 }
 
-func tokenPositions(tokens []llama.Token, target llama.Token) []int {
-	var positions []int
-	for i, token := range tokens {
-		if token == target {
-			positions = append(positions, i)
-		}
-	}
-	return positions
-}
-
 func trimLayaOptions(options [][]llama.Token, limit int) {
 	for i := range options {
 		options[i] = options[i][:min(len(options[i]), limit)]
@@ -200,17 +190,4 @@ func layaOptionTokenCount(options [][]llama.Token) int {
 		count += len(option)
 	}
 	return count
-}
-
-func questionTypeColumn(questionType DecisionQuestionType) int32 {
-	switch questionType {
-	case DecisionQuestionTypeChoice:
-		return 0
-	case DecisionQuestionTypeScore:
-		return 1
-	case DecisionQuestionTypeNoul:
-		return 2
-	default:
-		panic("validated decision question has unknown type")
-	}
 }

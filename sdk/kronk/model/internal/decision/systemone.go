@@ -3,15 +3,11 @@ package decision
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"math"
-	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/ardanlabs/jinja"
-	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
@@ -151,71 +147,6 @@ func escapeDecisionValue(value jinja.Value, clean func(string) string) jinja.Val
 	return value
 }
 
-func (m *Runtime) decisionLabelTokens() ([]llama.Token, []string, error) {
-	return decisionLabelTokens(func(index uint32) (string, error) {
-		return llama.ModelDecisionLabel(m.Model, index)
-	}, func(text string) []llama.Token {
-		return llama.Tokenize(m.Vocab, text, false, false)
-	})
-}
-
-func decisionLabelTokens(labelAt func(uint32) (string, error), encode func(string) []llama.Token) ([]llama.Token, []string, error) {
-	tokens, labels, err := decisionMetadataLabels(labelAt, encode)
-	if err != nil && !errors.Is(err, llama.ErrModelNoDecisionLabel) {
-		return nil, nil, err
-	}
-	if len(labels) > 0 {
-		return tokens, labels, nil
-	}
-
-	// Older libraries and models without label metadata retain alphabet labels.
-	tokens, labels = decisionAlphabetLabels(encode)
-	return tokens, labels, nil
-}
-
-func decisionMetadataLabels(labelAt func(uint32) (string, error), encode func(string) []llama.Token) ([]llama.Token, []string, error) {
-	var tokens []llama.Token
-	var labels []string
-	for i := range maxChoiceOptions {
-		label, err := labelAt(uint32(i))
-		if err != nil {
-			return nil, nil, fmt.Errorf("read decision label %d: %w", i, err)
-		}
-		if label == "" {
-			break
-		}
-		encoded := encode(label)
-		if len(encoded) != 1 || slices.Contains(tokens, encoded[0]) {
-			return nil, nil, fmt.Errorf("decision label %q is not a single distinct token", label)
-		}
-		tokens = append(tokens, encoded[0])
-		labels = append(labels, label)
-	}
-	return tokens, labels, nil
-}
-
-func decisionAlphabetLabels(encode func(string) []llama.Token) ([]llama.Token, []string) {
-	var tokens []llama.Token
-	var labels []string
-	appendLabel := func(label string) {
-		encoded := encode(label)
-		if len(encoded) == 1 && !slices.Contains(tokens, encoded[0]) {
-			tokens = append(tokens, encoded[0])
-			labels = append(labels, label)
-		}
-	}
-
-	for first := 'A'; first <= 'Z' && len(tokens) < maxChoiceOptions; first++ {
-		appendLabel(string(first))
-	}
-	for first := 'A'; first <= 'Z' && len(tokens) < maxChoiceOptions; first++ {
-		for second := 'A'; second <= 'Z' && len(tokens) < maxChoiceOptions; second++ {
-			appendLabel(string([]rune{first, second}))
-		}
-	}
-	return tokens, labels
-}
-
 func decisionTemplateValue(value any) (any, error) {
 	data, err := marshalDecisionJSON(value)
 	if err != nil {
@@ -285,87 +216,6 @@ func decisionSystemOneOptions(question DecisionQuestion) ([]systemOneOption, err
 	}
 }
 
-func decisionTemperature(m *Runtime, question DecisionQuestion) (float64, error) {
-	n := decisionOptionCount(question)
-	calibration := m.Calibration
-	calibration.Type = m.Protocol
-	bucket := modelprofile.DecisionContractFor(calibration.Type).TemperatureBucket(n)
-
-	for _, suffix := range []string{question.Type.String() + "." + bucket, question.Type.String()} {
-		temperature, exists, err := calibration.Temperature(suffix)
-		if !exists {
-			continue
-		}
-		if err != nil {
-			return 0, err
-		}
-		return temperature, nil
-	}
-
-	return 1, nil
-}
-
-func decisionOptionCount(question DecisionQuestion) int {
-	if question.Type == DecisionQuestionTypeScore {
-		return len(question.Levels)
-	}
-	if question.Type == DecisionQuestionTypeNoul {
-		return 2
-	}
-	return len(question.Options)
-}
-
-func decisionSoftmax(scores []float32, temperature float64) ([]float64, error) {
-	values := make([]float64, len(scores))
-	for i, score := range scores {
-		values[i] = float64(score)
-	}
-	return decisionSoftmaxValues(values, temperature)
-}
-
-func decisionSoftmaxValues(scores []float64, temperature float64) ([]float64, error) {
-	if len(scores) == 0 {
-		return nil, fmt.Errorf("decision readout has no scores")
-	}
-
-	maxScore := math.Inf(-1)
-	for _, score := range scores {
-		scaled := float64(score) / temperature
-		if math.IsNaN(scaled) || math.IsInf(scaled, 0) {
-			return nil, fmt.Errorf("decision readout contains a non-finite score")
-		}
-		maxScore = max(maxScore, scaled)
-	}
-
-	probabilities := make([]float64, len(scores))
-	var sum float64
-	for i, score := range scores {
-		probabilities[i] = math.Exp(float64(score)/temperature - maxScore)
-		sum += probabilities[i]
-	}
-	for i := range probabilities {
-		probabilities[i] /= sum
-	}
-	return probabilities, nil
-}
-
-func answerSystemOneQuestion(question DecisionQuestion, options []systemOneOption, probabilities []float64) DecisionAnswer {
-	if question.Type == DecisionQuestionTypeNoul {
-		for i, option := range options {
-			if option.name == "true" {
-				return DecisionAnswer{Type: DecisionQuestionTypeNoul, Noul: roundFour(probabilities[i])}
-			}
-		}
-		panic("validated noul question has no true option")
-	}
-
-	names := make([]string, len(options))
-	for i, option := range options {
-		names[i] = option.name
-	}
-	return answerJevStyleQuestion(question, names, probabilities)
-}
-
 func decisionSortedText(value any) (string, error) {
 	if text, ok := value.(string); ok {
 		return text, nil
@@ -382,4 +232,51 @@ func decisionSortedText(value any) (string, error) {
 		return "", err
 	}
 	return decisionJSON(decoded)
+}
+
+type decisionRawOption struct {
+	name        string
+	description any
+	label       string
+}
+
+func decisionTemplateQuestion(question DecisionQuestion, instructions any, options []decisionRawOption) D {
+	values := make([]D, len(options))
+	for i, option := range options {
+		values[i] = D{"key": option.name, "description": option.description, "label": option.label}
+	}
+	return D{
+		"id":           question.ID,
+		"type":         question.Type.String(),
+		"instructions": instructions,
+		"options":      values,
+	}
+}
+
+func decisionRawSystemOneOptions(question DecisionQuestion, trueFirst bool) []decisionRawOption {
+	options := make([]decisionRawOption, 0, decisionOptionCount(question))
+	switch question.Type {
+	case DecisionQuestionTypeChoice:
+		for _, option := range question.Options {
+			options = append(options, decisionRawOption{name: option.Name, description: option.Description})
+		}
+	case DecisionQuestionTypeScore:
+		for i, level := range question.Levels {
+			options = append(options, decisionRawOption{name: fmt.Sprint(i), description: level})
+		}
+	case DecisionQuestionTypeNoul:
+		var falseValue, trueValue any
+		if question.NoulCriteria != nil {
+			falseValue = question.NoulCriteria.False
+			trueValue = question.NoulCriteria.True
+		}
+		options = append(options,
+			decisionRawOption{name: "false", description: falseValue},
+			decisionRawOption{name: "true", description: trueValue},
+		)
+		if trueFirst {
+			options[0], options[1] = options[1], options[0]
+		}
+	}
+	return options
 }

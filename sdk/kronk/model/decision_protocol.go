@@ -3,9 +3,9 @@ package model
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/decision"
+	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
 func initDecisionProtocol(m *Model) error {
@@ -22,6 +22,8 @@ func initDecisionProtocol(m *Model) error {
 				"chat_template_kwargs": D{"enable_thinking": false},
 			})
 		},
+		MediaMarker:  mtmd.DefaultMarker,
+		IsAudio:      func(file []byte) bool { return mediaTypeFromMagicBytes(file) == MediaTypeAudio },
 		PrepareMedia: m.prepareProtocolMedia,
 	})
 	if err != nil {
@@ -114,15 +116,6 @@ func (m *Model) Decision(ctx context.Context, req DecisionRequest) (DecisionResp
 		if m.mtmdMetaCtx == 0 || !m.mtmdCapabilities.Audio {
 			return DecisionResponse{}, fmt.Errorf("%w: decision audio requires a compatible audio projector", ErrDecisionRequest)
 		}
-	}
-	if m.modelInfo.decisionProtocol == DecisionProtocolClefOmni {
-		// The joint head was trained with images before audio. Preserve the
-		// order within each kind without mutating the caller's file slices.
-		req.Files = slices.Concat(req.Images, req.Files)
-		req.Images = nil
-		slices.SortStableFunc(req.Files, func(a, b []byte) int {
-			return int(mediaTypeFromMagicBytes(a).value) - int(mediaTypeFromMagicBytes(b).value)
-		})
 	}
 	return m.protocol.Decide(ctx, req)
 }

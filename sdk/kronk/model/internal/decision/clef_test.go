@@ -102,7 +102,7 @@ func TestReplaceDecisionTemplateText(t *testing.T) {
 			map[string]any{"text": "<<clef option>>"},
 		},
 	}
-	if got := replaceDecisionTemplateText(value, clefMarker, "<<clef "); !reflect.DeepEqual(got, want) {
+	if got := replaceDecisionTemplateText(value, spanMarker, "<<clef "); !reflect.DeepEqual(got, want) {
 		t.Fatalf("replace marker: got %#v, want %#v", got, want)
 	}
 }

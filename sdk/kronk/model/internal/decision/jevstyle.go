@@ -3,7 +3,6 @@ package decision
 import (
 	"context"
 	"fmt"
-	"math"
 	"strconv"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -237,60 +236,16 @@ func jevStyleOptions(question DecisionQuestion) ([]string, []string, error) {
 }
 
 func jevStyleSoftmax(scores []float64) ([]float64, error) {
-	maxScore := math.Inf(-1)
-	for _, score := range scores {
-		scaled := score / jevStyleTemperature
-		if math.IsNaN(scaled) || math.IsInf(scaled, 0) {
-			return nil, fmt.Errorf("jev-style readout contains a non-finite score")
-		}
-		maxScore = max(maxScore, scaled)
-	}
-
-	probabilities := make([]float64, len(scores))
-	var sum float64
-	for i, score := range scores {
-		probabilities[i] = math.Exp(score/jevStyleTemperature - maxScore)
-		sum += probabilities[i]
-	}
-	for i := range probabilities {
-		probabilities[i] /= sum
+	probabilities, ok := softmax(scores, jevStyleTemperature)
+	if !ok {
+		return nil, fmt.Errorf("jev-style readout contains a non-finite score")
 	}
 	return probabilities, nil
 }
 
 func answerJevStyleQuestion(question DecisionQuestion, names []string, probabilities []float64) DecisionAnswer {
-	switch question.Type {
-	case DecisionQuestionTypeChoice:
-		answer := DecisionAnswer{
-			Type:          DecisionQuestionTypeChoice,
-			Choice:        names[slicesMaxIndex(probabilities)],
-			Probabilities: make(map[string]float64, len(names)),
-			Confidence:    roundFour(openJEVChoiceConfidence(probabilities)),
-		}
-		for i, name := range names {
-			answer.Probabilities[name] = roundFour(probabilities[i])
-		}
-		return answer
-
-	case DecisionQuestionTypeScore:
-		answer := DecisionAnswer{
-			Type:          DecisionQuestionTypeScore,
-			Probabilities: make(map[string]float64, len(names)),
-			Legend:        make(map[string]any, len(names)),
-			Confidence:    roundFour(openJEVScoreConfidence(probabilities)),
-		}
-		for i, name := range names {
-			answer.Score += float64(i) * probabilities[i]
-			answer.Probabilities[name] = roundFour(probabilities[i])
-			answer.Legend[name] = question.Levels[i]
-		}
-		answer.Score = roundFour(answer.Score)
-		return answer
-
-	case DecisionQuestionTypeNoul:
+	if question.Type == DecisionQuestionTypeNoul {
 		return DecisionAnswer{Type: DecisionQuestionTypeNoul, Noul: roundFour(probabilities[1])}
-
-	default:
-		panic("validated decision question has unknown type")
 	}
+	return answerRelativeConfidence(question, probabilities, func(i int) string { return names[i] })
 }

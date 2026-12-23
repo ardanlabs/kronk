@@ -157,7 +157,7 @@ func (p *decisionMediaTestProtocol) Decide(_ context.Context, req DecisionReques
 	return DecisionResponse{}, nil
 }
 
-func TestDecisionClefOmniMediaOrder(t *testing.T) {
+func TestDecisionForwardsMediaUnchanged(t *testing.T) {
 	image := []byte("\x89PNG\r\n\x1a\n")
 	image2 := append([]byte("\x89PNG\r\n\x1a\n"), 2)
 	audio := []byte("RIFF\x00\x00\x00\x00WAVE")
@@ -170,13 +170,8 @@ func TestDecisionClefOmniMediaOrder(t *testing.T) {
 			if _, err := m.Decision(t.Context(), req); err != nil {
 				t.Fatal(err)
 			}
-			want := [][]byte{image, audio, image2, audio2}
-			if protocol == DecisionProtocolClefOmni {
-				want = [][]byte{image, image2, audio, audio2}
-			}
-			got := append(p.got.Images, p.got.Files...)
-			if !reflect.DeepEqual(got, want) {
-				t.Errorf("media: got %q, want %q", got, want)
+			if !reflect.DeepEqual(p.got, req) {
+				t.Errorf("forwarded request: got %+v, want %+v", p.got, req)
 			}
 			if !reflect.DeepEqual(req.Files, [][]byte{audio, image2, audio2}) || !reflect.DeepEqual(req.Images, [][]byte{image}) {
 				t.Errorf("caller media mutated: %+v", req)

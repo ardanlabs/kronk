@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/ardanlabs/jinja"
-	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
 // lfm3D1OmniProtocol shares the text protocol's labels, calibration and answer
@@ -56,7 +55,7 @@ func (p *lfm3D1OmniProtocol) Decide(ctx context.Context, req DecisionRequest) (D
 		if len(files) == 0 {
 			continue
 		}
-		marker := mtmd.DefaultMarker()
+		marker := p.runtime.MediaMarker()
 		values := questions[i].values
 		for key, value := range values {
 			if native, ok := value.(jinja.Value); ok {

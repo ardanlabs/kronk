@@ -10,7 +10,6 @@ import (
 
 	"github.com/ardanlabs/jinja"
 	"github.com/hybridgroup/yzma/pkg/llama"
-	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
 type lfm3D1Protocol struct {
@@ -52,7 +51,8 @@ func (p *lfm3D1Protocol) Decide(ctx context.Context, req DecisionRequest) (Decis
 
 // runQuestions follows D1's pack_set layout: shared state is scope zero,
 // and each question can attend only to the state and its own nonzero scope.
-// Scopes isolate full attention, not KV sequences or unrelated requests.
+// Scope zero can also attend to every question, so later layers can carry
+// information through the shared state. Only separate sets are independent.
 func (p *lfm3D1Protocol) runQuestions(ctx context.Context, req DecisionRequest, questions []finalTokenQuestion) (DecisionResponse, error) {
 	pack := p.runtime.AttentionScopes && len(questions) > 1
 	for _, question := range req.Questions {
@@ -76,7 +76,7 @@ func (p *lfm3D1Protocol) runQuestions(ctx context.Context, req DecisionRequest, 
 		}
 		head := "<|startoftext|><|im_start|>user\n"
 		if len(question.files) > 0 {
-			head += strings.Repeat(mtmd.DefaultMarker(), len(question.files))
+			head += strings.Repeat(p.runtime.MediaMarker(), len(question.files))
 		}
 		suffix, ok := strings.CutPrefix(lone, head)
 		if !ok {
@@ -109,17 +109,28 @@ func (p *lfm3D1Protocol) runQuestions(ctx context.Context, req DecisionRequest, 
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", req.Questions[i].ID, err)
 		}
-		first := item.rowCount() - len(p.encode(suffix, true))
+		// A tokenizer merge across the boundary would assign state tokens to
+		// the first question, or expose question tokens to the shared state.
+		questionTokens := p.encode(suffix, true)
+		first := item.rowCount() - len(questionTokens)
 		if first <= 0 || first >= item.rowCount() {
 			return DecisionResponse{}, fmt.Errorf("decision: unexpected LFM3 d1 question boundary")
 		}
 		item.AttentionScopes = make([]int32, len(item.Tokens))
-		for j := first; j < item.rowCount(); j++ {
+		for k, token := range questionTokens {
+			j := first + k
 			if j < len(item.PrefixRows) {
+				if !item.PrefixRows[j].HasToken || item.PrefixRows[j].Token != token {
+					return DecisionResponse{}, fmt.Errorf("decision: unexpected LFM3 d1 question boundary")
+				}
 				item.PrefixRows[j].AttentionScope = 1
 				continue
 			}
-			item.AttentionScopes[j-len(item.PrefixRows)] = 1
+			idx := j - len(item.PrefixRows)
+			if item.Tokens[idx] != token {
+				return DecisionResponse{}, fmt.Errorf("decision: unexpected LFM3 d1 question boundary")
+			}
+			item.AttentionScopes[idx] = 1
 		}
 		work = append(work, item)
 	}
@@ -217,7 +228,7 @@ func (p *lfm3D1Protocol) values(state any, question DecisionQuestion, labels []s
 }
 
 func answerLFM3D1Question(question DecisionQuestion, options []systemOneOption, probabilities []float64) DecisionAnswer {
-	answer := answerSystemOneQuestion(question, options, probabilities)
+	answer := answerDistribution(question, probabilities, func(i int) string { return options[i].name })
 	if question.Type == DecisionQuestionTypeNoul {
 		return answer
 	}

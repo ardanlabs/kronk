@@ -42,6 +42,8 @@ type decisionTemperatureBucket struct {
 func DecisionContractFor(protocol string) DecisionContract {
 	contract := DecisionContract{temperatureBits: 64, MinChoiceOptions: 1, MinScoreLevels: 2, MaxScoreLevels: 10}
 	switch protocol {
+	case "openjev", "jev-style", "nimble":
+		// Context batching and float64 calibration are intentional.
 	case "laya", "kev", "clef", "cloudflare-clef-omni":
 		contract.Execution = DecisionExecution{Batch: DecisionBatchPhysical, Embeddings: true}
 	case "vllm-decision2":

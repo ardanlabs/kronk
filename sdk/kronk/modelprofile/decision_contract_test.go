@@ -15,6 +15,9 @@ func TestDecisionContracts(t *testing.T) {
 	}{
 		{"", modelprofile.DecisionExecution{}},
 		{"unknown", modelprofile.DecisionExecution{}},
+		{"openjev", modelprofile.DecisionExecution{}},
+		{"jev-style", modelprofile.DecisionExecution{}},
+		{"nimble", modelprofile.DecisionExecution{}},
 		{"lev", modelprofile.DecisionExecution{}},
 		{"pplx-decider", modelprofile.DecisionExecution{}},
 		{"granite-switch", modelprofile.DecisionExecution{}},
@@ -71,6 +74,7 @@ func TestDecisionTemperaturePrecision(t *testing.T) {
 		{"lfm3-d1-omni", 32},
 		{"vllm-decision2", 32}, {"vllm-d3", 32}, {"lev", 64},
 		{"cloudflare-clef-omni", 64},
+		{"openjev", 64}, {"jev-style", 64}, {"nimble", 64},
 		{"laya", 64}, {"kev", 64}, {"clef", 64}, {"unknown", 64}, {"", 64},
 	} {
 		t.Run(tt.protocol, func(t *testing.T) {

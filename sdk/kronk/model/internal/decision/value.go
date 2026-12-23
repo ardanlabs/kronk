@@ -209,3 +209,17 @@ func pythonQuote(value string) string {
 
 	return buf.String()
 }
+
+func decisionState(value any) (string, error) {
+	if text, ok := value.(string); ok {
+		return text, nil
+	}
+	return decisionJSON(value)
+}
+
+func decisionDescription(value any) (string, error) {
+	if value == nil {
+		return "", nil
+	}
+	return decisionState(value)
+}

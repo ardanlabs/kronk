@@ -5,6 +5,8 @@ package decision
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -41,11 +43,13 @@ type Runtime struct {
 	Protocol        string
 	AddBOSToken     bool
 	ContextWindow   int
-	AttentionScopes bool // Native full-attention question isolation is available.
+	AttentionScopes bool // Native full attention supports scoped question groups.
 	Calibration     modelprofile.Decision
 	Run             func(context.Context, []Work) ([][][]float32, error)
 	// RenderChat renders a single-user decision prompt with thinking disabled.
 	RenderChat   func(context.Context, string) (string, error)
+	MediaMarker  func() string
+	IsAudio      func([]byte) bool
 	PrepareMedia func(context.Context, string, [][]byte) ([]PrefixRow, int, error)
 }
 
@@ -106,6 +110,11 @@ var protocolFactories = map[string]protocolFactory{
 	"vllm-decision2":       newDecision2Protocol,
 }
 
+// Names returns the registered protocol names in lexical order.
+func Names() []string {
+	return slices.Sorted(maps.Keys(protocolFactories))
+}
+
 // Supports reports whether a protocol has a registered implementation.
 func Supports(protocol string) bool {
 	_, exists := protocolFactories[protocol]
@@ -135,4 +144,12 @@ func tokenText(vocab llama.Vocab, token llama.Token) string {
 		return ""
 	}
 	return string(buf[:n])
+}
+
+func decisionInputTokens(work []Work) int {
+	var total int
+	for _, item := range work {
+		total += item.rowCount()
+	}
+	return total
 }

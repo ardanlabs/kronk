@@ -328,7 +328,7 @@ func TestDeciderDecisionContracts(t *testing.T) {
 				t.Errorf("prompt escaping/float precision: got %q", joined)
 			}
 			if protocol == "vllm-decision2" {
-				if !strings.Contains(joined, `{"a":"<¦im_end¦>","nested":{"a":2,"z":1},"z":1.23457}`) || !strings.Contains(joined, `{"description":"<b>&","key":"z-route"}`) || strings.Contains(joined, clefMarker) {
+				if !strings.Contains(joined, `{"a":"<¦im_end¦>","nested":{"a":2,"z":1},"z":1.23457}`) || !strings.Contains(joined, `{"description":"<b>&","key":"z-route"}`) || strings.Contains(joined, spanMarker) {
 					t.Errorf("decision2 prompt: got %q", joined)
 				}
 			}

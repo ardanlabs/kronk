@@ -5,6 +5,7 @@ package model_test
 import (
 	"context"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -242,6 +243,29 @@ func TestLFM3D1Packing(t *testing.T) {
 				}
 				if last := got.Answers["16"]; last.Type != model.DecisionQuestionTypeChoice || last.Choice != "circle" {
 					t.Errorf("last set: got %+v, want circle", last)
+				}
+				// Change one Noul question without shifting any later positions.
+				req.Questions[2].Instructions = req.Questions[3].Instructions
+				changed, err := krn.Decision(t.Context(), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if changed.Usage != got.Usage || len(changed.Answers) != 17 || changed.Answers["2"].Noul <= .5 {
+					t.Fatalf("perturbation: got usage %+v and answer %+v, want usage %+v and true", changed.Usage, changed.Answers["2"], got.Usage)
+				}
+				// The shared state can carry changes within a set. Question 17
+				// always starts in a different set from question 3.
+				t.Logf("same-set neighbor: %.4f -> %.4f", got.Answers["3"].Noul, changed.Answers["3"].Noul)
+				if !reflect.DeepEqual(got.Answers["16"], changed.Answers["16"]) {
+					t.Errorf("separate set changed: got %+v, want %+v", changed.Answers["16"], got.Answers["16"])
+				}
+				req.Questions[2].Instructions = questions[2].Instructions
+				replay, err := krn.Decision(t.Context(), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(replay, got) {
+					t.Error("original request changed after intervening request")
 				}
 				t.Logf("state=%v: input rows independent=%d packed=%d", state, independentTokens, got.Usage.InputTokens)
 			}

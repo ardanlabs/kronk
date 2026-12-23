@@ -3,7 +3,6 @@ package decision
 import (
 	"context"
 	"fmt"
-	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -219,43 +218,4 @@ var decisionSpecialPattern = regexp.MustCompile(`<\|([A-Za-z0-9_]+)\|>`)
 
 func escapeDecisionSpecial(text string) string {
 	return decisionSpecialPattern.ReplaceAllString(text, "<¦$1¦>")
-}
-
-func calibratedDecisionProbabilities(m *Runtime, question DecisionQuestion, scores []float32) ([]float64, error) {
-	values := make([]float64, len(scores))
-	for i, score := range scores {
-		values[i] = float64(score)
-	}
-	if question.Type == DecisionQuestionTypeScore {
-		bias, err := m.Calibration.ScoreBias(len(values))
-		if err != nil {
-			return nil, err
-		}
-		for i := range values {
-			values[i] += bias[i]
-		}
-	}
-	temperature, err := decisionTemperature(m, question)
-	if err != nil {
-		return nil, err
-	}
-	return decisionSoftmaxValues(values, temperature)
-}
-
-// answerEntropyQuestion is shared by D3 and Decision2, which report normalized
-// entropy concentration rather than maximum answer probability.
-func answerEntropyQuestion(question DecisionQuestion, options []systemOneOption, probabilities []float64) DecisionAnswer {
-	answer := answerSystemOneQuestion(question, options, probabilities)
-	if question.Type != DecisionQuestionTypeNoul {
-		confidence := 1.0
-		if len(probabilities) > 1 {
-			for _, probability := range probabilities {
-				if probability > 0 {
-					confidence += probability * math.Log(probability) / math.Log(float64(len(probabilities)))
-				}
-			}
-		}
-		answer.Confidence = roundFour(max(0, min(1, confidence)))
-	}
-	return answer
 }
