@@ -96,6 +96,7 @@ func TestFromSDKHTTPResponse(t *testing.T) {
 	}{
 		{name: "model not found", err: llamamodels.ErrModelNotFound, statusCode: 404, code: "not_found", errType: "not_found_error"},
 		{name: "server busy", err: kronkpool.ErrServerBusy, statusCode: 503, code: "unavailable", errType: "server_error"},
+		{name: "evicted before admission", err: kronk.ErrModelUnavailable, statusCode: 503, code: "unavailable", errType: "server_error"},
 		{name: "admission timeout", err: kronk.ErrAdmissionTimeout, statusCode: 429, code: "resource_exhausted", errType: "rate_limit_error"},
 		{name: "invalid messages", err: model.ErrMessagesInvalid, statusCode: 400, code: "invalid_argument", errType: "invalid_request_error"},
 		{name: "invalid request", err: model.ErrInvalidRequest, statusCode: 400, code: "invalid_argument", errType: "invalid_request_error"},

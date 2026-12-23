@@ -123,7 +123,6 @@ func Init(opts ...InitOption) error {
 	}
 
 	backend.NativeInit.LlamaLoaded = true
-	devices.SetReady(true)
 
 	if err := mtmd.Load(libPath); err != nil {
 		return fmt.Errorf("init: unable to load mtmd library: %w", err)
@@ -169,7 +168,10 @@ func Init(opts ...InitOption) error {
 		return fmt.Errorf("init: unable to initialize yzma workarounds: %w", err)
 	}
 
+	// A retry rewrites the FFI bindings. Device readers do not hold initMu,
+	// so publish readiness only when no initialization step can still fail.
 	initDone = true
+	devices.SetReady(true)
 
 	return nil
 }

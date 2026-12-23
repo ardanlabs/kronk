@@ -599,6 +599,14 @@ export default function DocsSDKKronk() {
               <p className="doc-description">ErrAdmissionTimeout indicates that a request could not obtain an admission permit within the configured admission timeout.</p>
             </div>
 
+            <div className="doc-section" id="var-errmodelunavailable">
+              <h4>ErrModelUnavailable</h4>
+              <pre className="code-block">
+                <code>{`var ErrModelUnavailable = errors.New("model is unloading or has been unloaded")`}</code>
+              </pre>
+              <p className="doc-description">ErrModelUnavailable indicates that the handle has closed admission for shutdown. Pool callers must acquire a fresh handle before retrying.</p>
+            </div>
+
             <div className="doc-section" id="var-errresponsecommitted">
               <h4>ErrResponseCommitted</h4>
               <pre className="code-block">
@@ -698,6 +706,7 @@ export default function DocsSDKKronk() {
                 <li><a href="#var-variable">Variable</a></li>
                 <li><a href="#var-discardlogger">DiscardLogger</a></li>
                 <li><a href="#var-erradmissiontimeout">ErrAdmissionTimeout</a></li>
+                <li><a href="#var-errmodelunavailable">ErrModelUnavailable</a></li>
                 <li><a href="#var-errresponsecommitted">ErrResponseCommitted</a></li>
                 <li><a href="#var-fmtlogger">FmtLogger</a></li>
               </ul>

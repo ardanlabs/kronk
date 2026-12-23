@@ -52,6 +52,10 @@ func (m *Model) Tokenize(ctx context.Context, d D) (TokenizeResponse, error) {
 		text = prompt
 	}
 
+	if err := ctx.Err(); err != nil {
+		return TokenizeResponse{}, err
+	}
+
 	tokens := llama.Tokenize(m.vocab, text, m.addBOSToken, true)
 
 	tr := TokenizeResponse{

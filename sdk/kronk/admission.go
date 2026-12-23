@@ -13,6 +13,10 @@ import (
 // permit within the configured admission timeout.
 var ErrAdmissionTimeout = errors.New("admission timeout")
 
+// ErrModelUnavailable indicates that the handle has closed admission for
+// shutdown. Pool callers must acquire a fresh handle before retrying.
+var ErrModelUnavailable = errors.New("model is unloading or has been unloaded")
+
 func (krn *Kronk) acquireAdmission(ctx context.Context) (*model.Model, error) {
 	started := time.Now()
 	if krn.cfg.Log != nil {
@@ -30,7 +34,7 @@ func (krn *Kronk) acquireAdmission(ctx context.Context) (*model.Model, error) {
 		defer krn.shutdown.Unlock()
 
 		if krn.state != modelReady {
-			return fmt.Errorf("acquire-admission: kronk has been unloaded")
+			return fmt.Errorf("acquire-admission: %w", ErrModelUnavailable)
 		}
 
 		krn.activeStreams.Add(1)
@@ -55,10 +59,19 @@ func (krn *Kronk) acquireAdmission(ctx context.Context) (*model.Model, error) {
 	admissionCtx, cancel := context.WithTimeoutCause(ctx, krn.cfg.AdmissionTimeout(), ErrAdmissionTimeout)
 	defer cancel()
 
+	var admitted bool
 	select {
 	case <-admissionCtx.Done():
+	case krn.admissionCh <- struct{}{}:
+		admitted = true
+	}
+
+	// Both cases can be ready. Cancellation wins even if the send succeeded.
+	if admissionErr := admissionCtx.Err(); admissionErr != nil {
+		if admitted {
+			<-krn.admissionCh
+		}
 		krn.activeStreams.Add(-1)
-		admissionErr := admissionCtx.Err()
 		if cause := context.Cause(admissionCtx); errors.Is(cause, ErrAdmissionTimeout) {
 			admissionErr = cause
 		}
@@ -78,8 +91,6 @@ func (krn *Kronk) acquireAdmission(ctx context.Context) (*model.Model, error) {
 			)
 		}
 		return nil, admissionErr
-
-	case krn.admissionCh <- struct{}{}:
 	}
 
 	if krn.cfg.Log != nil {

@@ -178,6 +178,34 @@ func TestAcquireAdmissionWait(t *testing.T) {
 	}
 }
 
+func TestAdmissionCanceledWithFreeCapacity(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+		want error
+	}{
+		{"canceled", canceled, context.Canceled},
+		{"expired", expired, context.DeadlineExceeded},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			krn := newStreamTestKronk()
+			for range 64 {
+				called, err := nonStreaming(tt.ctx, krn, func(*model.Model) (bool, error) { return true, nil })
+				if called || !errors.Is(err, tt.want) {
+					t.Fatalf("called=%t, err=%v, want no dispatch and %v", called, err, tt.want)
+				}
+				if krn.ActiveStreams() != 0 || len(krn.admissionCh) != 0 {
+					t.Fatal("canceled request retained admission")
+				}
+			}
+		})
+	}
+}
+
 func TestAcquireAdmissionConfiguredTimeout(t *testing.T) {
 	krn := Kronk{
 		cfg:         model.NewConfig(model.WithAdmissionTimeout(time.Millisecond)),
