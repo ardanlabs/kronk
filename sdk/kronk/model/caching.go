@@ -252,7 +252,7 @@ func textFromPart(part any) string {
 type imcRenderFingerprintInput struct {
 	TemplateHash        string `json:"template_hash"`
 	AddGenerationPrompt bool   `json:"add_generation_prompt"`
-	EnableThinking      bool   `json:"enable_thinking"`
+	EnableThinking      any    `json:"enable_thinking,omitempty"`
 	ReasoningEffort     any    `json:"reasoning_effort,omitempty"`
 	ChatTemplateKwargs  any    `json:"chat_template_kwargs,omitempty"`
 	Messages            []D    `json:"messages"`
@@ -275,7 +275,7 @@ func (m *Model) imcRenderFingerprint(d D, msgs []D) (string, bool) {
 	in := imcRenderFingerprintInput{
 		TemplateHash:        hex.EncodeToString(templateSum[:]),
 		AddGenerationPrompt: false,
-		EnableThinking:      d["enable_thinking"] == true,
+		EnableThinking:      d["enable_thinking"],
 		ReasoningEffort:     d["reasoning_effort"],
 		ChatTemplateKwargs:  d["chat_template_kwargs"],
 		Messages:            msgs,

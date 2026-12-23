@@ -53,6 +53,7 @@ Keep the report concise and include:
 - Required changes, separated by llama.cpp, yzma, Kronk, and documentation.
 - Recommended API migrations or worthwhile opportunities.
 - Proposed updates to #1309: the build checked, remaining and new C++ container blockers, and the first supporting tag and yzma issue or release for each resolved entry. Report any verification gaps. Leave the issue unchanged during review.
+- While `.github/workflows/linux.yml` uses Julia-specific Vulkan flags, check [llama.cpp #35685](https://github.com/ggml-org/llama.cpp/issues/35685) on every upgrade and report whether the proposed build includes a fix for batch-dependent scores. Recommend removing the flags only after Julia-1-Q8_0 passes the existing serial vs. concurrent test 10/10 times on Radeon 8060S (RADV) with default Vulkan settings and unchanged tolerance. If the review gate applies, include the retest in the plan only.
 - Notable upstream changes that do not apply to Kronk, only when useful to rule out a concern.
 - A prioritized implementation order with affected files/symbols, rationale, risk, and focused validation needed after each step.
 - Evidence links for every required change and compatibility conclusion.

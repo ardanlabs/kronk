@@ -152,7 +152,7 @@ version: 2
 #     dry_base: 1.75                            # DRY repetition penalty base
 #     dry_multiplier: 0.0                       # DRY repetition penalty multiplier
 #     dry_penalty_last_n: -1                    # DRY tokens to scan (-1 = context size)
-#     enable_thinking: false                    # Thinking mode for supported models (default: true)
+#     enable_thinking: true                     # Omit to use the chat template's default
 #     frequency_penalty: 0.0                    # Frequency penalty
 #     grammar: ""                               # GBNF grammar constraint
 #     max_reasoning_tokens: 0                   # Reasoning allowance across the response (0 = unlimited)
@@ -257,6 +257,7 @@ models:
     chat-template-kwargs:
       preserve_thinking: true
     sampling-parameters:
+      enable_thinking: true
       max_reasoning_tokens: 2048
       max_tokens: 16384
 

@@ -35,6 +35,35 @@ func TestParseParamsUsesChatTemplateKwargs(t *testing.T) {
 	}
 }
 
+func TestThinkingTemplateDefault(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		configured string
+		request    D
+		want       any
+	}{
+		{"template decides", "", D{}, nil},
+		{"effort alone", "", D{"reasoning_effort": "off"}, nil},
+		{"configured", ThinkingEnabled, D{}, true},
+		{"request overrides config", ThinkingEnabled, D{"enable_thinking": false}, false},
+		{"schema", ThinkingEnabled, D{"response_format": D{"type": "json_object"}}, false},
+		{"explicit with grammar", "", D{"grammar": `root ::= "a"`, "enable_thinking": true}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := Model{log: noopLog, paramsResolved: true}
+			m.cfg.DefaultParams = resolveSamplingDefaults(Params{Thinking: tt.configured}, nil, 4096)
+			tt.request["messages"] = []D{{"role": "user", "content": "hello"}}
+			_, d, err := m.validateOwnedDocument(t.Context(), tt.request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, exists := d["enable_thinking"]; exists != (tt.want != nil) || got != tt.want {
+				t.Errorf("enable_thinking: got %v (present %t), want %v", got, exists, tt.want)
+			}
+		})
+	}
+}
+
 func TestParseParamsAcceptsModelSpecificReasoningEffort(t *testing.T) {
 	m := Model{log: noopLog}
 	d := D{

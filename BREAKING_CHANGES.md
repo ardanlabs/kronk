@@ -3,6 +3,7 @@
 ## Index
 
 - [v1.33.5](#v1335)
+  - [Thinking Defaults](#v1335-thinking-defaults)
   - [Embedding Vectors and Sequence Requests](#v1335-embedding-vectors-and-sequence-requests)
   - [AutoTune Placement and Precision](#v1335-autotune-placement-and-precision)
   - [Automatic Drafter Selection](#v1335-automatic-drafter-selection)
@@ -92,6 +93,19 @@
   - [Go SDK Changes](#v1303-go-sdk-changes)
 
 ## v1.33.5
+
+### v1.33.5: Thinking Defaults
+
+Kronk no longer supplies `enable_thinking: true` when neither the request nor
+the model config sets it. The chat template now chooses. This turns thinking
+off by default for the catalog's Gemma 4 and Qwen3.5-0.8B templates.
+
+To keep the previous behavior, set `enable_thinking: true` under
+`sampling-parameters` in your existing `model_config.yaml` or send
+`"enable_thinking": true` in the request. SDK callers can set `Params.Thinking`
+to `model.ThinkingEnabled` instead of `model.DefEnableThinking`, which is now
+empty. Grammar and schema constraints still disable thinking unless the request
+or merged template arguments explicitly set `enable_thinking`.
 
 ### v1.33.5: Embedding Vectors and Sequence Requests
 
