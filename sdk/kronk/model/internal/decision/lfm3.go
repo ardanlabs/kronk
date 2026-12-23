@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/ardanlabs/jinja"
 	"github.com/hybridgroup/yzma/pkg/llama"
 	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
@@ -162,21 +163,35 @@ func lfm3D1ChoiceCode(index int) string {
 // values preserves JSON values for the model-owned template. In particular,
 // null descriptions and structured state must not become pre-serialized text.
 func (p *lfm3D1Protocol) values(state any, question DecisionQuestion, labels []string) (D, error) {
-	options, err := decisionRawSystemOneOptions(question, true)
-	if err != nil {
-		return nil, err
-	}
+	options := decisionRawSystemOneOptions(question, true)
 	for i := range options {
 		options[i].label = labels[i]
 	}
 	values := decisionTemplateQuestion(question, question.Instructions, options)
 	values["state"], values["images"] = state, []any{}
-	value, err := decisionTemplateValue(values)
+	value, err := decisionJinjaValue(values)
 	if err != nil {
 		return nil, err
 	}
-	if instructions, ok := value.(map[string]any)["instructions"].(map[string]any); ok && instructions["type"] == "input_audio" {
-		return nil, fmt.Errorf("%w: lfm3-d1 supports text instructions, not spoken instructions", ErrDecisionRequest)
+	instructions, _ := value.AsDict().Get("instructions")
+	if instructions.IsDict() {
+		kind, _ := instructions.AsDict().Get("type")
+		if kind.IsString() && kind.AsString() == "input_audio" {
+			return nil, fmt.Errorf("%w: lfm3-d1 supports text instructions, not spoken instructions", ErrDecisionRequest)
+		}
+	}
+	// D1 uses Python str() for structured question text, but the template
+	// needs falsey choice descriptions intact to fall back to the option key.
+	if !instructions.IsString() {
+		value.AsDict().Set("instructions", jinja.NewString(instructions.String()))
+	}
+	raw, _ := value.AsDict().Get("options")
+	for _, option := range raw.AsList().Items {
+		desc, _ := option.AsDict().Get("description")
+		if desc.IsString() || desc.IsNone() || question.Type == DecisionQuestionTypeChoice && !desc.IsTruthy() {
+			continue
+		}
+		option.AsDict().Set("description", jinja.NewString(desc.String()))
 	}
 
 	// Repeating the longest-first replacement also breaks overlapping control
@@ -190,27 +205,15 @@ func (p *lfm3D1Protocol) values(state any, question DecisionQuestion, labels []s
 			text = next
 		}
 	}
-	var escape func(any) any
-	escape = func(value any) any {
-		switch value := value.(type) {
-		case string:
-			return breakText(value)
-		case []any:
-			for i := range value {
-				value[i] = escape(value[i])
-			}
-			return value
-		case map[string]any:
-			out := make(map[string]any, len(value))
-			for key, item := range value {
-				out[breakText(key)] = escape(item)
-			}
-			return out
-		default:
-			return value
+	for key := range values {
+		item, _ := value.AsDict().Get(key)
+		if item.IsNone() {
+			values[key] = nil
+			continue
 		}
+		values[key] = escapeDecisionValue(item, breakText)
 	}
-	return D(escape(value).(map[string]any)), nil
+	return values, nil
 }
 
 func answerLFM3D1Question(question DecisionQuestion, options []systemOneOption, probabilities []float64) DecisionAnswer {

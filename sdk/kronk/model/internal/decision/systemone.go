@@ -131,6 +131,26 @@ func decisionJinjaValue(value any) (jinja.Value, error) {
 	return decode()
 }
 
+// Escape decoded strings and keys without losing object order or scalar types.
+func escapeDecisionValue(value jinja.Value, clean func(string) string) jinja.Value {
+	switch {
+	case value.IsString():
+		return jinja.NewString(clean(value.AsString()))
+	case value.IsList():
+		for i, item := range value.AsList().Items {
+			value.AsList().Items[i] = escapeDecisionValue(item, clean)
+		}
+	case value.IsDict():
+		out := jinja.NewDict()
+		for _, key := range value.AsDict().OrderedKeys() {
+			item, _ := value.AsDict().Get(key)
+			out.AsDict().Set(clean(key), escapeDecisionValue(item, clean))
+		}
+		return out
+	}
+	return value
+}
+
 func (m *Runtime) decisionLabelTokens() ([]llama.Token, []string, error) {
 	return decisionLabelTokens(func(index uint32) (string, error) {
 		return llama.ModelDecisionLabel(m.Model, index)
@@ -179,7 +199,7 @@ func decisionAlphabetLabels(encode func(string) []llama.Token) ([]llama.Token, [
 	var labels []string
 	appendLabel := func(label string) {
 		encoded := encode(label)
-		if len(encoded) == 1 {
+		if len(encoded) == 1 && !slices.Contains(tokens, encoded[0]) {
 			tokens = append(tokens, encoded[0])
 			labels = append(labels, label)
 		}
@@ -267,10 +287,12 @@ func decisionSystemOneOptions(question DecisionQuestion) ([]systemOneOption, err
 
 func decisionTemperature(m *Runtime, question DecisionQuestion) (float64, error) {
 	n := decisionOptionCount(question)
-	bucket := modelprofile.DecisionContractFor(m.Protocol).TemperatureBucket(n)
+	calibration := m.Calibration
+	calibration.Type = m.Protocol
+	bucket := modelprofile.DecisionContractFor(calibration.Type).TemperatureBucket(n)
 
 	for _, suffix := range []string{question.Type.String() + "." + bucket, question.Type.String()} {
-		temperature, exists, err := m.Calibration.Temperature(suffix)
+		temperature, exists, err := calibration.Temperature(suffix)
 		if !exists {
 			continue
 		}

@@ -635,8 +635,9 @@ It does not limit the number of questions. Some models impose tighter limits:
   labels for all options or score levels. The available labels depend on the model.
 
 Field order can affect results. Keep the order of state fields,
-questions, instructions, and criteria stable when comparing runs. Decision2
-sorts structured state keys, and Clef sorts choice options.
+questions, instructions, and criteria stable when comparing runs. Nimble and
+both LFM3 d1 protocols preserve nested field order. Lev and Decision2 sort
+structured state keys. Clef sorts structured keys and choice options.
 
 #### Decision responses
 
@@ -765,6 +766,11 @@ Limit the number and dimensions of images from untrusted
 sources. See [Chapter 3](https://www.kronkai.com/manual#chapter-3-model-configuration)
 for context and batch settings.
 
+- Laya/Julia trims each option to 48 text tokens and may shorten options
+  further or trim the question to meet the model's head target. It preserves
+  the state. The model reserves at least eight tokens for the question and
+  four per option including its marker, so the head can exceed that target.
+  The context and physical batch limits still apply to the resulting prompt.
 - H2O Lightning limits state to 32,000 tokens before escaping special tokens.
 - LFM2 d1 Omni limits a prompt to the smaller of 16,384 tokens and the context
   window. For `n` options, the question budget is `B = max(96, min(24 × n + 32, 8192))`

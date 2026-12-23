@@ -56,8 +56,8 @@ schema = 3
     version = "v3.13.0"
     hash = "sha256-WlPMHIHqJJVpe1tryI8si4jknRZr484+z0F/7ojYimw="
   [mod."github.com/ardanlabs/jinja"]
-    version = "v1.14.0"
-    hash = "sha256-SojgWQ3CbBYtmjQgZNvyqsmcz2t9zOF9gfpwcH1gYPQ="
+    version = "v1.15.0"
+    hash = "sha256-ZbAuPKagELe3C5W5ejocTxUycwXI623ZPnKKJpYp/O4="
   [mod."github.com/ardanlabs/malina"]
     version = "v1.3.0"
     hash = "sha256-78R7FrNMz7ipTEvrjo5a2/xUxd/vfvJq8KfoGa+4Fmg="

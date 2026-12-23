@@ -3,6 +3,7 @@ package decision
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -13,6 +14,7 @@ const decisionLayaMaxOptionTokens = 48
 type layaProtocol struct {
 	runtime       *Runtime
 	template      systemOneTemplate
+	encode        func(string) []llama.Token
 	marker        llama.Token
 	separator     llama.Token
 	markerText    string
@@ -42,6 +44,7 @@ func newLayaProtocol(m *Runtime) (*layaProtocol, error) {
 	return &layaProtocol{
 		runtime:       m,
 		template:      tmpl,
+		encode:        func(text string) []llama.Token { return llama.Tokenize(m.Vocab, text, false, true) },
 		marker:        marker,
 		separator:     separator,
 		markerText:    tokenText(m.Vocab, marker),
@@ -63,9 +66,10 @@ func (p *layaProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
-		for j := range options {
-			options[j].name = strings.ReplaceAll(options[j].name, p.markerText, " ")
-			options[j].description = strings.ReplaceAll(options[j].description, p.markerText, " ")
+		promptOptions := slices.Clone(options)
+		for j := range promptOptions {
+			promptOptions[j].name = strings.ReplaceAll(options[j].name, p.markerText, " ")
+			promptOptions[j].description = strings.ReplaceAll(options[j].description, p.markerText, " ")
 		}
 		instructions, err := decisionSystemOneText(question.Instructions)
 		if err != nil {
@@ -73,11 +77,11 @@ func (p *layaProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 		}
 		instructions = strings.ReplaceAll(instructions, p.markerText, " ")
 
-		prompt, err := p.template.render(question, state, instructions, options)
+		prompt, err := p.template.render(question, state, instructions, promptOptions)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
-		tokens := llama.Tokenize(p.runtime.Vocab, prompt, false, true)
+		tokens := p.encode(prompt)
 		tokens, markers, err := p.fit(tokens, len(options))
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)

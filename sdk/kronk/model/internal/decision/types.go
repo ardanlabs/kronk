@@ -12,8 +12,8 @@ import (
 // ErrDecisionRequest indicates that a decision request is invalid.
 var ErrDecisionRequest = errors.New("invalid decision request")
 
-// ErrDecisionBudget indicates that a rendered decision input exceeds the
-// protocol's token budget. Inputs are never truncated.
+// ErrDecisionBudget indicates that a rendered decision input exceeds its
+// token budget. Laya/Julia trims question and option text before this check.
 var ErrDecisionBudget = errors.New("decision input exceeds token budget")
 
 // DecisionStateField is one ordered field in a DecisionStateValue.

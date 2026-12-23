@@ -68,10 +68,7 @@ func (p *clefProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 		if _, spoken := question.Instructions.(DecisionAudioInstructions); spoken {
 			return DecisionResponse{}, fmt.Errorf("%w: Clef requires text or structured instructions; audio is supported only in state files", ErrDecisionRequest)
 		}
-		options, err := decisionRawSystemOneOptions(question, true)
-		if err != nil {
-			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
-		}
+		options := decisionRawSystemOneOptions(question, true)
 		if question.Type == DecisionQuestionTypeChoice {
 			sort.Slice(options, func(i, j int) bool { return options[i].name < options[j].name })
 		}
@@ -80,16 +77,18 @@ func (p *clefProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
 		instructions = sanitize(instructions)
+		optionsByQuestion[i] = make([]systemOneOption, len(options))
 		for j := range options {
+			description, err := decisionTemplateValue(options[j].description)
+			if err != nil {
+				return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
+			}
+			optionsByQuestion[i][j] = systemOneOption{name: options[j].name}
 			options[j].name = sanitize(options[j].name).(string)
-			options[j].description = sanitize(options[j].description)
+			options[j].description = sanitize(description)
 		}
 		questions[i] = decisionTemplateQuestion(question, instructions, options)
 		questions[i]["id"] = sanitize(question.ID)
-		optionsByQuestion[i] = make([]systemOneOption, len(options))
-		for j, option := range options {
-			optionsByQuestion[i][j] = systemOneOption{name: option.name}
-		}
 		totalOptions += len(options)
 	}
 	if totalOptions > MaxJointScores {

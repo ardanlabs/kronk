@@ -3,7 +3,9 @@ package decision
 import (
 	"context"
 	"slices"
+	"strings"
 
+	"github.com/ardanlabs/jinja"
 	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
@@ -45,7 +47,6 @@ func (p *lfm3D1OmniProtocol) Decide(ctx context.Context, req DecisionRequest) (D
 		return DecisionResponse{}, err
 	}
 	stateFiles := slices.Concat(req.Images, req.Files)
-	marker := mtmd.DefaultMarker()
 	for i := range questions {
 		files := stateFiles
 		audio, spoken := req.Questions[i].Instructions.(DecisionAudioInstructions)
@@ -55,7 +56,15 @@ func (p *lfm3D1OmniProtocol) Decide(ctx context.Context, req DecisionRequest) (D
 		if len(files) == 0 {
 			continue
 		}
-		values := replaceDecisionTemplateText(questions[i].values, marker, " ").(map[string]any)
+		marker := mtmd.DefaultMarker()
+		values := questions[i].values
+		for key, value := range values {
+			if native, ok := value.(jinja.Value); ok {
+				values[key] = escapeDecisionValue(native, func(text string) string {
+					return strings.ReplaceAll(text, marker, " ")
+				})
+			}
+		}
 		markers := make([]string, len(stateFiles))
 		for j := range markers {
 			markers[j] = marker
@@ -64,7 +73,6 @@ func (p *lfm3D1OmniProtocol) Decide(ctx context.Context, req DecisionRequest) (D
 		if spoken {
 			values["instructions"] = marker
 		}
-		questions[i].values = values
 		questions[i].files = files
 	}
 	return p.runQuestions(ctx, req, questions)

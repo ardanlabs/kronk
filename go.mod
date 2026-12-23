@@ -9,7 +9,7 @@ require (
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/ardanlabs/bucky v1.1.8
 	github.com/ardanlabs/conf/v3 v3.13.0
-	github.com/ardanlabs/jinja v1.14.0
+	github.com/ardanlabs/jinja v1.15.0
 	github.com/ardanlabs/malina v1.3.0
 	github.com/arl/statsviz v0.8.2
 	github.com/charmbracelet/x/ansi v0.12.2

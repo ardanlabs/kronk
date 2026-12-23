@@ -3309,7 +3309,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>{`var ErrDecisionBudget = decision.ErrDecisionBudget`}</code>
               </pre>
-              <p className="doc-description">ErrDecisionBudget indicates that a rendered decision input exceeds the protocol's token budget. Inputs are never truncated.</p>
+              <p className="doc-description">ErrDecisionBudget indicates that a rendered decision input exceeds its token budget. Laya/Julia trims question and option text before this check.</p>
             </div>
 
             <div className="doc-section" id="var-errdecisionrequest">

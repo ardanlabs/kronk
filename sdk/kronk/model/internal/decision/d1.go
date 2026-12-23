@@ -11,28 +11,34 @@ import (
 // decisionD1Labels forms distinct single-token candidate groups. The caller
 // supplies its choice-code convention beyond the shared A..Z range.
 func decisionD1Labels(typ DecisionQuestionType, options []systemOneOption, choiceCode func(int) string, encode func(string) []llama.Token) ([]string, [][]llama.Token, error) {
-	single := func(forms ...string) []llama.Token {
-		var tokens []llama.Token
-		for _, form := range forms {
-			if ids := encode(form); len(ids) == 1 && !slices.Contains(tokens, ids[0]) {
-				tokens = append(tokens, ids[0])
-			}
+	used := make(map[llama.Token]bool, len(options))
+	takeToken := func(form string) (llama.Token, bool) {
+		ids := encode(form)
+		if len(ids) != 1 || used[ids[0]] {
+			return 0, false
 		}
-		return tokens
+		used[ids[0]] = true
+		return ids[0], true
 	}
 	var labels []string
 	var groups [][]llama.Token
 	if typ != DecisionQuestionTypeChoice {
 		for _, option := range options {
-			group := single(option.name)
+			forms := []string{option.name}
 			if typ == DecisionQuestionTypeNoul {
-				group = single("no", "No", "NO")
+				forms = []string{"no", "No", "NO"}
 				if option.name == "true" {
-					group = single("yes", "Yes", "YES")
+					forms = []string{"yes", "Yes", "YES"}
+				}
+			}
+			var group []llama.Token
+			for _, form := range forms {
+				if token, ok := takeToken(form); ok {
+					group = append(group, token)
 				}
 			}
 			if len(group) == 0 {
-				return nil, nil, fmt.Errorf("%w: label %q is not one token", ErrDecisionRequest, option.name)
+				return nil, nil, fmt.Errorf("%w: label %q has no distinct single token", ErrDecisionRequest, option.name)
 			}
 			labels = append(labels, option.name)
 			groups = append(groups, group)
@@ -44,15 +50,13 @@ func decisionD1Labels(typ DecisionQuestionType, options []systemOneOption, choic
 		key := option.name
 		letters = letters && len(key) == 1 && (key[0] >= 'a' && key[0] <= 'z' || key[0] >= 'A' && key[0] <= 'Z')
 	}
-	var used []llama.Token
 	take := func(code string) bool {
-		ids := encode(code)
-		if len(ids) != 1 || slices.Contains(used, ids[0]) {
+		token, ok := takeToken(code)
+		if !ok {
 			return false
 		}
-		used = append(used, ids[0])
 		labels = append(labels, code)
-		groups = append(groups, single(code, " "+code))
+		groups = append(groups, []llama.Token{token})
 		return true
 	}
 	var pool []string
@@ -86,6 +90,12 @@ func decisionD1Labels(typ DecisionQuestionType, options []systemOneOption, choic
 		found := slices.ContainsFunc(pool, take)
 		if !found {
 			return nil, nil, fmt.Errorf("%w: no single-token label left for %d options", ErrDecisionRequest, len(options))
+		}
+	}
+	// Reserve every bare label before accepting optional space-prefixed forms.
+	for i, label := range labels {
+		if token, ok := takeToken(" " + label); ok {
+			groups[i] = append(groups[i], token)
 		}
 	}
 	return labels, groups, nil

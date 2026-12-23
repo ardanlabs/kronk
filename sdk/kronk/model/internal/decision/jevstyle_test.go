@@ -113,6 +113,38 @@ func TestLayaFitTruncatesHeadAndPreservesState(t *testing.T) {
 	}
 }
 
+func TestLayaHeadTargets(t *testing.T) {
+	p := layaProtocol{marker: 99, separator: 2, maxHeadTokens: 20}
+	for _, tt := range []struct {
+		name                            string
+		question, options, wantQuestion int
+	}{
+		{"exact fit", 12, 2, 12},
+		{"one over", 13, 2, 12},
+		{"minimum question and option allocations", 12, 4, 8},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tokens := []llama.Token{1}
+			for i := range tt.question {
+				tokens = append(tokens, llama.Token(10+i))
+			}
+			want := append([]llama.Token(nil), tokens[:1+tt.wantQuestion]...)
+			tokens = append(tokens, 2)
+			want = append(want, 2)
+			for i := range tt.options {
+				option := []llama.Token{99, llama.Token(30 + i), 40, 41}
+				tokens = append(tokens, option...)
+				want = append(want, option...)
+			}
+			got, _, err := p.fit(append(tokens, 2, 50, 2), tt.options)
+			want = append(want, 2, 50, 2)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("fit: got %v, %v, want %v", got, err, want)
+			}
+		})
+	}
+}
+
 func TestDecisionTemperatureBuckets(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -121,6 +153,16 @@ func TestDecisionTemperatureBuckets(t *testing.T) {
 		metadata map[string]string
 		want     float64
 	}{
+		{
+			name: "explicit protocol without metadata", protocol: "lfm3-d1", options: 2,
+			metadata: map[string]string{"general.architecture": "lfm3", "lfm3.decision.temperature.choice": "0.1"},
+			want:     float64(float32(0.1)),
+		},
+		{
+			name: "override metadata precision", protocol: "lev", options: 2,
+			metadata: map[string]string{"general.architecture": "qwen35", "qwen35.decision.type": "vllm-d3", "qwen35.decision.temperature.choice.small": "0.1"},
+			want:     0.1,
+		},
 		{
 			name:    "generic three to five",
 			options: 4,
