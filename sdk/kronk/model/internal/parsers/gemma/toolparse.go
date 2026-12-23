@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
+	"strconv"
 	"strings"
 
 	"uuid"
@@ -127,7 +127,7 @@ func parseGemmaFrame(ctx context.Context, log applog.Logger, content, raw, quote
 
 		args, err := decodeRepairedGemmaObject(jsonCandidate, quote)
 		if err != nil {
-			if errors.Is(err, errDuplicateGemmaKey) {
+			if errors.Is(err, parsers.ErrDuplicateJSONKey) {
 				return []parsers.ResponseToolCall{failedGemmaToolCall(raw,
 					fmt.Errorf("parse gemma: call %q arguments: %w", name, err))}
 			}
@@ -157,8 +157,6 @@ func parseGemmaFrame(ctx context.Context, log applog.Logger, content, raw, quote
 
 	return toolCalls
 }
-
-var errDuplicateGemmaKey = errors.New("duplicate JSON key")
 
 func failedGemmaToolCall(raw string, err error) parsers.ResponseToolCall {
 	return parsers.ResponseToolCall{
@@ -393,7 +391,7 @@ func decodeRepairedGemmaJSON(raw, quote string) (any, error) {
 	// Normalize them without guessing at string boundaries or array structure.
 	if normalized, err := normalizeGemmaJSON(raw, quote); err == nil {
 		value, err := decodeUniqueGemmaJSON(normalized)
-		if err == nil || errors.Is(err, errDuplicateGemmaKey) {
+		if err == nil || errors.Is(err, parsers.ErrDuplicateJSONKey) {
 			return value, err
 		}
 		raw = normalized
@@ -492,7 +490,7 @@ func decodeUniqueGemmaJSON(raw string) (any, error) {
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.UseNumber()
 
-	value, err := decodeUniqueGemmaJSONValue(decoder)
+	value, err := parsers.ReadUniqueJSON(decoder)
 	if err != nil {
 		return nil, err
 	}
@@ -505,62 +503,6 @@ func decodeUniqueGemmaJSON(raw string) (any, error) {
 	}
 
 	return value, nil
-}
-
-func decodeUniqueGemmaJSONValue(decoder *json.Decoder) (any, error) {
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, err
-	}
-
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return token, nil
-	}
-
-	switch delim {
-	case '{':
-		object := make(map[string]any)
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return nil, err
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return nil, errors.New("JSON object key is not a string")
-			}
-			if _, exists := object[key]; exists {
-				return nil, fmt.Errorf("%w %q", errDuplicateGemmaKey, key)
-			}
-
-			value, err := decodeUniqueGemmaJSONValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			object[key] = value
-		}
-		if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
-			return nil, errors.New("JSON object is not closed")
-		}
-		return object, nil
-
-	case '[':
-		array := []any{}
-		for decoder.More() {
-			value, err := decodeUniqueGemmaJSONValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			array = append(array, value)
-		}
-		if token, err := decoder.Token(); err != nil || token != json.Delim(']') {
-			return nil, errors.New("JSON array is not closed")
-		}
-		return array, nil
-	}
-
-	return nil, fmt.Errorf("unexpected JSON delimiter %q", delim)
 }
 
 func decodeGemmaJSONValue(raw string, value any) error {
@@ -581,61 +523,20 @@ func normalizeGemmaArguments(toolCalls []parsers.ResponseToolCall, tools []parse
 			continue
 		}
 
-		for name, value := range toolCalls[i].Function.Arguments {
+		args := toolCalls[i].Function.Arguments
+		for name, value := range args {
 			property, ok := properties[name].(parsers.D)
-			if !ok {
+			if !ok || !gemmaStringSchema(property["type"]) {
 				continue
 			}
 
-			schemaType, ok := gemmaSchemaType(property["type"])
-			if !ok {
-				continue
-			}
-
-			if schemaType == "string" {
-				switch value.(type) {
-				case bool, json.Number, nil:
-					if encoded, err := json.Marshal(value); err == nil {
-						toolCalls[i].Function.Arguments[name] = string(encoded)
-					}
-				}
-				continue
-			}
-
-			if _, ok := value.(string); ok {
-				continue
-			}
-
-			switch schemaType {
-			case "object":
-				if _, ok := value.(map[string]any); ok {
-					toolCalls[i].Function.Arguments[name] = value
-				}
-
-			case "array":
-				if _, ok := value.([]any); ok {
-					toolCalls[i].Function.Arguments[name] = value
-				}
-
-			case "number":
-				if _, ok := value.(json.Number); ok {
-					toolCalls[i].Function.Arguments[name] = value
-				}
-
-			case "integer":
-				if number, ok := value.(json.Number); ok && gemmaJSONInteger(number) {
-					toolCalls[i].Function.Arguments[name] = value
-				}
-
-			case "boolean":
-				if _, ok := value.(bool); ok {
-					toolCalls[i].Function.Arguments[name] = value
-				}
-
-			case "null":
-				if value == nil {
-					toolCalls[i].Function.Arguments[name] = nil
-				}
+			switch value := value.(type) {
+			case bool:
+				args[name] = strconv.FormatBool(value)
+			case json.Number:
+				args[name] = value.String()
+			case nil:
+				args[name] = "null"
 			}
 		}
 	}
@@ -672,29 +573,17 @@ func gemmaToolProperties(tools []parsers.D, name string) parsers.D {
 	return properties
 }
 
-func gemmaSchemaType(value any) (string, bool) {
+func gemmaStringSchema(value any) bool {
 	switch value := value.(type) {
 	case string:
-		return value, true
-
+		return value == "string"
 	case []any:
-		if len(value) == 1 {
-			schemaType, ok := value[0].(string)
-			return schemaType, ok
-		}
-
+		return len(value) == 1 && value[0] == "string"
 	case []string:
-		if len(value) == 1 {
-			return value[0], true
-		}
+		return len(value) == 1 && value[0] == "string"
 	}
 
-	return "", false
-}
-
-func gemmaJSONInteger(number json.Number) bool {
-	value, ok := new(big.Rat).SetString(number.String())
-	return ok && value.IsInt()
+	return false
 }
 
 func newToolCallID() string {

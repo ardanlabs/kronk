@@ -45,9 +45,9 @@ func unmarshalFunction(raw string, function *parsers.ResponseToolCallFunction) e
 
 	decoder := json.NewDecoder(strings.NewReader(content))
 	decoder.UseNumber()
-	value, err := decodeUnique(decoder)
+	value, err := parsers.ReadUniqueJSON(decoder)
 	if err != nil {
-		return err
+		return fmt.Errorf("decoding tool call: %w", err)
 	}
 	if token, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		if err != nil {
@@ -72,60 +72,6 @@ func unmarshalFunction(raw string, function *parsers.ResponseToolCallFunction) e
 	function.Name = name
 	function.Arguments = parsers.ToolCallArguments(parameters)
 	return nil
-}
-
-func decodeUnique(decoder *json.Decoder) (any, error) {
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, fmt.Errorf("decoding tool call: %w", err)
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return token, nil
-	}
-
-	switch delim {
-	case '{':
-		object := make(map[string]any)
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return nil, fmt.Errorf("decoding object key: %w", err)
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return nil, errors.New("JSON object key is not a string")
-			}
-			if _, exists := object[key]; exists {
-				return nil, fmt.Errorf("duplicate JSON key %q", key)
-			}
-			value, err := decodeUnique(decoder)
-			if err != nil {
-				return nil, err
-			}
-			object[key] = value
-		}
-		if _, err := decoder.Token(); err != nil {
-			return nil, fmt.Errorf("closing JSON object: %w", err)
-		}
-		return object, nil
-
-	case '[':
-		array := make([]any, 0)
-		for decoder.More() {
-			value, err := decodeUnique(decoder)
-			if err != nil {
-				return nil, err
-			}
-			array = append(array, value)
-		}
-		if _, err := decoder.Token(); err != nil {
-			return nil, fmt.Errorf("closing JSON array: %w", err)
-		}
-		return array, nil
-	}
-
-	return nil, fmt.Errorf("unexpected JSON delimiter %q", delim)
 }
 
 func trimASCIIWhitespace(content string) string {

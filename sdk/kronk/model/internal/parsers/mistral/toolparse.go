@@ -144,7 +144,7 @@ func decodeArguments(raw string) (map[string]any, error) {
 func decodeUniqueJSON(raw string) (any, error) {
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.UseNumber()
-	value, err := decodeUniqueValue(decoder)
+	value, err := parsers.ReadUniqueJSON(decoder)
 	if err != nil {
 		return nil, err
 	}
@@ -155,60 +155,6 @@ func decodeUniqueJSON(raw string) (any, error) {
 		return nil, fmt.Errorf("unexpected JSON tail %v", token)
 	}
 	return value, nil
-}
-
-func decodeUniqueValue(decoder *json.Decoder) (any, error) {
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, err
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return token, nil
-	}
-
-	switch delim {
-	case '{':
-		object := make(map[string]any)
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return nil, err
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return nil, errors.New("JSON object key is not a string")
-			}
-			if _, exists := object[key]; exists {
-				return nil, fmt.Errorf("duplicate JSON key %q", key)
-			}
-			value, err := decodeUniqueValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			object[key] = value
-		}
-		if _, err := decoder.Token(); err != nil {
-			return nil, err
-		}
-		return object, nil
-
-	case '[':
-		array := make([]any, 0)
-		for decoder.More() {
-			value, err := decodeUniqueValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			array = append(array, value)
-		}
-		if _, err := decoder.Token(); err != nil {
-			return nil, err
-		}
-		return array, nil
-	}
-
-	return nil, fmt.Errorf("unexpected JSON delimiter %q", delim)
 }
 
 func findJSONObjectEnd(content string) int {

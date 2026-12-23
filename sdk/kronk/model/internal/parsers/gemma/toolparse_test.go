@@ -311,6 +311,36 @@ func TestToolCallWithSchema_QuotedValuesRemainStrings(t *testing.T) {
 	}
 }
 
+func TestToolCallWithSchema_Scalars(t *testing.T) {
+	for _, tc := range []struct {
+		input        string
+		schema, want any
+	}{
+		{`"42"`, "integer", "42"},
+		{`1.25`, "integer", json.Number("1.25")},
+		{`42`, "integer", json.Number("42")},
+		{`true`, "boolean", true},
+		{`null`, "null", nil},
+		{`42`, "string", "42"},
+		{`false`, []string{"string"}, "false"},
+		{`null`, []any{"string"}, "null"},
+		{`42`, []any{"string", "number"}, json.Number("42")},
+	} {
+		tools := []parsers.D{{
+			"type": "function",
+			"function": parsers.D{
+				"name":       "convert",
+				"parameters": parsers.D{"properties": parsers.D{"x": parsers.D{"type": tc.schema}}},
+			},
+		}}
+		calls := Parser{}.ToolCallWithSchema(t.Context(), noopLog, `call:convert{x:`+tc.input+`}`, tools)
+		want := parsers.ToolCallArguments{"x": tc.want}
+		if len(calls) != 1 || calls[0].Status != 0 || !reflect.DeepEqual(calls[0].Function.Arguments, want) {
+			t.Errorf("%s with schema %v: got %+v, want %#v", tc.input, tc.schema, calls, want)
+		}
+	}
+}
+
 func TestToolCallWithSchema_NativeCompositesRemainTyped(t *testing.T) {
 	tools := []parsers.D{{
 		"type": "function",

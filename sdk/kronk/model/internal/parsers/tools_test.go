@@ -2,9 +2,22 @@ package parsers
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestReadUniqueJSONFrames(t *testing.T) {
+	dec := json.NewDecoder(strings.NewReader(`[] [{"x":null,"\u0078":2}]`))
+	first, err := ReadUniqueJSON(dec)
+	if err != nil || !reflect.DeepEqual(first, []any{}) {
+		t.Fatalf("first frame: got %#v, %v, want an empty array", first, err)
+	}
+	if _, err := ReadUniqueJSON(dec); !errors.Is(err, ErrDuplicateJSONKey) {
+		t.Errorf("second frame: got %v, want ErrDuplicateJSONKey", err)
+	}
+}
 
 func TestToolCallArgumentsJSON(t *testing.T) {
 	for _, tc := range []struct {

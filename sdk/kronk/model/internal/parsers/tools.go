@@ -72,8 +72,11 @@ func decodeJSONWithNumber(data string, value any) error {
 	return nil
 }
 
-// ReadUniqueJSON reads one value without consuming the next frame. Unlike
-// decoding into a map, it rejects duplicate keys at every nesting level.
+// ErrDuplicateJSONKey identifies ambiguous objects that must not be repaired.
+var ErrDuplicateJSONKey = errors.New("duplicate JSON key")
+
+// ReadUniqueJSON reads one value without consuming the next frame. It returns
+// an error wrapping ErrDuplicateJSONKey for repeated keys at any depth.
 func ReadUniqueJSON(dec *json.Decoder) (any, error) {
 	token, err := dec.Token()
 	if err != nil {
@@ -93,7 +96,7 @@ func ReadUniqueJSON(dec *json.Decoder) (any, error) {
 				return nil, errors.New("expected JSON object key")
 			}
 			if _, exists := object[key]; exists {
-				return nil, fmt.Errorf("duplicate key %q", key)
+				return nil, fmt.Errorf("%w %q", ErrDuplicateJSONKey, key)
 			}
 			value, err := ReadUniqueJSON(dec)
 			if err != nil {

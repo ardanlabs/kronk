@@ -126,7 +126,7 @@ func decodeFunction(raw string) (parsers.ResponseToolCallFunction, error) {
 func decodeUniqueJSON(raw []byte) (any, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	value, err := decodeUniqueValue(decoder)
+	value, err := parsers.ReadUniqueJSON(decoder)
 	if err != nil {
 		return nil, err
 	}
@@ -137,55 +137,6 @@ func decodeUniqueJSON(raw []byte) (any, error) {
 		return nil, fmt.Errorf("unexpected trailing JSON token %v", token)
 	}
 	return value, nil
-}
-
-func decodeUniqueValue(decoder *json.Decoder) (any, error) {
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, err
-	}
-	delimiter, ok := token.(json.Delim)
-	if !ok {
-		return token, nil
-	}
-	switch delimiter {
-	case '{':
-		object := make(map[string]any)
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return nil, err
-			}
-			key := keyToken.(string)
-			if _, exists := object[key]; exists {
-				return nil, fmt.Errorf("duplicate JSON key %q", key)
-			}
-			value, err := decodeUniqueValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			object[key] = value
-		}
-		if _, err := decoder.Token(); err != nil {
-			return nil, err
-		}
-		return object, nil
-	case '[':
-		array := make([]any, 0)
-		for decoder.More() {
-			value, err := decodeUniqueValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			array = append(array, value)
-		}
-		if _, err := decoder.Token(); err != nil {
-			return nil, err
-		}
-		return array, nil
-	default:
-		return nil, errors.New("unexpected JSON delimiter")
-	}
 }
 
 // findJSONObjectEnd returns the byte immediately following a balanced object.

@@ -182,7 +182,7 @@ func skipDSMLSpace(content string, offset int) int {
 func decodeUniqueDSMLJSON(raw string) (any, error) {
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.UseNumber()
-	value, err := decodeUniqueDSMLJSONValue(decoder)
+	value, err := parsers.ReadUniqueJSON(decoder)
 	if err != nil {
 		return nil, err
 	}
@@ -193,60 +193,6 @@ func decodeUniqueDSMLJSON(raw string) (any, error) {
 		return nil, err
 	}
 	return value, nil
-}
-
-func decodeUniqueDSMLJSONValue(decoder *json.Decoder) (any, error) {
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, err
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return token, nil
-	}
-
-	switch delim {
-	case '{':
-		object := make(map[string]any)
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return nil, err
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return nil, errors.New("JSON object key is not a string")
-			}
-			if _, exists := object[key]; exists {
-				return nil, fmt.Errorf("duplicate JSON key %q", key)
-			}
-			value, err := decodeUniqueDSMLJSONValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			object[key] = value
-		}
-		if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
-			return nil, errors.New("JSON object is not closed")
-		}
-		return object, nil
-
-	case '[':
-		array := make([]any, 0)
-		for decoder.More() {
-			value, err := decodeUniqueDSMLJSONValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			array = append(array, value)
-		}
-		if token, err := decoder.Token(); err != nil || token != json.Delim(']') {
-			return nil, errors.New("JSON array is not closed")
-		}
-		return array, nil
-	}
-
-	return nil, fmt.Errorf("unexpected JSON delimiter %q", delim)
 }
 
 func parseElementAttributes(opener, marker, terminator string, names ...string) (map[string]string, error) {
