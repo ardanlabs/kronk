@@ -38,9 +38,15 @@ func selectEvictionVictim(reason string, req resman.PlanRequest, idle []string, 
 // eviction callback to release the reservation. Returns ErrServerBusy
 // when no idle victim is available.
 func (c *Pool[H]) evictOneIdle(ctx context.Context, newKey, reason string, req resman.PlanRequest) error {
-	// Walk the cache in coldest-first order to preserve LRU semantics
-	// for the fallback path, recording only entries that are evictable
-	// (non-self, no active streams).
+	// A cap hit can coincide with memory pressure. Only stop at the first
+	// idle entry when the request fits without reclaiming any memory.
+	var capOnly bool
+	if reason == "cap" {
+		_, _, err := c.resman.ReclaimCandidate(req, nil)
+		capOnly = err == nil
+	}
+
+	var victim string
 	var idleColdestFirst []string
 	for entry := range c.cache.Coldest() {
 		if entry.Key == newKey {
@@ -48,6 +54,10 @@ func (c *Pool[H]) evictOneIdle(ctx context.Context, newKey, reason string, req r
 		}
 		if entry.Value.ActiveStreams() != 0 {
 			continue
+		}
+		if capOnly {
+			victim = entry.Key
+			break
 		}
 		idleColdestFirst = append(idleColdestFirst, entry.Key)
 	}
@@ -61,9 +71,13 @@ func (c *Pool[H]) evictOneIdle(ctx context.Context, newKey, reason string, req r
 		}
 	}
 
-	victim, victimSelectionMode, err := selectEvictionVictim(reason, req, idleColdestFirst, c.resman)
-	if err != nil || victim == "" {
-		return err
+	victimSelectionMode := "coldest-idle"
+	if victim == "" {
+		var err error
+		victim, victimSelectionMode, err = selectEvictionVictim(reason, req, idleColdestFirst, c.resman)
+		if err != nil || victim == "" {
+			return err
+		}
 	}
 
 	c.log(ctx, "acquire",

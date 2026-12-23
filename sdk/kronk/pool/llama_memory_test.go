@@ -8,12 +8,15 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk"
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/ardanlabs/kronk/sdk/kronk/vram"
+	"github.com/ardanlabs/kronk/sdk/pool/engine"
 	"github.com/ardanlabs/kronk/sdk/pool/engine/loader"
 	"github.com/ardanlabs/kronk/sdk/pool/engine/resman"
 	"github.com/ardanlabs/kronk/sdk/tools/devices"
@@ -94,6 +97,43 @@ func TestPrepareSpeechConfiguration(t *testing.T) {
 			t.Fatal("accepted file-size fallback for an unestimable speech model")
 		}
 	}
+	t.Run("custom auto-tune once per load", func(t *testing.T) {
+		// Use real preparation and metadata-only handles for planning and loading.
+		backend := struct {
+			statusLoader
+			loader.Preparer
+		}{Preparer: l}
+		core, err := engine.New(engine.Config{Log: log, Resman: rm, MaxItems: 1}, backend)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := Pool{engine: core, llama: l}
+		const key = "test/speech/playground/session"
+		cfg := custom
+		cfg.AutoTune = true
+		var calls atomic.Int32
+		cfg.Log = func(_ context.Context, msg string, _ ...any) {
+			if msg == "AUTO-TUNE" {
+				calls.Add(1)
+			}
+		}
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() {
+				if _, err := p.AquireCustom(t.Context(), key, cfg); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		if got := calls.Load(); got != 1 {
+			t.Errorf("auto-tune calls: got %d, want 1", got)
+		}
+		cfg.ModelFiles = []string{path + ".missing"}
+		if _, err := p.AquireCustom(t.Context(), key, cfg); err != nil {
+			t.Errorf("cache hit required model files: %v", err)
+		}
+	})
 	tuned := kronk.AutoTuneConfigWithBudget(t.Context(), custom, models.AutoTuneBudget{})
 	if tuned.ContextWindow() != 2048 || tuned.NSeqMax() != 3 || tuned.SpeechMaxFrames() != 137 || tuned.EffectiveNUBatch() != 512 || !tuned.AutoTuned {
 		t.Fatalf("SDK speech resolution: got %+v", tuned)

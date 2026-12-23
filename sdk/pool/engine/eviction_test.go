@@ -80,6 +80,29 @@ func TestAcquireRetriesWhenForeignPressureClears(t *testing.T) {
 	}
 }
 
+func TestCapStopsAtFirstIdle(t *testing.T) {
+	pl := &preparedLoader{handles: make(map[string]*preparedHandle)}
+	p, err := New(Config{Log: func(context.Context, string, ...any) {}, Resman: newTestResourceManager(t), MaxItems: 2}, pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"a", "b", "c"} {
+		if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: key, Key: key}); err != nil {
+			t.Fatal(err)
+		}
+		pl.handles[key].streamChecks.Store(0)
+	}
+	for _, key := range []string{"a", "b"} {
+		h := pl.handles[key]
+		if h.unloadCalls.Load() == 0 && h.streamChecks.Load() != 0 {
+			t.Errorf("checked %s after finding an idle victim", key)
+		}
+	}
+	if err := p.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestEvictOneIdleModelInUse(t *testing.T) {
 	h := &preparedHandle{unloadErr: ErrModelInUse}
 	p, err := New(Config{

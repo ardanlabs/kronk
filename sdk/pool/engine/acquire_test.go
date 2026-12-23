@@ -14,6 +14,7 @@ import (
 
 type preparedHandle struct {
 	activeStreams atomic.Int32
+	streamChecks  atomic.Int32
 	unloadCalls   atomic.Int32
 	closed        atomic.Bool
 	unloadErr     error
@@ -25,6 +26,7 @@ func (h *preparedHandle) Ready() bool {
 }
 
 func (h *preparedHandle) ActiveStreams() int {
+	h.streamChecks.Add(1)
 	return int(h.activeStreams.Load())
 }
 

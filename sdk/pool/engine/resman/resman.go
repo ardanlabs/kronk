@@ -310,8 +310,8 @@ func (m *Manager) ReclaimCandidate(req PlanRequest, idle []string) (key string, 
 		}
 		return m.checkRAM(req.RAMBytes, used)
 	}
-	if check() == nil {
-		return "", false, nil
+	if err := check(); err == nil || len(idle) == 0 {
+		return "", false, err
 	}
 
 	adjust := func(p LoadPlan, direction int64) {
@@ -399,20 +399,12 @@ func (m *Manager) VRAMFeasible(req PlanRequest) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	// Plan against each device's full budget (empty-manager state).
-	avail := make([]int64, len(m.devices))
-	copy(avail, m.deviceBudget)
-
-	if _, err := m.planLocked(req, avail); err != nil {
-		return err
-	}
-
-	return nil
+	_, err := m.planLocked(req, m.deviceBudget)
+	return err
 }
 
-// planLocked resolves a PlanRequest into a LoadPlan. avail holds the bytes
-// currently available on each device (indexed by device index); Reserve
-// passes the remaining budget while VRAMFeasible passes the full budget.
+// planLocked treats avail as read-only. Reserve passes each device's
+// remaining budget while VRAMFeasible passes the full budget.
 // The caller must hold m.mu.
 func (m *Manager) planLocked(req PlanRequest, avail []int64) (LoadPlan, error) {
 	plan := LoadPlan{

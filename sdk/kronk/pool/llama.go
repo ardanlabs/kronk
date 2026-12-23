@@ -94,7 +94,7 @@ func (l *Llama) ResolvedKronkConfig(modelID string) (model.Config, error) {
 
 // Prepare resolves the model configuration once for both planning and loading.
 func (l *Llama) Prepare(ctx context.Context, req loader.LoadRequest) (any, error) {
-	cfg, err := l.resolveConfig(req)
+	cfg, err := l.resolveConfig(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -262,11 +262,11 @@ func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRe
 		"model-id", req.ModelID,
 		"source", source,
 		"memory-topology", memoryTopology,
-		"predicted-total", humanBytes(planReq.VRAMBytes+planReq.RAMBytes),
-		"predicted-vram", humanBytes(result.TotalVRAM),
-		"predicted-system", humanBytes(result.TotalSystemRAMEst),
-		"lazy-table", humanBytes(result.LazyTableBytes),
-		"lazy-resident", humanBytes(result.LazyResidentBytes),
+		"predicted-total", HumanBytes(planReq.VRAMBytes+planReq.RAMBytes),
+		"predicted-vram", HumanBytes(result.TotalVRAM),
+		"predicted-system", HumanBytes(result.TotalSystemRAMEst),
+		"lazy-table", HumanBytes(result.LazyTableBytes),
+		"lazy-resident", HumanBytes(result.LazyResidentBytes),
 		"context-window", ctxWin,
 		"slots", nseq,
 		"bytes-per-element", bpe,
@@ -276,8 +276,8 @@ func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRe
 		"gpu-layers-config", vramCfg.GPULayers,
 		"kv-cache-on-cpu", vramCfg.KVCacheOnCPU,
 		"swa-full", vramCfg.SWAFull,
-		"reserved-vram", humanBytes(planReq.VRAMBytes),
-		"reserved-ram", humanBytes(planReq.RAMBytes),
+		"reserved-vram", HumanBytes(planReq.VRAMBytes),
+		"reserved-ram", HumanBytes(planReq.RAMBytes),
 		"devices", planReq.Devices,
 		"device-bytes", planReq.DeviceBytes,
 		"tensor-split", cfg.TensorSplit,
@@ -538,7 +538,7 @@ func (check backendMemoryCheck) displayFree() uint64 {
 }
 
 func backendMemoryBytes(value uint64) string {
-	return humanBytes(int64(min(value, uint64(math.MaxInt64))))
+	return HumanBytes(int64(min(value, uint64(math.MaxInt64))))
 }
 
 func backendMemoryChecks(cfg model.Config, snapshot devices.Devices, requiredFree func(devices.DeviceInfo) uint64) []backendMemoryCheck {
@@ -684,11 +684,9 @@ func effectivePrefillBatchSize(cfg model.Config) int64 {
 
 // =============================================================================
 
-// resolveConfig produces a model.Config for the request. When the
-// caller has supplied a pre-built config via req.Custom (the
-// playground path), speech limits are resolved before planning. Otherwise the
-// catalog resolver is consulted with Llama's per-model overrides.
-func (l *Llama) resolveConfig(req loader.LoadRequest) (model.Config, error) {
+// resolveConfig tunes custom configs inside the shared load, before placement.
+// The catalog resolver handles tuning for ordinary requests.
+func (l *Llama) resolveConfig(ctx context.Context, req loader.LoadRequest) (model.Config, error) {
 	if req.Custom != nil {
 		cfg, ok := req.Custom.(model.Config)
 		if !ok {
@@ -697,6 +695,11 @@ func (l *Llama) resolveConfig(req loader.LoadRequest) (model.Config, error) {
 		if cfg.BasePath == "" && cfg.KVCacheOffload().Enabled && l.models != nil {
 			cfg.BasePath = l.models.BasePath()
 		}
+		if cfg.AutoTune && !cfg.AutoTuned {
+			budget := l.autoTuneBudgetFor(cfg)
+			return kronk.ResolveAutoTuneConfig(ctx, cfg, &budget)
+		}
+
 		// Preserve the existing planning/load error path when metadata cannot
 		// be read; only positively classified speech changes configuration here.
 		info, err := models.ModelInfoFromPath(req.ModelID, cfg.ModelFiles, cfg.ProjFile, cfg.DrafterFile)
@@ -894,28 +897,4 @@ func gpuDevices(in []string) []string {
 		out = append(out, d)
 	}
 	return out
-}
-
-// humanBytes is a local copy of core.HumanBytes used in plan logging.
-// Duplicated to avoid pulling the internal core package into the
-// loader's import graph.
-func humanBytes(n int64) string {
-	return formatBytes(n)
-}
-
-func formatBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%dB", n)
-	}
-	div, exp := int64(unit), 0
-	for x := n / unit; x >= unit && exp < 4; x /= unit {
-		div *= unit
-		exp++
-	}
-	suffixes := []string{"KiB", "MiB", "GiB", "TiB", "PiB"}
-	if exp >= len(suffixes) {
-		exp = len(suffixes) - 1
-	}
-	return fmt.Sprintf("%.1f%s", float64(n)/float64(div), suffixes[exp])
 }

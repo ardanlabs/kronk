@@ -229,13 +229,6 @@ func (p *Pool) AquireCustom(ctx context.Context, key string, cfg model.Config) (
 		return nil, err
 	}
 	cfg.ResponseModelID = modelID
-	if cfg.AutoTune && !cfg.AutoTuned {
-		budget := p.llama.autoTuneBudgetFor(cfg)
-		cfg, err = kronk.ResolveAutoTuneConfig(ctx, cfg, &budget)
-		if err != nil {
-			return nil, translateCapacityError(err)
-		}
-	}
 	krn, err := p.engine.Acquire(ctx, loader.LoadRequest{
 		ModelID: modelID,
 		Key:     key,
