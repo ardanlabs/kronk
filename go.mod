@@ -7,10 +7,10 @@ require (
 	charm.land/bubbletea/v2 v2.4.1
 	charm.land/huh/v2 v2.0.3
 	charm.land/lipgloss/v2 v2.1.1
-	github.com/ardanlabs/bucky v1.1.7
+	github.com/ardanlabs/bucky v1.1.8
 	github.com/ardanlabs/conf/v3 v3.13.0
 	github.com/ardanlabs/jinja v1.14.0
-	github.com/ardanlabs/malina v1.2.9
+	github.com/ardanlabs/malina v1.3.0
 	github.com/arl/statsviz v0.8.2
 	github.com/charmbracelet/x/ansi v0.12.2
 	github.com/dgraph-io/badger/v4 v4.9.6
