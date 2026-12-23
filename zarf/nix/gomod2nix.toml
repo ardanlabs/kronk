@@ -50,8 +50,8 @@ schema = 3
     version = "v1.2.2"
     hash = "sha256-Q/6abljNb1LER7789i1MO7C0X0ep9VVJAzQlpv3tDak="
   [mod."github.com/ardanlabs/bucky"]
-    version = "v1.1.7"
-    hash = "sha256-K86uFDOcMkVw1w8R6vhmnFY+lppbl2g/x70n9kwOMX0="
+    version = "v1.1.8"
+    hash = "sha256-/XkP7C3sK8gDXfj2Je73tDkCaUEVm+dC9r1NY2bxqCA="
   [mod."github.com/ardanlabs/conf/v3"]
     version = "v3.13.0"
     hash = "sha256-WlPMHIHqJJVpe1tryI8si4jknRZr484+z0F/7ojYimw="
@@ -59,8 +59,8 @@ schema = 3
     version = "v1.14.0"
     hash = "sha256-SojgWQ3CbBYtmjQgZNvyqsmcz2t9zOF9gfpwcH1gYPQ="
   [mod."github.com/ardanlabs/malina"]
-    version = "v1.2.9"
-    hash = "sha256-TjoGRnKGepYdSw1Bg0An3XFlyq4O6t8JMe2sDk7f4iM="
+    version = "v1.3.0"
+    hash = "sha256-78R7FrNMz7ipTEvrjo5a2/xUxd/vfvJq8KfoGa+4Fmg="
   [mod."github.com/arl/statsviz"]
     version = "v0.8.2"
     hash = "sha256-8KmSQolXTl2aBo9bY8/dmby82ItHVHiYLRu/UNGRF8Q="
