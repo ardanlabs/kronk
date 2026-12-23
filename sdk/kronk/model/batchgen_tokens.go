@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/observ/metrics"
@@ -356,9 +357,21 @@ func (e *batchEngine) processDecodedPiece(s *slot, piece stopPiece, logprobIndex
 		deltas := streamer.ToolCallDeltas()
 		if s.job.params.Stream {
 			for _, delta := range deltas {
+				if !s.allowsTool(delta.Function.Name) {
+					continue
+				}
+				for _, start := range s.startedTools {
+					if start.Index == delta.Index || start.ID == delta.ID {
+						return decodedPieceOutcome{err: fmt.Errorf("duplicate tool call identity at index %d", delta.Index)}
+					}
+				}
+				if strings.TrimSpace(delta.ID) == "" || delta.Index < 0 {
+					return decodedPieceOutcome{err: fmt.Errorf("invalid tool call identity at index %d", delta.Index)}
+				}
 				if err := e.model.sendToolCallDeltaResponse(s.job, delta); err != nil {
 					return decodedPieceOutcome{err: err}
 				}
+				s.startedTools = append(s.startedTools, delta)
 			}
 		}
 	}
@@ -469,6 +482,9 @@ func (e *batchEngine) retainAndStreamResult(s *slot, result Result, outputTokens
 
 	switch result.Channel {
 	case ChannelReasoning:
+		if s.finalReasoning.Len() == 0 && result.Content != "" {
+			s.job.answerBeforeReasoning = s.finalContent.Len() > 0
+		}
 		s.finalReasoning.WriteString(result.Content)
 
 	case ChannelTool:

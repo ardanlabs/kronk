@@ -308,19 +308,22 @@ func (sm *stateMachine) completeToolCall() parsers.Result {
 	if len(sm.frame.literalXML) > 0 || (sm.frame.first != '{' && strings.Contains(raw, "<\x00")) {
 		content = strings.Trim(sm.frame.escapeXML(raw), "\n") + "\n"
 	}
-	if !completeFrame(content) {
+	count := frameCallCount(content)
+	if count == 0 {
 		// Neither grammar accepts '!' between calls. A lone opener or
 		// empty wrapper must also leave nonempty evidence at finish.
 		content = "!" + content
+		if sm.deltaCallID != "" {
+			count = 1
+		}
 	}
 
 	sm.toolCallBuf.Reset()
 	sm.inToolCall = false
 	sm.wrappedTool = false
 	sm.toolCallDone = true
-	if sm.deltaCallID != "" {
-		sm.deltaCallIndex++
-	}
+	// Only the first name streams, but every sibling occupies an index.
+	sm.deltaCallIndex += count
 
 	return toolResult(content, literal)
 }
@@ -334,27 +337,30 @@ func toolResult(content, literal string) parsers.Result {
 	return result
 }
 
-// completeFrame checks boundaries before the engine concatenates payloads.
+// frameCallCount returns zero for an empty or incomplete frame.
 // JSON decoding and escape repair still belong to the terminal parser.
-func completeFrame(content string) bool {
+func frameCallCount(content string) int {
 	content = strings.TrimLeft(content, " \t\r\n")
 	if strings.HasPrefix(content, "<function=") {
-		return parseQwenXML(content)[0].Status == 0
+		calls := parseQwenXML(content)
+		if calls[0].Status != 0 {
+			return 0
+		}
+		return len(calls)
 	}
-	if content == "" {
-		return false
-	}
+	count := 0
 	for content != "" {
 		if content[0] != '{' {
-			return false
+			return 0
 		}
 		end := findJSONObjectEnd(content)
 		if end < 0 {
-			return false
+			return 0
 		}
+		count++
 		content = strings.TrimLeft(content[end:], " \t\r\n")
 	}
-	return true
+	return count
 }
 
 // escapeXML keeps ordinary marker text out of the terminal XML grammar. Quote

@@ -23,9 +23,10 @@ type stateMachine struct {
 	escaped bool
 	queue   []parsers.Result
 
-	deltas  []parsers.ResponseToolCallDelta
-	started []parsers.ResponseToolCallDelta
-	seen    int
+	deltas   []parsers.ResponseToolCallDelta
+	started  []parsers.ResponseToolCallDelta
+	seen     int
+	callBase int // Ordinal of the first call in the current wrapper.
 }
 
 // ReasoningPrefixes lists assistant prefixes that open reasoning.
@@ -53,6 +54,7 @@ func (sm *stateMachine) Reset() {
 	sm.deltas = nil
 	sm.started = nil
 	sm.seen = 0
+	sm.callBase = 0
 }
 
 // Classify classifies one decoded output fragment.
@@ -111,11 +113,11 @@ func (sm *stateMachine) process(text string, tokenAware bool, markerAt func(stri
 			sm.updateDeltas(body)
 			literal := toolOpen + body + toolClose
 			content := literal
-			// Validate before textual serialization can erase native boundaries.
-			if tokenAware {
-				if _, err := parseToolPayloadStrict(body); err != nil {
-					content = toolOpen + "<invalid-tool-payload>" + body + toolClose
-				}
+			// Reserve every sibling, including calls without a start delta.
+			calls, err := parseToolPayloadStrict(body)
+			sm.callBase += max(len(calls), sm.seen)
+			if tokenAware && err != nil {
+				content = toolOpen + "<invalid-tool-payload>" + body + toolClose
 			}
 			sm.enqueue(toolResult(content, literal))
 			sm.tool.Reset()
@@ -254,8 +256,8 @@ func (sm *stateMachine) updateDeltas(content string) {
 	if sm.seen > len(names) {
 		sm.seen = len(names)
 	}
-	for _, callName := range names[sm.seen:] {
-		delta := parsers.ResponseToolCallDelta{ID: "call_" + uuid.New().String(), Index: len(sm.started), Type: "function", Function: parsers.ResponseToolCallDeltaFunction{Name: callName}}
+	for i, callName := range names[sm.seen:] {
+		delta := parsers.ResponseToolCallDelta{ID: "call_" + uuid.New().String(), Index: sm.callBase + sm.seen + i, Type: "function", Function: parsers.ResponseToolCallDeltaFunction{Name: callName}}
 		sm.deltas = append(sm.deltas, delta)
 		sm.started = append(sm.started, delta)
 	}

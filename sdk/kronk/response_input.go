@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 )
@@ -190,17 +191,29 @@ func responsesToolChoice(value any) any {
 	return choice.Clone()
 }
 
-func extractTools(d model.D) []any {
-	toolsVal, exists := d["tools"]
-	if !exists {
-		return []any{}
-	}
-
-	tools, ok := toolsVal.([]model.D)
+// Use the same declarations for prompt preparation and echoed metadata when
+// SDK callers decode JSON directly into model.D.
+func responseRequest(d model.D) model.D {
+	items, ok := d["tools"].([]any)
 	if !ok {
-		return []any{}
+		return d
 	}
 
+	tools := make([]model.D, len(items))
+	for i, item := range items {
+		obj, ok := responseObject(item)
+		if !ok {
+			return d
+		}
+		tools[i] = model.MapToModelD(obj)
+	}
+	request := d.ShallowClone()
+	request["tools"] = tools
+	return request
+}
+
+func extractTools(d model.D) []any {
+	tools, _ := d["tools"].([]model.D)
 	result := make([]any, len(tools))
 	for i, t := range tools {
 		if function, ok := responseObject(t["function"]); ok && t["type"] == "function" {
@@ -421,6 +434,14 @@ func normalizeResponsesItems(d model.D) error {
 				callID, _ := fc["call_id"].(string)
 				name, _ := fc["name"].(string)
 				args, _ := fc["arguments"].(string)
+				switch {
+				case strings.TrimSpace(callID) == "":
+					return fmt.Errorf("%w: function_call[%d].call_id must be a nonempty string", model.ErrInvalidRequest, i)
+				case strings.TrimSpace(name) == "":
+					return fmt.Errorf("%w: function_call[%d].name must be a nonempty string", model.ErrInvalidRequest, i)
+				case !strings.HasPrefix(strings.TrimSpace(args), "{") || !json.Valid([]byte(args)):
+					return fmt.Errorf("%w: function_call[%d].arguments must be a string containing a JSON object", model.ErrInvalidRequest, i)
+				}
 
 				toolCalls = append(toolCalls, model.D{
 					"id":   callID,
@@ -443,6 +464,9 @@ func normalizeResponsesItems(d model.D) error {
 			modified = true
 
 			callID, _ := msg["call_id"].(string)
+			if strings.TrimSpace(callID) == "" {
+				return fmt.Errorf("%w: function_call_output[%d].call_id must be a nonempty string", model.ErrInvalidRequest, i)
+			}
 			output, err := functionCallOutput(msg["output"])
 			if err != nil {
 				return fmt.Errorf("function_call_output[%d]: %w", i, err)
@@ -559,7 +583,7 @@ func normalizeTools(d model.D) {
 		return
 	}
 
-	var modified bool
+	shared := true
 	for i, tool := range tools {
 		if tool["type"] != "function" {
 			continue
@@ -577,11 +601,9 @@ func normalizeTools(d model.D) {
 			continue
 		}
 
-		if !modified {
-			newTools := make([]model.D, len(tools))
-			copy(newTools, tools)
-			tools = newTools
-			modified = true
+		if shared {
+			tools = slices.Clone(tools)
+			shared = false
 		}
 
 		fn := model.D{
@@ -606,9 +628,7 @@ func normalizeTools(d model.D) {
 		}
 	}
 
-	if modified {
-		d["tools"] = tools
-	}
+	d["tools"] = tools
 }
 
 // normalizeResponsesToolChoice converts the Responses forced-function shape

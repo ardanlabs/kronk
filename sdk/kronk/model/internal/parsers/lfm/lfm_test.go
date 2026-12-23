@@ -198,6 +198,37 @@ func TestStateMachineAtEveryMarkerSplit(t *testing.T) {
 	}
 }
 
+func TestStartsAfterMultiCallWrapper(t *testing.T) {
+	var sm stateMachine
+	for _, last := range []string{"c", "b"} {
+		input := toolOpen + `{"name":"a","arguments":{"x":"1"}},{"name":"b","arguments":{"x":"2"}}` + toolClose + toolOpen + last + `(x="3")` + toolClose
+		for _, tokenAware := range []bool{false, true} {
+			for split := range len(input) + 1 {
+				sm.Reset()
+				first, _ := sm.classify(input[:split], tokenAware, false)
+				starts := sm.ToolCallDeltas()
+				second, _ := sm.classify(input[split:], tokenAware, false)
+				starts = append(starts, sm.ToolCallDeltas()...)
+				if len(starts) != 2 || starts[0].Index != 0 || starts[0].Function.Name != "a" || starts[1].Index != 2 || starts[1].Function.Name != last {
+					t.Fatalf("split %d: got starts %+v, want a:0 and %s:2", split, starts, last)
+				}
+				if starts[0].ID == "" || starts[1].ID == "" || starts[0].ID == starts[1].ID || !slices.Equal(starts, sm.StartedToolCalls()) {
+					t.Fatalf("split %d: got deltas %+v and starts %+v, want stable distinct IDs", split, starts, sm.StartedToolCalls())
+				}
+				calls := parseToolCalls(first.Content + second.Content)
+				if len(calls) != 3 {
+					t.Fatalf("split %d: got calls %+v, want 3", split, calls)
+				}
+				for i, name := range []string{"a", "b", last} {
+					if calls[i].Function.Name != name || calls[i].Function.Arguments["x"] != []string{"1", "2", "3"}[i] {
+						t.Fatalf("split %d: got calls %+v, want a(1), b(2), %s(3)", split, calls, last)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestStateMachine(t *testing.T) {
 	sm := Parser{}.NewStateMachine()
 	steps := []struct {

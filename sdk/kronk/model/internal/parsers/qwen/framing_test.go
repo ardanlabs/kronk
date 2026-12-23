@@ -1,6 +1,7 @@
 package qwen
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -79,6 +80,36 @@ func TestToolFrameBoundaries(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStartsAfterMultiCallWrapper(t *testing.T) {
+	var sm stateMachine
+	for _, last := range []string{"c", "b"} {
+		for _, input := range []string{
+			`<tool_call>{"name":"a","arguments":{"x":"1"}}{"name":"b","arguments":{"x":"2"}}</tool_call><tool_call>{"name":"` + last + `","arguments":{"x":"3"}}</tool_call>`,
+			`<tool_call><function=a><parameter=x>1</parameter></function><function=b><parameter=x>2</parameter></function></tool_call><function=` + last + `><parameter=x>3</parameter></function>`,
+		} {
+			for split := range len(input) + 1 {
+				content, _ := collectFrames(t, &sm, framePiece{input[:split], false}, framePiece{input[split:], false})
+				starts := sm.ToolCallDeltas()
+				if len(starts) != 2 || starts[0].Index != 0 || starts[0].Function.Name != "a" || starts[1].Index != 2 || starts[1].Function.Name != last {
+					t.Fatalf("split %d: got starts %+v, want a:0 and %s:2", split, starts, last)
+				}
+				if starts[0].ID == "" || starts[1].ID == "" || starts[0].ID == starts[1].ID || !slices.Equal(starts, sm.StartedToolCalls()) {
+					t.Fatalf("split %d: got deltas %+v and starts %+v, want stable distinct IDs", split, starts, sm.StartedToolCalls())
+				}
+				calls := Parser{}.ToolCall(t.Context(), nil, content)
+				if len(calls) != 3 {
+					t.Fatalf("split %d: got calls %+v, want 3", split, calls)
+				}
+				for i, name := range []string{"a", "b", last} {
+					if calls[i].Function.Name != name || calls[i].Function.Arguments["x"] != []string{"1", "2", "3"}[i] {
+						t.Fatalf("split %d: got calls %+v, want a(1), b(2), %s(3)", split, calls, last)
+					}
+				}
+			}
+		}
 	}
 }
 

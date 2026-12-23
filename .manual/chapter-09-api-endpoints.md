@@ -191,8 +191,11 @@ compatible model, chat template, and output parser; adding `tools` cannot give
 an incompatible model tool-calling ability. Use `"none"` to withhold tools and
 prevent structured tool-call output, `"required"` to request a call from a
 compatible model template, or the OpenAI forced-function object to limit the
-request to one declared function. Required and forced selection remain subject
-to the model and template honoring the requested mode.
+request to one declared function. With required or forced selection, generation
+fails if the model calls a function outside the selection or finishes normally
+without a call. A token limit or a client-supplied stop sequence can still end
+generation without a call. Wait for successful completion before executing a
+streamed call.
 
 For example, send this request to `POST /v1/chat/completions`:
 
@@ -288,7 +291,13 @@ It also accepts an array of input messages for conversations. A non-streaming
 response places generated messages or function calls in `output`. Tools use
 Responses-style tool definitions. `tool_choice` accepts `"none"`, `"auto"`,
 or `"required"`. Select a specific function with the Responses form
-`{"type":"function","name":"get_weather"}`.
+`{"type":"function","name":"get_weather"}`. The same selection rules apply as
+for Chat Completions.
+
+In both modes, `output` is `[]` when the model produces no items. Message and
+reasoning items appear in the order their text first appears. A reasoning-only
+response has no empty assistant message. A call without arguments uses the
+string `"{}"`.
 
 This is a compatible inference interface, not a stored-response service. Send
 the full conversation and function-call results in `input`;
@@ -297,7 +306,10 @@ enable response persistence. File and `input_file` content parts are rejected.
 
 For example, after executing a returned `function_call`, send its `arguments`
 and `call_id` back with the original user message and a `function_call_output`
-that references the same `call_id`. Use the call ID, not the output item's `id`:
+that references the same `call_id`. Both items require a nonblank string
+`call_id`. A `function_call` also requires a nonblank string `name` and an
+`arguments` string containing a JSON object. Use the call ID, not the output
+item's `id`:
 
 ```json
 {

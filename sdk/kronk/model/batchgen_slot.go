@@ -20,15 +20,16 @@ type chatJob struct {
 	// -------------------------------------------------------------------------
 	// Request Identity
 
-	id                string              // Unique request ID for logging and responses
-	ctx               context.Context     // Request context for cancellation and tracing
-	ch                chan<- ChatResponse // Channel for streaming responses back to caller
-	pending           []ChatResponse      // Unsent remainder of one decode round, in emission order.
-	queueWaitSpan     trace.Span          // Span covering time spent waiting in the queue
-	queuedAt          time.Time           // Time when the job was submitted to the queue
-	enginePickupWait  time.Duration       // From prepared submission to receipt by the batch loop.
-	availableAtPickup int                 // Assignable slots when the loop received this job.
-	requestStart      time.Time           // Time when the request entered the SDK (for end-to-end TTFT)
+	id                    string              // Unique request ID for logging and responses
+	ctx                   context.Context     // Request context for cancellation and tracing
+	ch                    chan<- ChatResponse // Channel for streaming responses back to caller
+	pending               []ChatResponse      // Unsent remainder of one decode round, in emission order.
+	answerBeforeReasoning bool                // First visible channel for Responses item ordering.
+	queueWaitSpan         trace.Span          // Span covering time spent waiting in the queue
+	queuedAt              time.Time           // Time when the job was submitted to the queue
+	enginePickupWait      time.Duration       // From prepared submission to receipt by the batch loop.
+	availableAtPickup     int                 // Assignable slots when the loop received this job.
+	requestStart          time.Time           // Time when the request entered the SDK (for end-to-end TTFT)
 
 	// -------------------------------------------------------------------------
 	// Request Content
@@ -190,14 +191,16 @@ type slotRequest struct {
 	// -------------------------------------------------------------------------
 	// Response Accumulation
 
-	reasonFlag     int             // State: in reasoning section
-	completionFlag int             // State: in completion section
-	toolFlag       int             // State: in tool call section
-	suppressTools  bool            // Request explicitly set tool_choice to none
-	finalContent   strings.Builder // Accumulated completion text
-	finalReasoning strings.Builder // Accumulated reasoning text
-	finalTooling   strings.Builder // Accumulated tool call JSON
-	rawOutput      strings.Builder // Decoded model output retained for insecure logging
+	reasonFlag     int                     // State: in reasoning section
+	completionFlag int                     // State: in completion section
+	toolFlag       int                     // State: in tool call section
+	suppressTools  bool                    // Request explicitly set tool_choice to none
+	requiredTools  []D                     // Permitted declarations for required or named selection.
+	startedTools   []ResponseToolCallDelta // Identities actually sent to this stream.
+	finalContent   strings.Builder         // Accumulated completion text
+	finalReasoning strings.Builder         // Accumulated reasoning text
+	finalTooling   strings.Builder         // Accumulated tool call JSON
+	rawOutput      strings.Builder         // Decoded model output retained for insecure logging
 	respToolCalls  []ResponseToolCall
 	finishReason   string
 	stopSource     string
@@ -263,7 +266,12 @@ type slotRequest struct {
 }
 
 func (s *slot) configureTools() {
-	s.suppressTools = s.job.d["tool_choice"] == "none"
+	// Validation and named-function filtering precede slot admission.
+	mode, _, _ := parseToolChoice(s.job.d["tool_choice"])
+	if mode == "required" || mode == "function" {
+		s.requiredTools = functionTools(s.job.d)
+	}
+	s.suppressTools = mode == "none"
 	if s.suppressTools {
 		// Built-ins can carry private framing through the tool channel.
 		// Select literal text before the slot routes it to the answer.
@@ -275,6 +283,18 @@ func (s *slot) configureTools() {
 		tools, _ := s.job.d["tools"].([]D)
 		sm.SetTools(tools)
 	}
+}
+
+func (s *slot) allowsTool(name string) bool {
+	if s.requiredTools == nil {
+		return true
+	}
+	for _, tool := range s.requiredTools {
+		if tool["function"].(D)["name"] == name {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *slot) reset() {

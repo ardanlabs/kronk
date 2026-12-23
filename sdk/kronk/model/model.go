@@ -1684,6 +1684,7 @@ func (m *Model) sendFinalResponse(job *chatJob, finalContent *strings.Builder, f
 		finishReason,
 		includeUsage && !streaming,
 		usage)
+	finalResp.internal.answerBeforeReasoning = job.answerBeforeReasoning
 
 	if err := job.send(finalResp); err != nil {
 		return err

@@ -17,6 +17,7 @@ type stateMachine struct {
 	tools          strings.Builder
 	encoded        bool
 	inTools        bool
+	nextCall       int // End of the tools opener or the previous call closer.
 	messageClosed  bool
 	malformedTool  bool
 	toolCallDeltas []parsers.ResponseToolCallDelta
@@ -173,13 +174,16 @@ func (sm *stateMachine) drainTag() {
 
 func (sm *stateMachine) classifyTag(tag string) {
 	if sm.inTools {
+		start := sm.tools.Len()
 		sm.tools.WriteString(tag)
 		switch {
 		case tag == toolsClose:
 			sm.inTools = false
 			sm.emitTool(sm.tools.String())
 			sm.tools.Reset()
-		case hasKimiElementPrefix(tag, callOpen):
+		case tag == callClose:
+			sm.nextCall = sm.tools.Len()
+		case hasKimiElementPrefix(tag, callOpen) && skipSpace(sm.tools.String(), sm.nextCall) == start:
 			attrs, err := parseElementAttributes(tag, callOpen, sepToken, "tool", "index")
 			if err == nil {
 				sm.addToolCallDelta(decodeText(attrs["tool"], sm.encoded))
@@ -195,6 +199,7 @@ func (sm *stateMachine) classifyTag(tag string) {
 		case !sm.messageClosed && tag == toolsOpen:
 			sm.inTools = true
 			sm.tools.WriteString(tag)
+			sm.nextCall = sm.tools.Len()
 		default:
 			sm.data(tag)
 		}
@@ -211,6 +216,7 @@ func (sm *stateMachine) classifyTag(tag string) {
 		sm.inTools = true
 		sm.encoded = len(sm.special) != 0
 		sm.tools.WriteString(tag)
+		sm.nextCall = sm.tools.Len()
 	}
 }
 

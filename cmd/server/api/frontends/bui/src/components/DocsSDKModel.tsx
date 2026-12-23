@@ -1633,6 +1633,14 @@ export default function DocsSDKModel() {
               <p className="doc-description">UnmarshalYAML validates a numeric wire value.</p>
             </div>
 
+            <div className="doc-section" id="method-chatresponse-answerbeforereasoning">
+              <h4>ChatResponse.AnswerBeforeReasoning</h4>
+              <pre className="code-block">
+                <code>func (r ChatResponse) AnswerBeforeReasoning() bool</code>
+              </pre>
+              <p className="doc-description">AnswerBeforeReasoning reports whether answer text preceded the first reasoning text in this completed generation. Chat JSON groups both fields by channel and does not encode their order.</p>
+            </div>
+
             <div className="doc-section" id="method-choice-finishreason">
               <h4>Choice.FinishReason</h4>
               <pre className="code-block">
@@ -3513,6 +3521,7 @@ export default function DocsSDKModel() {
                 <li><a href="#method-channel-unmarshaljson">Channel.UnmarshalJSON</a></li>
                 <li><a href="#method-channel-unmarshaltext">Channel.UnmarshalText</a></li>
                 <li><a href="#method-channel-unmarshalyaml">Channel.UnmarshalYAML</a></li>
+                <li><a href="#method-chatresponse-answerbeforereasoning">ChatResponse.AnswerBeforeReasoning</a></li>
                 <li><a href="#method-choice-finishreason">Choice.FinishReason</a></li>
                 <li><a href="#method-config-admissiontimeout">Config.AdmissionTimeout</a></li>
                 <li><a href="#method-config-batchbasesize">Config.BatchBaseSize</a></li>

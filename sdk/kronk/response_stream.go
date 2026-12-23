@@ -1,7 +1,6 @@
 package kronk
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -26,10 +25,7 @@ type streamState struct {
 	reasoningID     string
 	reasoningIndex  int
 	fcItems         []ResponseOutputItem
-	fcIDs           []string
 	fcOutputIndexes []int
-	fcArgsAccum     []string
-	toolCallsSeenID map[string]int
 	terminal        model.ChatResponse
 }
 
@@ -161,8 +157,6 @@ func (ss *streamState) complete() []ResponseStreamEvent {
 	}
 	for i, fcItem := range ss.fcItems {
 		fcItem.Status = finalResp.Status
-		a := ss.fcArgsAccum[i]
-		fcItem.Arguments = &a
 		output[ss.fcOutputIndexes[i]] = fcItem
 	}
 	finalResp.Output = output
@@ -330,57 +324,32 @@ func (ss *streamState) emitMessageItemAdded() []ResponseStreamEvent {
 }
 
 func (ss *streamState) handleToolCalls(toolCalls []model.ResponseToolCall) []ResponseStreamEvent {
-	if ss.toolCallsSeenID == nil {
-		ss.toolCallsSeenID = make(map[string]int)
-	}
-
 	var events []ResponseStreamEvent
 
+	// Message.ToolCalls contains complete calls, not fragments keyed by ID.
 	for _, tc := range toolCalls {
-		idx, seen := ss.toolCallsSeenID[tc.ID]
-		if !seen {
-			idx = len(ss.fcItems)
-			ss.toolCallsSeenID[tc.ID] = idx
+		item := responseFunctionCall(tc, "in_progress")
+		outIdx := ss.nextOutputIndex
+		ss.nextOutputIndex++
+		ss.fcItems = append(ss.fcItems, item)
+		ss.fcOutputIndexes = append(ss.fcOutputIndexes, outIdx)
 
-			fcID := fmt.Sprintf("call_%s", uuid.New().String())
-			ss.fcIDs = append(ss.fcIDs, fcID)
-			ss.fcArgsAccum = append(ss.fcArgsAccum, "")
-			ss.fcOutputIndexes = append(ss.fcOutputIndexes, ss.nextOutputIndex)
-			ss.nextOutputIndex++
+		added := item
+		added.Arguments = new("")
+		events = append(events, ResponseStreamEvent{
+			Type:           "response.output_item.added",
+			SequenceNumber: ss.seq,
+			OutputIndex:    new(outIdx),
+			Item:           &added,
+		})
+		ss.seq++
 
-			emptyArgs := ""
-			fcItem := ResponseOutputItem{
-				Type:      "function_call",
-				ID:        fcID,
-				CallID:    tc.ID,
-				Name:      tc.Function.Name,
-				Status:    "in_progress",
-				Arguments: &emptyArgs,
-			}
-			ss.fcItems = append(ss.fcItems, fcItem)
-
-			outIdx := ss.fcOutputIndexes[idx]
-			events = append(events, ResponseStreamEvent{
-				Type:           "response.output_item.added",
-				SequenceNumber: ss.seq,
-				OutputIndex:    &outIdx,
-				Item:           &fcItem,
-			})
-			ss.seq++
-		}
-
-		args, _ := json.Marshal(map[string]any(tc.Function.Arguments))
-		argsDelta := string(args)
-
-		ss.fcArgsAccum[idx] = argsDelta
-
-		outIdx := ss.fcOutputIndexes[idx]
 		events = append(events, ResponseStreamEvent{
 			Type:           "response.function_call_arguments.delta",
 			SequenceNumber: ss.seq,
-			ItemID:         ss.fcIDs[idx],
-			OutputIndex:    &outIdx,
-			Delta:          argsDelta,
+			ItemID:         item.ID,
+			OutputIndex:    new(outIdx),
+			Delta:          *item.Arguments,
 		})
 		ss.seq++
 	}
@@ -443,16 +412,15 @@ func (ss *streamState) finalizeToolCalls(status string) []ResponseStreamEvent {
 		events = append(events, ResponseStreamEvent{
 			Type:           "response.function_call_arguments.done",
 			SequenceNumber: ss.seq,
-			ItemID:         ss.fcIDs[i],
+			ItemID:         fcItem.ID,
 			OutputIndex:    &outIdx,
 			Name:           fcItem.Name,
-			Arguments:      ss.fcArgsAccum[i],
+			Arguments:      *fcItem.Arguments,
 		})
 		ss.seq++
 
 		fcItem.Status = status
-		a := ss.fcArgsAccum[i]
-		fcItem.Arguments = &a
+		fcItem.Arguments = new(*fcItem.Arguments)
 		events = append(events, ResponseStreamEvent{
 			Type:           "response.output_item.done",
 			SequenceNumber: ss.seq,

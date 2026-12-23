@@ -11,44 +11,6 @@ import (
 // D carries tool declarations and their nested schema objects.
 type D map[string]any
 
-// MapToD recursively normalizes JSON-decoded maps and arrays into D values.
-// Arrays containing only maps become []D, including empty arrays.
-func MapToD(m map[string]any) D {
-	d := make(D, len(m))
-	for k, v := range m {
-		d[k] = convertValue(v)
-	}
-	return d
-}
-
-func convertValue(v any) any {
-	switch val := v.(type) {
-	case map[string]any:
-		return MapToD(val)
-	case []any:
-		allMaps := true
-		for _, elem := range val {
-			if _, ok := elem.(map[string]any); !ok {
-				allMaps = false
-				break
-			}
-		}
-		if allMaps {
-			result := make([]D, len(val))
-			for i, elem := range val {
-				result[i] = convertValue(elem).(D)
-			}
-			return result
-		}
-		for i, elem := range val {
-			val[i] = convertValue(elem)
-		}
-		return val
-	default:
-		return v
-	}
-}
-
 // ToolCallArguments marshals as a JSON string and accepts strings or objects
 // while decoding, preserving numeric values as json.Number.
 type ToolCallArguments map[string]any

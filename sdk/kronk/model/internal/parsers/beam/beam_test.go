@@ -202,17 +202,6 @@ func TestParameterTypes(t *testing.T) {
 				schema = parsers.D{"type": tc.ty}
 			}
 			tools := []parsers.D{{"type": "function", "function": parsers.D{"name": "test", "parameters": parsers.D{"properties": parsers.D{"value": schema}}}}}
-			// Exercise the same JSON decoding and document normalization used
-			// by the chat API, not just hand-built Go schema maps.
-			wire, err := json.Marshal(parsers.D{"tools": tools})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var request map[string]any
-			if err := json.Unmarshal(wire, &request); err != nil {
-				t.Fatal(err)
-			}
-			tools = parsers.MapToD(request)["tools"].([]parsers.D)
 			calls := (beam.Parser{}).ToolCallWithSchema(t.Context(), nil, frame("test", parameter("value", tc.raw), "<|call|>"), tools)
 			if len(calls) != 1 || (calls[0].Status != 0) != tc.wantErr {
 				t.Fatalf("calls: got %+v, wantErr %v", calls, tc.wantErr)

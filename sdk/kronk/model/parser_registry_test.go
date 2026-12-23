@@ -243,6 +243,58 @@ func TestBuiltinParser_PublicToolSchema(t *testing.T) {
 	}
 }
 
+// TestBuiltinParser_BeamDecodedSchema exercises both document conversions
+// before Beam interprets the XML parameter values.
+func TestBuiltinParser_BeamDecodedSchema(t *testing.T) {
+	withCleanRegistry(t)
+	parser := selectParser(Fingerprint{Architecture: "beam", ChatTemplate: "<|channel|>"})
+	const request = `{"tools":[{"type":"function","function":{
+		"name":"lookup","parameters":{"type":"object","required":[],"properties":{
+			"id":{"oneOf":[{"type":"string"},{"type":"integer"}]},
+			"enabled":{"anyOf":[false,{"type":"boolean"},{"type":"string"}]},
+			"empty":{"type":"array"},
+			"items":{"anyOf":[{"type":"array"},{"type":"null"}]}
+		}}
+	}}]}`
+	decode := func() D {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(request), &m); err != nil {
+			t.Fatal(err)
+		}
+		return MapToModelD(m)
+	}
+	doc := decode()
+	before := decode()
+	const frame = `<|start|>assistant to=lookup<|channel|>analysis <|constrain|>xml<|message|><rfl:parameter name="id">
+9007199254740993
+</rfl:parameter>
+<rfl:parameter name="enabled">
+true
+</rfl:parameter>
+<rfl:parameter name="empty">
+[]
+</rfl:parameter>
+<rfl:parameter name="items">
+[{"n":18446744073709551616},"two",false,null]
+</rfl:parameter><|call|>`
+	calls := parser.(ToolCallSchemaParser).ToolCallWithSchema(t.Context(), nil, frame, doc["tools"].([]D))
+	if !reflect.DeepEqual(doc, before) {
+		t.Errorf("request mutated: got %#v, want %#v", doc, before)
+	}
+	if len(calls) != 1 || calls[0].Status != 0 || calls[0].Function.Name != "lookup" {
+		t.Fatalf("ToolCallWithSchema: got %+v, want one valid lookup call", calls)
+	}
+	want := ToolCallArguments{
+		"id":      json.Number("9007199254740993"),
+		"enabled": true,
+		"empty":   []any{},
+		"items":   []any{map[string]any{"n": json.Number("18446744073709551616")}, "two", false, nil},
+	}
+	if got := calls[0].Function.Arguments; !reflect.DeepEqual(got, want) {
+		t.Errorf("arguments: got %#v, want %#v", got, want)
+	}
+}
+
 func TestBuiltinParser_ResetPendingToolCall(t *testing.T) {
 	withCleanRegistry(t)
 	sm := selectParser(Fingerprint{Architecture: "qwen3"}).NewStateMachine()

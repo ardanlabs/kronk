@@ -40,22 +40,6 @@ func TestToolCallArgumentsJSON(t *testing.T) {
 	}
 }
 
-func TestMapToD(t *testing.T) {
-	input := map[string]any{
-		"tools": []any{map[string]any{"function": map[string]any{"name": "lookup"}}},
-		"mixed": []any{map[string]any{"type": "string"}, "scalar"},
-		"empty": []any{},
-	}
-	want := D{
-		"tools": []D{{"function": D{"name": "lookup"}}},
-		"mixed": []any{D{"type": "string"}, "scalar"},
-		"empty": []D{},
-	}
-	if got := MapToD(input); !reflect.DeepEqual(got, want) {
-		t.Errorf("normalized schema: got %#v, want %#v", got, want)
-	}
-}
-
 func TestChannelValues(t *testing.T) {
 	for i, channel := range []Channel{ChannelNone, ChannelReasoning, ChannelAnswer, ChannelTool} {
 		if uint8(channel) != uint8(i) {

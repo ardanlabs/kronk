@@ -152,8 +152,8 @@ type ResponseStreamEvent struct {
 // Response returns a complete Responses API result using the same NSeqMax
 // sequence slots as Chat.
 func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, error) {
-	request := d
-	d, err := prepareResponseRequest(d, false)
+	request := responseRequest(d)
+	d, err := prepareResponseRequest(request, false)
 	if err != nil {
 		return ResponseResponse{}, fmt.Errorf("response: %w", err)
 	}
@@ -173,8 +173,8 @@ func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, er
 // ResponseStreaming streams Responses API events using the same NSeqMax
 // sequence slots as Chat.
 func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (<-chan ResponseStreamEvent, error) {
-	request := d
-	d, err := prepareResponseRequest(d, true)
+	request := responseRequest(d)
+	d, err := prepareResponseRequest(request, true)
 	if err != nil {
 		return nil, fmt.Errorf("responses-streaming: %w", err)
 	}
@@ -323,14 +323,7 @@ func toChatResponseToResponses(chatResp model.ChatResponse, d model.D) ResponseR
 		completedAt = &now
 	}
 
-	outputItems := buildOutputItems(outputText, toolCalls, status)
-
-	if reasoning != "" {
-		outputItems = append([]ResponseOutputItem{{
-			Type: "reasoning", ID: "rs_" + uuid.New().String(), Status: status,
-			Summary: []ResponseSummaryPart{{Type: "summary_text", Text: reasoning}},
-		}}, outputItems...)
-	}
+	outputItems := buildOutputItems(outputText, reasoning, chatResp.AnswerBeforeReasoning(), toolCalls, status)
 
 	tools := extractTools(d)
 	inputParams := extractInputParams(d)
@@ -377,12 +370,18 @@ func toChatResponseToResponses(chatResp model.ChatResponse, d model.D) ResponseR
 	}
 }
 
-func buildOutputItems(outputText string, toolCalls []model.ResponseToolCall, status string) []ResponseOutputItem {
-	var outputItems []ResponseOutputItem
+func buildOutputItems(outputText, reasoning string, answerFirst bool, toolCalls []model.ResponseToolCall, status string) []ResponseOutputItem {
+	outputItems := []ResponseOutputItem{}
+	if reasoning != "" {
+		outputItems = append(outputItems, ResponseOutputItem{
+			Type: "reasoning", ID: "rs_" + uuid.New().String(), Status: status,
+			Summary: []ResponseSummaryPart{{Type: "summary_text", Text: reasoning}},
+		})
+	}
 
 	// Keep any assistant text alongside tool calls, matching the
 	// streaming path which emits both the message and function_call items.
-	if outputText != "" || (status == "completed" && len(toolCalls) == 0) {
+	if outputText != "" {
 		outputItems = append(outputItems, ResponseOutputItem{
 			Type:   "message",
 			ID:     "msg_" + uuid.New().String(),
@@ -398,22 +397,33 @@ func buildOutputItems(outputText string, toolCalls []model.ResponseToolCall, sta
 		})
 	}
 
-	for _, tc := range toolCalls {
-		// Marshal the underlying map directly to avoid the custom
-		// MarshalJSON on ToolCallArguments which double-encodes
-		// (wraps in an extra JSON string layer for Chat Completions).
-		args, _ := json.Marshal(map[string]any(tc.Function.Arguments))
+	// Match the first output indexes published by streaming generation.
+	if answerFirst && len(outputItems) == 2 {
+		outputItems[0], outputItems[1] = outputItems[1], outputItems[0]
+	}
 
-		argsStr := string(args)
-		outputItems = append(outputItems, ResponseOutputItem{
-			Type:      "function_call",
-			ID:        fmt.Sprintf("call_%s", uuid.New().String()),
-			CallID:    tc.ID,
-			Name:      tc.Function.Name,
-			Arguments: &argsStr,
-			Status:    status,
-		})
+	for _, tc := range toolCalls {
+		outputItems = append(outputItems, responseFunctionCall(tc, status))
 	}
 
 	return outputItems
+}
+
+func responseFunctionCall(tc model.ResponseToolCall, status string) ResponseOutputItem {
+	// Generation validates these maps before publication. Encode the object
+	// directly, without Chat's extra JSON string layer.
+	args := "{}"
+	if tc.Function.Arguments != nil {
+		data, _ := json.Marshal(map[string]any(tc.Function.Arguments))
+		args = string(data)
+	}
+
+	return ResponseOutputItem{
+		Type:      "function_call",
+		ID:        "call_" + uuid.New().String(),
+		CallID:    tc.ID,
+		Name:      tc.Function.Name,
+		Arguments: &args,
+		Status:    status,
+	}
 }

@@ -21,7 +21,8 @@ type stateMachine struct {
 
 	toolCallDeltas []parsers.ResponseToolCallDelta
 	startedCalls   []parsers.ResponseToolCallDelta
-	detectedCalls  int
+	scanAt         int
+	inInvoke       bool
 	output         []parsers.Result
 }
 
@@ -54,7 +55,8 @@ func (sm *stateMachine) Reset() {
 	sm.malformedTool = false
 	sm.toolCallDeltas = nil
 	sm.startedCalls = nil
-	sm.detectedCalls = 0
+	sm.scanAt = 0
+	sm.inInvoke = false
 	sm.output = nil
 }
 
@@ -86,21 +88,8 @@ func (sm *stateMachine) classify(content string, markers []string) (parsers.Resu
 	switch {
 	case sm.malformedTool:
 		sm.enqueue(parsers.Result{Channel: parsers.ChannelTool, Content: content})
-	case sm.inToolCall:
-		sm.enqueue(sm.bufferToolContent(content))
-	case sm.afterToolCall:
-		content = strings.TrimLeft(content, " \t\r\n")
-		switch {
-		case strings.HasPrefix(content, toolCallsOpen), strings.HasPrefix(content, toolCallsOpenV41):
-			sm.startToolCall(content)
-			sm.enqueue(sm.completeBufferedTool())
-		case strings.HasPrefix(toolCallsOpen, content), strings.HasPrefix(toolCallsOpenV41, content):
-			sm.pending = content
-		default:
-			sm.afterToolCall = false
-			sm.malformedTool = true
-			sm.enqueue(parsers.Result{Channel: parsers.ChannelTool, Content: content})
-		}
+	case sm.inToolCall, sm.afterToolCall:
+		sm.bufferToolContent(content)
 	default:
 		sm.classifyContent(content, markers)
 	}
@@ -172,8 +161,7 @@ func (sm *stateMachine) classifyContent(content string, markers []string) {
 			case thinkClose:
 				sm.status = parsers.ChannelAnswer
 			default:
-				sm.startToolCall(tail)
-				sm.enqueue(sm.completeBufferedTool())
+				sm.bufferToolContent(tail)
 				return
 			}
 			start = i + len(marker)
@@ -202,74 +190,92 @@ func (sm *stateMachine) popOutput() parsers.Result {
 	return result
 }
 
-func (sm *stateMachine) startToolCall(content string) {
-	sm.inToolCall = true
-	sm.afterToolCall = false
-	sm.markers = markersFor(content)
-	sm.toolCallBuf.Reset()
-	sm.toolCallBuf.WriteString(content)
-	sm.detectedCalls = 0
-	sm.updateToolCallDeltas()
-}
-
-func (sm *stateMachine) bufferToolContent(content string) parsers.Result {
-	sm.toolCallBuf.WriteString(content)
-	sm.updateToolCallDeltas()
-	return sm.completeBufferedTool()
-}
-
-func (sm *stateMachine) completeBufferedTool() parsers.Result {
-	content := sm.toolCallBuf.String()
-	closeAt := strings.LastIndex(content, sm.markers.toolCallsClose)
-	if closeAt == -1 {
-		return parsers.Result{}
+// Each complete block owns its dialect and discovery cursor. Return adjacent
+// complete blocks together, but keep a partial sibling for the next piece.
+func (sm *stateMachine) bufferToolContent(content string) {
+	searchAt := 0
+	if sm.inToolCall {
+		// Only a split closer can begin before the new piece.
+		searchAt = max(0, sm.toolCallBuf.Len()-len(sm.markers.toolCallsClose)+1)
+		sm.toolCallBuf.WriteString(content)
+		content = sm.toolCallBuf.String()
 	}
-
-	end := closeAt + len(sm.markers.toolCallsClose)
-	complete := content[:end]
-	remainder := content[end:]
-	sm.toolCallBuf.Reset()
-	sm.toolCallBuf.WriteString(remainder)
-	sm.inToolCall = remainder != ""
-	sm.afterToolCall = remainder == ""
-	sm.detectedCalls = countInvokeOpeners(remainder, sm.markers.invokeOpen)
-	return parsers.Result{Channel: parsers.ChannelTool, Content: complete}
-}
-
-func countInvokeOpeners(content, marker string) int {
-	count := 0
-	for offset := 0; ; count++ {
-		invokeAt := strings.Index(content[offset:], marker)
-		if invokeAt == -1 {
-			return count
-		}
-		offset += invokeAt + len(marker)
-	}
-}
-
-func (sm *stateMachine) updateToolCallDeltas() {
-	content := sm.toolCallBuf.String()
-	offset := 0
-	seen := 0
-	for {
-		invokeAt := strings.Index(content[offset:], sm.markers.invokeOpen)
-		if invokeAt == -1 {
-			return
-		}
-		invokeAt += offset
-		openerEnd := strings.IndexByte(content[invokeAt:], '>')
-		if openerEnd == -1 {
-			return
-		}
-		openerEnd += invokeAt
-		if seen >= sm.detectedCalls {
-			attributes, err := parseElementAttributes(content[invokeAt:openerEnd+1], sm.markers.invokeOpen, ">", "name")
-			if err == nil {
-				sm.addToolCallDelta(attributes["name"])
+	remaining := content
+	complete := 0
+	for remaining != "" {
+		if !sm.inToolCall {
+			remaining = strings.TrimLeft(remaining, " \t\r\n")
+			sm.markers = markersFor(remaining)
+			if !strings.HasPrefix(remaining, sm.markers.toolCallsOpen) {
+				break
 			}
+			sm.inToolCall = true
+			sm.afterToolCall = false
+			sm.scanAt = len(sm.markers.toolCallsOpen)
+			sm.inInvoke = false
 		}
-		seen++
-		offset = openerEnd + 1
+
+		closeAt := strings.Index(remaining[searchAt:], sm.markers.toolCallsClose)
+		if closeAt == -1 {
+			sm.updateToolCallDeltas(remaining)
+			if sm.toolCallBuf.Len() == 0 {
+				sm.toolCallBuf.WriteString(remaining)
+			}
+			break
+		}
+		closeAt += searchAt
+		sm.updateToolCallDeltas(remaining[:closeAt])
+		sm.toolCallBuf.Reset()
+		sm.inToolCall = false
+		sm.afterToolCall = true
+		remaining = remaining[closeAt+len(sm.markers.toolCallsClose):]
+		complete = len(content) - len(remaining)
+		searchAt = 0
+	}
+	if complete != 0 {
+		sm.enqueue(parsers.Result{Channel: parsers.ChannelTool, Content: content[:complete]})
+	}
+	if sm.inToolCall || remaining == "" {
+		return
+	}
+	if strings.HasPrefix(toolCallsOpen, remaining) || strings.HasPrefix(toolCallsOpenV41, remaining) {
+		sm.pending = remaining
+		return
+	}
+	sm.afterToolCall = false
+	sm.malformedTool = true
+	sm.enqueue(parsers.Result{Channel: parsers.ChannelTool, Content: remaining})
+}
+
+// As in parseDSMLBody, only whitespace can precede the next invoke. Once
+// announced, skip the whole body even if a parameter contains another opener.
+func (sm *stateMachine) updateToolCallDeltas(block string) {
+	for sm.scanAt < len(block) {
+		if sm.inInvoke {
+			_, rest, ok := strings.Cut(block[sm.scanAt:], sm.markers.invokeClose)
+			if !ok {
+				sm.scanAt = max(sm.scanAt, len(block)-len(sm.markers.invokeClose)+1)
+				return
+			}
+			sm.scanAt = len(block) - len(rest)
+			sm.inInvoke = false
+		}
+		sm.scanAt = skipDSMLSpace(block, sm.scanAt)
+		tail := block[sm.scanAt:]
+		if !hasDSMLElementPrefix(tail, sm.markers.invokeOpen) {
+			return
+		}
+		end := strings.IndexByte(tail, '>')
+		if end == -1 {
+			return
+		}
+		attributes, err := parseElementAttributes(tail[:end+1], sm.markers.invokeOpen, ">", "name")
+		if err != nil {
+			return
+		}
+		sm.addToolCallDelta(attributes["name"])
+		sm.scanAt += end + 1
+		sm.inInvoke = true
 	}
 }
 
@@ -284,5 +290,4 @@ func (sm *stateMachine) addToolCallDelta(name string) {
 	}
 	sm.toolCallDeltas = append(sm.toolCallDeltas, delta)
 	sm.startedCalls = append(sm.startedCalls, delta)
-	sm.detectedCalls++
 }

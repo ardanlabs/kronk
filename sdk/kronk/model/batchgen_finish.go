@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/ardanlabs/kronk/sdk/applog"
 	dflash2engine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/dflash2"
@@ -396,7 +397,6 @@ func (e *batchEngine) flushSlotOutput(s *slot, usage *Usage) error {
 }
 
 type terminalTools struct {
-	started       []ResponseToolCallDelta
 	content       string
 	bufferedBytes int
 }
@@ -451,6 +451,10 @@ func (e *batchEngine) finishSlotTools(s *slot) (terminalTools, error) {
 					continue
 				}
 
+				if !s.allowsTool(tc.Function.Name) {
+					return terminalTools{}, fmt.Errorf("model emitted a function outside tool_choice at index %d", i)
+				}
+
 				if _, err := json.Marshal(map[string]any(tc.Function.Arguments)); err != nil {
 					e.model.log(ctx, "tool-call", "status", "invalid-args", "index", i, "parser", e.model.parser.Name())
 					parserLog(ctx, "tool-call", "status", "invalid-args-detail", "index", i, "func", tc.Function.Name, "error", err)
@@ -464,13 +468,6 @@ func (e *batchEngine) finishSlotTools(s *slot) (terminalTools, error) {
 		}
 	}
 
-	var startedToolCalls []ResponseToolCallDelta
-	if s.job.params.Stream {
-		if streamer, ok := s.stateMachine.(ToolCallDeltaStreamer); ok {
-			startedToolCalls = streamer.StartedToolCalls()
-		}
-	}
-
 	if toolCallErr != nil && s.stopSource == "request-stop" {
 		valid := s.respToolCalls[:0]
 		for _, toolCall := range s.respToolCalls {
@@ -481,7 +478,7 @@ func (e *batchEngine) finishSlotTools(s *slot) (terminalTools, error) {
 		s.respToolCalls = valid
 	} else if toolCallErr != nil {
 		var recovered bool
-		replacement, recovered = recoverInvalidToolCallOutput(s.job.params.Stream, startedToolCalls, &s.finalContent, &s.respToolCalls)
+		replacement, recovered = recoverInvalidToolCallOutput(s.job.params.Stream, s.startedTools, &s.finalContent, &s.respToolCalls)
 		if recovered {
 			e.model.log(ctx, "tool-call", "status", "parse-error-recovered",
 				"parser", e.model.parser.Name(), "remaining", len(s.respToolCalls))
@@ -489,12 +486,17 @@ func (e *batchEngine) finishSlotTools(s *slot) (terminalTools, error) {
 		}
 	}
 
-	if toolCallErr != nil && s.finishReason != FinishReasonLength && s.stopSource != "request-stop" {
-		return terminalTools{}, toolCallErr
+	if s.finishReason != FinishReasonLength && s.stopSource != "request-stop" {
+		if toolCallErr != nil {
+			return terminalTools{}, toolCallErr
+		}
+		if s.requiredTools != nil && len(s.respToolCalls) == 0 {
+			return terminalTools{}, errors.New("model completed without the required tool call")
+		}
 	}
 
+	assignToolCallIDs(s.respToolCalls, s.startedTools)
 	return terminalTools{
-		started:       startedToolCalls,
 		content:       replacement,
 		bufferedBytes: len(content),
 	}, nil
@@ -521,7 +523,7 @@ func (e *batchEngine) deliverSlot(s *slot, usage Usage, tools terminalTools) (sl
 
 	var terminalToolCallDeltas []ResponseToolCallDelta
 	if s.job.params.Stream {
-		terminalToolCallDeltas = reconcileStartedToolCalls(s.respToolCalls, tools.started)
+		terminalToolCallDeltas = reconcileStartedToolCalls(s.respToolCalls, s.startedTools)
 	}
 
 	finalChannel := slotChannel(s)
@@ -629,17 +631,42 @@ func recoverInvalidToolCallOutput(streaming bool, started []ResponseToolCallDelt
 	return delta, true
 }
 
+// Custom parsers may omit or reuse IDs. Reserve published identities before
+// assigning IDs to any calls that first appear in the terminal result.
+func assignToolCallIDs(calls []ResponseToolCall, started []ResponseToolCallDelta) {
+	if len(calls) == 0 {
+		return
+	}
+	used := make(map[string]bool, len(calls))
+	for _, start := range started {
+		used[start.ID] = true
+	}
+	for i := range calls {
+		if strings.TrimSpace(calls[i].ID) == "" || used[calls[i].ID] {
+			calls[i].ID = "call_" + uuid.New().String()
+		}
+		used[calls[i].ID] = true
+	}
+}
+
 func reconcileStartedToolCalls(toolCalls []ResponseToolCall, started []ResponseToolCallDelta) []ResponseToolCallDelta {
 	if len(toolCalls) == 0 {
 		return nil
 	}
 
 	terminal := make([]ResponseToolCallDelta, len(toolCalls))
-	matchedStarts := make([]bool, len(started))
-	nextUnannouncedIndex := 0
+	// A wrapper can contain several calls but announce only its first. Keep
+	// those gaps available, even when a later call has the same name.
+	byIndex := make(map[int]ResponseToolCallDelta, len(started))
+	displaced := make(map[string][]ResponseToolCallDelta)
 	for _, start := range started {
-		nextUnannouncedIndex = max(nextUnannouncedIndex, start.Index+1)
+		byIndex[start.Index] = start
+		name := start.Function.Name
+		if start.Index >= len(toolCalls) || toolCalls[start.Index].Function.Name != name {
+			displaced[name] = append(displaced[name], start)
+		}
 	}
+	nextUnannouncedIndex := 0
 
 	for i := range toolCalls {
 		arguments := "{}"
@@ -661,27 +688,32 @@ func reconcileStartedToolCalls(toolCalls []ResponseToolCall, started []ResponseT
 			},
 		}
 
-		startAt := -1
-		for j := range started {
-			if !matchedStarts[j] && toolCalls[i].Function.Name == started[j].Function.Name {
-				startAt = j
-				break
-			}
+		name := toolCalls[i].Function.Name
+		start, found := byIndex[i]
+		matched := found && start.Function.Name == name
+		if candidates := displaced[name]; !matched && len(candidates) > 0 {
+			start, matched = candidates[0], true
+			displaced[name] = candidates[1:]
 		}
-		if startAt == -1 {
+		if !matched {
+			for {
+				if _, reserved := byIndex[nextUnannouncedIndex]; !reserved {
+					break
+				}
+				nextUnannouncedIndex++
+			}
 			toolCalls[i].Index = nextUnannouncedIndex
 			terminal[i].Index = nextUnannouncedIndex
 			nextUnannouncedIndex++
 			continue
 		}
 
-		matchedStarts[startAt] = true
 		if toolCalls[i].Status == 0 {
-			toolCalls[i].ID = started[startAt].ID
-			toolCalls[i].Index = started[startAt].Index
+			toolCalls[i].ID = start.ID
+			toolCalls[i].Index = start.Index
 		}
 		terminal[i].ID = ""
-		terminal[i].Index = started[startAt].Index
+		terminal[i].Index = start.Index
 		terminal[i].Type = ""
 		terminal[i].Function.Name = ""
 	}

@@ -161,7 +161,15 @@ type ChatResponse struct {
 }
 
 type internalChatResponse struct {
-	cause error
+	cause                 error
+	answerBeforeReasoning bool
+}
+
+// AnswerBeforeReasoning reports whether answer text preceded the first
+// reasoning text in this completed generation. Chat JSON groups both fields
+// by channel and does not encode their order.
+func (r ChatResponse) AnswerBeforeReasoning() bool {
+	return r.internal.answerBeforeReasoning
 }
 
 func chatResponseDelta(id string, object string, model string, index int, content string, reasoning bool, logprob *ContentLogprob) ChatResponse {

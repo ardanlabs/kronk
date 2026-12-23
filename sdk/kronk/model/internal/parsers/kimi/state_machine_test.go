@@ -1,6 +1,7 @@
 package kimi
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -50,18 +51,64 @@ func TestFinalControls(t *testing.T) {
 	}
 }
 
+func TestStructuralStarts(t *testing.T) {
+	const first = toolsOpen + callOpen + ` tool="echo" index="1"` + sepToken
+	const literal = callOpen + ` tool="ping" index="9"` + sepToken
+	const second = callOpen + ` tool="done" index="2"` + sepToken
+	for _, tt := range []struct{ name, value, between string }{
+		{"literal", literal, "\n"},
+		{"siblings", "hello", toolsClose + toolsOpen},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			header := first + argumentOpen + ` key="text" type="string"` + sepToken + tt.value + argumentClose + callClose + tt.between + second
+			input := header + callClose + toolsClose
+			for split := range len(input) + 1 {
+				var sm stateMachine
+				sm.Reset()
+				a, _ := sm.Classify(input[:split])
+				deltas := sm.ToolCallDeltas()
+				want := 0
+				if split >= len(first) {
+					want++
+				}
+				if split >= len(header) {
+					want++
+				}
+				if len(deltas) != want {
+					t.Fatalf("split %d: got starts %+v, want %d", split, deltas, want)
+				}
+				b, _ := sm.Classify(input[split:])
+				deltas = append(deltas, sm.ToolCallDeltas()...)
+				calls := parseTools(a.Content + b.Content + sm.Flush().Content)
+				if len(calls) != 2 || calls[0].Function.Arguments["text"] != tt.value || len(deltas) != 2 || !slices.Equal(deltas, sm.StartedToolCalls()) {
+					t.Fatalf("split %d: got calls %+v, starts %+v, want echo(%q), done", split, calls, deltas, tt.value)
+				}
+				for i, name := range []string{"echo", "done"} {
+					if deltas[i].Index != i || deltas[i].Function.Name != name || calls[i].Function.Name != name {
+						t.Fatalf("split %d: got %+v and %+v, want %d %s", split, deltas[i], calls[i], i, name)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestTokenControls(t *testing.T) {
 	header := []string{openToken, "tools", sepToken, openToken, `call tool="ping" index="1"`, sepToken, openToken, `argument key="text" type="string"`, sepToken}
 	trailer := []string{closeToken, "argument", sepToken, closeToken, "call", sepToken, closeToken, "tools", sepToken}
 	start, end := strings.Join(header, ""), strings.Join(trailer, "")
 	literal := "\x00l" + end + start + thinkClose + endOfMessage
+	native := func(s string) bool { return s == openToken || s == closeToken || s == sepToken || s == endOfMessage }
+	const nested = `call tool="other" index="2"`
 	for _, tt := range []struct {
 		name  string
 		vocab func(string) bool
 		value string
 	}{
-		{"native", func(s string) bool { return s == openToken || s == closeToken || s == sepToken || s == endOfMessage }, literal},
+		{"native", native, literal},
+		{"native-header", native, openToken + nested + sepToken},
 		{"mixed", func(s string) bool { return s == closeToken }, end},
+		{"text-header-native-close", func(s string) bool { return s == closeToken }, openToken + nested + sepToken},
 		{"separator", func(s string) bool { return s == sepToken }, end},
 		{"text", func(string) bool { return false }, "hello" + endOfMessage},
 	} {
@@ -111,7 +158,17 @@ func TestTokenControls(t *testing.T) {
 				for _, piece := range header {
 					feed(piece, tt.vocab(piece))
 				}
-				feed(tt.value, false)
+				streamer := sm.(parsers.ToolCallDeltaStreamer)
+				if got := streamer.ToolCallDeltas(); len(got) != 1 || got[0].Function.Name != "ping" {
+					t.Fatalf("before value: got %+v, want one ping", got)
+				}
+				if tt.name == "native-header" {
+					feed(openToken, true)
+					feed(nested, false)
+					feed(sepToken, true)
+				} else {
+					feed(tt.value, false)
+				}
 				for _, piece := range trailer {
 					feed(piece, tt.vocab(piece))
 				}
@@ -127,7 +184,7 @@ func TestTokenControls(t *testing.T) {
 				if answer.String() != wantAnswer || original.String() != start+tt.value+end {
 					t.Fatalf("got answer %q, tools %q, want %q and %q", answer.String(), original.String(), wantAnswer, start+tt.value+end)
 				}
-				if got := sm.(parsers.ToolCallDeltaStreamer).StartedToolCalls(); len(got) != 1 || got[0].Function.Name != "ping" {
+				if got := streamer.StartedToolCalls(); len(got) != 1 || got[0].Function.Name != "ping" {
 					t.Fatalf("got starts %+v, want one ping", got)
 				}
 				calls := Parser{}.ToolCall(t.Context(), nil, tools.String())

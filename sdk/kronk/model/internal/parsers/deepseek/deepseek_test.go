@@ -2,6 +2,7 @@ package deepseek
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -224,6 +225,53 @@ func TestStateMachineMultipleToolBlocks(t *testing.T) {
 				t.Errorf("ToolCallDeltas: got %+v, want distinct calls at indexes 0 and 1", deltas)
 			}
 		})
+	}
+}
+
+func TestStructuralStarts(t *testing.T) {
+	for _, open := range []string{toolCallsOpen, toolCallsOpenV41} {
+		m := markersFor(open)
+		first := open + m.invokeOpen + ` name="echo">`
+		literal := m.invokeOpen + ` name="ping">`
+		body := first + m.parameterOpen + ` name="text" string="true">` + literal + m.parameterClose + m.invokeClose
+		for _, sibling := range []string{"", toolCallsOpen, toolCallsOpenV41} {
+			next := m
+			prefix := body + "\n"
+			if sibling != "" {
+				next = markersFor(sibling)
+				prefix += m.toolCallsClose + sibling
+			}
+			second := prefix + next.invokeOpen + ` name="done">`
+			input := second + next.invokeClose + next.toolCallsClose
+			for split := range len(input) + 1 {
+				var sm stateMachine
+				sm.Reset()
+				sm.SetTokenVocabulary(func(string) bool { return true })
+				a, _ := sm.ClassifyToken(input[:split], false)
+				deltas := sm.ToolCallDeltas()
+				want := 0
+				if split >= len(first) {
+					want++
+				}
+				if split >= len(second) {
+					want++
+				}
+				if len(deltas) != want {
+					t.Fatalf("split %d of %q: got starts %+v, want %d", split, input, deltas, want)
+				}
+				b, _ := sm.ClassifyToken(input[split:], false)
+				deltas = append(deltas, sm.ToolCallDeltas()...)
+				calls := parseDSML(a.Content + b.Content + sm.Flush().Content)
+				if len(calls) != 2 || calls[0].Function.Arguments["text"] != literal || len(deltas) != 2 || !slices.Equal(deltas, sm.StartedToolCalls()) {
+					t.Fatalf("split %d: got calls %+v, starts %+v, want echo(%q), done", split, calls, deltas, literal)
+				}
+				for i, name := range []string{"echo", "done"} {
+					if deltas[i].Index != i || deltas[i].Function.Name != name || calls[i].Function.Name != name {
+						t.Fatalf("split %d: got %+v and %+v, want %d %s", split, deltas[i], calls[i], i, name)
+					}
+				}
+			}
+		}
 	}
 }
 

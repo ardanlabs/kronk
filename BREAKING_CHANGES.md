@@ -22,6 +22,7 @@
   - [Intel Mac Library Downloads](#v1335-intel-mac-library-downloads)
   - [Malina Model Bundles](#v1335-malina-model-bundles)
   - [Malina Upscaler Unload](#v1335-malina-upscaler-unload)
+  - [Tool Choice and Responses Output](#v1335-tool-choice-and-responses-output)
 - [v1.33.4](#v1334)
   - [IMC Rollback Forks](#v1334-imc-rollback-forks)
   - [Dedicated GPU Memory Budget](#v1334-dedicated-gpu-memory-budget)
@@ -308,6 +309,20 @@ operations to finish. This applies to all callers, including unrelated goroutine
 If `errors.Is(err, malina.ErrUpscalerBusy)`, keep the handle and retry after
 the work finishes. Never wait or retry inside a progress callback, even when
 the upscaler is idle and a separate model is generating.
+
+### v1.33.5: Tool Choice and Responses Output
+
+Chat and Responses now fail generation when the model violates a required or
+named `tool_choice`. Use `"auto"` if a text-only answer is acceptable. A token
+limit or request stop sequence can still end generation without a call.
+
+Responses rejects tool history with missing or blank string IDs or function
+names. Send `call_id` on calls and results, and send `arguments` as a JSON
+object encoded in a string, including `"{}"` for no arguments.
+
+Read `output` by item type rather than position. Empty output is `[]` instead
+of `null` or a placeholder message. Reasoning and message items follow the
+order in which their text first appears.
 
 ## v1.33.4
 
