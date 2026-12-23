@@ -202,8 +202,8 @@ func TestSpeechUnsupportedDefaultVoice(t *testing.T) {
 	}
 }
 
-// TestSpeechModelLifecycle exercises both speech bundles installed by
-// make install-test-models. Missing fixtures fail rather than skip.
+// TestSpeechModelLifecycle exercises the autoregressive Chatterbox Turbo and
+// Qwen3-TTS bundles installed by make install-speak-models.
 func TestSpeechModelLifecycle(t *testing.T) {
 	if testing.Short() {
 		t.Skip("native speech lifecycle skipped in short mode")
@@ -222,7 +222,7 @@ func TestSpeechModelLifecycle(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			mp, err := mdls.FullPath(id)
 			if err != nil || len(mp.ModelFiles) == 0 || mp.ProjFile == "" {
-				t.Fatalf("missing speech fixture %s: %v; run make install-test-models", id, err)
+				t.Fatalf("missing speech fixture %s: %v; run make install-speak-models", id, err)
 			}
 			testSpeechModelLifecycle(t, mp)
 		})

@@ -35,6 +35,7 @@
   - [SWA Cache Default and MTP Physical Batches](#v1333-swa-cache-default-and-mtp-physical-batches)
   - [Multi-GPU AutoTune Batch Default](#v1333-multi-gpu-autotune-batch-default)
   - [Inference Metrics](#v1333-inference-metrics)
+  - [Speech Request Comparability](#v1333-speech-request-comparability)
   - [Speech Response Numeric Types](#v1333-speech-response-numeric-types)
   - [Internal Parser Packages](#v1333-internal-parser-packages)
   - [Shared ffmpeg Package](#v1333-shared-ffmpeg-package)
@@ -582,6 +583,19 @@ argument, the error class: `ObserveChatRequestDuration(modelID, "", duration)`
 for success, or a low-cardinality error class for failure. SDK/model-server
 inference paths supply this automatically. See Chapter 15 for the pinned
 convention revision, measurement populations, and query examples.
+
+### v1.33.3: Speech Request Comparability
+
+`model.SpeechRequest` adds `Language` and `Reference`. Replace positional
+literals such as `model.SpeechRequest{text, voice}` with named fields:
+`model.SpeechRequest{Input: text, Voice: voice}`.
+
+`Reference.Audio` is a `[]byte`, so the request no longer supports `==`,
+map keys, or generic constraints that require `comparable`, even when the
+recording is nil. Compare `Input`, `Voice`, `Language`, and `Reference.Text`
+directly and use `bytes.Equal` for `Reference.Audio`. For maps and generic
+code, use a separate comparable key that includes the recording identity
+when it affects the result.
 
 ### v1.33.3: Speech Response Numeric Types
 

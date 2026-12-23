@@ -70,18 +70,41 @@ type speechJob struct {
 	claimed      atomic.Bool
 }
 
-func initSpeechRuntime(ctx context.Context, m *Model) (err error) {
-	// Speech purpose and a generic backbone architecture do not identify an
-	// execution protocol. Use the same tensor-aware family resolution as planning.
-	data, err := gguf.ReadHeaderBytes(m.cfg.ModelFiles[0])
+func readSpeechProfile(file string) (modelprofile.Profile, error) {
+	data, err := gguf.ReadHeaderBytes(file)
 	if err != nil {
-		return fmt.Errorf("read speech model header: %w", err)
+		return modelprofile.Profile{}, fmt.Errorf("read speech header: %w", err)
 	}
 	metadata, tensors, err := gguf.ParseHeaderAndTensors(data, 0)
 	if err != nil {
-		return fmt.Errorf("parse speech model header: %w", err)
+		return modelprofile.Profile{}, fmt.Errorf("parse speech header: %w", err)
 	}
-	profile := arch.ResolveWithTensors(metadata, tensors)
+	return arch.ResolveWithTensors(metadata, tensors), nil
+}
+
+// Turbo and multilingual decoders share the native Chatterbox type but
+// require different sequence layouts. Match the planner's tensor checks.
+func validateChatterboxDecoder(file string) error {
+	decoder, err := readSpeechProfile(file)
+	if err != nil {
+		return fmt.Errorf("speech decoder: %w", err)
+	}
+	if decoder.ComputeKind != modelprofile.ComputeChatterboxTurboDecoder {
+		return fmt.Errorf("%w: Chatterbox Turbo requires a matching Turbo decoder", ErrSpeechUnsupported)
+	}
+	return nil
+}
+
+func initSpeechRuntime(ctx context.Context, m *Model) (err error) {
+	profile, err := readSpeechProfile(m.cfg.ModelFiles[0])
+	if err != nil {
+		return fmt.Errorf("speech backbone: %w", err)
+	}
+	if profile.ComputeKind == modelprofile.ComputeChatterboxTurboBackbone {
+		if err := validateChatterboxDecoder(m.projFile); err != nil {
+			return err
+		}
+	}
 
 	cfg, err := ResolveSpeechConfig(m.cfg)
 	if err != nil {
@@ -302,27 +325,21 @@ func (e *speechEngine) prepare(slot *speechSlot) error {
 	return nil
 }
 
-func (e *speechEngine) step(slot *speechSlot) (SpeechResponse, bool, bool, error) {
+func (e *speechEngine) step(slot *speechSlot) (speech.StepResult, error) {
 	if !slot.started {
 		if err := e.prepare(slot); err != nil {
 			fatal := !errors.Is(err, ErrInvalidRequest) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
-			return SpeechResponse{}, false, fatal, err
+			return speech.StepResult{Fatal: fatal}, err
 		}
 	}
-	output, done, fatal, err := slot.execution.Step(slot.job.ctx, slot.job.promptTokens)
+	result, err := slot.execution.Step(slot.job.ctx, slot.job.promptTokens)
 	switch {
 	case errors.Is(err, speech.ErrContextLimit):
 		err = fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	case errors.Is(err, speech.ErrFrameLimit):
 		err = ErrSpeechLimit
 	}
-	response := SpeechResponse{
-		Audio:      output.Audio,
-		SampleRate: output.SampleRate,
-		Samples:    output.Samples,
-		Stereo:     output.Stereo,
-	}
-	return response, done, fatal, err
+	return result, err
 }
 
 func (e *speechEngine) shutdown(err error) {
@@ -445,12 +462,12 @@ func (e *speechEngine) processLoop() {
 				e.finish(slot, SpeechResponse{}, err)
 				continue
 			}
-			response, done, fatal, err := e.step(slot)
-			if fatal {
+			result, err := e.step(slot)
+			if result.Fatal {
 				e.shutdown(err)
 			}
-			if done || err != nil {
-				e.finish(slot, response, err)
+			if result.Done || err != nil {
+				e.finish(slot, SpeechResponse(result.Output), err)
 			}
 		}
 		if !active {

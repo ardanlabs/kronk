@@ -42,12 +42,16 @@ func NewTinyVoca(mdl llama.Model, decoder mtmd.Context, maxFrames int) (*TinyVoc
 		return nil, err
 	}
 	t := TinyVoca{renderer: renderer, g2p: func(word string) (string, error) {
-		if len(word) > 512 {
-			return "", errors.New("Tiny-Voca unknown words must be at most 512 bytes")
-		}
 		return mtmd.GenAudioG2P(decoder, word)
 	}}
 	return &t, nil
+}
+
+func (t *TinyVoca) pronounce(word string) (string, error) {
+	if len(word) > 512 {
+		return "", errors.New("Tiny-Voca unknown words must be at most 512 bytes")
+	}
+	return t.g2p(word)
 }
 
 // NewExecution creates Tiny-Voca's whole-sentence encoder/synthesizer protocol.
@@ -80,7 +84,7 @@ func (t *TinyVoca) Prepare(ctx context.Context, _ llama.Vocab, prompt Prompt, in
 	if !t.SupportsVoice(prompt.Voice) {
 		return 0, fmt.Errorf("unsupported Tiny-Voca voice %q: use M2 or F2", prompt.Voice)
 	}
-	phonemes, err := t.renderer.Render(ctx, prompt.Text, prompt.Language, prompt.Voice, t.g2p)
+	phonemes, err := t.renderer.Render(ctx, prompt.Text, prompt.Language, prompt.Voice, t.pronounce)
 	if err != nil {
 		return 0, fmt.Errorf("Tiny-Voca text normalization: %w", err)
 	}
