@@ -553,7 +553,10 @@ func (a *app) showModel(ctx context.Context, r *http.Request) web.Encoder {
 func (a *app) modelPS(ctx context.Context, r *http.Request) web.Encoder {
 	kronkModels, err := a.pool.Kronk.ModelStatus()
 	if err != nil {
-		return errs.New(errs.Internal, err)
+		if kronkModels == nil {
+			return errs.New(errs.Internal, err)
+		}
+		a.log.Warn(ctx, "partial model status", "backend", "kronk", "error", err)
 	}
 
 	resp := toModelDetails(kronkModels)
@@ -563,7 +566,10 @@ func (a *app) modelPS(ctx context.Context, r *http.Request) web.Encoder {
 	if a.pool.Bucky != nil {
 		buckyModels, err := a.pool.Bucky.ModelStatus()
 		if err != nil {
-			return errs.New(errs.Internal, err)
+			if buckyModels == nil {
+				return errs.New(errs.Internal, err)
+			}
+			a.log.Warn(ctx, "partial model status", "backend", "bucky", "error", err)
 		}
 		resp = append(resp, fromBuckyDetails(buckyModels)...)
 		buckyCount = len(buckyModels)

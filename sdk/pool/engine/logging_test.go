@@ -1,6 +1,7 @@
 package engine_test
 
 import (
+	"math"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/pool/engine"
@@ -22,6 +23,7 @@ func TestHumanBytes(t *testing.T) {
 		{name: "tebibyte", input: 1 << 40, want: "1.0TiB"},
 		{name: "pebibyte", input: 1 << 50, want: "1.0PiB"},
 		{name: "above pebibyte", input: 1 << 60, want: "1024.0PiB"},
+		{name: "maximum", input: math.MaxInt64, want: "8192.0PiB"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

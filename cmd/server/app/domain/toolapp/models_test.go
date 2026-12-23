@@ -18,9 +18,68 @@ import (
 
 	"github.com/ardanlabs/kronk/cmd/server/foundation/logger"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/web"
+	"github.com/ardanlabs/kronk/sdk/applog"
+	"github.com/ardanlabs/kronk/sdk/pool"
+	buckymodels "github.com/ardanlabs/kronk/sdk/tools/bucky/models"
 	"github.com/ardanlabs/kronk/sdk/tools/libs"
 	"github.com/ardanlabs/kronk/sdk/tools/models"
+	"go.yaml.in/yaml/v2"
 )
+
+func TestModelPSPartialStatus(t *testing.T) {
+	mdls, err := models.NewWithPaths(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bmdls, err := buckymodels.NewWithPaths(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := pool.New(pool.Config{Log: applog.DiscardLogger, KronkModels: mdls, BuckyModels: bmdls})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := p.Shutdown(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	index, err := yaml.Marshal(map[string]models.Path{"owner/model": {ModelFiles: []string{"invalid\x00"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		data []byte
+		warn bool
+	}{
+		{"malformed index", []byte("["), false},
+		{"stat error", index, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, dir := range []string{mdls.Path(), bmdls.Path()} {
+				if err := os.WriteFile(filepath.Join(dir, ".index.yaml"), tt.data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var logs strings.Builder
+			a := app{pool: p, log: logger.New(&logs, logger.LevelInfo, "test", nil)}
+			w := httptest.NewRecorder()
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/models/ps", nil)
+			if err := web.Respond(t.Context(), w, a.modelPS(t.Context(), r)); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "[]" {
+				t.Errorf("got %d %s, want 200 []", w.Code, w.Body.String())
+			}
+			for _, backend := range []string{"kronk", "bucky"} {
+				if strings.Contains(logs.String(), `"backend":"`+backend+`"`) != tt.warn {
+					t.Errorf("%s: got logs %s, want warning %t", backend, logs.String(), tt.warn)
+				}
+			}
+		})
+	}
+}
 
 func TestSSEPayloadsEndWithBlankLine(t *testing.T) {
 	events := []string{

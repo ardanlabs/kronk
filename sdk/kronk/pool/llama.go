@@ -10,6 +10,7 @@ package pool
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -92,12 +93,29 @@ func (l *Llama) ResolvedKronkConfig(modelID string) (model.Config, error) {
 }
 
 // Prepare resolves the model configuration once for both planning and loading.
-func (l *Llama) Prepare(_ context.Context, req loader.LoadRequest) (any, error) {
-	cfg, err := l.resolveConfig(req)
+func (l *Llama) Prepare(ctx context.Context, req loader.LoadRequest) (any, error) {
+	cfg, err := l.resolveConfig(ctx, req)
 	if err != nil {
 		return nil, err
 	}
-	return l.preparePlacement(cfg)
+	cfg, err = model.ResolveCompanionConfig(ctx, l.log, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("resolve speculation: %w", err)
+	}
+	placed, err := l.preparePlacement(cfg)
+	if err != nil {
+		return nil, err
+	}
+	targetAuto := len(placed.TensorSplit) > 1 && hasSplit(placed.TensorSplit) && !hasSplit(cfg.TensorSplit)
+	var draftAuto bool
+	if draft := placed.PtrDraftModel; draft != nil && len(draft.TensorSplit) > 1 {
+		draftAuto = hasSplit(draft.TensorSplit) && !hasSplit(cfg.PtrDraftModel.TensorSplit)
+	}
+	if targetAuto || draftAuto {
+		auto := automaticPlacement{cfg: placed, target: targetAuto, draft: draftAuto}
+		return &auto, nil
+	}
+	return placed, nil
 }
 
 // Plan implements loader.Loader.Plan for the llama backend.
@@ -110,7 +128,7 @@ func (l *Llama) Prepare(_ context.Context, req loader.LoadRequest) (any, error) 
 // resident footprint and exposing the pool to OOM on multi-load
 // scenarios.
 func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRequest, error) {
-	cfg, err := l.configForRequest(req)
+	cfg, err := l.configForRequest(ctx, &req)
 	if err != nil {
 		return resman.PlanRequest{}, fmt.Errorf("plan: %w", err)
 	}
@@ -164,7 +182,7 @@ func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRe
 		vramCfg.Speech = &vram.SpeechConfig{MaxFrames: int64(cfg.SpeechMaxFrames())}
 	}
 
-	result, source, err := predictResult(l.models, req.ModelID, vramCfg)
+	result, source, err := predictResult(req.ModelID, cfg, vramCfg)
 	if err != nil {
 		return resman.PlanRequest{}, fmt.Errorf("plan: modelID[%s]: %w", req.ModelID, err)
 	}
@@ -188,10 +206,28 @@ func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRe
 		input.ComputeContexts = 1
 		result = vram.Calculate(input)
 	}
-	planReq := resman.PlanRequest{Key: req.Key}
-	l.addResult(&planReq, result, cfg.NGpuLayers() != -1, cfg.Devices, cfg.TensorSplit, cfg.MainGPU())
-	if err := l.additionalMemory(&planReq, cfg, vramCfg, result); err != nil {
-		return resman.PlanRequest{}, fmt.Errorf("plan: additional memory: %w", err)
+	placementPlan := func(cfg model.Config) (resman.PlanRequest, error) {
+		plan := resman.PlanRequest{Key: req.Key}
+		l.addResult(&plan, result, cfg.NGpuLayers() != -1, cfg.Devices, cfg.TensorSplit, cfg.MainGPU())
+		if err := l.additionalMemory(&plan, cfg, vramCfg, result); err != nil {
+			return resman.PlanRequest{}, fmt.Errorf("plan: additional memory: %w", err)
+		}
+		return plan, nil
+	}
+	planReq, err := placementPlan(cfg)
+	if err != nil {
+		return resman.PlanRequest{}, err
+	}
+	if auto, ok := req.Prepared.(*automaticPlacement); ok && errors.Is(l.resman.VRAMFeasible(planReq), resman.ErrNoCapacity) {
+		candidate := auto.byBudget(l.resman.Usage().Devices)
+		fallback, err := placementPlan(candidate)
+		if err != nil {
+			return resman.PlanRequest{}, err
+		}
+		if l.resman.VRAMFeasible(fallback) == nil {
+			cfg, planReq = candidate, fallback
+			auto.cfg = candidate
+		}
 	}
 
 	memoryTopology := "cpu-only"
@@ -226,11 +262,11 @@ func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRe
 		"model-id", req.ModelID,
 		"source", source,
 		"memory-topology", memoryTopology,
-		"predicted-total", humanBytes(planReq.VRAMBytes+planReq.RAMBytes),
-		"predicted-vram", humanBytes(result.TotalVRAM),
-		"predicted-system", humanBytes(result.TotalSystemRAMEst),
-		"lazy-table", humanBytes(result.LazyTableBytes),
-		"lazy-resident", humanBytes(result.LazyResidentBytes),
+		"predicted-total", HumanBytes(planReq.VRAMBytes+planReq.RAMBytes),
+		"predicted-vram", HumanBytes(result.TotalVRAM),
+		"predicted-system", HumanBytes(result.TotalSystemRAMEst),
+		"lazy-table", HumanBytes(result.LazyTableBytes),
+		"lazy-resident", HumanBytes(result.LazyResidentBytes),
 		"context-window", ctxWin,
 		"slots", nseq,
 		"bytes-per-element", bpe,
@@ -240,8 +276,8 @@ func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRe
 		"gpu-layers-config", vramCfg.GPULayers,
 		"kv-cache-on-cpu", vramCfg.KVCacheOnCPU,
 		"swa-full", vramCfg.SWAFull,
-		"reserved-vram", humanBytes(planReq.VRAMBytes),
-		"reserved-ram", humanBytes(planReq.RAMBytes),
+		"reserved-vram", HumanBytes(planReq.VRAMBytes),
+		"reserved-ram", HumanBytes(planReq.RAMBytes),
 		"devices", planReq.Devices,
 		"device-bytes", planReq.DeviceBytes,
 		"tensor-split", cfg.TensorSplit,
@@ -362,7 +398,7 @@ func (l *Llama) additionalMemory(plan *resman.PlanRequest, cfg model.Config, tar
 
 // Load implements loader.Loader.Load for the llama backend.
 func (l *Llama) Load(ctx context.Context, req loader.LoadRequest) (*kronk.Kronk, error) {
-	cfg, err := l.configForRequest(req)
+	cfg, err := l.configForRequest(ctx, &req)
 	if err != nil {
 		return nil, fmt.Errorf("load: %w", err)
 	}
@@ -446,7 +482,7 @@ func (l *Llama) Load(ctx context.Context, req loader.LoadRequest) (*kronk.Kronk,
 // Vulkan also remains advisory because drivers without VK_EXT_memory_budget
 // report the whole heap as free.
 func (l *Llama) Validate(ctx context.Context, req loader.LoadRequest, _ *kronk.Kronk) error {
-	cfg, err := l.configForRequest(req)
+	cfg, err := l.configForRequest(ctx, &req)
 	if err != nil {
 		return fmt.Errorf("validate: %w", err)
 	}
@@ -502,7 +538,7 @@ func (check backendMemoryCheck) displayFree() uint64 {
 }
 
 func backendMemoryBytes(value uint64) string {
-	return humanBytes(int64(min(value, uint64(math.MaxInt64))))
+	return HumanBytes(int64(min(value, uint64(math.MaxInt64))))
 }
 
 func backendMemoryChecks(cfg model.Config, snapshot devices.Devices, requiredFree func(devices.DeviceInfo) uint64) []backendMemoryCheck {
@@ -648,11 +684,9 @@ func effectivePrefillBatchSize(cfg model.Config) int64 {
 
 // =============================================================================
 
-// resolveConfig produces a model.Config for the request. When the
-// caller has supplied a pre-built config via req.Custom (the
-// playground path), speech limits are resolved before planning. Otherwise the
-// catalog resolver is consulted with Llama's per-model overrides.
-func (l *Llama) resolveConfig(req loader.LoadRequest) (model.Config, error) {
+// resolveConfig tunes custom configs inside the shared load, before placement.
+// The catalog resolver handles tuning for ordinary requests.
+func (l *Llama) resolveConfig(ctx context.Context, req loader.LoadRequest) (model.Config, error) {
 	if req.Custom != nil {
 		cfg, ok := req.Custom.(model.Config)
 		if !ok {
@@ -661,6 +695,11 @@ func (l *Llama) resolveConfig(req loader.LoadRequest) (model.Config, error) {
 		if cfg.BasePath == "" && cfg.KVCacheOffload().Enabled && l.models != nil {
 			cfg.BasePath = l.models.BasePath()
 		}
+		if cfg.AutoTune && !cfg.AutoTuned {
+			budget := l.autoTuneBudgetFor(cfg)
+			return kronk.ResolveAutoTuneConfig(ctx, cfg, &budget)
+		}
+
 		// Preserve the existing planning/load error path when metadata cannot
 		// be read; only positively classified speech changes configuration here.
 		info, err := models.ModelInfoFromPath(req.ModelID, cfg.ModelFiles, cfg.ProjFile, cfg.DrafterFile)
@@ -679,21 +718,22 @@ func (l *Llama) resolveConfig(req loader.LoadRequest) (model.Config, error) {
 	return cfg, nil
 }
 
-func (l *Llama) configForRequest(req loader.LoadRequest) (model.Config, error) {
+func (l *Llama) configForRequest(ctx context.Context, req *loader.LoadRequest) (model.Config, error) {
 	if req.Prepared == nil {
-		cfg, err := l.resolveConfig(req)
+		prepared, err := l.Prepare(ctx, *req)
 		if err != nil {
-			return cfg, err
+			return model.Config{}, err
 		}
-		return l.preparePlacement(cfg)
+		req.Prepared = prepared
 	}
-
-	cfg, ok := req.Prepared.(model.Config)
-	if !ok {
+	switch cfg := req.Prepared.(type) {
+	case model.Config:
+		return cfg, nil
+	case *automaticPlacement:
+		return cfg.cfg, nil
+	default:
 		return model.Config{}, fmt.Errorf("prepared config is %T, want model.Config", req.Prepared)
 	}
-
-	return cfg, nil
 }
 
 func (l *Llama) autoTuneBudget(modelID string) models.AutoTuneBudget {
@@ -803,8 +843,9 @@ func autoTuneGPUCapacity(cfg model.Config, devs []resman.DeviceUsage, budgets []
 // rerankers and embedders). The raw on-disk size is returned in
 // TotalVRAM so the caller's bucket-mapping logic still gates
 // concurrent loads, even though the breakdown is unavailable.
-func predictResult(m *models.Models, modelID string, cfg vram.Config) (vram.Result, string, error) {
-	v, estimateErr := m.CalculateVRAM(modelID, cfg)
+func predictResult(modelID string, target model.Config, cfg vram.Config) (vram.Result, string, error) {
+	// A custom workload can use different files than its catalog ID.
+	v, estimateErr := vram.FromFiles(target.ModelFiles, cfg)
 	if estimateErr == nil {
 		if cfg.Speech != nil && v.Input.Speech == nil {
 			return vram.Result{}, "", fmt.Errorf("predict-result: resolved speech runtime has no supported allocation family")
@@ -816,7 +857,7 @@ func predictResult(m *models.Models, modelID string, cfg vram.Config) (vram.Resu
 		return vram.Result{}, "", fmt.Errorf("predict-result: speech memory: %w", estimateErr)
 	}
 
-	info, err := m.ModelInformation(modelID)
+	info, err := models.ModelInfoFromPath(modelID, target.ModelFiles, target.ProjFile, target.DrafterFile)
 	if err != nil {
 		return vram.Result{}, "", fmt.Errorf("predict-result: model-information: %w", err)
 	}
@@ -856,28 +897,4 @@ func gpuDevices(in []string) []string {
 		out = append(out, d)
 	}
 	return out
-}
-
-// humanBytes is a local copy of core.HumanBytes used in plan logging.
-// Duplicated to avoid pulling the internal core package into the
-// loader's import graph.
-func humanBytes(n int64) string {
-	return formatBytes(n)
-}
-
-func formatBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%dB", n)
-	}
-	div, exp := int64(unit), 0
-	for x := n / unit; x >= unit && exp < 4; x /= unit {
-		div *= unit
-		exp++
-	}
-	suffixes := []string{"KiB", "MiB", "GiB", "TiB", "PiB"}
-	if exp >= len(suffixes) {
-		exp = len(suffixes) - 1
-	}
-	return fmt.Sprintf("%.1f%s", float64(n)/float64(div), suffixes[exp])
 }

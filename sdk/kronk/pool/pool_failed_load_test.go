@@ -23,11 +23,11 @@ func Test_FailedLoadReleasesReservation(t *testing.T) {
 	// its own.
 	_ = initKronk(t)
 
-	// Use a real catalog model ID so planRequest's VRAM lookup succeeds.
-	// The cfg.ModelFiles below points to a nonexistent path so
-	// kronk.NewWithContext will fail in validateConfig, AFTER the resman
-	// reservation has been made.
 	modelID := findAvailableModel(t, "")
+	path, err := testModels.FullPath(modelID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	key := fmt.Sprintf("%s/playground/failed-load-test", modelID)
 
 	var logBuf syncBuffer
@@ -59,17 +59,17 @@ func Test_FailedLoadReleasesReservation(t *testing.T) {
 	beforeDeviceUsed := snapshotDeviceUsed(before)
 
 	// ------------------------------------------------------------------
-	// Trigger a failed load: real modelID (so planRequest succeeds) but a
-	// nonexistent model file (so NewWithContext fails in validateConfig).
+	// Queue depth is validated by NewWithContext after memory is reserved.
 
 	badCfg := model.Config{
-		ModelFiles: []string{"/nonexistent/path/does-not-exist.gguf"},
+		ModelFiles:    path.ModelFiles,
+		PtrQueueDepth: new(-1),
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	_, err = mgr.AquireCustom(ctx, key, badCfg)
 	if err == nil {
-		t.Fatal("expected error from AquireCustom with bad model file path, got nil")
+		t.Fatal("expected error from AquireCustom with negative queue depth, got nil")
 	}
 	if !strings.Contains(err.Error(), "unable to create inference model") {
 		t.Errorf("expected error to mention 'unable to create inference model', got: %v", err)
@@ -129,6 +129,20 @@ func Test_FailedLoadReleasesReservation(t *testing.T) {
 	if krn == nil {
 		t.Fatal("subsequent AquireModel returned nil kronk")
 	}
+
+	t.Run("replace directly unloaded handle", func(t *testing.T) {
+		if err := krn.Unload(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		replacement, err := mgr.AquireModel(t.Context(), modelID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		usage := mgr.ResourceManager().Usage()
+		if replacement == krn || !replacement.Ready() || len(usage.Reservations) != 1 || usage.Reservations[0].Key != modelID {
+			t.Errorf("expected one ready replacement and one reservation for %s, got %+v", modelID, usage.Reservations)
+		}
+	})
 }
 
 // snapshotDeviceUsed returns a map of device-name → UsedBytes for easy

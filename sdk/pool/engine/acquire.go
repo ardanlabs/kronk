@@ -31,6 +31,9 @@ func handleReady(h loader.Handle) bool {
 // after Acquire returns.
 func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error) {
 	var zero H
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
 	start := time.Now()
 	ctx, span := otel.AddSpan(ctx, "pool-acquire")
 	defer span.End()
@@ -51,6 +54,9 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 			"expires-at", c.EntryExpiresAt(entry),
 			"active-streams", entry.Value.ActiveStreams(),
 		)
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
 		metrics.AddPoolAcquire("hit")
 		metrics.ObservePoolAcquireDuration("hit", time.Since(start))
 		span.SetAttributes(attribute.String("result", "hit"))
@@ -146,8 +152,12 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 
 		h, err := c.loader.Load(loadCtx, req)
 		if err != nil {
+			c.ticketsMu.Lock()
+			delete(c.loading, req.Key)
 			c.resman.Release(ticket)
-			c.releaseSlot()
+			c.pendingLoads--
+			c.ticketsMu.Unlock()
+			c.PublishMetrics()
 			c.log(loadCtx, "acquire",
 				"status", "load-failed-reservation-released",
 				"key", req.Key,
@@ -161,8 +171,10 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		if validator, ok := c.loader.(loader.Validator[H]); ok {
 			if err := validator.Validate(loadCtx, req, h); err != nil {
 				c.ticketsMu.Lock()
+				delete(c.loading, req.Key)
 				c.rejected[req.Key] = rejectedLoad{handle: h, reservation: ticket}
 				c.ticketsMu.Unlock()
+				c.PublishMetrics()
 
 				unloadErr := c.unloadRejected(context.WithoutCancel(loadCtx), req.Key)
 				status := "validation-failed-reservation-released"
@@ -182,7 +194,6 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		}
 
 		if accepted := c.storeLoaded(req.Key, ticket, h); !accepted {
-			c.cache.Invalidate(req.Key)
 			return zero, ErrPoolClosed
 		}
 
@@ -199,29 +210,40 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 	}
 
 	sfStart := time.Now()
-	var result any
+	var result H
 	var err error
 	var shared bool
 	for range 2 {
+		if err = ctx.Err(); err != nil {
+			break
+		}
 		resultC := c.loadGroup.DoChan(req.Key, load)
 		select {
 		case <-ctx.Done():
 			err = ctx.Err()
 		case r := <-resultC:
-			result, err = r.Val, r.Err
+			err = r.Err
 			shared = shared || r.Shared
 		}
-		if err != nil || !shared && handleReady(result.(H)) {
+		if err != nil {
 			break
 		}
 
-		// A handle can close or be evicted before the flight returns.
-		// Use the current ready entry or retry once.
-		if entry, ok := c.cache.GetEntryQuietly(req.Key); ok && handleReady(entry.Value) {
-			result = entry.Value
+		// Even a lone waiter can race invalidation between publication and
+		// delivery. Use the current ready entry or retry once.
+		c.lifecycleMu.Lock()
+		if c.shuttingDown {
+			c.lifecycleMu.Unlock()
+			err = ErrPoolClosed
 			break
 		}
-		if err = ctx.Err(); err != nil {
+		entry, ok := c.cache.GetEntryQuietly(req.Key)
+		c.lifecycleMu.Unlock()
+		if ok && handleReady(entry.Value) {
+			if err = ctx.Err(); err != nil {
+				break
+			}
+			result = entry.Value
 			break
 		}
 		err = ErrServerBusy
@@ -249,15 +271,13 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 	span.SetAttributes(attribute.String("result", acquireResult))
 	metrics.ObservePoolAcquireDuration("miss", time.Since(start))
 
-	c.PublishMetrics()
-
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return zero, err
 	}
 
-	return result.(H), nil
+	return result, nil
 }
 
 // reserveWithEviction reserves the request's memory footprint with the
@@ -335,8 +355,14 @@ func (c *Pool[H]) reserveWithEviction(ctx context.Context, newKey string, req re
 			continue
 		}
 
+		c.ticketsMu.Lock()
 		ticket, plan, err := c.resman.Reserve(req)
 		if err == nil {
+			c.loading[newKey] = struct{}{}
+		}
+		c.ticketsMu.Unlock()
+		if err == nil {
+			c.PublishMetrics()
 			c.log(ctx, "reserve",
 				"status", "success",
 				"key", newKey,
@@ -397,13 +423,6 @@ func (c *Pool[H]) reserveWithEviction(ctx context.Context, newKey string, req re
 // every other reservation were released. The core must refuse to evict
 // in that case; otherwise it would gut the cache for nothing.
 func (c *Pool[H]) checkRequestFitsBudget(newKey string, req resman.PlanRequest) error {
-	usage := c.resman.Usage()
-
-	if req.RAMBytes > 0 && usage.RAMBudget > 0 && req.RAMBytes > usage.RAMBudget {
-		return fmt.Errorf("request[%s] needs ram=%s but max ram budget is %s: %w",
-			newKey, HumanBytes(req.RAMBytes), HumanBytes(usage.RAMBudget), resman.ErrNoCapacity)
-	}
-
 	// Delegate the VRAM verdict to the resman so the feasibility check
 	// runs the exact same placement logic Reserve will use — single
 	// device, pinned, explicit tensor split, or auto-split across all
@@ -413,6 +432,10 @@ func (c *Pool[H]) checkRequestFitsBudget(newKey string, req resman.PlanRequest) 
 	if err := c.resman.VRAMFeasible(req); err != nil {
 		return fmt.Errorf("request[%s] needs vram=%s: %w",
 			newKey, HumanBytes(req.VRAMBytes), err)
+	}
+
+	if err := c.resman.RAMFeasible(req); err != nil {
+		return fmt.Errorf("request[%s] needs ram=%s: %w", newKey, HumanBytes(req.RAMBytes), err)
 	}
 
 	return nil

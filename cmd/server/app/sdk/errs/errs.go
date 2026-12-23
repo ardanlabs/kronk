@@ -147,6 +147,8 @@ func FromSDK(err error) *Error {
 		code = NotFound
 	case errors.Is(err, kronkpool.ErrServerBusy):
 		code = Unavailable
+	case errors.Is(err, kronkpool.ErrModelInUse):
+		code = FailedPrecondition
 	case errors.Is(err, kronkpool.ErrNoCapacity):
 		code = ResourceExhausted
 	case errors.Is(err, resman.ErrNoCapacity):

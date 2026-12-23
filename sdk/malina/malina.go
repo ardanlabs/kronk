@@ -198,7 +198,16 @@ func (m *Malina) submit(ctx context.Context, run func(backend) (any, error)) (an
 	}
 	defer func() { <-m.admit }()
 
+	// Commit admission under the same lock that closes an idle handle.
+	// Shutdown may have won while we waited for a permit.
+	m.mu.Lock()
+	if m.closed {
+		err := errors.Join(ErrClosed, m.terminal)
+		m.mu.Unlock()
+		return nil, err
+	}
 	m.active.Add(1)
+	m.mu.Unlock()
 	defer m.active.Add(-1)
 
 	r := request{
@@ -291,7 +300,23 @@ func (m *Malina) Ready() bool {
 // Unload stops admission and waits for safe native context release. If ctx
 // expires, cleanup continues and a later call can wait for its completion.
 func (m *Malina) Unload(ctx context.Context) error {
+	_, err := m.unload(ctx, false)
+	return err
+}
+
+// UnloadIfIdle stops admission and waits for cleanup like Unload, but returns
+// (false, nil) without stopping running or queued generations if any are active.
+// A true result means shutdown has begun, even if the wait fails.
+func (m *Malina) UnloadIfIdle(ctx context.Context) (bool, error) {
+	return m.unload(ctx, true)
+}
+
+func (m *Malina) unload(ctx context.Context, idleOnly bool) (bool, error) {
 	m.mu.Lock()
+	if idleOnly && m.active.Load() != 0 {
+		m.mu.Unlock()
+		return false, nil
+	}
 	if !m.closed {
 		m.closed = true
 		m.stopBackends()
@@ -304,10 +329,10 @@ func (m *Malina) Unload(ctx context.Context) error {
 		m.mu.Lock()
 		err := m.unloadErr
 		m.mu.Unlock()
-		return err
+		return true, err
 
 	case <-ctx.Done():
-		return ctx.Err()
+		return true, ctx.Err()
 	}
 }
 

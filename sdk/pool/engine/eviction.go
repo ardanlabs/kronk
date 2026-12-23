@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -10,85 +11,42 @@ import (
 	"github.com/maypok86/otter/v2"
 )
 
-// selectEvictionVictim implements the pure choice rule for picking a
-// pool entry to evict. Extracted from evictOneIdle so it can be unit
-// tested without a live cache or resource manager.
-//
-// idleColdestFirst contains evictable cache keys in coldest (LRU)
-// order. usage is the resource manager's current accounting, used for
-// sizing each reservation. Returns the chosen victim key plus a
-// selection mode label ("smallest-fit" or "coldest-idle") for
-// observability. Returns "", "" when there is no idle candidate.
-func selectEvictionVictim(reason string, req resman.PlanRequest, idleColdestFirst []string, usage resman.Usage) (string, string) {
-	if len(idleColdestFirst) == 0 {
-		return "", ""
+// selectEvictionVictim uses LRU for a pure item cap. If memory also
+// constrains placement, the same eviction must help relieve that pressure.
+func selectEvictionVictim(reason string, req resman.PlanRequest, idle []string, m *resman.Manager) (string, string, error) {
+	key, single, err := m.ReclaimCandidate(req, idle)
+	switch {
+	case errors.Is(err, resman.ErrNoCapacity):
+		return "", "", ErrServerBusy
+	case err != nil:
+		return "", "", fmt.Errorf("select-eviction-victim: %w", err)
+	case single:
+		return key, "smallest-fit", nil
+	case key != "":
+		return key, "coldest-idle", nil
+	case reason != "cap":
+		// A concurrent release made room since Reserve failed.
+		return "", "", nil
+	case len(idle) == 0:
+		return "", "", ErrServerBusy
+	default:
+		return idle[0], "coldest-idle", nil
 	}
-
-	if reason == "budget" && (req.RAMBytes > 0 || req.VRAMBytes > 0) {
-		// How much we still need to free to admit req.
-		ramDeficit := max(req.RAMBytes-(usage.RAMBudget-usage.RAMUsed), 0)
-
-		// Index reservations by key for O(1) lookup.
-		sizes := make(map[string]resman.LoadPlan, len(usage.Reservations))
-		for _, r := range usage.Reservations {
-			sizes[r.Key] = r
-		}
-
-		// Smallest single-fit: among idle entries that the manager
-		// actually tracks, pick the smallest whose RAM release covers
-		// the deficit. This avoids freeing 44 GiB to satisfy a 4 GiB
-		// shortfall when a 23 GiB idle candidate would have done.
-		var bestKey string
-		var bestScore int64 = -1
-		for _, key := range idleColdestFirst {
-			s, ok := sizes[key]
-			if !ok {
-				continue
-			}
-			if ramDeficit > 0 && s.RAMBytes < ramDeficit {
-				continue
-			}
-			// Dominant-axis size: RAM dominates on unified memory;
-			// on split-budget hardware VRAM matters too.
-			score := max(s.VRAMBytes, s.RAMBytes)
-			if bestScore < 0 || score < bestScore {
-				bestScore = score
-				bestKey = key
-			}
-		}
-
-		if bestKey != "" {
-			return bestKey, "smallest-fit"
-		}
-	}
-
-	// LRU fallback: coldest entry that is still idle. Also the path
-	// for "cap"-driven evictions where there is no specific deficit.
-	return idleColdestFirst[0], "coldest-idle"
 }
 
 // evictOneIdle selects an idle pool entry to evict and waits for the
 // eviction callback to release the reservation. Returns ErrServerBusy
 // when no idle victim is available.
-//
-// Selection policy:
-//   - When reason is "budget" and req has a non-zero footprint, prefer
-//     the SMALLEST idle reservation whose RAMBytes (and VRAMBytes if
-//     relevant) individually frees enough memory to admit the request.
-//     This avoids the pathological "evict a 44 GiB AGENT model to make
-//     room for a 4 GiB deficit" case — keeping expensive-to-reload
-//     models warm whenever a smaller idle candidate would have
-//     sufficed.
-//   - When no single victim fits the deficit (or for cap-driven
-//     evictions where there is no specific deficit), fall back to the
-//     coldest idle entry — the historical LRU behaviour.
-//
-// In both cases the choice respects: never evict newKey itself, and
-// never evict an entry with active streams.
 func (c *Pool[H]) evictOneIdle(ctx context.Context, newKey, reason string, req resman.PlanRequest) error {
-	// Walk the cache in coldest-first order to preserve LRU semantics
-	// for the fallback path, recording only entries that are evictable
-	// (non-self, no active streams).
+	// A cap hit can coincide with memory pressure. Only stop at the first
+	// idle entry when the request fits without reclaiming any memory.
+	var capOnly bool
+	if reason == "cap" {
+		_, _, err := c.resman.ReclaimCandidate(req, nil)
+		capOnly = err == nil
+	}
+
+	var victim string
 	var idleColdestFirst []string
 	for entry := range c.cache.Coldest() {
 		if entry.Key == newKey {
@@ -97,14 +55,29 @@ func (c *Pool[H]) evictOneIdle(ctx context.Context, newKey, reason string, req r
 		if entry.Value.ActiveStreams() != 0 {
 			continue
 		}
+		if capOnly {
+			victim = entry.Key
+			break
+		}
 		idleColdestFirst = append(idleColdestFirst, entry.Key)
 	}
 
-	usage := c.resman.Usage()
-	victim, victimSelectionMode := selectEvictionVictim(reason, req, idleColdestFirst, usage)
+	if reason == "cap" {
+		c.ticketsMu.Lock()
+		hasRoom := int(c.itemsInPool.Load())+c.pendingLoads < c.maxItems
+		c.ticketsMu.Unlock()
+		if hasRoom {
+			return nil
+		}
+	}
 
+	victimSelectionMode := "coldest-idle"
 	if victim == "" {
-		return ErrServerBusy
+		var err error
+		victim, victimSelectionMode, err = selectEvictionVictim(reason, req, idleColdestFirst, c.resman)
+		if err != nil || victim == "" {
+			return err
+		}
 	}
 
 	c.log(ctx, "acquire",
@@ -121,6 +94,9 @@ func (c *Pool[H]) evictOneIdle(ctx context.Context, newKey, reason string, req r
 
 	evictStart := time.Now()
 	if err := c.InvalidateSync(ctx, victim); err != nil {
+		if errors.Is(err, ErrModelInUse) {
+			return fmt.Errorf("evict-one-idle: %w: %w", ErrServerBusy, err)
+		}
 		return fmt.Errorf("evict-one-idle: %w", err)
 	}
 
@@ -133,6 +109,12 @@ func (c *Pool[H]) evictOneIdle(ctx context.Context, newKey, reason string, req r
 	)
 
 	return nil
+}
+
+// idleUnloader lets handles whose direct Unload cancels work refuse eviction
+// atomically with admission. A (false, nil) result means the handle is busy.
+type idleUnloader interface {
+	UnloadIfIdle(context.Context) (bool, error)
 }
 
 // eviction is the otter cache callback fired when a key is removed
@@ -156,7 +138,7 @@ func (c *Pool[H]) eviction(event otter.DeletionEvent[string, H]) {
 
 	// ActiveStreams can change after a caller selects an idle victim. Recheck
 	// in the callback so explicit invalidation has the same protection as
-	// automatic eviction. Unload performs the authoritative final check for
+	// automatic eviction. The handle performs the authoritative final check for
 	// the smaller race between this read and its shutdown lock.
 	if activeStreams > 0 {
 		err := fmt.Errorf("%w: key[%s] active-streams[%d]", ErrModelInUse, event.Key, activeStreams)
@@ -168,7 +150,17 @@ func (c *Pool[H]) eviction(event otter.DeletionEvent[string, H]) {
 
 	unloadStart := time.Now()
 
-	if err := event.Value.Unload(ctx); err != nil {
+	var err error
+	if h, ok := any(event.Value).(idleUnloader); ok {
+		var started bool
+		started, err = h.UnloadIfIdle(ctx)
+		if !started && err == nil {
+			err = fmt.Errorf("%w: key[%s]", ErrModelInUse, event.Key)
+		}
+	} else {
+		err = event.Value.Unload(ctx)
+	}
+	if err != nil {
 		metrics.ObservePoolUnloadDuration(event.Key, time.Since(unloadStart))
 		c.restoreAfterFailedEviction(ctx, event, err)
 		return

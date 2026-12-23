@@ -24,6 +24,9 @@ func TestUnloadRetryAfterFailure(t *testing.T) {
 
 		checkClosed := func() {
 			t.Helper()
+			if krn.Ready() {
+				t.Error("Ready: got true after shutdown started, want false")
+			}
 			if _, err := krn.acquireAdmission(ctx); err == nil {
 				krn.releaseAdmission()
 				t.Error("admitted a request after shutdown started")
@@ -35,12 +38,12 @@ func TestUnloadRetryAfterFailure(t *testing.T) {
 		// Once engine shutdown starts, only cleanup can be retried.
 		for attempt := range 2 {
 			deadline, cancel := context.WithTimeout(ctx, time.Second)
-			err := krn.unload(deadline, func(ctx context.Context) error {
+			started, err := krn.unload(deadline, attempt > 0, func(ctx context.Context) error {
 				<-ctx.Done()
 				return ctx.Err()
 			})
 			cancel()
-			if !errors.Is(err, context.DeadlineExceeded) {
+			if !started || !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("attempt %d: got %v, want deadline exceeded", attempt+1, err)
 			}
 			checkClosed()
@@ -51,11 +54,12 @@ func TestUnloadRetryAfterFailure(t *testing.T) {
 		finish := make(chan struct{})
 		result := make(chan error, 1)
 		go func() {
-			result <- krn.unload(ctx, func(ctx context.Context) error {
+			_, err := krn.unload(ctx, true, func(ctx context.Context) error {
 				calls++
 				<-finish
 				return ctx.Err()
 			})
+			result <- err
 		}()
 		synctest.Wait()
 		checkClosed()
@@ -64,8 +68,11 @@ func TestUnloadRetryAfterFailure(t *testing.T) {
 			t.Error("started a duplicate model unload")
 			return nil
 		}
-		if err := krn.unload(ctx, unexpected); err == nil {
+		if _, err := krn.unload(ctx, false, unexpected); err == nil {
 			t.Error("concurrent unload succeeded")
+		}
+		if started, err := krn.UnloadIfIdle(ctx); started || err != nil {
+			t.Errorf("concurrent eviction: got %t, %v, want busy", started, err)
 		}
 		close(finish)
 		if err := <-result; err != nil {
@@ -74,10 +81,45 @@ func TestUnloadRetryAfterFailure(t *testing.T) {
 		if calls != 1 {
 			t.Errorf("retry cleanup calls: got %d, want 1", calls)
 		}
-		if err := krn.unload(ctx, unexpected); err == nil {
+		if _, err := krn.unload(ctx, false, unexpected); err == nil {
 			t.Error("accepted a second unload after success")
 		}
+		if completed, err := krn.UnloadIfIdle(ctx); !completed || err != nil {
+			t.Errorf("retire unloaded handle: got %t, %v, want true, nil", completed, err)
+		}
 		checkClosed()
+	})
+}
+
+func TestReadyDuringDrain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		krn := Kronk{
+			cfg:         model.NewConfig(model.WithAdmissionTimeout(time.Second)),
+			admissionCh: make(chan struct{}, 1),
+		}
+		if _, err := krn.acquireAdmission(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		defer krn.releaseAdmission()
+
+		if started, err := krn.UnloadIfIdle(t.Context()); started || err != nil || !krn.Ready() {
+			t.Fatalf("eviction during active use: got %t, %v, ready=%t", started, err, krn.Ready())
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- krn.Unload(ctx) }()
+		synctest.Wait()
+
+		started := time.Now()
+		if krn.Ready() || time.Since(started) != 0 {
+			t.Error("readiness should report the draining handle unavailable without waiting")
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) || !krn.Ready() {
+			t.Errorf("canceled drain: got %v, ready=%v, want canceled and ready", err, krn.Ready())
+		}
 	})
 }
 
@@ -92,13 +134,22 @@ func TestUnloadCanceledWhileActive(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	err := krn.Unload(ctx)
-	krn.releaseAdmission()
-	if !errors.Is(err, context.Canceled) {
+	if err := krn.Unload(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Unload: got %v, want context canceled", err)
 	}
 
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	err := krn.Unload(expired)
+	krn.releaseAdmission()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Unload: got %v, want deadline exceeded", err)
+	}
+
 	// The engine never started shutting down, so the handle is still usable.
+	if !krn.Ready() {
+		t.Error("Ready: got false after active request timeout, want true")
+	}
 	if _, err := krn.acquireAdmission(t.Context()); err != nil {
 		t.Fatalf("admission after canceled wait: %v", err)
 	}

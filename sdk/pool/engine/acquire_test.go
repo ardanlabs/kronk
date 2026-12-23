@@ -14,17 +14,23 @@ import (
 
 type preparedHandle struct {
 	activeStreams atomic.Int32
+	streamChecks  atomic.Int32
 	unloadCalls   atomic.Int32
 	closed        atomic.Bool
+	onReady       func()
 	unloadErr     error
 	releaseUnload chan struct{}
 }
 
 func (h *preparedHandle) Ready() bool {
+	if h.onReady != nil {
+		h.onReady()
+	}
 	return !h.closed.Load()
 }
 
 func (h *preparedHandle) ActiveStreams() int {
+	h.streamChecks.Add(1)
 	return int(h.activeStreams.Load())
 }
 
@@ -203,6 +209,9 @@ func TestRejectedHandleCleanup(t *testing.T) {
 			if _, ok := p.GetExisting(req.Key); ok {
 				t.Fatal("rejected handle published")
 			}
+			if entries, loading, _ := p.StatusSnapshot(); len(entries)+len(loading) != 0 {
+				t.Error("rejected handle reported as resident or loading")
+			}
 			if got := rm.Usage().RAMUsed; got != 100 {
 				t.Errorf("RAM after rejection: got %d, want 100", got)
 			}
@@ -349,6 +358,9 @@ func TestAcquireDuringUnload(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				go acquire(ctx)
 				synctest.Wait()
+				if _, loading, _ := p.StatusSnapshot(); len(loading) != 0 {
+					t.Errorf("during unload: got loading %v, want none", loading)
+				}
 				go acquire(t.Context())
 				go acquire(t.Context())
 				synctest.Wait()
@@ -384,18 +396,73 @@ func TestAcquireDuringUnload(t *testing.T) {
 	}
 }
 
+func TestAcquireCanceledDuringReadiness(t *testing.T) {
+	h := &preparedHandle{}
+	pl := &preparedLoader{firstHandle: h}
+	p, err := New(Config{Log: func(context.Context, string, ...any) {}, Resman: newTestResourceManager(t), MaxItems: 1}, pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := loader.LoadRequest{Key: "model"}
+	for _, path := range []string{"publication", "cache hit"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		h.onReady = cancel
+		if got, err := p.Acquire(ctx, req); got != nil || !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: got %p, %v, want nil, canceled", path, got, err)
+		}
+		cancel()
+	}
+	if pl.prepareCalls != 1 || h.unloadCalls.Load() != 0 {
+		t.Error("canceled waiters should leave the shared handle resident")
+	}
+	if err := p.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAcquireAlreadyCanceled(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		warm := &preparedHandle{}
+		pl := &preparedLoader{firstHandle: warm}
+		p, err := New(Config{Log: func(context.Context, string, ...any) {}, Resman: newTestResourceManager(t), MaxItems: 1}, pl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Acquire(t.Context(), loader.LoadRequest{Key: "warm"}); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		for _, key := range []string{"warm", "cold"} {
+			if h, err := p.Acquire(ctx, loader.LoadRequest{Key: key}); h != nil || !errors.Is(err, context.Canceled) {
+				t.Errorf("Acquire %s: got %p, %v, want nil, canceled", key, h, err)
+			}
+		}
+		synctest.Wait()
+		if h, ok := p.GetExisting("warm"); !ok || h != warm || warm.unloadCalls.Load() != 0 || pl.prepareCalls != 1 {
+			t.Error("canceled caller displaced the warm handle or started another load")
+		}
+		if err := p.Shutdown(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestAcquireAfterInvalidatedFlight(t *testing.T) {
 	loadErr := errors.New("replacement failed validation")
 	for _, tt := range []struct {
 		name            string
 		validateErr     error
 		invalidateAgain bool
+		waiters         int
 		wantErr         error
 		wantItems       int
 	}{
-		{name: "shared replacement", wantItems: 1},
-		{name: "replacement fails", validateErr: loadErr, wantErr: loadErr},
-		{name: "replacement invalidated", invalidateAgain: true, wantErr: ErrServerBusy},
+		{name: "single replacement", wantItems: 1},
+		{name: "single replacement invalidated", invalidateAgain: true, wantErr: ErrServerBusy},
+		{name: "shared replacement", waiters: 2, wantItems: 1},
+		{name: "replacement fails", waiters: 2, validateErr: loadErr, wantErr: loadErr},
+		{name: "replacement invalidated", waiters: 2, invalidateAgain: true, wantErr: ErrServerBusy},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -420,7 +487,7 @@ func TestAcquireAfterInvalidatedFlight(t *testing.T) {
 					h   *preparedHandle
 					err error
 				}
-				results := make(chan result, 3)
+				results := make(chan result, 1+tt.waiters)
 				acquire := func() {
 					h, err := p.Acquire(ctx, req)
 					results <- result{h, err}
@@ -434,12 +501,12 @@ func TestAcquireAfterInvalidatedFlight(t *testing.T) {
 					t.Fatal("expected the first handle unloaded before Acquire returned")
 				}
 
-				// Both new callers join the old flight. Hold the replacement open
-				// until all waiters have had a chance to join it as well.
+				// Hold the replacement open until any extra waiters can join it.
 				pl.validateErr = tt.validateErr
 				pl.releaseLoad = make(chan struct{})
-				go acquire()
-				go acquire()
+				for range tt.waiters {
+					go acquire()
+				}
 				synctest.Wait()
 				resume <- struct{}{}
 				synctest.Wait()
@@ -452,7 +519,7 @@ func TestAcquireAfterInvalidatedFlight(t *testing.T) {
 				}
 				close(resume)
 
-				for range 3 {
+				for range 1 + tt.waiters {
 					got := <-results
 					if !errors.Is(got.err, tt.wantErr) {
 						t.Fatalf("Acquire: got %v, want %v", got.err, tt.wantErr)
@@ -622,62 +689,122 @@ func TestAcquireCallerCancellationDoesNotCancelSharedLoad(t *testing.T) {
 }
 
 func TestShutdownRejectsLoadCompletingAfterShutdown(t *testing.T) {
-	pl := &preparedLoader{
-		handles:      make(map[string]*preparedHandle),
-		loadStarted:  make(chan struct{}),
-		releaseLoad:  make(chan struct{}),
-		ignoreCancel: true,
-	}
-	rm := newTestResourceManager(t)
-	p, err := New(Config{
-		Log:      func(context.Context, string, ...any) {},
-		Resman:   rm,
-		MaxItems: 1,
-	}, pl)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+	t.Run("deadline during load", func(t *testing.T) { testLateLoadCleanup(t, false) })
+	t.Run("already canceled", func(t *testing.T) { testLateLoadCleanup(t, true) })
+}
 
-	acquired := make(chan error, 1)
-	go func() {
-		_, err := p.Acquire(context.Background(), loader.LoadRequest{ModelID: "model", Key: "model"})
-		acquired <- err
-	}()
-	<-pl.loadStarted
-
-	shutdown := make(chan error, 1)
-	go func() {
-		shutdown <- p.Shutdown(context.Background())
-	}()
-
-	for {
-		p.lifecycleMu.Lock()
-		stopping := p.shuttingDown
-		p.lifecycleMu.Unlock()
-		if stopping {
-			break
+func testLateLoadCleanup(t *testing.T, canceled bool) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &preparedHandle{}
+		pl := &preparedLoader{firstHandle: h, releaseLoad: make(chan struct{}), ignoreCancel: true}
+		rm := newTestResourceManager(t)
+		p, err := New(Config{Log: func(context.Context, string, ...any) {}, Resman: rm, MaxItems: 1}, pl)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	close(pl.releaseLoad)
+		acquired := make(chan error, 1)
+		go func() {
+			_, err := p.Acquire(t.Context(), loader.LoadRequest{Key: "late"})
+			acquired <- err
+		}()
+		synctest.Wait()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		want := context.DeadlineExceeded
+		if canceled {
+			cancel()
+			want = context.Canceled
+		}
+		if err := p.Shutdown(ctx); !errors.Is(err, want) {
+			t.Fatalf("Shutdown: got %v, want %v", err, want)
+		}
+		close(pl.releaseLoad)
+		if err := <-acquired; !errors.Is(err, ErrPoolClosed) {
+			t.Fatalf("Acquire: got %v, want ErrPoolClosed", err)
+		}
+		synctest.Wait()
+		if p.ItemsInPool() != 0 || p.pendingLoads != 0 || len(rm.Usage().Reservations) != 0 || h.unloadCalls.Load() != 1 {
+			t.Error("late load was not cleaned up after the shutdown deadline")
+		}
+		if _, err := p.Acquire(t.Context(), loader.LoadRequest{Key: "other"}); !errors.Is(err, ErrPoolClosed) {
+			t.Fatalf("Acquire after Shutdown: got %v, want ErrPoolClosed", err)
+		}
+	})
+}
 
-	if err := <-acquired; !errors.Is(err, ErrPoolClosed) {
-		t.Fatalf("Acquire error: got %v, want %v", err, ErrPoolClosed)
-	}
-	if err := <-shutdown; err != nil {
-		t.Fatalf("Shutdown: %v", err)
-	}
-	if got := p.ItemsInPool(); got != 0 {
-		t.Errorf("ItemsInPool: got %d, want 0", got)
-	}
-	if got := len(rm.Usage().Reservations); got != 0 {
-		t.Errorf("Reservations: got %d, want 0", got)
-	}
-	if got := pl.handles["model"].unloadCalls.Load(); got != 1 {
-		t.Errorf("Unload calls: got %d, want 1", got)
-	}
-	if _, err := p.Acquire(context.Background(), loader.LoadRequest{ModelID: "other", Key: "other"}); !errors.Is(err, ErrPoolClosed) {
-		t.Fatalf("Acquire after Shutdown error: got %v, want %v", err, ErrPoolClosed)
-	}
+func TestShutdownKeepsLateLoadPrivate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		unloadErr := errors.New("unload failed")
+		var logged bool
+		log := func(_ context.Context, event string, args ...any) {
+			if event == "shutdown" && len(args) == 6 && args[1] == "cleanup-failed" && args[3] == "late" {
+				err, ok := args[5].(error)
+				logged = ok && errors.Is(err, unloadErr)
+			}
+		}
+		h := &preparedHandle{unloadErr: unloadErr}
+		pl := &preparedLoader{firstHandle: h, releaseLoad: make(chan struct{}), ignoreCancel: true}
+		rm := newTestResourceManager(t)
+		p, err := New(Config{Log: log, Resman: rm, MaxItems: 1}, pl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		acquired := make(chan error, 1)
+		go func() {
+			_, err := p.Acquire(t.Context(), loader.LoadRequest{Key: "late"})
+			acquired <- err
+		}()
+		synctest.Wait()
+		shutdown := make(chan error, 1)
+		go func() { shutdown <- p.Shutdown(t.Context()) }()
+		synctest.Wait()
+		close(pl.releaseLoad)
+		if err := <-acquired; !errors.Is(err, ErrPoolClosed) {
+			t.Fatalf("Acquire: got %v, want ErrPoolClosed", err)
+		}
+		if err := <-shutdown; !errors.Is(err, unloadErr) {
+			t.Fatalf("Shutdown: got %v, want unload failure", err)
+		}
+		if _, ok := p.GetExisting("late"); ok || p.ItemsInPool() != 0 || rm.Usage().RAMUsed != 1 {
+			t.Fatal("late load must remain private and charged after failed cleanup")
+		}
+
+		// A detached worker must report failures even after its caller leaves.
+		logged = false
+		h.releaseUnload = make(chan struct{})
+		deadline, stop := context.WithTimeout(t.Context(), time.Second)
+		defer stop()
+		if err := p.Shutdown(deadline); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("detached Shutdown: got %v, want deadline", err)
+		}
+		close(h.releaseUnload)
+		synctest.Wait()
+		if !logged || rm.Usage().RAMUsed != 1 || p.pendingLoads != 1 {
+			t.Error("detached cleanup must log the failure and retain the reservation")
+		}
+
+		// The backend can outlive the next retry's deadline. A second retry
+		// must join cleanup rather than unload the same handle twice.
+		h.unloadErr = nil
+		h.releaseUnload = make(chan struct{})
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := p.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("blocked Shutdown: got %v, want deadline", err)
+		}
+		go func() { shutdown <- p.Shutdown(t.Context()) }()
+		synctest.Wait()
+		if h.unloadCalls.Load() != 3 || rm.Usage().RAMUsed != 1 || p.pendingLoads != 1 {
+			t.Error("overlapping shutdown retried unload or released capacity early")
+		}
+		close(h.releaseUnload)
+		if err := <-shutdown; err != nil {
+			t.Fatal(err)
+		}
+		if h.unloadCalls.Load() != 3 || len(rm.Usage().Reservations) != 0 || p.pendingLoads != 0 {
+			t.Error("shutdown did not release the pending load exactly once")
+		}
+	})
 }
 
 func TestInvalidateSyncRestoresHandleWhenUnloadFails(t *testing.T) {
@@ -983,6 +1110,41 @@ func TestTTLDisabled(t *testing.T) {
 	}
 	if got := p.EntryExpiresAt(entry); !got.IsZero() {
 		t.Errorf("EntryExpiresAt: got %s, want zero time", got)
+	}
+}
+
+type ramBudgetLoader struct{ preparedLoader }
+
+func (pl *ramBudgetLoader) Plan(_ context.Context, req loader.LoadRequest) (resman.PlanRequest, error) {
+	return resman.PlanRequest{Key: req.Key, RAMBytes: pl.ramBytes}, nil
+}
+
+func TestAcquireZeroRAMBudgetKeepsResident(t *testing.T) {
+	rm, err := resman.New(resman.Config{
+		Snapshot:      resman.Snapshot{RAMBytes: 16 * GiB, UnifiedMemory: true},
+		BudgetPercent: 5,
+	})
+	if err != nil {
+		t.Fatalf("resman.New: %v", err)
+	}
+	pl := &ramBudgetLoader{}
+	pl.handles = make(map[string]*preparedHandle)
+	p, err := New(Config{Log: func(context.Context, string, ...any) {}, Resman: rm, MaxItems: 1}, pl)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "resident", Key: "resident"}); err != nil {
+		t.Fatalf("Acquire resident: %v", err)
+	}
+	pl.ramBytes = 20 * GiB
+	if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "large", Key: "large"}); !errors.Is(err, resman.ErrNoCapacity) {
+		t.Errorf("Acquire large: got %v, want ErrNoCapacity", err)
+	}
+	if got := pl.handles["resident"].unloadCalls.Load(); got != 0 || pl.handles["large"] != nil {
+		t.Errorf("got %d unloads and large handle %p, want 0 and nil", got, pl.handles["large"])
+	}
+	if err := p.Shutdown(t.Context()); err != nil {
+		t.Errorf("Shutdown: %v", err)
 	}
 }
 

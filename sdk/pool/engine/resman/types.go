@@ -57,6 +57,8 @@ type Snapshot struct {
 //
 // BudgetPercent sets the percentage (1..100) used for GPU and RAM budgeting.
 // When zero or negative, dedicated GPUs use 100% and other memory uses 90%.
+// RAM reserves five percentage points for headroom, so 1..5 permits no
+// positive RAM reservation. An unknown RAM total imposes no RAM limit.
 //
 // HeadroomBytes is an additional per-GPU safety margin subtracted from the
 // budget after applying BudgetPercent. Defaults to DefaultHeadroomBytes
@@ -74,7 +76,7 @@ type Config struct {
 // buffer will consume. RAMBytes is the host-side memory it needs (typically
 // zero today; reserved for a future CPU-offload feature).
 //
-// Devices, when non-empty, pins the request to specific device names. When
+// Devices, when non-empty, pins the request to distinct device names. When
 // combined with TensorSplit (same length, non-zero sum), VRAMBytes is split
 // across the listed devices proportionally to the split values, unless
 // DeviceBytes provides the per-device estimates directly.

@@ -216,62 +216,78 @@ func (krn *Kronk) BatchEngineSnapshot() (model.BatchEngineSnapshot, bool) {
 	return krn.model.BatchEngineSnapshot()
 }
 
-// Unload waits for active requests to finish and releases the model. If the
-// wait times out, the handle remains usable. Once model shutdown starts, the
-// handle rejects new requests. If shutdown fails, retry Unload with a fresh
-// context to finish cleanup.
-func (krn *Kronk) Unload(ctx context.Context) error {
-	return krn.unload(ctx, krn.model.Unload)
+// Ready reports whether the handle is open for admission. A timeout waiting
+// for active requests leaves it ready, but a failed model shutdown does not.
+func (krn *Kronk) Ready() bool {
+	krn.shutdown.Lock()
+	defer krn.shutdown.Unlock()
+
+	return krn.state == modelReady
 }
 
-func (krn *Kronk) unload(ctx context.Context, unloadModel func(context.Context) error) error {
+// Unload closes admission, waits for active requests to finish and releases
+// the model. If the wait times out, admission reopens. If model shutdown
+// fails, retry Unload with a fresh context to finish cleanup.
+func (krn *Kronk) Unload(ctx context.Context) error {
+	_, err := krn.unload(ctx, false, krn.model.Unload)
+	return err
+}
+
+// UnloadIfIdle releases the model only when no requests or other unloads
+// are active. It returns (false, nil) when busy and (true, nil) if cleanup
+// already completed. A failed cleanup can be retried.
+func (krn *Kronk) UnloadIfIdle(ctx context.Context) (bool, error) {
+	return krn.unload(ctx, true, krn.model.Unload)
+}
+
+func (krn *Kronk) unload(ctx context.Context, idleOnly bool, unloadModel func(context.Context) error) (bool, error) {
 	if _, exists := ctx.Deadline(); !exists {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 	}
 
-	// -------------------------------------------------------------------------
-
-	err := func() error {
-		krn.shutdown.Lock()
-		defer krn.shutdown.Unlock()
-
-		if krn.state == modelUnloading || krn.state == modelUnloaded {
-			return fmt.Errorf("unload: already unloaded")
+	// Close admission under the same lock as the active-use check. Readiness
+	// probes must not wait behind another caller's drain deadline.
+	krn.shutdown.Lock()
+	if krn.state == modelUnloading || krn.state == modelUnloaded {
+		completed := krn.state == modelUnloaded
+		krn.shutdown.Unlock()
+		if idleOnly {
+			return completed, nil
 		}
-
-		for krn.activeStreams.Load() > 0 {
-			select {
-			case <-ctx.Done():
-				return fmt.Errorf("unload: cannot unload, too many active-streams[%d]: %w", krn.activeStreams.Load(), ctx.Err())
-
-			case <-time.After(100 * time.Millisecond):
-			}
-		}
-
-		krn.state = modelUnloading
-		return nil
-	}()
-
-	if err != nil {
-		return err
+		return false, fmt.Errorf("unload: already unloaded")
 	}
+	if idleOnly && krn.activeStreams.Load() > 0 {
+		krn.shutdown.Unlock()
+		return false, nil
+	}
+	krn.state = modelUnloading
+	krn.shutdown.Unlock()
 
-	// -------------------------------------------------------------------------
+	for krn.activeStreams.Load() > 0 {
+		select {
+		case <-ctx.Done():
+			krn.shutdown.Lock()
+			krn.state = modelReady
+			krn.shutdown.Unlock()
+			return false, fmt.Errorf("unload: cannot unload, too many active-streams[%d]: %w", krn.activeStreams.Load(), ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 
 	// The engine may have stopped accepting work even if cleanup times out.
 	// Allow another cleanup attempt without reopening admission.
-	err = unloadModel(ctx)
+	err := unloadModel(ctx)
 
 	krn.shutdown.Lock()
 	defer krn.shutdown.Unlock()
 
 	if err != nil {
 		krn.state = modelUnloadFailed
-		return fmt.Errorf("unload: failed to unload model, model-id[%s]: %w", krn.modelInfo.ID, err)
+		return true, fmt.Errorf("unload: failed to unload model, model-id[%s]: %w", krn.modelInfo.ID, err)
 	}
 
 	krn.state = modelUnloaded
-	return nil
+	return true, nil
 }

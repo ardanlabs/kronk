@@ -14,6 +14,28 @@ var (
 	speculationSourceMTP     = internalspec.SourceMTP
 )
 
+// ResolveCompanionConfig returns a copy with the companion selection used for
+// memory planning. Pass the same configuration to the loader, which verifies
+// the selection again before allocating native resources.
+func ResolveCompanionConfig(ctx context.Context, log applog.Logger, cfg Config) (Config, error) {
+	cfg.speculationPlan = internalspec.Plan{}
+	cfg.companionPrepared = false
+	mode := cfg.SpeculationMode()
+	if mode != SpeculationDFlash2 && (mode != SpeculationAuto || cfg.DrafterFile == "") {
+		return cfg, nil
+	}
+	if log == nil {
+		log = func(context.Context, string, ...any) {}
+	}
+	plan, err := resolveSpeculationPlan(ctx, log, cfg)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.speculationPlan = plan
+	cfg.companionPrepared = true
+	return cfg, nil
+}
+
 // resolveSpeculationPlan coordinates source selection. Algorithm adapters own
 // capability discovery and config translation; internal packages own policy.
 func resolveSpeculationPlan(ctx context.Context, log applog.Logger, cfg Config) (internalspec.Plan, error) {

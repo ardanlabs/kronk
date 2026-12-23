@@ -50,6 +50,14 @@ export default function DocsSDKPool() {
               <p className="doc-description">HumanBytes formats a byte count using binary (IEC) units. It aliases the core helper so existing callers of pool.HumanBytes keep working.</p>
             </div>
 
+            <div className="doc-section" id="func-isplacementoverrideerror">
+              <h4>IsPlacementOverrideError</h4>
+              <pre className="code-block">
+                <code>func IsPlacementOverrideError(err error, overrides model.Config) bool</code>
+              </pre>
+              <p className="doc-description">IsPlacementOverrideError reports whether an explicit target override was involved in a placement failure. Pass only overrides, without base defaults.</p>
+            </div>
+
             <div className="doc-section" id="func-new">
               <h4>New</h4>
               <pre className="code-block">
@@ -212,7 +220,7 @@ export default function DocsSDKPool() {
             <div className="doc-section" id="method-llama-prepare">
               <h4>Llama.Prepare</h4>
               <pre className="code-block">
-                <code>func (l *Llama) Prepare(_ context.Context, req loader.LoadRequest) (any, error)</code>
+                <code>func (l *Llama) Prepare(ctx context.Context, req loader.LoadRequest) (any, error)</code>
               </pre>
               <p className="doc-description">Prepare resolves the model configuration once for both planning and loading.</p>
             </div>
@@ -321,7 +329,7 @@ export default function DocsSDKPool() {
               </pre>
               <p className="doc-description">ModelStatus returns information about the current models in the pool.</p>
               <p className="doc-description">The result includes both fully loaded models (entries currently in the cache) and in-flight loads (memory reservations that have not yet completed their GGUF read). The latter are returned with Status=ModelStatusLoading so BUI/observability can show them as occupying budget while still being unavailable to serve requests.</p>
-              <p className="doc-description">Cache keys use provider/modelID or provider/modelID/profile. The catalog resolver recovers the physical model metadata without discarding a profile.</p>
+              <p className="doc-description">IDs retain profiles and workload suffixes. ModelStatus treats an unreadable or malformed index as empty. If listing indexed files fails, it returns the pool details without catalog metadata alongside the error.</p>
             </div>
 
             <div className="doc-section" id="method-pool-resolvedkronkconfig">
@@ -381,6 +389,14 @@ export default function DocsSDKPool() {
           <div className="card" id="variables">
             <h3>Variables</h3>
 
+            <div className="doc-section" id="var-errmodelinuse">
+              <h4>ErrModelInUse</h4>
+              <pre className="code-block">
+                <code>{`var ErrModelInUse = engine.ErrModelInUse`}</code>
+              </pre>
+              <p className="doc-description">ErrModelInUse reports that an active request prevented model eviction.</p>
+            </div>
+
             <div className="doc-section" id="var-errnocapacity">
               <h4>ErrNoCapacity</h4>
               <pre className="code-block">
@@ -405,6 +421,7 @@ export default function DocsSDKPool() {
               <a href="#functions" className="doc-index-header">Functions</a>
               <ul>
                 <li><a href="#func-humanbytes">HumanBytes</a></li>
+                <li><a href="#func-isplacementoverrideerror">IsPlacementOverrideError</a></li>
                 <li><a href="#func-new">New</a></li>
               </ul>
             </div>
@@ -457,6 +474,7 @@ export default function DocsSDKPool() {
             <div className="doc-index-section">
               <a href="#variables" className="doc-index-header">Variables</a>
               <ul>
+                <li><a href="#var-errmodelinuse">ErrModelInUse</a></li>
                 <li><a href="#var-errnocapacity">ErrNoCapacity</a></li>
                 <li><a href="#var-errserverbusy">ErrServerBusy</a></li>
               </ul>

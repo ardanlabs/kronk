@@ -264,6 +264,14 @@ export default function DocsSDKMalina() {
               </pre>
               <p className="doc-description">Unload stops admission and waits for safe native context release. If ctx expires, cleanup continues and a later call can wait for its completion.</p>
             </div>
+
+            <div className="doc-section" id="method-malina-unloadifidle">
+              <h4>Malina.UnloadIfIdle</h4>
+              <pre className="code-block">
+                <code>func (m *Malina) UnloadIfIdle(ctx context.Context) (bool, error)</code>
+              </pre>
+              <p className="doc-description">UnloadIfIdle stops admission and waits for cleanup like Unload, but returns (false, nil) without stopping running or queued generations if any are active. A true result means shutdown has begun, even if the wait fails.</p>
+            </div>
           </div>
 
           <div className="card" id="constants">
@@ -367,6 +375,7 @@ export default function DocsSDKMalina() {
                 <li><a href="#method-malina-ready">Malina.Ready</a></li>
                 <li><a href="#method-malina-systeminfo">Malina.SystemInfo</a></li>
                 <li><a href="#method-malina-unload">Malina.Unload</a></li>
+                <li><a href="#method-malina-unloadifidle">Malina.UnloadIfIdle</a></li>
               </ul>
             </div>
             <div className="doc-index-section">

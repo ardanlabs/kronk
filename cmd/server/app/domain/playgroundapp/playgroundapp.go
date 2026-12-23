@@ -18,6 +18,7 @@ import (
 	"github.com/ardanlabs/kronk/cmd/server/foundation/web"
 	"github.com/ardanlabs/kronk/sdk/kronk"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
+	kronkpool "github.com/ardanlabs/kronk/sdk/kronk/pool"
 	"github.com/ardanlabs/kronk/sdk/pool"
 	"github.com/ardanlabs/kronk/sdk/tools/defaults"
 	"github.com/ardanlabs/kronk/sdk/tools/models"
@@ -106,6 +107,9 @@ func (a *app) createSession(ctx context.Context, r *http.Request) web.Encoder {
 	case req.HasOverrides():
 		cacheKey = fmt.Sprintf("%s/playground/%s", req.ModelID, sessionID)
 		krn, err = a.pool.Kronk.AquireCustom(ctx, cacheKey, cfg)
+		if err != nil && kronkpool.IsPlacementOverrideError(err, req.Config.ApplyTo(model.Config{})) {
+			err = fmt.Errorf("%w: %w", model.ErrInvalidRequest, err)
+		}
 	default:
 		cacheKey = req.ModelID
 		krn, err = a.pool.Kronk.AquireModel(ctx, req.ModelID)

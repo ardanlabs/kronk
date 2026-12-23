@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -90,10 +91,11 @@ type Pool[H loader.Handle] struct {
 	cancelLoads  context.CancelFunc
 	loads        sync.WaitGroup
 	shuttingDown bool
-	shutdownMu   sync.Mutex // Serializes rejected handle cleanup across Shutdown calls.
+	cleanup      chan struct{} // One shutdown worker can own rejected handles at a time.
 	ticketsMu    sync.Mutex
 	tickets      map[string]*poolTicket
-	pendingLoads int // Slots held by loads in progress or awaiting cleanup; guarded by ticketsMu.
+	loading      map[string]struct{} // Reserved loads through validation; guarded by ticketsMu.
+	pendingLoads int                 // Slots held by loads in progress or awaiting cleanup; guarded by ticketsMu.
 	rejected     map[string]rejectedLoad
 	evictionErrs map[string]error
 }
@@ -147,7 +149,9 @@ func New[H loader.Handle](cfg Config, l loader.Loader[H]) (*Pool[H], error) {
 		resman:       cfg.Resman,
 		loadsCtx:     loadsCtx,
 		cancelLoads:  cancelLoads,
+		cleanup:      make(chan struct{}, 1),
 		tickets:      make(map[string]*poolTicket),
+		loading:      make(map[string]struct{}),
 		rejected:     make(map[string]rejectedLoad),
 		evictionErrs: make(map[string]error),
 	}
@@ -236,12 +240,13 @@ func (c *Pool[H]) InvalidateSync(ctx context.Context, key string) error {
 }
 
 // Shutdown invalidates every entry, retries rejected loads' cleanup and waits
-// for eviction callbacks to drain. Honors the supplied context deadline; if none is
-// set, defaults to a 45s timeout to match prior behavior.
+// for eviction callbacks to drain. The caller waits up to its deadline (45s by
+// default). Cleanup continues if a load outlives that deadline.
 func (c *Pool[H]) Shutdown(ctx context.Context) error {
+	const shutdownTimeout = 45 * time.Second
 	if _, exists := ctx.Deadline(); !exists {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 45*time.Second)
+		ctx, cancel = context.WithTimeout(ctx, shutdownTimeout)
 		defer cancel()
 	}
 
@@ -253,24 +258,35 @@ func (c *Pool[H]) Shutdown(ctx context.Context) error {
 	c.clearEvictionErrors()
 	c.cache.InvalidateAll()
 
+	// Even an already-canceled caller must start cleanup if nobody owns it.
+	// Only wait on the caller's context when a previous worker is still busy.
+	select {
+	case c.cleanup <- struct{}{}:
+	default:
+		select {
+		case c.cleanup <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	loadsDone := make(chan error, 1)
 	go func() {
+		defer func() { <-c.cleanup }()
 		c.loads.Wait()
 
-		// Catch handles that completed loading as shutdown began.
-		c.cache.InvalidateAll()
-
-		// No load can modify rejected now. A previous Shutdown may still
-		// be unloading a handle after its caller timed out.
-		c.shutdownMu.Lock()
-		defer c.shutdownMu.Unlock()
+		// No load can modify rejected now. Give late handles a chance to
+		// release their reservations even if the caller has stopped waiting.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+		defer cancel()
 		var errs []error
 		for key := range c.rejected {
-			if ctx.Err() != nil {
-				loadsDone <- ctx.Err()
-				return
+			err := cleanupCtx.Err()
+			if err == nil {
+				err = c.unloadRejected(cleanupCtx, key)
 			}
-			if err := c.unloadRejected(ctx, key); err != nil {
+			if err != nil {
+				// The caller may have stopped waiting for loadsDone.
+				c.log(cleanupCtx, "shutdown", "status", "cleanup-failed", "key", key, "ERROR", err)
 				errs = append(errs, err)
 			}
 		}
@@ -359,28 +375,34 @@ func (c *Pool[H]) unloadRejected(ctx context.Context, key string) error {
 	}
 
 	c.ticketsMu.Lock()
-	defer c.ticketsMu.Unlock()
 	c.resman.Release(r.reservation)
 	c.pendingLoads--
 	delete(c.rejected, key)
+	c.ticketsMu.Unlock()
+	c.PublishMetrics()
 	return nil
 }
 
-// storeLoaded commits a newly loaded handle, consuming the slot held for its
-// load, and reports whether the pool is still accepting acquisitions. During shutdown the handle is stored only so
-// the regular eviction path can unload it and release its reservation.
+// storeLoaded publishes the handle or leaves it and its pending slot for
+// Shutdown to clean up after all loads drain.
 func (c *Pool[H]) storeLoaded(key string, ticket resman.Ticket, h H) bool {
+	defer c.PublishMetrics()
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
 
 	c.ticketsMu.Lock()
 	defer c.ticketsMu.Unlock()
+	delete(c.loading, key)
+	if c.shuttingDown {
+		c.rejected[key] = rejectedLoad{handle: h, reservation: ticket}
+		return false
+	}
 	c.tickets[key] = &poolTicket{reservation: ticket, done: make(chan struct{})}
 	c.cache.Set(key, h)
 	c.itemsInPool.Add(1)
 	c.pendingLoads--
 
-	return !c.shuttingDown
+	return true
 }
 
 // Coldest returns an iterator that yields cached entries in LRU
@@ -452,18 +474,24 @@ func (c *Pool[H]) firstEvictionError() (string, error) {
 	return "", nil
 }
 
-// HasTicket reports whether this engine currently owns a reservation
-// for key. Backend wrappers use this to filter the shared resman's
-// Reservations slice down to entries that belong to this pool so they
-// don't surface another backend's in-flight loads as their own.
+// HasTicket reports whether key has a published or evicting handle.
 func (c *Pool[H]) HasTicket(key string) bool {
 	return c.ticket(key) != nil
 }
 
-// activeTicketCount returns the number of currently tracked tickets.
-// Used by metrics publishing to compute inflight loads.
-func (c *Pool[H]) activeTicketCount() int {
+// StatusSnapshot returns coldest-first residents, this pool's reserved loads
+// and shared resource usage. Snapshot both sides of publication together so a
+// load cannot disappear or appear twice while a wrapper enriches its metadata.
+func (c *Pool[H]) StatusSnapshot() ([]otter.Entry[string, H], []resman.LoadPlan, resman.Usage) {
 	c.ticketsMu.Lock()
 	defer c.ticketsMu.Unlock()
-	return len(c.tickets)
+	entries := slices.Collect(c.cache.Coldest())
+	usage := c.resman.Usage()
+	loading := make([]resman.LoadPlan, 0, len(c.loading))
+	for _, r := range usage.Reservations {
+		if _, ok := c.loading[r.Key]; ok {
+			loading = append(loading, r)
+		}
+	}
+	return entries, loading, usage
 }

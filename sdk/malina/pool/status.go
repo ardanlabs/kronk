@@ -1,66 +1,38 @@
 package pool
 
-import (
-	"context"
-	"fmt"
-)
+import "context"
 
 // ModelStatus returns loaded and in-flight Malina models.
 func (p *Pool) ModelStatus() ([]ModelDetail, error) {
-	usage := p.resman.Usage()
+	entries, loading, usage := p.engine.StatusSnapshot()
 	reservedByKey := make(map[string]int64, len(usage.Reservations))
 	for _, reservation := range usage.Reservations {
 		reservedByKey[reservation.Key] = reservation.VRAMBytes + reservation.RAMBytes
 	}
 
-	details := make([]ModelDetail, 0)
-	loaded := make(map[string]struct{})
+	details := make([]ModelDetail, 0, len(entries)+len(loading))
 
-	for entry := range p.engine.Coldest() {
+	for _, entry := range entries {
 		handle := entry.Value
-		display := p.loader.Display(handle, entry.Key)
-		size, err := p.modelSize(entry.Key)
-		if err != nil {
-			p.loader.log(context.Background(), "malina-model-status",
-				"status", "model-size-unavailable",
-				"model-id", entry.Key,
-				"ERROR", err,
-			)
-		}
-
 		details = append(details, ModelDetail{
 			ID:                entry.Key,
 			Backend:           "malina",
 			ModelFamily:       entry.Key,
-			Size:              size,
+			Size:              p.modelSize(entry.Key),
 			VRAMTotal:         reservedByKey[entry.Key],
-			Slots:             display.Slots,
+			Slots:             handle.ModelConfig().Concurrency,
 			ExpiresAt:         p.engine.EntryExpiresAt(entry),
 			ActiveGenerations: handle.ActiveGenerations(),
 			Status:            ModelStatusLoaded,
 		})
-		loaded[entry.Key] = struct{}{}
 	}
 
-	for _, reservation := range usage.Reservations {
-		if _, exists := loaded[reservation.Key]; exists || !p.engine.HasTicket(reservation.Key) {
-			continue
-		}
-
-		size, err := p.modelSize(reservation.Key)
-		if err != nil {
-			p.loader.log(context.Background(), "malina-model-status",
-				"status", "model-size-unavailable",
-				"model-id", reservation.Key,
-				"ERROR", err,
-			)
-		}
-
+	for _, reservation := range loading {
 		details = append(details, ModelDetail{
 			ID:          reservation.Key,
 			Backend:     "malina",
 			ModelFamily: reservation.Key,
-			Size:        size,
+			Size:        p.modelSize(reservation.Key),
 			VRAMTotal:   reservation.VRAMBytes + reservation.RAMBytes,
 			Status:      ModelStatusLoading,
 		})
@@ -69,11 +41,15 @@ func (p *Pool) ModelStatus() ([]ModelDetail, error) {
 	return details, nil
 }
 
-func (p *Pool) modelSize(modelID string) (int64, error) {
+func (p *Pool) modelSize(modelID string) int64 {
 	size, err := p.loader.modelSize(modelID)
 	if err != nil {
-		return 0, fmt.Errorf("model size: %w", err)
+		p.loader.log(context.Background(), "malina-model-status",
+			"status", "model-size-unavailable",
+			"model-id", modelID,
+			"ERROR", err,
+		)
 	}
 
-	return size, nil
+	return size
 }

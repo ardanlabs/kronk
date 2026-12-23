@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/observ/metrics"
 	"github.com/ardanlabs/kronk/sdk/pool/engine/resman"
@@ -102,12 +103,19 @@ func HumanBytes(n int64) string {
 	return fmt.Sprintf("%.1f%s", float64(n)/float64(div), suffixes[exp])
 }
 
-// PublishMetrics refreshes the pool/resman gauges with the current
-// snapshot. Cheap (one Usage() call + a few Set() operations) and
-// called after every Reserve/Release event so dashboards see fresh
-// data without a separate scraper goroutine.
+// The resman gauges are shared by all backends and reset on each publish.
+// Serialize snapshot through publication so an older update cannot win.
+var publishMu sync.Mutex
+
+// PublishMetrics refreshes the pool and resource gauges after a transition.
 func (c *Pool[H]) PublishMetrics() {
+	publishMu.Lock()
+	defer publishMu.Unlock()
+
+	c.ticketsMu.Lock()
+	items, inflight := c.itemsInPool.Load(), len(c.loading)
 	u := c.resman.Usage()
+	c.ticketsMu.Unlock()
 
 	pu := metrics.ResmanUsage{
 		BudgetPercent: u.BudgetPercent,
@@ -143,11 +151,6 @@ func (c *Pool[H]) PublishMetrics() {
 	}
 
 	metrics.PublishResmanUsage(pu)
-
-	items := int(c.itemsInPool.Load())
-	metrics.SetPoolItemsInPool(c.backend, items)
-
-	// Inflight = tickets held but not yet visible in the cache.
-	inflight := max(c.activeTicketCount()-items, 0)
+	metrics.SetPoolItemsInPool(c.backend, int(items))
 	metrics.SetPoolInflightLoads(c.backend, inflight)
 }
