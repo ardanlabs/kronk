@@ -17,11 +17,15 @@ type preparedHandle struct {
 	streamChecks  atomic.Int32
 	unloadCalls   atomic.Int32
 	closed        atomic.Bool
+	onReady       func()
 	unloadErr     error
 	releaseUnload chan struct{}
 }
 
 func (h *preparedHandle) Ready() bool {
+	if h.onReady != nil {
+		h.onReady()
+	}
 	return !h.closed.Load()
 }
 
@@ -392,6 +396,30 @@ func TestAcquireDuringUnload(t *testing.T) {
 	}
 }
 
+func TestAcquireCanceledDuringReadiness(t *testing.T) {
+	h := &preparedHandle{}
+	pl := &preparedLoader{firstHandle: h}
+	p, err := New(Config{Log: func(context.Context, string, ...any) {}, Resman: newTestResourceManager(t), MaxItems: 1}, pl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := loader.LoadRequest{Key: "model"}
+	for _, path := range []string{"publication", "cache hit"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		h.onReady = cancel
+		if got, err := p.Acquire(ctx, req); got != nil || !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: got %p, %v, want nil, canceled", path, got, err)
+		}
+		cancel()
+	}
+	if pl.prepareCalls != 1 || h.unloadCalls.Load() != 0 {
+		t.Error("canceled waiters should leave the shared handle resident")
+	}
+	if err := p.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAcquireAlreadyCanceled(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		warm := &preparedHandle{}
@@ -661,6 +689,11 @@ func TestAcquireCallerCancellationDoesNotCancelSharedLoad(t *testing.T) {
 }
 
 func TestShutdownRejectsLoadCompletingAfterShutdown(t *testing.T) {
+	t.Run("deadline during load", func(t *testing.T) { testLateLoadCleanup(t, false) })
+	t.Run("already canceled", func(t *testing.T) { testLateLoadCleanup(t, true) })
+}
+
+func testLateLoadCleanup(t *testing.T, canceled bool) {
 	synctest.Test(t, func(t *testing.T) {
 		h := &preparedHandle{}
 		pl := &preparedLoader{firstHandle: h, releaseLoad: make(chan struct{}), ignoreCancel: true}
@@ -677,15 +710,20 @@ func TestShutdownRejectsLoadCompletingAfterShutdown(t *testing.T) {
 		synctest.Wait()
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		if err := p.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("Shutdown: got %v, want deadline", err)
+		want := context.DeadlineExceeded
+		if canceled {
+			cancel()
+			want = context.Canceled
+		}
+		if err := p.Shutdown(ctx); !errors.Is(err, want) {
+			t.Fatalf("Shutdown: got %v, want %v", err, want)
 		}
 		close(pl.releaseLoad)
 		if err := <-acquired; !errors.Is(err, ErrPoolClosed) {
 			t.Fatalf("Acquire: got %v, want ErrPoolClosed", err)
 		}
 		synctest.Wait()
-		if p.ItemsInPool() != 0 || len(rm.Usage().Reservations) != 0 || h.unloadCalls.Load() != 1 {
+		if p.ItemsInPool() != 0 || p.pendingLoads != 0 || len(rm.Usage().Reservations) != 0 || h.unloadCalls.Load() != 1 {
 			t.Error("late load was not cleaned up after the shutdown deadline")
 		}
 		if _, err := p.Acquire(t.Context(), loader.LoadRequest{Key: "other"}); !errors.Is(err, ErrPoolClosed) {
@@ -697,10 +735,17 @@ func TestShutdownRejectsLoadCompletingAfterShutdown(t *testing.T) {
 func TestShutdownKeepsLateLoadPrivate(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		unloadErr := errors.New("unload failed")
+		var logged bool
+		log := func(_ context.Context, event string, args ...any) {
+			if event == "shutdown" && len(args) == 6 && args[1] == "cleanup-failed" && args[3] == "late" {
+				err, ok := args[5].(error)
+				logged = ok && errors.Is(err, unloadErr)
+			}
+		}
 		h := &preparedHandle{unloadErr: unloadErr}
 		pl := &preparedLoader{firstHandle: h, releaseLoad: make(chan struct{}), ignoreCancel: true}
 		rm := newTestResourceManager(t)
-		p, err := New(Config{Log: func(context.Context, string, ...any) {}, Resman: rm, MaxItems: 1}, pl)
+		p, err := New(Config{Log: log, Resman: rm, MaxItems: 1}, pl)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -724,7 +769,21 @@ func TestShutdownKeepsLateLoadPrivate(t *testing.T) {
 			t.Fatal("late load must remain private and charged after failed cleanup")
 		}
 
-		// The backend can outlive the first retry's deadline. A second retry
+		// A detached worker must report failures even after its caller leaves.
+		logged = false
+		h.releaseUnload = make(chan struct{})
+		deadline, stop := context.WithTimeout(t.Context(), time.Second)
+		defer stop()
+		if err := p.Shutdown(deadline); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("detached Shutdown: got %v, want deadline", err)
+		}
+		close(h.releaseUnload)
+		synctest.Wait()
+		if !logged || rm.Usage().RAMUsed != 1 || p.pendingLoads != 1 {
+			t.Error("detached cleanup must log the failure and retain the reservation")
+		}
+
+		// The backend can outlive the next retry's deadline. A second retry
 		// must join cleanup rather than unload the same handle twice.
 		h.unloadErr = nil
 		h.releaseUnload = make(chan struct{})
@@ -735,14 +794,14 @@ func TestShutdownKeepsLateLoadPrivate(t *testing.T) {
 		}
 		go func() { shutdown <- p.Shutdown(t.Context()) }()
 		synctest.Wait()
-		if h.unloadCalls.Load() != 2 || rm.Usage().RAMUsed != 1 || p.pendingLoads != 1 {
+		if h.unloadCalls.Load() != 3 || rm.Usage().RAMUsed != 1 || p.pendingLoads != 1 {
 			t.Error("overlapping shutdown retried unload or released capacity early")
 		}
 		close(h.releaseUnload)
 		if err := <-shutdown; err != nil {
 			t.Fatal(err)
 		}
-		if h.unloadCalls.Load() != 2 || len(rm.Usage().Reservations) != 0 || p.pendingLoads != 0 {
+		if h.unloadCalls.Load() != 3 || len(rm.Usage().Reservations) != 0 || p.pendingLoads != 0 {
 			t.Error("shutdown did not release the pending load exactly once")
 		}
 	})

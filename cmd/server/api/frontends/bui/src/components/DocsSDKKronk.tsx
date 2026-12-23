@@ -548,7 +548,15 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func (krn *Kronk) Unload(ctx context.Context) error</code>
               </pre>
-              <p className="doc-description">Unload waits for active requests to finish and releases the model. If the wait times out, the handle remains usable. Once model shutdown starts, the handle rejects new requests. If shutdown fails, retry Unload with a fresh context to finish cleanup.</p>
+              <p className="doc-description">Unload closes admission, waits for active requests to finish and releases the model. If the wait times out, admission reopens. If model shutdown fails, retry Unload with a fresh context to finish cleanup.</p>
+            </div>
+
+            <div className="doc-section" id="method-kronk-unloadifidle">
+              <h4>Kronk.UnloadIfIdle</h4>
+              <pre className="code-block">
+                <code>func (krn *Kronk) UnloadIfIdle(ctx context.Context) (bool, error)</code>
+              </pre>
+              <p className="doc-description">UnloadIfIdle releases the model only when no requests or other unloads are active. It returns (false, nil) when busy and (true, nil) if cleanup already completed. A failed cleanup can be retried.</p>
             </div>
           </div>
 
@@ -675,6 +683,7 @@ export default function DocsSDKKronk() {
                 <li><a href="#method-kronk-tokenize">Kronk.Tokenize</a></li>
                 <li><a href="#method-kronk-tokenizehttp">Kronk.TokenizeHTTP</a></li>
                 <li><a href="#method-kronk-unload">Kronk.Unload</a></li>
+                <li><a href="#method-kronk-unloadifidle">Kronk.UnloadIfIdle</a></li>
               </ul>
             </div>
             <div className="doc-index-section">

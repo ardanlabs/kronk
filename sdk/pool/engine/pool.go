@@ -258,12 +258,16 @@ func (c *Pool[H]) Shutdown(ctx context.Context) error {
 	c.clearEvictionErrors()
 	c.cache.InvalidateAll()
 
-	// A previous worker can outlive its caller. Wait here so timed-out
-	// retries don't accumulate workers behind a blocked native unload.
+	// Even an already-canceled caller must start cleanup if nobody owns it.
+	// Only wait on the caller's context when a previous worker is still busy.
 	select {
 	case c.cleanup <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
+	default:
+		select {
+		case c.cleanup <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	loadsDone := make(chan error, 1)
 	go func() {
@@ -276,11 +280,13 @@ func (c *Pool[H]) Shutdown(ctx context.Context) error {
 		defer cancel()
 		var errs []error
 		for key := range c.rejected {
-			if err := cleanupCtx.Err(); err != nil {
-				errs = append(errs, err)
-				break
+			err := cleanupCtx.Err()
+			if err == nil {
+				err = c.unloadRejected(cleanupCtx, key)
 			}
-			if err := c.unloadRejected(cleanupCtx, key); err != nil {
+			if err != nil {
+				// The caller may have stopped waiting for loadsDone.
+				c.log(cleanupCtx, "shutdown", "status", "cleanup-failed", "key", key, "ERROR", err)
 				errs = append(errs, err)
 			}
 		}

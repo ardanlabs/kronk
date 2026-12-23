@@ -129,6 +129,20 @@ func Test_FailedLoadReleasesReservation(t *testing.T) {
 	if krn == nil {
 		t.Fatal("subsequent AquireModel returned nil kronk")
 	}
+
+	t.Run("replace directly unloaded handle", func(t *testing.T) {
+		if err := krn.Unload(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		replacement, err := mgr.AquireModel(t.Context(), modelID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		usage := mgr.ResourceManager().Usage()
+		if replacement == krn || !replacement.Ready() || len(usage.Reservations) != 1 || usage.Reservations[0].Key != modelID {
+			t.Errorf("expected one ready replacement and one reservation for %s, got %+v", modelID, usage.Reservations)
+		}
+	})
 }
 
 // snapshotDeviceUsed returns a map of device-name → UsedBytes for easy

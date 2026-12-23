@@ -54,6 +54,9 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 			"expires-at", c.EntryExpiresAt(entry),
 			"active-streams", entry.Value.ActiveStreams(),
 		)
+		if err := ctx.Err(); err != nil {
+			return zero, err
+		}
 		metrics.AddPoolAcquire("hit")
 		metrics.ObservePoolAcquireDuration("hit", time.Since(start))
 		span.SetAttributes(attribute.String("result", "hit"))
@@ -237,6 +240,9 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		entry, ok := c.cache.GetEntryQuietly(req.Key)
 		c.lifecycleMu.Unlock()
 		if ok && handleReady(entry.Value) {
+			if err = ctx.Err(); err != nil {
+				break
+			}
 			result = entry.Value
 			break
 		}
