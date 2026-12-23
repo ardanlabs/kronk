@@ -4,7 +4,6 @@ package speech_test
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"testing"
 
@@ -44,13 +43,5 @@ func TestKokoroSpeech(t *testing.T) {
 			t.Fatalf("unsupported language: got %v, bytes=%d", err, len(resp.Audio))
 		}
 	})
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	response, err := krn.Speech(ctx, model.SpeechRequest{Input: text})
-	if !errors.Is(err, context.Canceled) || len(response.Audio) != 0 {
-		t.Fatalf("canceled speech: got %v, bytes=%d", err, len(response.Audio))
-	}
-	if !bytes.Equal(baseline, speechWAV(t, krn, model.SpeechRequest{Input: text})) {
-		t.Error("default voice changed after British voice and cancellation")
-	}
+	checkSpeechReuseAfterCancel(t, krn, model.SpeechRequest{Input: text}, baseline)
 }

@@ -1338,7 +1338,7 @@ export default function DocsSDKModel() {
 	Text  string // Optional transcript of Audio, not the new text to generate.
 }`}</code>
               </pre>
-              <p className="doc-description">SpeechReference supplies an optional speaker recording. Its zero value means no reference. Audio must be a PCM16 little-endian mono WAV at 8–48 kHz, no longer than 30 seconds and at most 8 MiB including container metadata. Text is an optional nonblank UTF-8 transcript of Audio, at most 64 KiB; support for recordings and transcripts depends on the loaded model bundle. Unsupported conditioning is rejected. The caller must not modify Audio until Speech returns. Use recordings you own or have permission to use.</p>
+              <p className="doc-description">SpeechReference supplies an optional speaker recording. Its zero value means no reference. Audio must be a PCM16 little-endian mono WAV at 8–48 kHz, no longer than 30 seconds and at most 8 MiB including container metadata. Text is an optional nonblank UTF-8 transcript of Audio, at most 64 KiB; support for recordings and transcripts depends on the loaded model bundle. Qwen3-TTS decoders without a reference codec encoder accept a valid transcript but ignore it and use only the recording to identify the speaker. The caller must not modify Audio until Speech returns. Use recordings you own or have permission to use.</p>
             </div>
 
             <div className="doc-section" id="type-speechrequest">
@@ -1351,7 +1351,7 @@ export default function DocsSDKModel() {
 	Reference SpeechReference // Optional; the zero value preserves default/preset conditioning.
 }`}</code>
               </pre>
-              <p className="doc-description">SpeechRequest supplies text and optional conditioning for speech generation. Input must be nonblank UTF-8 without NUL bytes, at most 64 KiB, and fit the loaded model's text and conditioning budget after any required normalization. Empty Voice or "default" uses default model conditioning; other names must be presets in the loaded decoder. A bundle need not contain a named preset. Unknown voices return ErrInvalidRequest listing the supported presets and the "default" alias. Presets requiring unsupported languages are not listed. Reference audio replaces default conditioning and cannot be combined with a named preset. Supported languages, conditioning, and defaults depend on the model bundle; unsupported controls are rejected.</p>
+              <p className="doc-description">SpeechRequest supplies text and optional conditioning for speech generation. Input must be nonblank UTF-8 without NUL bytes, at most 64 KiB, and fit the loaded model's text and conditioning budget after any required normalization. Empty Voice or "default" uses default model conditioning; other names must be presets in the loaded decoder. A bundle need not contain a named preset. Unknown voices return ErrInvalidRequest listing the supported presets and the "default" alias. Presets requiring unsupported languages are not listed. Reference audio replaces default conditioning and cannot be combined with a named preset. Supported languages, conditioning, and defaults depend on the model bundle. Unsupported controls are rejected except for the Qwen3-TTS transcript fallback described in SpeechReference.</p>
             </div>
 
             <div className="doc-section" id="type-speechresponse">

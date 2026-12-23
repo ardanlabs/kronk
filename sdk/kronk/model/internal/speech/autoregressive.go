@@ -116,68 +116,63 @@ func (a *Autoregressive) Start(input *mtmd.HelperGenAudioInput) error {
 	return nil
 }
 
-// Step advances one bounded prefill or generation step. The booleans indicate
-// completion and a fatal native failure, respectively. Request-local limits and
+// Step advances one bounded prefill or generation step. Request-local limits and
 // cancellation leave the other sequences usable after this sequence is reset.
-func (a *Autoregressive) Step(ctx context.Context, promptTokens int) (Output, bool, bool, error) {
+func (a *Autoregressive) Step(ctx context.Context, promptTokens int) (StepResult, error) {
 	if err := ctx.Err(); err != nil {
-		return Output{}, false, false, err
+		return StepResult{}, err
 	}
 	if a.prefilling {
 		remaining, err := mtmd.HelperGenAudioStepPrompt(a.helper, AutoregressiveBatchSize)
 		if err != nil {
-			return Output{}, false, true, fmt.Errorf("speech prompt decoding: %w", err)
+			return StepResult{Fatal: true}, fmt.Errorf("speech prompt decoding: %w", err)
 		}
 		pos, err := llama.MemorySeqPosMax(a.mem, a.sequence)
 		if err != nil {
-			return Output{}, false, true, err
+			return StepResult{Fatal: true}, err
 		}
 		// The first native batch fits independently. Its remaining count lets
 		// us include actual voice conditioning before decoding any more rows.
 		if int(pos)+1+int(remaining)+a.maxFrames > AutoregressiveContextWindow {
-			return Output{}, false, false, ErrContextLimit
+			return StepResult{}, ErrContextLimit
 		}
 		if remaining > 0 {
-			return Output{}, false, false, nil
+			return StepResult{}, nil
 		}
 		hidden, err := llama.GetEmbeddingsIth(a.lctx, -1, a.outputWidth)
 		if err != nil {
-			return Output{}, false, true, err
+			return StepResult{Fatal: true}, err
 		}
 		// The shared context's output is overwritten by the next sequence.
 		a.hidden = slices.Clone(hidden)
 		a.prefilling = false
 		a.sample()
 		a.log(ctx, "speech", "status", "prefill-complete", "sequence", a.sequence, "prompt_tokens", promptTokens)
-		return Output{}, false, false, nil
+		return StepResult{}, nil
 	}
 
 	// Permit EOS at the exact cap, but never decode another frame past it.
 	if a.frames >= a.maxFrames && !llama.VocabIsEOG(a.vocab, a.token) {
-		return Output{}, false, false, ErrFrameLimit
+		return StepResult{}, ErrFrameLimit
 	}
 	next, stop, err := mtmd.HelperGenAudioStepGen(a.helper, a.token, a.hidden)
 	if err != nil {
-		return Output{}, false, true, err
+		return StepResult{Fatal: true}, err
 	}
 	if stop {
 		if err := ctx.Err(); err != nil {
-			return Output{}, false, false, err
+			return StepResult{}, err
 		}
-		output, err := readMonoOutput(a.helper)
-		if err != nil {
-			return Output{}, false, true, err
-		}
-		return output, true, false, nil
+		return readMonoOutput(a.helper)
 	}
 	if next == nil {
-		return Output{}, false, true, errors.New("speech generation ended without EOS")
+		return StepResult{Fatal: true}, errors.New("speech generation ended without EOS")
 	}
 
 	a.frames++
 	a.hidden = next
 	a.sample()
-	return Output{}, false, false, nil
+	return StepResult{}, nil
 }
 
 func (a *Autoregressive) sample() {

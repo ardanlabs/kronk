@@ -182,12 +182,12 @@ func (x *testSpeechExecution) Start(*mtmd.HelperGenAudioInput) error {
 	return nil
 }
 
-func (x *testSpeechExecution) Step(_ context.Context, tokens int) (speech.Output, bool, bool, error) {
+func (x *testSpeechExecution) Step(_ context.Context, tokens int) (speech.StepResult, error) {
 	// Yield one round to admit a neighbor without completing this request.
 	if x.yield != nil {
 		<-x.yield
 		x.yield = nil
-		return speech.Output{}, false, false, nil
+		return speech.StepResult{}, nil
 	}
 	if x.step != nil {
 		<-x.step
@@ -195,9 +195,10 @@ func (x *testSpeechExecution) Step(_ context.Context, tokens int) (speech.Output
 	if x.stepErr != nil {
 		err := x.stepErr
 		x.stepErr = nil
-		return speech.Output{}, false, x.fatal, err
+		return speech.StepResult{Fatal: x.fatal}, err
 	}
-	return speech.Output{Audio: []byte{byte(tokens)}}, true, false, nil
+	output := speech.Output{Audio: []byte{byte(tokens)}}
+	return speech.StepResult{Output: output, Done: true}, nil
 }
 
 func (x *testSpeechExecution) Reset() error {

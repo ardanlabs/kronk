@@ -40,30 +40,26 @@ func (n *NonAutoregressive) Start(input *mtmd.HelperGenAudioInput) error {
 // Step encodes the segment or returns its complete waveform. Native encoding
 // and vocoding calls cannot be interrupted. The scheduler handles cancellation
 // after the step so it can stop the engine on a fatal decoder error.
-func (n *NonAutoregressive) Step(ctx context.Context, _ int) (Output, bool, bool, error) {
+func (n *NonAutoregressive) Step(ctx context.Context, _ int) (StepResult, error) {
 	if err := ctx.Err(); err != nil {
-		return Output{}, false, false, err
+		return StepResult{}, err
 	}
 	if n.prefilling {
 		remaining, err := mtmd.HelperGenAudioStepPrompt(n.helper, n.batchSize)
 		if err != nil {
-			return Output{}, false, true, fmt.Errorf("speech phoneme encoding: %w", err)
+			return StepResult{Fatal: true}, fmt.Errorf("speech phoneme encoding: %w", err)
 		}
 		n.prefilling = remaining > 0
-		return Output{}, false, false, nil
+		return StepResult{}, nil
 	}
 	_, stop, err := mtmd.HelperGenAudioStepGen(n.helper, llama.TokenNull, nil)
 	if err != nil {
-		return Output{}, false, true, err
+		return StepResult{Fatal: true}, err
 	}
 	if !stop {
-		return Output{}, false, true, errors.New("non-autoregressive speech helper did not finish encoding")
+		return StepResult{Fatal: true}, errors.New("non-autoregressive speech helper did not finish encoding")
 	}
-	output, err := readMonoOutput(n.helper)
-	if err != nil {
-		return Output{}, false, true, err
-	}
-	return output, true, false, nil
+	return readMonoOutput(n.helper)
 }
 
 // Reset releases the helper's segment and waveform state. The noncausal

@@ -4,7 +4,6 @@ package speech_test
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -38,13 +37,5 @@ func TestTinyVocaSpeech(t *testing.T) {
 			t.Fatalf("unsupported input returned %v, bytes=%d", err, len(response.Audio))
 		}
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	response, err := krn.Speech(ctx, model.SpeechRequest{Input: text})
-	if !errors.Is(err, context.Canceled) || len(response.Audio) != 0 {
-		t.Fatalf("canceled speech: got %v, bytes=%d", err, len(response.Audio))
-	}
-	if !bytes.Equal(baseline, speechWAV(t, krn, model.SpeechRequest{Input: text, Voice: "M2", Language: "en-us"})) {
-		t.Error("default voice changed after F2, rejected requests and cancellation")
-	}
+	checkSpeechReuseAfterCancel(t, krn, model.SpeechRequest{Input: text, Voice: "M2", Language: "en-us"}, baseline)
 }

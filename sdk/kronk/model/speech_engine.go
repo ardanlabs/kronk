@@ -325,27 +325,21 @@ func (e *speechEngine) prepare(slot *speechSlot) error {
 	return nil
 }
 
-func (e *speechEngine) step(slot *speechSlot) (SpeechResponse, bool, bool, error) {
+func (e *speechEngine) step(slot *speechSlot) (speech.StepResult, error) {
 	if !slot.started {
 		if err := e.prepare(slot); err != nil {
 			fatal := !errors.Is(err, ErrInvalidRequest) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
-			return SpeechResponse{}, false, fatal, err
+			return speech.StepResult{Fatal: fatal}, err
 		}
 	}
-	output, done, fatal, err := slot.execution.Step(slot.job.ctx, slot.job.promptTokens)
+	result, err := slot.execution.Step(slot.job.ctx, slot.job.promptTokens)
 	switch {
 	case errors.Is(err, speech.ErrContextLimit):
 		err = fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	case errors.Is(err, speech.ErrFrameLimit):
 		err = ErrSpeechLimit
 	}
-	response := SpeechResponse{
-		Audio:      output.Audio,
-		SampleRate: output.SampleRate,
-		Samples:    output.Samples,
-		Stereo:     output.Stereo,
-	}
-	return response, done, fatal, err
+	return result, err
 }
 
 func (e *speechEngine) shutdown(err error) {
@@ -468,12 +462,12 @@ func (e *speechEngine) processLoop() {
 				e.finish(slot, SpeechResponse{}, err)
 				continue
 			}
-			response, done, fatal, err := e.step(slot)
-			if fatal {
+			result, err := e.step(slot)
+			if result.Fatal {
 				e.shutdown(err)
 			}
-			if done || err != nil {
-				e.finish(slot, response, err)
+			if result.Done || err != nil {
+				e.finish(slot, SpeechResponse(result.Output), err)
 			}
 		}
 		if !active {

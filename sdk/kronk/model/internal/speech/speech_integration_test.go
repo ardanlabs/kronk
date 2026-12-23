@@ -3,6 +3,7 @@
 package speech_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -46,6 +47,19 @@ func loadNonAutoregressive(t *testing.T, id string) *kronk.Kronk {
 		}
 	})
 	return krn
+}
+
+func checkSpeechReuseAfterCancel(t *testing.T, krn *kronk.Kronk, req model.SpeechRequest, baseline []byte) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	response, err := krn.Speech(ctx, req)
+	if !errors.Is(err, context.Canceled) || len(response.Audio) != 0 {
+		t.Fatalf("canceled speech: got %v, bytes=%d", err, len(response.Audio))
+	}
+	if !bytes.Equal(baseline, speechWAV(t, krn, req)) {
+		t.Error("default voice changed after preset selection and cancellation")
+	}
 }
 
 func speechWAV(t *testing.T, krn *kronk.Kronk, req model.SpeechRequest) []byte {

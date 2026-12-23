@@ -40,8 +40,10 @@ type SpeechConfig struct {
 // no longer than 30 seconds and at most 8 MiB including container metadata.
 // Text is an optional nonblank UTF-8 transcript of Audio, at most 64 KiB;
 // support for recordings and transcripts depends on the loaded model bundle.
-// Unsupported conditioning is rejected. The caller must not modify Audio until
-// Speech returns. Use recordings you own or have permission to use.
+// Qwen3-TTS decoders without a reference codec encoder accept a valid transcript
+// but ignore it and use only the recording to identify the speaker. The caller
+// must not modify Audio until Speech returns. Use recordings you own or have
+// permission to use.
 type SpeechReference struct {
 	Audio []byte // Encoded speaker recording, not a filename or base64.
 	Text  string // Optional transcript of Audio, not the new text to generate.
@@ -56,7 +58,8 @@ type SpeechReference struct {
 // the "default" alias. Presets requiring unsupported languages are not listed.
 // Reference audio replaces default conditioning and cannot be combined with a
 // named preset. Supported languages, conditioning, and defaults depend on the
-// model bundle; unsupported controls are rejected.
+// model bundle. Unsupported controls are rejected except for the Qwen3-TTS
+// transcript fallback described in SpeechReference.
 type SpeechRequest struct {
 	Input     string          // Text to speak.
 	Voice     string          // Preset voice name; empty or "default" uses default conditioning.
