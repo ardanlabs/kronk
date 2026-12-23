@@ -110,6 +110,9 @@ func (p *h2oLightningProtocol) Decide(ctx context.Context, req DecisionRequest) 
 	state = p.quote.Replace(state)
 	questions := make([]finalTokenQuestion, len(req.Questions))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		options := question.Options
 		switch question.Type {
 		case DecisionQuestionTypeScore:

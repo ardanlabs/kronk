@@ -3,6 +3,7 @@ package decision
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -13,6 +14,7 @@ const decisionLayaMaxOptionTokens = 48
 type layaProtocol struct {
 	runtime       *Runtime
 	template      systemOneTemplate
+	encode        func(string) []llama.Token
 	marker        llama.Token
 	separator     llama.Token
 	markerText    string
@@ -42,6 +44,7 @@ func newLayaProtocol(m *Runtime) (*layaProtocol, error) {
 	return &layaProtocol{
 		runtime:       m,
 		template:      tmpl,
+		encode:        func(text string) []llama.Token { return llama.Tokenize(m.Vocab, text, false, true) },
 		marker:        marker,
 		separator:     separator,
 		markerText:    tokenText(m.Vocab, marker),
@@ -59,13 +62,17 @@ func (p *layaProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 	optionsByQuestion := make([][]systemOneOption, len(req.Questions))
 	work := make([]Work, len(req.Questions))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		options, err := decisionSystemOneOptions(question)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
-		for j := range options {
-			options[j].name = strings.ReplaceAll(options[j].name, p.markerText, " ")
-			options[j].description = strings.ReplaceAll(options[j].description, p.markerText, " ")
+		promptOptions := slices.Clone(options)
+		for j := range promptOptions {
+			promptOptions[j].name = strings.ReplaceAll(options[j].name, p.markerText, " ")
+			promptOptions[j].description = strings.ReplaceAll(options[j].description, p.markerText, " ")
 		}
 		instructions, err := decisionSystemOneText(question.Instructions)
 		if err != nil {
@@ -73,11 +80,11 @@ func (p *layaProtocol) Decide(ctx context.Context, req DecisionRequest) (Decisio
 		}
 		instructions = strings.ReplaceAll(instructions, p.markerText, " ")
 
-		prompt, err := p.template.render(question, state, instructions, options)
+		prompt, err := p.template.render(question, state, instructions, promptOptions)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
-		tokens := llama.Tokenize(p.runtime.Vocab, prompt, false, true)
+		tokens := p.encode(prompt)
 		tokens, markers, err := p.fit(tokens, len(options))
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
@@ -174,16 +181,6 @@ func (p *layaProtocol) fit(tokens []llama.Token, optionCount int) ([]llama.Token
 	return out, markers, nil
 }
 
-func tokenPositions(tokens []llama.Token, target llama.Token) []int {
-	var positions []int
-	for i, token := range tokens {
-		if token == target {
-			positions = append(positions, i)
-		}
-	}
-	return positions
-}
-
 func trimLayaOptions(options [][]llama.Token, limit int) {
 	for i := range options {
 		options[i] = options[i][:min(len(options[i]), limit)]
@@ -196,17 +193,4 @@ func layaOptionTokenCount(options [][]llama.Token) int {
 		count += len(option)
 	}
 	return count
-}
-
-func questionTypeColumn(questionType DecisionQuestionType) int32 {
-	switch questionType {
-	case DecisionQuestionTypeChoice:
-		return 0
-	case DecisionQuestionTypeScore:
-		return 1
-	case DecisionQuestionTypeNoul:
-		return 2
-	default:
-		panic("validated decision question has unknown type")
-	}
 }

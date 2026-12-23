@@ -3,6 +3,7 @@ package decision
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
@@ -22,8 +23,8 @@ func newSystemOneOpenJEVProtocol(m *Runtime) (*systemOneOpenJEVProtocol, error) 
 	letterTokens := make([]llama.Token, len(openJEVLetters))
 	for i, letter := range openJEVLetters {
 		tokens := llama.Tokenize(m.Vocab, string(letter), false, false)
-		if len(tokens) != 1 {
-			return nil, fmt.Errorf("init-openjev: label %q is not a single token", letter)
+		if len(tokens) != 1 || slices.Contains(letterTokens[:i], tokens[0]) {
+			return nil, fmt.Errorf("init-openjev: label %q is not a distinct single token", letter)
 		}
 		letterTokens[i] = tokens[0]
 	}
@@ -44,6 +45,9 @@ func (p *systemOneOpenJEVProtocol) Decide(ctx context.Context, req DecisionReque
 	optionsByQuestion := make([][]systemOneOption, len(req.Questions))
 	work := make([]Work, len(req.Questions))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		options, err := decisionSystemOneOptions(question)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)

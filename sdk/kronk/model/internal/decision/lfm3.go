@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/ardanlabs/jinja"
 	"github.com/hybridgroup/yzma/pkg/llama"
-	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
 type lfm3D1Protocol struct {
@@ -42,7 +42,7 @@ func newLFM3D1Protocol(m *Runtime) (*lfm3D1Protocol, error) {
 }
 
 func (p *lfm3D1Protocol) Decide(ctx context.Context, req DecisionRequest) (DecisionResponse, error) {
-	questions, err := p.questions(req)
+	questions, err := p.questions(ctx, req)
 	if err != nil {
 		return DecisionResponse{}, err
 	}
@@ -51,7 +51,8 @@ func (p *lfm3D1Protocol) Decide(ctx context.Context, req DecisionRequest) (Decis
 
 // runQuestions follows D1's pack_set layout: shared state is scope zero,
 // and each question can attend only to the state and its own nonzero scope.
-// Scopes isolate full attention, not KV sequences or unrelated requests.
+// Scope zero can also attend to every question, so later layers can carry
+// information through the shared state. Only separate sets are independent.
 func (p *lfm3D1Protocol) runQuestions(ctx context.Context, req DecisionRequest, questions []finalTokenQuestion) (DecisionResponse, error) {
 	pack := p.runtime.AttentionScopes && len(questions) > 1
 	for _, question := range req.Questions {
@@ -75,7 +76,7 @@ func (p *lfm3D1Protocol) runQuestions(ctx context.Context, req DecisionRequest, 
 		}
 		head := "<|startoftext|><|im_start|>user\n"
 		if len(question.files) > 0 {
-			head += strings.Repeat(mtmd.DefaultMarker(), len(question.files))
+			head += strings.Repeat(p.runtime.MediaMarker(), len(question.files))
 		}
 		suffix, ok := strings.CutPrefix(lone, head)
 		if !ok {
@@ -108,26 +109,40 @@ func (p *lfm3D1Protocol) runQuestions(ctx context.Context, req DecisionRequest, 
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", req.Questions[i].ID, err)
 		}
-		first := item.rowCount() - len(p.encode(suffix, true))
+		// A tokenizer merge across the boundary would assign state tokens to
+		// the first question, or expose question tokens to the shared state.
+		questionTokens := p.encode(suffix, true)
+		first := item.rowCount() - len(questionTokens)
 		if first <= 0 || first >= item.rowCount() {
 			return DecisionResponse{}, fmt.Errorf("decision: unexpected LFM3 d1 question boundary")
 		}
 		item.AttentionScopes = make([]int32, len(item.Tokens))
-		for j := first; j < item.rowCount(); j++ {
+		for k, token := range questionTokens {
+			j := first + k
 			if j < len(item.PrefixRows) {
+				if !item.PrefixRows[j].HasToken || item.PrefixRows[j].Token != token {
+					return DecisionResponse{}, fmt.Errorf("decision: unexpected LFM3 d1 question boundary")
+				}
 				item.PrefixRows[j].AttentionScope = 1
 				continue
 			}
-			item.AttentionScopes[j-len(item.PrefixRows)] = 1
+			idx := j - len(item.PrefixRows)
+			if item.Tokens[idx] != token {
+				return DecisionResponse{}, fmt.Errorf("decision: unexpected LFM3 d1 question boundary")
+			}
+			item.AttentionScopes[idx] = 1
 		}
 		work = append(work, item)
 	}
 	return p.runWork(ctx, req, questions, work, answerLFM3D1Question)
 }
 
-func (p *lfm3D1Protocol) questions(req DecisionRequest) ([]finalTokenQuestion, error) {
+func (p *lfm3D1Protocol) questions(ctx context.Context, req DecisionRequest) ([]finalTokenQuestion, error) {
 	questions := make([]finalTokenQuestion, len(req.Questions))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		options, err := decisionDeciderOptions(question, true)
 		if err != nil {
 			return nil, fmt.Errorf("decision: question %q: %w", question.ID, err)
@@ -162,21 +177,35 @@ func lfm3D1ChoiceCode(index int) string {
 // values preserves JSON values for the model-owned template. In particular,
 // null descriptions and structured state must not become pre-serialized text.
 func (p *lfm3D1Protocol) values(state any, question DecisionQuestion, labels []string) (D, error) {
-	options, err := decisionRawSystemOneOptions(question, true)
-	if err != nil {
-		return nil, err
-	}
+	options := decisionRawSystemOneOptions(question, true)
 	for i := range options {
 		options[i].label = labels[i]
 	}
 	values := decisionTemplateQuestion(question, question.Instructions, options)
 	values["state"], values["images"] = state, []any{}
-	value, err := decisionTemplateValue(values)
+	value, err := decisionJinjaValue(values)
 	if err != nil {
 		return nil, err
 	}
-	if instructions, ok := value.(map[string]any)["instructions"].(map[string]any); ok && instructions["type"] == "input_audio" {
-		return nil, fmt.Errorf("%w: lfm3-d1 supports text instructions, not spoken instructions", ErrDecisionRequest)
+	instructions, _ := value.AsDict().Get("instructions")
+	if instructions.IsDict() {
+		kind, _ := instructions.AsDict().Get("type")
+		if kind.IsString() && kind.AsString() == "input_audio" {
+			return nil, fmt.Errorf("%w: lfm3-d1 supports text instructions, not spoken instructions", ErrDecisionRequest)
+		}
+	}
+	// D1 uses Python str() for structured question text, but the template
+	// needs falsey choice descriptions intact to fall back to the option key.
+	if !instructions.IsString() {
+		value.AsDict().Set("instructions", jinja.NewString(instructions.String()))
+	}
+	raw, _ := value.AsDict().Get("options")
+	for _, option := range raw.AsList().Items {
+		desc, _ := option.AsDict().Get("description")
+		if desc.IsString() || desc.IsNone() || question.Type == DecisionQuestionTypeChoice && !desc.IsTruthy() {
+			continue
+		}
+		option.AsDict().Set("description", jinja.NewString(desc.String()))
 	}
 
 	// Repeating the longest-first replacement also breaks overlapping control
@@ -190,31 +219,19 @@ func (p *lfm3D1Protocol) values(state any, question DecisionQuestion, labels []s
 			text = next
 		}
 	}
-	var escape func(any) any
-	escape = func(value any) any {
-		switch value := value.(type) {
-		case string:
-			return breakText(value)
-		case []any:
-			for i := range value {
-				value[i] = escape(value[i])
-			}
-			return value
-		case map[string]any:
-			out := make(map[string]any, len(value))
-			for key, item := range value {
-				out[breakText(key)] = escape(item)
-			}
-			return out
-		default:
-			return value
+	for key := range values {
+		item, _ := value.AsDict().Get(key)
+		if item.IsNone() {
+			values[key] = nil
+			continue
 		}
+		values[key] = escapeDecisionValue(item, breakText)
 	}
-	return D(escape(value).(map[string]any)), nil
+	return values, nil
 }
 
 func answerLFM3D1Question(question DecisionQuestion, options []systemOneOption, probabilities []float64) DecisionAnswer {
-	answer := answerSystemOneQuestion(question, options, probabilities)
+	answer := answerDistribution(question, probabilities, func(i int) string { return options[i].name })
 	if question.Type == DecisionQuestionTypeNoul {
 		return answer
 	}

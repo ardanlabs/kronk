@@ -84,7 +84,7 @@ install-test-decision: install-kronk ## Download local decision test fixtures
 	unset KRONK_TEST_HOSTED KRONK_BASE_PATH KRONK_LIB_PATH KRONK_PROCESSOR KRONK_ARCH KRONK_OS && \
 	kronk libs --local && \
 	while read -r model; do kronk model pull --local "$$model" || exit 1; done < .make/models-decision.txt
-	@echo "Decision2 is skipped until an upstream-compatible GGUF is published."
+	@echo "All models listed in .make/models-decision.txt are installed."
 	@echo
 
 # Use this to install models for the class.

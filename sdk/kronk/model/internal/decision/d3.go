@@ -28,7 +28,7 @@ func (p *d3Protocol) Decide(ctx context.Context, req DecisionRequest) (DecisionR
 		}
 		state = escapeDecisionSpecial(text)
 	}
-	questions, err := p.questions(req, state)
+	questions, err := p.questions(ctx, req, state)
 	if err != nil {
 		return DecisionResponse{}, err
 	}

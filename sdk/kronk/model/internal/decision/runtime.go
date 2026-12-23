@@ -5,6 +5,8 @@ package decision
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -41,11 +43,13 @@ type Runtime struct {
 	Protocol        string
 	AddBOSToken     bool
 	ContextWindow   int
-	AttentionScopes bool // Native full-attention question isolation is available.
+	AttentionScopes bool // Native full attention supports scoped question groups.
 	Calibration     modelprofile.Decision
 	Run             func(context.Context, []Work) ([][][]float32, error)
 	// RenderChat renders a single-user decision prompt with thinking disabled.
 	RenderChat   func(context.Context, string) (string, error)
+	MediaMarker  func() string
+	IsAudio      func([]byte) bool
 	PrepareMedia func(context.Context, string, [][]byte) ([]PrefixRow, int, error)
 }
 
@@ -87,23 +91,29 @@ func (w Work) rowCount() int {
 type protocolFactory func(*Runtime) (Protocol, error)
 
 var protocolFactories = map[string]protocolFactory{
-	"openjev":              newDetectedOpenJEVProtocol,
-	"jev-style":            func(r *Runtime) (Protocol, error) { return newJevStyleProtocol(r) },
-	"laya":                 func(r *Runtime) (Protocol, error) { return newLayaProtocol(r) },
-	"lev":                  func(r *Runtime) (Protocol, error) { return newLevProtocol(r) },
-	"kev":                  func(r *Runtime) (Protocol, error) { return newKevProtocol(r) },
-	"nimble":               func(r *Runtime) (Protocol, error) { return newNimbleProtocol(r) },
-	"clef":                 func(r *Runtime) (Protocol, error) { return newClefProtocol(r) },
-	"cloudflare-clef-omni": func(r *Runtime) (Protocol, error) { return newClefProtocol(r) },
-	"pplx-decider":         newPplxDeciderProtocol,
-	"granite-switch":       newGraniteSwitchProtocol,
-	"h2o-lightning":        newH2OLightningProtocol,
-	"lfm2-d1":              newLFM2D1Protocol,
-	"lfm2-d1-omni":         newLFM2D1OmniProtocol,
-	"lfm3-d1":              func(r *Runtime) (Protocol, error) { return newLFM3D1Protocol(r) },
-	"lfm3-d1-omni":         newLFM3D1OmniProtocol,
-	"vllm-d3":              newD3Protocol,
-	"vllm-decision2":       newDecision2Protocol,
+	"openjev":                  newDetectedOpenJEVProtocol,
+	"jev-style":                func(r *Runtime) (Protocol, error) { return newJevStyleProtocol(r) },
+	"laya":                     func(r *Runtime) (Protocol, error) { return newLayaProtocol(r) },
+	"lev":                      func(r *Runtime) (Protocol, error) { return newLevProtocol(r) },
+	"kev":                      func(r *Runtime) (Protocol, error) { return newKevProtocol(r) },
+	"nimble":                   func(r *Runtime) (Protocol, error) { return newNimbleProtocol(r) },
+	"clef":                     func(r *Runtime) (Protocol, error) { return newClefProtocol(r) },
+	"cloudflare-clef-omni":     func(r *Runtime) (Protocol, error) { return newClefProtocol(r) },
+	"pplx-decider":             newPplxDeciderProtocol,
+	"granite-switch":           newGraniteSwitchProtocol,
+	"h2o-lightning":            newH2OLightningProtocol,
+	"nvidia-nemotron-decision": newNemotronProtocol,
+	"lfm2-d1":                  newLFM2D1Protocol,
+	"lfm2-d1-omni":             newLFM2D1OmniProtocol,
+	"lfm3-d1":                  func(r *Runtime) (Protocol, error) { return newLFM3D1Protocol(r) },
+	"lfm3-d1-omni":             newLFM3D1OmniProtocol,
+	"vllm-d3":                  newD3Protocol,
+	"vllm-decision2":           newDecision2Protocol,
+}
+
+// Names returns the registered protocol names in lexical order.
+func Names() []string {
+	return slices.Sorted(maps.Keys(protocolFactories))
 }
 
 // Supports reports whether a protocol has a registered implementation.
@@ -135,4 +145,12 @@ func tokenText(vocab llama.Vocab, token llama.Token) string {
 		return ""
 	}
 	return string(buf[:n])
+}
+
+func decisionInputTokens(work []Work) int {
+	var total int
+	for _, item := range work {
+		total += item.rowCount()
+	}
+	return total
 }

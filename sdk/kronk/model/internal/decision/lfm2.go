@@ -31,6 +31,9 @@ func (p *lfm2D1Protocol) Decide(ctx context.Context, req DecisionRequest) (Decis
 	}
 	questions := make([]finalTokenQuestion, len(req.Questions))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		options, err := decisionDeciderOptions(question, true)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)

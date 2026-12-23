@@ -14,11 +14,24 @@ type decisionValue struct {
 
 // Decision contains normalized metadata for a decision model.
 type Decision struct {
-	Type            string
-	maxHeadTokens   string
-	temperatures    map[string]decisionValue
-	temperatureBits int
-	scoreBiases     map[string]decisionValue
+	Type          string
+	maxHeadTokens string
+	stateEndToken decisionValue
+	temperatures  map[string]decisionValue
+	scoreBiases   map[string]decisionValue
+}
+
+// StateEndToken returns the optional separator between state and question.
+// The boolean distinguishes a full prompt from a declared token, including zero.
+func (d Decision) StateEndToken() (int32, bool, error) {
+	if d.stateEndToken.key == "" {
+		return 0, false, nil
+	}
+	id, err := strconv.ParseUint(d.stateEndToken.value, 10, 31)
+	if err != nil {
+		return 0, true, fmt.Errorf("invalid %s: %w", d.stateEndToken.key, err)
+	}
+	return int32(id), true, nil
 }
 
 // MaxHeadTokens returns the maximum number of tokens accepted by a decision
@@ -40,10 +53,7 @@ func (d Decision) Temperature(suffix string) (float64, bool, error) {
 		return 0, false, nil
 	}
 
-	bits := d.temperatureBits
-	if bits == 0 {
-		bits = 64
-	}
+	bits := DecisionContractFor(d.Type).temperatureBits
 	temperature, err := strconv.ParseFloat(value.value, bits)
 	if err != nil || temperature <= 0 || math.IsNaN(temperature) || math.IsInf(temperature, 0) {
 		return 0, true, fmt.Errorf("invalid decision temperature %s=%q", value.key, value.value)
@@ -77,14 +87,16 @@ func ResolveDecision(metadata map[string]string, architecture string) Decision {
 	prefix := architecture + ".decision."
 	temperaturePrefix := prefix + "temperature."
 	decision := Decision{
-		Type:            metadata[prefix+"type"],
-		maxHeadTokens:   metadata[prefix+"max_head_tokens"],
-		temperatures:    make(map[string]decisionValue),
-		temperatureBits: DecisionContractFor(metadata[prefix+"type"]).temperatureBits,
-		scoreBiases:     make(map[string]decisionValue),
+		Type:          metadata[prefix+"type"],
+		maxHeadTokens: metadata[prefix+"max_head_tokens"],
+		temperatures:  make(map[string]decisionValue),
+		scoreBiases:   make(map[string]decisionValue),
 	}
 
 	for key, value := range metadata {
+		if key == prefix+"state_end_token_id" {
+			decision.stateEndToken = decisionValue{key: key, value: value}
+		}
 		if suffix, ok := strings.CutPrefix(key, temperaturePrefix); ok {
 			decision.temperatures[suffix] = decisionValue{key: key, value: value}
 		}

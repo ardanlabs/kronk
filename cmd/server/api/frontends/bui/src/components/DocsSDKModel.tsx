@@ -2603,7 +2603,7 @@ export default function DocsSDKModel() {
             <div className="doc-section" id="method-model-decision">
               <h4>Model.Decision</h4>
               <pre className="code-block">
-                <code>func (m *Model) Decision(ctx context.Context, req DecisionRequest) (DecisionResponse, error)</code>
+                <code>func (m *Model) Decision(ctx context.Context, req DecisionRequest) (_ DecisionResponse, err error)</code>
               </pre>
               <p className="doc-description">Decision evaluates a set of decision questions against shared state.</p>
             </div>
@@ -3236,6 +3236,7 @@ export default function DocsSDKModel() {
               <p className="doc-description">// DecisionProtocolPplxDecider identifies the Perplexity label-readout protocol. DecisionProtocolPplxDecider = newDecisionProtocol("pplx-decider")</p>
               <p className="doc-description">// DecisionProtocolGraniteSwitch identifies the Granite Switch label-readout protocol. DecisionProtocolGraniteSwitch = newDecisionProtocol("granite-switch")</p>
               <p className="doc-description">// DecisionProtocolH2OLightning identifies the H2O Lightning label-readout protocol. DecisionProtocolH2OLightning = newDecisionProtocol("h2o-lightning")</p>
+              <p className="doc-description">// DecisionProtocolNvidiaNemotronDecision identifies NVIDIA's masked decision protocol. DecisionProtocolNvidiaNemotronDecision = newDecisionProtocol("nvidia-nemotron-decision")</p>
               <p className="doc-description">// DecisionProtocolLfm2D1 identifies the LFM2 grouped-label protocol. DecisionProtocolLfm2D1 = newDecisionProtocol("lfm2-d1")</p>
               <p className="doc-description">// DecisionProtocolLfm2D1Omni identifies the LFM2 whole-prompt embedding-readout protocol. DecisionProtocolLfm2D1Omni = newDecisionProtocol("lfm2-d1-omni")</p>
               <p className="doc-description">// DecisionProtocolLfm3D1 identifies the LFM3 whole-prompt grouped-label protocol. DecisionProtocolLfm3D1 = newDecisionProtocol("lfm3-d1")</p>
@@ -3309,7 +3310,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>{`var ErrDecisionBudget = decision.ErrDecisionBudget`}</code>
               </pre>
-              <p className="doc-description">ErrDecisionBudget indicates that a rendered decision input exceeds the protocol's token budget. Inputs are never truncated.</p>
+              <p className="doc-description">ErrDecisionBudget indicates that a rendered decision input exceeds its token budget. Laya/Julia trims question and option text before this check.</p>
             </div>
 
             <div className="doc-section" id="var-errdecisionrequest">

@@ -49,6 +49,9 @@ func (p *decision2Protocol) Decide(ctx context.Context, req DecisionRequest) (De
 	work := make([]Work, len(req.Questions))
 	optionsByQuestion := make([][]systemOneOption, len(work))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		options, err := decisionDeciderOptions(question, false)
 		if err != nil {
 			return DecisionResponse{}, err
@@ -77,7 +80,7 @@ func (p *decision2Protocol) Decide(ctx context.Context, req DecisionRequest) (De
 		}
 		prompt, err := p.template.renderValues(D{
 			"state": state, "questions": []D{values}, "images": []any{},
-			"sep": clefSeparator, "mark_question": clefQuestionMark, "mark_option": clefOptionMark,
+			"sep": spanSeparator, "mark_question": spanQuestionMark, "mark_option": spanOptionMark,
 		})
 		if err != nil {
 			return DecisionResponse{}, err
@@ -115,24 +118,24 @@ func decision2Text(text string) (string, error) {
 	if strings.ContainsAny(text, "\U0010FFF0\U0010FFF1\U0010FFF2\U0010FFF3\U0010FFF4") {
 		return "", fmt.Errorf("%w: decision2 text contains reserved characters U+10FFF0 to U+10FFF4", ErrDecisionRequest)
 	}
-	return strings.ReplaceAll(escapeDecisionSpecial(text), clefMarker, "<<clef "), nil
+	return strings.ReplaceAll(escapeDecisionSpecial(text), spanMarker, "<<clef "), nil
 }
 
 func decision2Work(prompt string, typ DecisionQuestionType, n int, encode func(string) []llama.Token) (Work, error) {
 	item := Work{JointScores: n}
 	questions, options := 0, 0
-	for piece := range strings.SplitSeq(prompt, clefSeparator) {
+	for piece := range strings.SplitSeq(prompt, spanSeparator) {
 		spanType := llama.PoolSpanTypeDefault
 		switch {
-		case strings.HasPrefix(piece, clefQuestionMark):
-			piece = strings.TrimPrefix(piece, clefQuestionMark)
-			spanType = clefQuestionSpanType(typ)
+		case strings.HasPrefix(piece, spanQuestionMark):
+			piece = strings.TrimPrefix(piece, spanQuestionMark)
+			spanType = questionSpanType(typ)
 			questions++
 			if questions != 1 || options != n {
 				return Work{}, fmt.Errorf("unexpected decision2 question marker layout")
 			}
-		case strings.HasPrefix(piece, clefOptionMark):
-			piece = strings.TrimPrefix(piece, clefOptionMark)
+		case strings.HasPrefix(piece, spanOptionMark):
+			piece = strings.TrimPrefix(piece, spanOptionMark)
 			spanType = llama.PoolSpanTypeDecisionOption
 			options++
 			if questions != 0 || options > n {

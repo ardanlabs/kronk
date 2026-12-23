@@ -3,7 +3,6 @@ package decision
 import (
 	"context"
 	"fmt"
-	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -40,6 +39,9 @@ func newFinalTokenRunner(m *Runtime) (finalTokenRunner, error) {
 func (r *finalTokenRunner) run(ctx context.Context, req DecisionRequest, questions []finalTokenQuestion, answer func(DecisionQuestion, []systemOneOption, []float64) DecisionAnswer) (DecisionResponse, error) {
 	work := make([]Work, len(questions))
 	for i, question := range questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		item, err := r.prepareQuestion(ctx, question)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", req.Questions[i].ID, err)
@@ -129,9 +131,12 @@ func newLabelDecider(m *Runtime) (labelDecider, error) {
 	return d, nil
 }
 
-func (d *labelDecider) questions(req DecisionRequest, state any) ([]finalTokenQuestion, error) {
+func (d *labelDecider) questions(ctx context.Context, req DecisionRequest, state any) ([]finalTokenQuestion, error) {
 	questions := make([]finalTokenQuestion, len(req.Questions))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		options, err := decisionDeciderOptions(question, false)
 		if err != nil {
 			return nil, fmt.Errorf("decision: question %q: %w", question.ID, err)
@@ -219,43 +224,4 @@ var decisionSpecialPattern = regexp.MustCompile(`<\|([A-Za-z0-9_]+)\|>`)
 
 func escapeDecisionSpecial(text string) string {
 	return decisionSpecialPattern.ReplaceAllString(text, "<¦$1¦>")
-}
-
-func calibratedDecisionProbabilities(m *Runtime, question DecisionQuestion, scores []float32) ([]float64, error) {
-	values := make([]float64, len(scores))
-	for i, score := range scores {
-		values[i] = float64(score)
-	}
-	if question.Type == DecisionQuestionTypeScore {
-		bias, err := m.Calibration.ScoreBias(len(values))
-		if err != nil {
-			return nil, err
-		}
-		for i := range values {
-			values[i] += bias[i]
-		}
-	}
-	temperature, err := decisionTemperature(m, question)
-	if err != nil {
-		return nil, err
-	}
-	return decisionSoftmaxValues(values, temperature)
-}
-
-// answerEntropyQuestion is shared by D3 and Decision2, which report normalized
-// entropy concentration rather than maximum answer probability.
-func answerEntropyQuestion(question DecisionQuestion, options []systemOneOption, probabilities []float64) DecisionAnswer {
-	answer := answerSystemOneQuestion(question, options, probabilities)
-	if question.Type != DecisionQuestionTypeNoul {
-		confidence := 1.0
-		if len(probabilities) > 1 {
-			for _, probability := range probabilities {
-				if probability > 0 {
-					confidence += probability * math.Log(probability) / math.Log(float64(len(probabilities)))
-				}
-			}
-		}
-		answer.Confidence = roundFour(max(0, min(1, confidence)))
-	}
-	return answer
 }

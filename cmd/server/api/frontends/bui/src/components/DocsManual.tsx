@@ -4203,7 +4203,7 @@ data: {"type":"response.completed",...}`}</code></pre>
   -H 'Content-Type: application/json' \\
   --data-binary @decision.json`}</code></pre>
           <h4 id="question-types">Question types</h4>
-          <p>Each question needs a <code>type</code> and, unless the protocol allows a default, <code>instructions</code>. Use <code>criteria</code> to define the possible answers.</p>
+          <p>Each question needs a <code>type</code>. Include <code>instructions</code> unless the protocol allows you to omit them. Use <code>criteria</code> to define the possible answers.</p>
           <table className="flags-table">
             <thead>
               <tr>
@@ -4220,7 +4220,7 @@ data: {"type":"response.completed",...}`}</code></pre>
               </tr>
               <tr>
                 <td><code>score</code></td>
-                <td>Ordered array of 2–10 levels, or 1–255 for H2O Lightning within its label limit</td>
+                <td>Ordered array of 2–10 levels by default, 1–255 for H2O Lightning, or 2–256 for Nemotron</td>
                 <td>Numeric <code>score</code>, level <code>legend</code>, level <code>probabilities</code>, and <code>confidence</code></td>
               </tr>
               <tr>
@@ -4230,14 +4230,15 @@ data: {"type":"response.completed",...}`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>The 1–255 option limit applies to each <code>choice</code> question, including Kev. It does not limit the number of questions. Some models impose tighter limits:</p>
+          <p>Most protocols, including Kev, accept 1–255 options per <code>choice</code> question. Check the model's limits on individual questions and on the entire request:</p>
           <ul>
+            <li>NVIDIA Nemotron 3.5 Decision accepts up to 512 questions per request. Each <code>choice</code> question needs 2–256 options and each <code>score</code> question needs 2–256 levels. The state and each individual question must fit together in the context window.</li>
             <li>Decision2 accepts 2–255 options per choice question. Two questions with 128 options each are valid if each prompt fits.</li>
             <li>Clef and Clef Omni allow 255 scores across the entire request. Count one per choice option, one per score level, and two per <code>noul</code> question. For example, 127 two-option questions fit this limit, but 128 do not.</li>
             <li>OpenJEV with a <code>systemone</code> template accepts at most 52 options. Other OpenJEV models compare larger sets in groups, then compare the winners.</li>
             <li>Models that assign a label to each option need enough usable single-token labels for all options or score levels. The available labels depend on the model.</li>
           </ul>
-          <p>Field order can affect results. Keep the order of state fields, questions, instructions, and criteria stable when comparing runs. Decision2 sorts structured state keys, and Clef sorts choice options.</p>
+          <p>Field order can affect results. Keep the order of state fields, questions, instructions, and criteria stable when comparing runs. Nemotron, Nimble, and both LFM3 d1 protocols preserve nested field order. Lev and Decision2 sort structured state keys. Clef sorts structured keys and choice options.</p>
           <h4 id="decision-responses">Decision responses</h4>
           <p>Match <code>answers</code> to your question IDs. Score levels start at zero, so the four urgency levels below run from 0 to 3. A fractional score is possible even when every level is an integer. For example:</p>
           <pre className="code-block"><code className="language-json">{`{
@@ -4336,6 +4337,10 @@ data: {"type":"response.completed",...}`}</code></pre>
                 <td>Same scoring as <code>lfm3-d1</code>, with image and audio state and spoken instructions when a compatible projector is installed.</td>
               </tr>
               <tr>
+                <td><code>nvidia-nemotron-decision</code></td>
+                <td>Accepts text and structured JSON only. Scores are probability-weighted means of zero-based levels. Choice and score confidence follow the same rules as OpenJEV and Jev-Style.</td>
+              </tr>
+              <tr>
                 <td><code>vllm-decision2</code></td>
                 <td>Requires text, object, or array state and at least two choice options. Confidence measures how concentrated the answer probabilities are using normalized entropy.</td>
               </tr>
@@ -4345,6 +4350,7 @@ data: {"type":"response.completed",...}`}</code></pre>
               </tr>
             </tbody>
           </table>
+          <p>For Nemotron, the HTTP request must include <code>state</code>, but its value can be <code>null</code>. If you omit <code>instructions</code> or set them to <code>null</code>, Kronk sends the model a null question. Nemotron has no default question. An empty string stays an empty string.</p>
           <h4 id="images-and-audio">Images and audio</h4>
           <p>Send media separately from <code>state</code>. Use nonempty base64 strings or base64 data URLs such as <code>data:image/jpeg;base64,...</code> and <code>data:audio/wav;base64,...</code>. Kronk does not fetch remote URLs or interpret attachments nested inside <code>state</code>. Video is unsupported. A projector alone cannot enable media on a text-only model. See <a href="https://www.kronkai.com/manual#chapter-11-multimodal-models">Chapter 11</a> for media and projector requirements.</p>
           <table className="flags-table">
@@ -4385,11 +4391,12 @@ data: {"type":"response.completed",...}`}</code></pre>
           <p>The formatted prompt must fit <code>context-window</code>. Media counts toward <code>usage.input_tokens</code> and the prompt limit. For Kev, Laya/Julia, Clef and Clef Omni, each prompt must also fit one physical batch. If the prompt exceeds that batch, shorten it or increase <code>prefill-batch-size</code> in the model configuration. For Kev, start with the default <code>prefill-batch-size: 2048</code>. Larger batches can reserve substantially more GPU memory even for short prompts.</p>
           <p>Requests that exceed option, label, or prompt limits return HTTP 400 (<code>invalid_argument</code>). In the Go SDK, check <code>model.ErrDecisionRequest</code> for option or label counts and <code>model.ErrDecisionBudget</code> for prompt limits. Limit the number and dimensions of images from untrusted sources. See <a href="https://www.kronkai.com/manual#chapter-3-model-configuration">Chapter 3</a> for context and batch settings.</p>
           <ul>
+            <li>Laya/Julia trims each option to 48 text tokens and may shorten options further or trim the question to meet the model's head target. It preserves the state. The model reserves at least eight tokens for the question and four per option including its marker, so the head can exceed that target. The context and physical batch limits still apply to the resulting prompt.</li>
             <li>H2O Lightning limits state to 32,000 tokens before escaping special tokens.</li>
             <li>LFM2 d1 Omni limits a prompt to the smaller of 16,384 tokens and the context window. For <code>n</code> options, the question budget is <code>B = max(96, min(24 × n + 32, 8192))</code> tokens, including its control token. Each option allows <code>max(2, floor((B - 3 × n) / n))</code> tokens, including its leading space and key. Two options allow 96 question tokens and 45 tokens per option. State must fit the remaining prompt budget.</li>
             <li>Decision2, D3, LFM2 d1 Omni, and both LFM3 d1 protocols can require more memory as the context window increases, even with a small prefill batch. Increasing <code>nseq-max</code> does not increase parallel execution for D3, LFM2 d1 Omni, or either LFM3 d1 protocol.</li>
           </ul>
-          <p>With a compatible runtime, LFM3 d1 and LFM3 d1 Omni can evaluate up to 16 questions together within one request. Groups also split at the context limit. <code>usage.input_tokens</code> counts shared state and media once per group. Probabilities and confidence can differ from asking each question separately. For independent comparisons, submit one question per request.</p>
+          <p>With a compatible runtime, LFM3 d1 and LFM3 d1 Omni can evaluate up to 16 questions together within one request. Groups also split at the context limit. <code>usage.input_tokens</code> counts shared state and media once per group. Probabilities and confidence can differ from asking each question separately. Changing one question can affect other answers in the same group, even when the replacement has the same token count. For independent comparisons, submit one question per request.</p>
           <p>Requests with spoken instructions and runtimes without grouping support evaluate questions separately. Grouping never combines different requests or raises the limit for a single question. Concurrent requests to the same LFM3 d1 model run one at a time.</p>
           <h3 id="99-tokenization">9.9 Tokenization</h3>
           <p><code>POST /v1/tokenize</code> requires a nonempty input string and returns a token <strong>count</strong>, not token IDs:</p>

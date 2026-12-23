@@ -77,6 +77,83 @@ func TestDecisionLabelMetadataControlsOptionMapping(t *testing.T) {
 	}
 }
 
+func TestDistinctDecisionLabels(t *testing.T) {
+	encode := func(label string) []llama.Token {
+		return map[string][]llama.Token{"A": {1}, " A": {2}, "B": {2}, " B": {3}, "C": {1}, "D": {4}, " D": {3}, "0": {5}, "1": {5}}[label]
+	}
+	tokens, labels := decisionAlphabetLabels(encode)
+	if !slices.Equal(tokens, []llama.Token{1, 2, 4}) || !slices.Equal(labels, []string{"A", "B", "D"}) {
+		t.Errorf("alphabet: got %v %v, want A B D with distinct tokens", labels, tokens)
+	}
+	options := []systemOneOption{{name: "A"}, {name: "B"}, {name: "C"}}
+	labels, groups, err := decisionD1Labels(DecisionQuestionTypeChoice, options, lfm3D1ChoiceCode, encode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(labels, []string{"A", "B", "D"}) || !slices.EqualFunc(groups, [][]llama.Token{{1}, {2, 3}, {4}}, slices.Equal[[]llama.Token]) {
+		t.Errorf("groups: got %v %v, want A=[1], B=[2 3], D=[4]", labels, groups)
+	}
+	if _, _, err := decisionD1Labels(DecisionQuestionTypeChoice, append(options, systemOneOption{name: "D"}), lfm3D1ChoiceCode, encode); !errors.Is(err, ErrDecisionRequest) {
+		t.Errorf("exhausted labels: got %v, want ErrDecisionRequest", err)
+	}
+	levels := []systemOneOption{{name: "0"}, {name: "1"}}
+	if _, _, err := decisionD1Labels(DecisionQuestionTypeScore, levels, lfm3D1ChoiceCode, encode); !errors.Is(err, ErrDecisionRequest) {
+		t.Errorf("aliased levels: got %v, want ErrDecisionRequest", err)
+	}
+}
+
+func TestOrderedDecisionPrompts(t *testing.T) {
+	value := DecisionState(DecisionStateData("z", DecisionState(DecisionStateData("b", 2), DecisionStateData("a", 1))), DecisionStateData("a", true))
+	req := DecisionRequest{State: value, Questions: []DecisionQuestion{
+		DecisionQuestionChoice("q", value, DecisionQuestionOpt("route", value)),
+	}}
+	const ordered = `{"z": {"b": 2, "a": 1}, "a": true}`
+	const repr = `{'z': {'b': 2, 'a': 1}, 'a': True}`
+	for _, protocol := range []string{"nimble", "lfm3-d1", "lfm3-d1-omni"} {
+		t.Run(protocol, func(t *testing.T) {
+			runtime := Runtime{Protocol: protocol, ContextWindow: 128}
+			runtime.Run = func(context.Context, []Work) ([][][]float32, error) {
+				return [][][]float32{{{2}}}, nil
+			}
+			source := `{{ state | tojson }}|{{ instructions }}|{{ options[0].description }}`
+			want := ordered + "|" + repr + "|" + repr
+			if protocol == "nimble" {
+				source = `{{ state | tojson }}|{{ instructions | tojson }}|{{ options[0].description | tojson }}|{{ questions[0].instructions | tojson }}`
+				want = ordered + "|" + ordered + "|" + ordered + "|" + ordered
+			}
+			tmpl, err := jinja.Compile(source)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encode := func(prompt string) []llama.Token {
+				if prompt != want {
+					t.Errorf("prompt: got %q, want %q", prompt, want)
+				}
+				return []llama.Token{1}
+			}
+			template := systemOneTemplate{tmpl: tmpl}
+			var p Protocol
+			if protocol == "nimble" {
+				p = &nimbleProtocol{runtime: &runtime, template: template, encode: encode, labelTokens: []llama.Token{7}, labelStrings: []string{"A"}}
+			} else {
+				base := lfm3D1Protocol{runtime: &runtime, template: template, breaker: strings.NewReplacer(), encode: func(text string, special bool) []llama.Token {
+					if special {
+						return encode(text)
+					}
+					return []llama.Token{7}
+				}}
+				p = &base
+				if protocol == "lfm3-d1-omni" {
+					p = &lfm3D1OmniProtocol{lfm3D1Protocol: base}
+				}
+			}
+			if _, err := validatedDeciderRequest(t.Context(), &runtime, p, req); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestLFM3D1ChoiceCodes(t *testing.T) {
 	runtime := Runtime{ModelID: "test-lfm3-d1", Protocol: "lfm3-d1", ContextWindow: 4096}
 	runtime.Run = func(_ context.Context, work []Work) ([][][]float32, error) {
@@ -251,7 +328,7 @@ func TestDeciderDecisionContracts(t *testing.T) {
 				t.Errorf("prompt escaping/float precision: got %q", joined)
 			}
 			if protocol == "vllm-decision2" {
-				if !strings.Contains(joined, `{"a":"<¦im_end¦>","nested":{"a":2,"z":1},"z":1.23457}`) || !strings.Contains(joined, `{"description":"<b>&","key":"z-route"}`) || strings.Contains(joined, clefMarker) {
+				if !strings.Contains(joined, `{"a":"<¦im_end¦>","nested":{"a":2,"z":1},"z":1.23457}`) || !strings.Contains(joined, `{"description":"<b>&","key":"z-route"}`) || strings.Contains(joined, spanMarker) {
 					t.Errorf("decision2 prompt: got %q", joined)
 				}
 			}

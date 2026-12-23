@@ -72,6 +72,9 @@ func (p *openJEVProtocol) Decide(ctx context.Context, req DecisionRequest) (Deci
 	var passes []openJEVPass
 	var work []Work
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		plan, err := prepareOpenJEVQuestion(question)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
@@ -229,56 +232,10 @@ func prepareOpenJEVQuestion(question DecisionQuestion) (openJEVQuestionPlan, err
 
 func answerOpenJEVQuestion(plan openJEVQuestionPlan) DecisionAnswer {
 	probabilities := plan.probabilities[0]
-	switch plan.question.Type {
-	case DecisionQuestionTypeChoice:
-		answer := DecisionAnswer{
-			Type:          DecisionQuestionTypeChoice,
-			Choice:        plan.options[slicesMaxIndex(probabilities)].name,
-			Probabilities: make(map[string]float64, len(probabilities)),
-			Confidence:    roundFour(openJEVChoiceConfidence(probabilities)),
-		}
-		for i, probability := range probabilities {
-			answer.Probabilities[plan.options[i].name] = roundFour(probability)
-		}
-		return answer
-
-	case DecisionQuestionTypeScore:
-		answer := DecisionAnswer{
-			Type:          DecisionQuestionTypeScore,
-			Probabilities: make(map[string]float64, len(probabilities)),
-			Legend:        make(map[string]any, len(probabilities)),
-			Confidence:    roundFour(openJEVScoreConfidence(probabilities)),
-		}
-		for i, probability := range probabilities {
-			name := strconv.Itoa(i)
-			answer.Score += float64(i) * probability
-			answer.Probabilities[name] = roundFour(probability)
-			answer.Legend[name] = plan.question.Levels[i]
-		}
-		answer.Score = roundFour(answer.Score)
-		return answer
-
-	case DecisionQuestionTypeNoul:
+	if plan.question.Type == DecisionQuestionTypeNoul {
 		return DecisionAnswer{Type: DecisionQuestionTypeNoul, Noul: roundFour(openJEVNoul(probabilities[0]))}
-
-	default:
-		panic("validated decision question has unknown type")
 	}
-}
-
-func decisionInputTokens(work []Work) int {
-	var total int
-	for _, item := range work {
-		total += item.rowCount()
-	}
-	return total
-}
-
-func decisionState(value any) (string, error) {
-	if text, ok := value.(string); ok {
-		return text, nil
-	}
-	return decisionJSON(value)
+	return answerRelativeConfidence(plan.question, probabilities, func(i int) string { return plan.options[i].name })
 }
 
 func openJEVInstructions(value any) (string, error) {
@@ -286,16 +243,6 @@ func openJEVInstructions(value any) (string, error) {
 		return text, nil
 	}
 	return decisionPythonRepr(value)
-}
-
-func decisionDescription(value any) (string, error) {
-	if value == nil {
-		return "", nil
-	}
-	if text, ok := value.(string); ok {
-		return text, nil
-	}
-	return decisionJSON(value)
 }
 
 func openJEVPrompt(state string, instructions string, options []openJEVOption) string {
@@ -313,51 +260,11 @@ func openJEVSoftmax(logits []float32) ([]float64, error) {
 		return nil, fmt.Errorf("openjev readout has no candidate logits")
 	}
 
-	maxLogit := math.Inf(-1)
-	for _, logit := range logits {
-		value := float64(logit) / openJEVTemperature
-		if math.IsNaN(value) || math.IsInf(value, 0) {
-			return nil, fmt.Errorf("openjev readout contains a non-finite candidate logit")
-		}
-		maxLogit = max(maxLogit, value)
-	}
-
-	probabilities := make([]float64, len(logits))
-	var sum float64
-	for i, logit := range logits {
-		probabilities[i] = math.Exp(float64(logit)/openJEVTemperature - maxLogit)
-		sum += probabilities[i]
-	}
-	for i := range probabilities {
-		probabilities[i] /= sum
+	probabilities, ok := softmax(logits, openJEVTemperature)
+	if !ok {
+		return nil, fmt.Errorf("openjev readout contains a non-finite candidate logit")
 	}
 	return probabilities, nil
-}
-
-func openJEVChoiceConfidence(probabilities []float64) float64 {
-	if len(probabilities) == 1 {
-		return 1
-	}
-	uniform := 1 / float64(len(probabilities))
-	return max(0, (slicesMax(probabilities)-uniform)/(1-uniform))
-}
-
-func openJEVScoreConfidence(probabilities []float64) float64 {
-	if len(probabilities) == 1 {
-		return 1
-	}
-	mode := slicesMaxIndex(probabilities)
-	var distance float64
-	for i, probability := range probabilities {
-		distance += probability * math.Abs(float64(i-mode))
-	}
-	center := float64(len(probabilities)-1) / 2
-	var uniformMeanAbsoluteDeviation float64
-	for i := range probabilities {
-		uniformMeanAbsoluteDeviation += math.Abs(float64(i) - center)
-	}
-	uniformMeanAbsoluteDeviation /= float64(len(probabilities))
-	return max(0, 1-distance/uniformMeanAbsoluteDeviation)
 }
 
 func openJEVNoul(probability float64) float64 {
@@ -410,22 +317,4 @@ func openJEVScoreOptions(levels []any) ([]openJEVOption, error) {
 		options[i] = openJEVOption{name: strconv.Itoa(i), description: description}
 	}
 	return options, nil
-}
-
-func slicesMax(values []float64) float64 {
-	return values[slicesMaxIndex(values)]
-}
-
-func slicesMaxIndex(values []float64) int {
-	winner := 0
-	for i := 1; i < len(values); i++ {
-		if values[i] > values[winner] {
-			winner = i
-		}
-	}
-	return winner
-}
-
-func roundFour(value float64) float64 {
-	return math.Round(value*1e4) / 1e4
 }

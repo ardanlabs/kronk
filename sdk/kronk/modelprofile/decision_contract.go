@@ -1,5 +1,8 @@
 package modelprofile
 
+// DecisionMaxLogitOutputs bounds output positions across a batch, not labels.
+const DecisionMaxLogitOutputs = 255
+
 // DecisionBatch identifies the logical and physical batching requirements.
 type DecisionBatch uint8
 
@@ -25,7 +28,9 @@ type DecisionExecution struct {
 type DecisionContract struct {
 	Execution            DecisionExecution
 	InstructionsOptional bool
+	MaxQuestions         int
 	MinChoiceOptions     int
+	MaxChoiceOptions     int
 	MinScoreLevels       int
 	MaxScoreLevels       int
 	temperatureBits      int
@@ -40,13 +45,22 @@ type decisionTemperatureBucket struct {
 // DecisionContractFor returns protocol policy, with context batching and
 // float64 calibration precision for unknown protocols.
 func DecisionContractFor(protocol string) DecisionContract {
-	contract := DecisionContract{temperatureBits: 64, MinChoiceOptions: 1, MinScoreLevels: 2, MaxScoreLevels: 10}
+	contract := DecisionContract{temperatureBits: 64, MinChoiceOptions: 1, MaxChoiceOptions: 255, MinScoreLevels: 2, MaxScoreLevels: 10}
 	switch protocol {
+	case "openjev", "jev-style", "nimble":
+		// Context batching and float64 calibration are intentional.
 	case "laya", "kev", "clef", "cloudflare-clef-omni":
 		contract.Execution = DecisionExecution{Batch: DecisionBatchPhysical, Embeddings: true}
 	case "vllm-decision2":
 		contract.Execution = DecisionExecution{Batch: DecisionBatchWholePrompt, Embeddings: true}
 		contract.MinChoiceOptions = 2
+		contract.temperatureBits = 32
+	case "nvidia-nemotron-decision":
+		contract.Execution = DecisionExecution{Batch: DecisionBatchWholePrompt, NonCausal: true}
+		contract.InstructionsOptional = true
+		contract.MaxQuestions = 512
+		contract.MinChoiceOptions, contract.MaxChoiceOptions = 2, 256
+		contract.MaxScoreLevels = 256
 		contract.temperatureBits = 32
 	case "vllm-d3":
 		contract.Execution = DecisionExecution{Batch: DecisionBatchWholePrompt, SingleSequence: true, NonCausal: true}

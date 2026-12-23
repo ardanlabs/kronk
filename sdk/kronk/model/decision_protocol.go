@@ -2,10 +2,11 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/decision"
+	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
 func initDecisionProtocol(m *Model) error {
@@ -22,6 +23,8 @@ func initDecisionProtocol(m *Model) error {
 				"chat_template_kwargs": D{"enable_thinking": false},
 			})
 		},
+		MediaMarker:  mtmd.DefaultMarker,
+		IsAudio:      func(file []byte) bool { return mediaTypeFromMagicBytes(file) == MediaTypeAudio },
 		PrepareMedia: m.prepareProtocolMedia,
 	})
 	if err != nil {
@@ -34,6 +37,15 @@ func initDecisionProtocol(m *Model) error {
 // Protocol plans contain only request-owned data. Native staging, scheduling,
 // and context ownership remain in the model engine.
 func (m *Model) runDecisionWork(ctx context.Context, plans []decision.Work) ([][][]float32, error) {
+	// Release the projector before waiting for a scheduler slot.
+	if projector, ok := ctx.Value(decisionProjectorKey{}).(*decisionProjector); ok {
+		if err := projector.close(); err != nil {
+			return nil, fmt.Errorf("release decision projector: %w", err)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	work := make([]decisionWork, len(plans))
 	for i, plan := range plans {
 		readouts := make([]decisionReadout, len(plan.Readouts))
@@ -75,7 +87,7 @@ func (m *Model) prepareProtocolMedia(ctx context.Context, prompt string, images 
 }
 
 // Decision evaluates a set of decision questions against shared state.
-func (m *Model) Decision(ctx context.Context, req DecisionRequest) (DecisionResponse, error) {
+func (m *Model) Decision(ctx context.Context, req DecisionRequest) (_ DecisionResponse, err error) {
 	if m.protocol == nil {
 		return DecisionResponse{}, fmt.Errorf("decision: protocol was not detected for model %q; configure model.WithDecisionProtocol(...) with the model's protocol", m.modelInfo.ID)
 	}
@@ -115,14 +127,18 @@ func (m *Model) Decision(ctx context.Context, req DecisionRequest) (DecisionResp
 			return DecisionResponse{}, fmt.Errorf("%w: decision audio requires a compatible audio projector", ErrDecisionRequest)
 		}
 	}
-	if m.modelInfo.decisionProtocol == DecisionProtocolClefOmni {
-		// The joint head was trained with images before audio. Preserve the
-		// order within each kind without mutating the caller's file slices.
-		req.Files = slices.Concat(req.Images, req.Files)
-		req.Images = nil
-		slices.SortStableFunc(req.Files, func(a, b []byte) int {
-			return int(mediaTypeFromMagicBytes(a).value) - int(mediaTypeFromMagicBytes(b).value)
-		})
+	if err := ctx.Err(); err != nil {
+		return DecisionResponse{}, err
+	}
+	if hasImages || hasAudio {
+		var projector decisionProjector
+		ctx = context.WithValue(ctx, decisionProjectorKey{}, &projector)
+		// Preparation can fail or be canceled before runDecisionWork.
+		defer func() {
+			if closeErr := projector.close(); closeErr != nil {
+				err = errors.Join(err, fmt.Errorf("release decision projector: %w", closeErr))
+			}
+		}()
 	}
 	return m.protocol.Decide(ctx, req)
 }

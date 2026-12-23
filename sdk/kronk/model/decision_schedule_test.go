@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -110,12 +111,72 @@ func TestScheduleDecisionIsolatesJointWork(t *testing.T) {
 		t.Fatalf("remaining jobs: got %d, want 2", len(remaining))
 	}
 
-	second, _, err := scheduleDecision([]*decisionJob{regular, joint, after}, 3, 20, 20)
+	joint = newDecisionJob(t.Context(), joint.work)
+	second, remaining, err := scheduleDecision([]*decisionJob{regular, joint, after}, 3, 20, 20)
 	if err != nil {
 		t.Fatalf("schedule regular first: %v", err)
 	}
 	if len(second.entries) != 2 || second.entries[0].job != regular || second.entries[1].job != after {
 		t.Fatalf("regular schedule should defer joint work: got %v", second.entries)
+	}
+	if len(remaining) != 1 || remaining[0] != joint || joint.next != 0 {
+		t.Fatalf("remaining: got %v, want untouched joint job", remaining)
+	}
+}
+
+func TestDecisionSchedulerIsolatesReadouts(t *testing.T) {
+	for _, cancelDuringBatch := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		engine := decisionEngine{maxSequences: 4, maxTokens: 5, maxOutputs: 3}
+		scheduler := newDecisionScheduler(&engine, 1)
+		work := func(id llama.Token, rows, outputs int) decisionWork {
+			w := decisionTestWork(rows, outputs)
+			w.tokens[0] = id
+			return w
+		}
+		a := newDecisionJob(ctx, []decisionWork{work(10, 2, 1), work(11, 3, 2)})
+		b := newDecisionJob(t.Context(), []decisionWork{work(20, 3, 2), work(21, 2, 1)})
+		var batches [][]llama.Token
+		scheduler.evaluate = func(entries []decisionScheduledEntry) ([][][]float32, bool, error) {
+			var ids []llama.Token
+			var outputs [][][]float32
+			for _, entry := range entries {
+				id := entry.work.tokens[0]
+				ids = append(ids, id)
+				var out [][]float32
+				for i := range entry.work.readouts {
+					out = append(out, []float32{float32(id*10) + float32(i)})
+				}
+				outputs = append(outputs, out)
+			}
+			batches = append(batches, ids)
+			if cancelDuringBatch && len(batches) == 1 {
+				cancel()
+			}
+			return outputs, false, nil
+		}
+		scheduler.requestQ <- a
+		scheduler.requestQ <- b
+		scheduler.start()
+		first, second := <-a.resultCh, <-b.resultCh
+		scheduler.stop()
+		cancel()
+
+		want := [][]llama.Token{{10, 20}, {11, 21}}
+		if cancelDuringBatch {
+			want[1] = []llama.Token{21}
+			if !errors.Is(first.err, context.Canceled) || first.outputs != nil {
+				t.Errorf("canceled job: got %+v, want cancellation without outputs", first)
+			}
+		} else if first.err != nil || !reflect.DeepEqual(first.outputs, [][][]float32{{{100}}, {{110}, {111}}}) {
+			t.Errorf("first job: unexpected result %+v", first)
+		}
+		if !reflect.DeepEqual(batches, want) {
+			t.Errorf("batches: got %v, want %v", batches, want)
+		}
+		if second.err != nil || !reflect.DeepEqual(second.outputs, [][][]float32{{{200}, {201}}, {{210}}}) {
+			t.Errorf("second job: unexpected result %+v", second)
+		}
 	}
 }
 
@@ -219,15 +280,11 @@ func TestDecisionSchedulerContinuesAfterRecoverableEvaluationError(t *testing.T)
 		if evaluations == 1 {
 			return nil, false, recoverableErr
 		}
-		outputs := make([][][]float32, len(entries))
-		for i, entry := range entries {
-			outputs[i] = make([][]float32, len(entry.work.readouts))
-		}
-		return outputs, false, nil
+		return [][][]float32{{{float32(len(entries[0].work.tokens))}}}, false, nil
 	}
 
-	first := newDecisionJob(context.Background(), []decisionWork{decisionTestWork(2, 1)})
-	second := newDecisionJob(context.Background(), []decisionWork{decisionTestWork(2, 1)})
+	first := newDecisionJob(t.Context(), []decisionWork{decisionTestWork(2, 1), decisionTestWork(4, 1)})
+	second := newDecisionJob(t.Context(), []decisionWork{decisionTestWork(3, 1)})
 	scheduler.requestQ <- first
 	scheduler.requestQ <- second
 	scheduler.start()
@@ -236,11 +293,15 @@ func TestDecisionSchedulerContinuesAfterRecoverableEvaluationError(t *testing.T)
 	if result := <-first.resultCh; !errors.Is(result.err, recoverableErr) {
 		t.Fatalf("first job: got %v, want %v", result.err, recoverableErr)
 	}
-	if result := <-second.resultCh; result.err != nil {
-		t.Fatalf("second job: got %v, want success", result.err)
+	if result := <-second.resultCh; result.err != nil || !reflect.DeepEqual(result.outputs, [][][]float32{{{3}}}) {
+		t.Fatalf("second job: got %+v, want only its own readout", result)
 	}
 	if scheduler.stopped.Load() {
 		t.Fatal("scheduler stopped after recoverable error")
+	}
+	scheduler.stop()
+	if evaluations != 2 {
+		t.Errorf("evaluations: got %d, want 2", evaluations)
 	}
 }
 

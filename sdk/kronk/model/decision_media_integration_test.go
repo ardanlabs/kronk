@@ -132,8 +132,12 @@ func TestLFM3D1Omni(t *testing.T) {
 		}
 	})
 	t.Run("failures and recovery", func(t *testing.T) {
+		truncated := []byte("RIFF\x00\x00\x00\x00WAVEtruncated")
 		for _, req := range []model.DecisionRequest{
-			{Files: [][]byte{[]byte("RIFF\x00\x00\x00\x00WAVEtruncated")}, Questions: []model.DecisionQuestion{animal}},
+			{Files: [][]byte{truncated}, Questions: []model.DecisionQuestion{animal}},
+			{Images: [][]byte{read(t, "giraffe.jpg")}, Questions: []model.DecisionQuestion{
+				animal, model.DecisionQuestionNoul("spoken", model.DecisionAudioInstructions{Data: truncated}, nil),
+			}},
 			{Questions: []model.DecisionQuestion{model.DecisionQuestionNoul("q", model.DecisionAudioInstructions{}, nil)}},
 		} {
 			if _, err := krn.Decision(t.Context(), req); !errors.Is(err, model.ErrDecisionRequest) {

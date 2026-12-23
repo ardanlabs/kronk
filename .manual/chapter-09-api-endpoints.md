@@ -612,18 +612,22 @@ curl --fail-with-body http://localhost:11435/v1/decide \
 
 #### Question types
 
-Each question needs a `type` and, unless the protocol allows a default,
-`instructions`. Use `criteria` to define the possible answers.
+Each question needs a `type`. Include `instructions` unless the protocol
+allows you to omit them. Use `criteria` to define the possible answers.
 
 | Type     | Request criteria                                                                | Response                                                                 |
 | -------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
 | `choice` | Object whose keys are option names and values describe each option              | Selected `choice`, option `probabilities`, and `confidence`              |
-| `score`  | Ordered array of 2–10 levels, or 1–255 for H2O Lightning within its label limit | Numeric `score`, level `legend`, level `probabilities`, and `confidence` |
+| `score`  | Ordered array of 2–10 levels by default, 1–255 for H2O Lightning, or 2–256 for Nemotron | Numeric `score`, level `legend`, level `probabilities`, and `confidence` |
 | `noul`   | Optional object with `false` and `true` descriptions                            | Probability of `true` in `noul`, from 0 through 1                        |
 
-The 1–255 option limit applies to each `choice` question, including Kev.
-It does not limit the number of questions. Some models impose tighter limits:
+Most protocols, including Kev, accept 1–255 options per `choice` question.
+Check the model's limits on individual questions and on the entire request:
 
+- NVIDIA Nemotron 3.5 Decision accepts up to 512 questions per request.
+  Each `choice` question needs 2–256 options and each `score` question needs
+  2–256 levels. The state and each individual question must fit together
+  in the context window.
 - Decision2 accepts 2–255 options per choice question. Two questions with
   128 options each are valid if each prompt fits.
 - Clef and Clef Omni allow 255 scores across the entire request. Count one
@@ -635,8 +639,9 @@ It does not limit the number of questions. Some models impose tighter limits:
   labels for all options or score levels. The available labels depend on the model.
 
 Field order can affect results. Keep the order of state fields,
-questions, instructions, and criteria stable when comparing runs. Decision2
-sorts structured state keys, and Clef sorts choice options.
+questions, instructions, and criteria stable when comparing runs. Nemotron, Nimble, and
+both LFM3 d1 protocols preserve nested field order. Lev and Decision2 sort
+structured state keys. Clef sorts structured keys and choice options.
 
 #### Decision responses
 
@@ -711,8 +716,14 @@ without media attachments.
 | `lfm2-d1-omni`               | Accepts null state. Text only, even with a projector. Reports the probability-weighted mean score.                                                                                            |
 | `lfm3-d1`                    | Reports the median score level. Choice and score confidence equal the highest answer probability.                                                                                             |
 | `lfm3-d1-omni`               | Same scoring as `lfm3-d1`, with image and audio state and spoken instructions when a compatible projector is installed.                                                                       |
+| `nvidia-nemotron-decision`   | Accepts text and structured JSON only. Scores are probability-weighted means of zero-based levels. Choice and score confidence follow the same rules as OpenJEV and Jev-Style. |
 | `vllm-decision2`             | Requires text, object, or array state and at least two choice options. Confidence measures how concentrated the answer probabilities are using normalized entropy.                            |
 | `vllm-d3`                    | Omitted or empty instructions use the default question. Uses the same confidence measure as Decision2.                                                                                        |
+
+For Nemotron, the HTTP request must include `state`, but its value can be
+`null`. If you omit `instructions` or set them to `null`, Kronk sends the
+model a null question. Nemotron has no default question. An empty string
+stays an empty string.
 
 #### Images and audio
 
@@ -765,6 +776,11 @@ Limit the number and dimensions of images from untrusted
 sources. See [Chapter 3](https://www.kronkai.com/manual#chapter-3-model-configuration)
 for context and batch settings.
 
+- Laya/Julia trims each option to 48 text tokens and may shorten options
+  further or trim the question to meet the model's head target. It preserves
+  the state. The model reserves at least eight tokens for the question and
+  four per option including its marker, so the head can exceed that target.
+  The context and physical batch limits still apply to the resulting prompt.
 - H2O Lightning limits state to 32,000 tokens before escaping special tokens.
 - LFM2 d1 Omni limits a prompt to the smaller of 16,384 tokens and the context
   window. For `n` options, the question budget is `B = max(96, min(24 × n + 32, 8192))`
@@ -781,6 +797,8 @@ With a compatible runtime, LFM3 d1 and LFM3 d1 Omni can evaluate up to 16
 questions together within one request. Groups also split at the context
 limit. `usage.input_tokens` counts shared state and media once per group.
 Probabilities and confidence can differ from asking each question separately.
+Changing one question can affect other answers in the same group, even when
+the replacement has the same token count.
 For independent comparisons, submit one question per request.
 
 Requests with spoken instructions and runtimes without grouping support

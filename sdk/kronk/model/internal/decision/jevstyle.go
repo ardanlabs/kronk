@@ -3,7 +3,7 @@ package decision
 import (
 	"context"
 	"fmt"
-	"math"
+	"slices"
 	"strconv"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -72,10 +72,14 @@ func (p *jevStyleProtocol) Decide(ctx context.Context, req DecisionRequest) (Dec
 		return DecisionResponse{}, fmt.Errorf("decision: serialize state: %w", err)
 	}
 
+	prefix := p.renderer.stateTokens(state)
 	rendered := make([]jevStyleRendered, len(req.Questions))
 	work := make([]Work, len(req.Questions))
 	for i, question := range req.Questions {
-		rendered[i], err = p.renderer.render(state, question)
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
+		rendered[i], err = p.renderer.render(prefix, question)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
@@ -110,7 +114,13 @@ func (p *jevStyleProtocol) Decide(ctx context.Context, req DecisionRequest) (Dec
 	}, nil
 }
 
-func (r jevStyleRenderer) render(state string, question DecisionQuestion) (jevStyleRendered, error) {
+func (r jevStyleRenderer) stateTokens(state string) []llama.Token {
+	tokens := r.encode("State:\n")
+	tokens = append(tokens, r.encode(state)...)
+	return append(tokens, r.encode("\n\n")...)
+}
+
+func (r jevStyleRenderer) render(prefix []llama.Token, question DecisionQuestion) (jevStyleRendered, error) {
 	instructions, err := jevStyleText(question.Instructions)
 	if err != nil {
 		return jevStyleRendered{}, err
@@ -146,11 +156,8 @@ func (r jevStyleRenderer) render(state string, question DecisionQuestion) (jevSt
 		return jevStyleRendered{}, fmt.Errorf("%w: question and options need %d tokens, head limit is %d", ErrDecisionBudget, len(head), r.headMax)
 	}
 
-	tokens := r.encode("State:\n")
-	tokens = append(tokens, r.encode(state)...)
-	tokens = append(tokens, r.encode("\n\n")...)
-	prefixLen := len(tokens)
-	tokens = append(tokens, head...)
+	prefixLen := len(prefix)
+	tokens := slices.Concat(prefix, head)
 	if len(tokens) > r.maxLen {
 		return jevStyleRendered{}, fmt.Errorf("%w: input needs %d tokens (state %d, head %d), limit is %d", ErrDecisionBudget, len(tokens), prefixLen, len(head), r.maxLen)
 	}
@@ -237,60 +244,16 @@ func jevStyleOptions(question DecisionQuestion) ([]string, []string, error) {
 }
 
 func jevStyleSoftmax(scores []float64) ([]float64, error) {
-	maxScore := math.Inf(-1)
-	for _, score := range scores {
-		scaled := score / jevStyleTemperature
-		if math.IsNaN(scaled) || math.IsInf(scaled, 0) {
-			return nil, fmt.Errorf("jev-style readout contains a non-finite score")
-		}
-		maxScore = max(maxScore, scaled)
-	}
-
-	probabilities := make([]float64, len(scores))
-	var sum float64
-	for i, score := range scores {
-		probabilities[i] = math.Exp(score/jevStyleTemperature - maxScore)
-		sum += probabilities[i]
-	}
-	for i := range probabilities {
-		probabilities[i] /= sum
+	probabilities, ok := softmax(scores, jevStyleTemperature)
+	if !ok {
+		return nil, fmt.Errorf("jev-style readout contains a non-finite score")
 	}
 	return probabilities, nil
 }
 
 func answerJevStyleQuestion(question DecisionQuestion, names []string, probabilities []float64) DecisionAnswer {
-	switch question.Type {
-	case DecisionQuestionTypeChoice:
-		answer := DecisionAnswer{
-			Type:          DecisionQuestionTypeChoice,
-			Choice:        names[slicesMaxIndex(probabilities)],
-			Probabilities: make(map[string]float64, len(names)),
-			Confidence:    roundFour(openJEVChoiceConfidence(probabilities)),
-		}
-		for i, name := range names {
-			answer.Probabilities[name] = roundFour(probabilities[i])
-		}
-		return answer
-
-	case DecisionQuestionTypeScore:
-		answer := DecisionAnswer{
-			Type:          DecisionQuestionTypeScore,
-			Probabilities: make(map[string]float64, len(names)),
-			Legend:        make(map[string]any, len(names)),
-			Confidence:    roundFour(openJEVScoreConfidence(probabilities)),
-		}
-		for i, name := range names {
-			answer.Score += float64(i) * probabilities[i]
-			answer.Probabilities[name] = roundFour(probabilities[i])
-			answer.Legend[name] = question.Levels[i]
-		}
-		answer.Score = roundFour(answer.Score)
-		return answer
-
-	case DecisionQuestionTypeNoul:
+	if question.Type == DecisionQuestionTypeNoul {
 		return DecisionAnswer{Type: DecisionQuestionTypeNoul, Noul: roundFour(probabilities[1])}
-
-	default:
-		panic("validated decision question has unknown type")
 	}
+	return answerRelativeConfidence(question, probabilities, func(i int) string { return names[i] })
 }

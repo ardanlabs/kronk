@@ -1226,6 +1226,20 @@ func TestAutoTuneSWA(t *testing.T) {
 	}
 }
 
+func TestNemotronWholePromptBudget(t *testing.T) {
+	p := profileInput{architecture: "mistral3", computeKind: modelprofile.ComputeMistral3, hasGPU: true,
+		decisionExecution: modelprofile.DecisionContractFor("nvidia-nemotron-decision").Execution}
+	result := calculateProfile(p, 131072, 4)
+	in := result.Input
+	if in.NBatch != 131072 || in.NUBatch != 131072 || in.Slots != 4 || !in.KVUnified || in.OutputRows != 255 {
+		t.Fatalf("whole prompt: got batch=%d physical=%d slots=%d unified=%t rows=%d", in.NBatch, in.NUBatch, in.Slots, in.KVUnified, in.OutputRows)
+	}
+	// The F16 mask alone spans all four slots for every row in the prompt.
+	if result.ComputeMemory.WorkspaceGPU < 128<<30 {
+		t.Errorf("workspace: got %d bytes, want at least 128 GiB", result.ComputeMemory.WorkspaceGPU)
+	}
+}
+
 func TestAnalyzeBatchLocalSWA(t *testing.T) {
 	devs := devices.Devices{
 		GPUCount: 1, SupportsGPUOffload: true, UnifiedMemory: true, SystemRAMBytes: 128 << 30,

@@ -211,12 +211,23 @@ func TestStageDecisionJointPart(t *testing.T) {
 
 func TestStageDecisionMediaPart(t *testing.T) {
 	batch := extendedBatch{capacity: 5}
+	// The projector reuses its output storage across encodes. Exercise the
+	// ownership boundary before staging, just as prepareDecisionMedia does.
+	projector := []float32{1, 2}
+	prefix := extendedBatch{capacity: 3}
+	if _, err := prefix.addToken(41, 0, []llama.SeqId{0}, extendedBatchOutputNone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prefix.addEmbedding(projector, 2, []llama.Pos{1, 3, 5, 7}, []llama.SeqId{0}, extendedBatchOutputNone); err != nil {
+		t.Fatal(err)
+	}
+	projector[0], projector[1] = 8, 9
+	if _, err := prefix.addEmbedding(projector, 2, []llama.Pos{1, 4, 6, 7}, []llama.SeqId{0}, extendedBatchOutputNone); err != nil {
+		t.Fatal(err)
+	}
+	clear(projector)
 	part := decisionPart{
-		prefixRows: []extendedBatchEntry{
-			{hasToken: true, token: 41, positions: [4]llama.Pos{0}, positionCount: 1},
-			{embedding: []float32{1, 2}, embdWidth: 2, positions: [4]llama.Pos{1, 3, 5, 7}, positionCount: 4},
-			{embedding: []float32{8, 9}, embdWidth: 2, positions: [4]llama.Pos{1, 4, 6, 7}, positionCount: 4},
-		},
+		prefixRows: prefix.entries,
 		// Three physical prefix rows advance only two logical positions.
 		position: 2, sequence: 7, tokens: []llama.Token{42, 43},
 		poolSpans:     []int32{1, 2},
@@ -242,9 +253,8 @@ func TestStageDecisionMediaPart(t *testing.T) {
 			t.Errorf("text[%d]: got position=%d span=%v", i, row.positions[0], row.poolSpan)
 		}
 	}
-	part.prefixRows[1].embedding[0] = 99
-	if !slices.Equal(batch.entries[1].embedding, []float32{1, 2}) {
-		t.Fatalf("staged embeddings: got %v, want owned [1 2]", batch.entries[1].embedding)
+	if !slices.Equal(batch.entries[1].embedding, []float32{1, 2}) || !slices.Equal(batch.entries[2].embedding, []float32{8, 9}) {
+		t.Fatalf("staged embeddings: got %v %v, want owned [1 2] [8 9]", batch.entries[1].embedding, batch.entries[2].embedding)
 	}
 }
 

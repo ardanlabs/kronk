@@ -11,9 +11,6 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
-// Logit protocols share this many output positions across a batch.
-const decisionMaxLogitOutputs = 255
-
 type decisionReadout struct {
 	position       int
 	candidates     []llama.Token
@@ -66,7 +63,7 @@ func decisionContextParams(base llama.ContextParams, cfg Config) llama.ContextPa
 	}
 	params.NUbatch = min(uint32(physical), params.NBatch)
 	params.NSeqMax = uint32(nSeqMax)
-	params.NOutputsMax = decisionMaxLogitOutputs
+	params.NOutputsMax = modelprofile.DecisionMaxLogitOutputs
 	params.KVUnified = 1
 	params.NoPerf = 1
 	if execution.Embeddings {
@@ -373,7 +370,9 @@ func stageDecisionParts(batch *extendedBatch, parts []decisionPart) ([][]int32, 
 			if allRows {
 				row.output = extendedBatchOutputEmbeddings
 			}
-			_, err := batch.addEntry(row, sequenceIDs)
+			// prepareDecisionMedia already copied the projector output. The
+			// scheduler owns these immutable Go rows through the decode.
+			_, err := batch.addOwnedEntry(row, sequenceIDs)
 			if err != nil {
 				return nil, fmt.Errorf("add part[%d] prefix row: %w", partIndex, err)
 			}

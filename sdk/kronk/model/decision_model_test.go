@@ -5,6 +5,7 @@ package model_test
 import (
 	"context"
 	"math"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,8 +17,8 @@ import (
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
 
-// TestDecisionModels runs with make test-decision, outside ordinary and GitHub
-// tests. make install-test-decision installs the pinned libraries and downloads
+// TestDecisionModels runs the full matrix with make test-decision. CI selects
+// Julia and LFM2 Omni. make install-test-decision installs the libraries and downloads
 // fixtures into the normal $HOME/.kronk store; allow tens of gigabytes of disk.
 // Only one model is loaded at a time. Missing fixtures fail rather than skip.
 //
@@ -51,6 +52,7 @@ func TestDecisionModels(t *testing.T) {
 		{model.DecisionProtocolLfm3D1, "LiquidAI/d1-2B-Q4_K_M"},
 		{model.DecisionProtocolLfm3D1Omni, "LiquidAI/d1-Omni-2B-Q8_0"},
 		{model.DecisionProtocolVllmD3, "ggml-org/vllm-d3-edge-Q8_0"},
+		{model.DecisionProtocolNvidiaNemotronDecision, "ggml-org/NVIDIA-Nemotron-3.5-Decision-8B-Q4_K_M"},
 		{model.DecisionProtocolVllmDecision2, "vllm-sr/Decision-2.0-Kai-0.6B-Q8_0"},
 	} {
 		t.Run(fixture.protocol.String()+"/"+fixture.modelID, func(t *testing.T) {
@@ -170,13 +172,23 @@ func decisionModelRequest(state any) model.DecisionRequest {
 // TestLFM3D1Packing checks both the 16-question boundary and context-driven
 // splitting, through public decisions rather than native staging details.
 func TestLFM3D1Packing(t *testing.T) {
+	testLFM3D1Packing(t, "LiquidAI/d1-2B-Q4_K_M")
+}
+
+// TestLFM3D1OmniPacking exercises the same text path with CI's media fixture.
+func TestLFM3D1OmniPacking(t *testing.T) {
+	testLFM3D1Packing(t, "LiquidAI/d1-Omni-2B-Q8_0")
+}
+
+func testLFM3D1Packing(t *testing.T, modelID string) {
+	t.Helper()
 	mdls, err := models.New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	mp, err := mdls.FullPath("LiquidAI/d1-2B-Q4_K_M")
+	mp, err := mdls.FullPath(modelID)
 	if err != nil || len(mp.ModelFiles) == 0 {
-		t.Fatalf("missing LFM3 d1 fixture: %v; run make install-test-decision", err)
+		t.Fatalf("missing fixture %s: %v; run make install-test-decision", modelID, err)
 	}
 	if err := kronk.Init(); err != nil {
 		t.Fatal(err)
@@ -242,6 +254,29 @@ func TestLFM3D1Packing(t *testing.T) {
 				}
 				if last := got.Answers["16"]; last.Type != model.DecisionQuestionTypeChoice || last.Choice != "circle" {
 					t.Errorf("last set: got %+v, want circle", last)
+				}
+				// Change one Noul question without shifting any later positions.
+				req.Questions[2].Instructions = req.Questions[3].Instructions
+				changed, err := krn.Decision(t.Context(), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if changed.Usage != got.Usage || len(changed.Answers) != 17 || changed.Answers["2"].Noul <= .5 {
+					t.Fatalf("perturbation: got usage %+v and answer %+v, want usage %+v and true", changed.Usage, changed.Answers["2"], got.Usage)
+				}
+				// The shared state can carry changes within a set. Question 17
+				// always starts in a different set from question 3.
+				t.Logf("same-set neighbor: %.4f -> %.4f", got.Answers["3"].Noul, changed.Answers["3"].Noul)
+				if !reflect.DeepEqual(got.Answers["16"], changed.Answers["16"]) {
+					t.Errorf("separate set changed: got %+v, want %+v", changed.Answers["16"], got.Answers["16"])
+				}
+				req.Questions[2].Instructions = questions[2].Instructions
+				replay, err := krn.Decision(t.Context(), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(replay, got) {
+					t.Error("original request changed after intervening request")
 				}
 				t.Logf("state=%v: input rows independent=%d packed=%d", state, independentTokens, got.Usage.InputTokens)
 			}

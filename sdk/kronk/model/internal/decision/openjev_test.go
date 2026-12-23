@@ -51,10 +51,10 @@ func TestOpenJEVReadoutMath(t *testing.T) {
 	if diff := math.Abs(probabilities[0] - 0.8893543288042062); diff > 1e-12 {
 		t.Fatalf("top probability: got %.8f, want 0.88935433", probabilities[0])
 	}
-	if diff := math.Abs(openJEVChoiceConfidence([]float64{0.7, 0.1, 0.1, 0.1}) - 0.6); diff > 1e-12 {
-		t.Fatalf("choice confidence: got %.8f, want 0.6", openJEVChoiceConfidence([]float64{0.7, 0.1, 0.1, 0.1}))
+	if diff := math.Abs(choiceConfidenceAboveUniform([]float64{0.7, 0.1, 0.1, 0.1}) - 0.6); diff > 1e-12 {
+		t.Fatalf("choice confidence: got %.8f, want 0.6", choiceConfidenceAboveUniform([]float64{0.7, 0.1, 0.1, 0.1}))
 	}
-	if got := openJEVScoreConfidence([]float64{0, 0, 1}); got != 1 {
+	if got := scoreConfidenceAroundMode([]float64{0, 0, 1}); got != 1 {
 		t.Fatalf("score confidence: got %.8f, want 1", got)
 	}
 	if got := openJEVNoul(0.8); math.Abs(got-0.6809022812912505) > 1e-12 {

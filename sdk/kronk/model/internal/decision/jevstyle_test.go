@@ -1,8 +1,11 @@
 package decision
 
 import (
+	"context"
+	"errors"
 	"math"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
@@ -21,7 +24,7 @@ func TestJevStyleRenderer(t *testing.T) {
 	}
 	renderer := jevStyleRenderer{encode: encode, maxLen: 1_000, headMax: 500}
 
-	got, err := renderer.render("customer is angry", DecisionQuestionChoice(
+	got, err := renderer.render(renderer.stateTokens("customer is angry"), DecisionQuestionChoice(
 		"route",
 		"Where should this go?",
 		DecisionQuestionOpt("billing", "money"),
@@ -46,6 +49,57 @@ func TestJevStyleRenderer(t *testing.T) {
 	}
 	if got.work.PrefixLen <= 0 || got.headTokens <= 0 || got.work.PrefixLen+got.headTokens != len(got.work.Tokens) {
 		t.Fatalf("token accounting: prefix=%d head=%d total=%d", got.work.PrefixLen, got.headTokens, len(got.work.Tokens))
+	}
+}
+
+func TestJevStyleSharedState(t *testing.T) {
+	req := DecisionRequest{State: "shared", Questions: []DecisionQuestion{
+		DecisionQuestionNoul("a", "first?", nil),
+		DecisionQuestionNoul("b", "second?", nil),
+	}}
+	for _, stop := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var states, heads int
+		encode := func(text string) []llama.Token {
+			switch {
+			case text == "shared":
+				states++
+				return []llama.Token{10}
+			case strings.HasPrefix(text, "Question "):
+				heads++
+				if stop {
+					cancel()
+				}
+				return []llama.Token{llama.Token(heads)}
+			}
+			return []llama.Token{0}
+		}
+		run := func(ctx context.Context, work []Work) ([][][]float32, error) {
+			if stop || len(work) != 2 {
+				t.Fatalf("run: canceled=%v, got %d questions, want two uncanceled questions", stop, len(work))
+			}
+			for i, w := range work {
+				if w.PrefixLen != 3 || w.Tokens[1] != 10 || w.Tokens[3] != llama.Token(i+1) {
+					t.Fatalf("question %d: got prefix length %d, tokens %v", i, w.PrefixLen, w.Tokens)
+				}
+			}
+			return [][][]float32{{{1, 0}, {0, 1}}, {{0, 1}, {1, 0}}}, nil
+		}
+		p := jevStyleProtocol{runtime: &Runtime{Run: run}, renderer: jevStyleRenderer{encode: encode, maxLen: 100, headMax: 50}}
+		resp, err := p.Decide(ctx, req)
+		if states != 1 {
+			t.Fatalf("state encodes: got %d, want 1", states)
+		}
+		if stop {
+			if !errors.Is(err, context.Canceled) || heads != 1 {
+				t.Fatalf("got %d heads, %v, want cancellation after first head", heads, err)
+			}
+			continue
+		}
+		if err != nil || resp.Answers["a"].Noul >= .5 || resp.Answers["b"].Noul <= .5 {
+			t.Fatalf("got %+v, %v, want opposite answers", resp, err)
+		}
 	}
 }
 
@@ -113,6 +167,38 @@ func TestLayaFitTruncatesHeadAndPreservesState(t *testing.T) {
 	}
 }
 
+func TestLayaHeadTargets(t *testing.T) {
+	p := layaProtocol{marker: 99, separator: 2, maxHeadTokens: 20}
+	for _, tt := range []struct {
+		name                            string
+		question, options, wantQuestion int
+	}{
+		{"exact fit", 12, 2, 12},
+		{"one over", 13, 2, 12},
+		{"minimum question and option allocations", 12, 4, 8},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tokens := []llama.Token{1}
+			for i := range tt.question {
+				tokens = append(tokens, llama.Token(10+i))
+			}
+			want := append([]llama.Token(nil), tokens[:1+tt.wantQuestion]...)
+			tokens = append(tokens, 2)
+			want = append(want, 2)
+			for i := range tt.options {
+				option := []llama.Token{99, llama.Token(30 + i), 40, 41}
+				tokens = append(tokens, option...)
+				want = append(want, option...)
+			}
+			got, _, err := p.fit(append(tokens, 2, 50, 2), tt.options)
+			want = append(want, 2, 50, 2)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("fit: got %v, %v, want %v", got, err, want)
+			}
+		})
+	}
+}
+
 func TestDecisionTemperatureBuckets(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -121,6 +207,16 @@ func TestDecisionTemperatureBuckets(t *testing.T) {
 		metadata map[string]string
 		want     float64
 	}{
+		{
+			name: "explicit protocol without metadata", protocol: "lfm3-d1", options: 2,
+			metadata: map[string]string{"general.architecture": "lfm3", "lfm3.decision.temperature.choice": "0.1"},
+			want:     float64(float32(0.1)),
+		},
+		{
+			name: "override metadata precision", protocol: "lev", options: 2,
+			metadata: map[string]string{"general.architecture": "qwen35", "qwen35.decision.type": "vllm-d3", "qwen35.decision.temperature.choice.small": "0.1"},
+			want:     0.1,
+		},
 		{
 			name:    "generic three to five",
 			options: 4,

@@ -41,6 +41,9 @@ func (p *graniteSwitchProtocol) Decide(ctx context.Context, req DecisionRequest)
 	}
 	questions := make([]finalTokenQuestion, len(req.Questions))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		options := question.Options
 		switch question.Type {
 		case DecisionQuestionTypeScore:

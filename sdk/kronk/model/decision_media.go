@@ -8,18 +8,41 @@ import (
 	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
-// prepareDecisionMedia owns all native preparation resources. Returned rows own
-// their embeddings, so queued work remains valid after cancellation or another
-// encoder pass. Protocols own prompt layout and decision spans, not MTMD state.
+type decisionProjectorKey struct{}
+
+// A protocol prepares prompts serially within one Decision call. The projector
+// is never shared by concurrent callers or retained by the model.
+type decisionProjector struct {
+	handle mtmd.Context
+}
+
+func (p *decisionProjector) close() error {
+	if p.handle == 0 {
+		return nil
+	}
+	err := mtmd.Free(p.handle)
+	p.handle = 0
+	return err
+}
+
+// Each prompt owns its bitmaps, chunks and copied embeddings. The next encode
+// can overwrite the projector's output even before this request is queued.
 func (m *Model) prepareDecisionMedia(ctx context.Context, prompt string, files [][]byte) ([]extendedBatchEntry, int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	mctx, err := mtmd.InitFromFile(m.projFile, m.model, mtmdContextParams(m.cfg, m.projDevice))
-	if err != nil {
-		return nil, 0, fmt.Errorf("%w: initialize decision projector: %w", ErrDecisionRequest, err)
+	projector, ok := ctx.Value(decisionProjectorKey{}).(*decisionProjector)
+	if !ok {
+		return nil, 0, fmt.Errorf("%w: missing decision media context", ErrDecisionRequest)
 	}
-	defer mtmd.Free(mctx)
+	if projector.handle == 0 {
+		mctx, err := mtmd.InitFromFile(m.projFile, m.model, mtmdContextParams(m.cfg, m.projDevice))
+		if err != nil {
+			return nil, 0, fmt.Errorf("%w: initialize decision projector: %w", ErrDecisionRequest, err)
+		}
+		projector.handle = mctx
+	}
+	mctx := projector.handle
 
 	bitmaps := make([]mtmd.Bitmap, len(files))
 	defer func() {

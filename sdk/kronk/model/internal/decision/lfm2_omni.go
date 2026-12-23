@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ardanlabs/jinja"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
@@ -48,6 +47,9 @@ func (p *lfm2D1OmniProtocol) Decide(ctx context.Context, req DecisionRequest) (D
 	optionsByQuestion := make([][]systemOneOption, len(req.Questions))
 	work := make([]Work, len(req.Questions))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		options := question.Options
 		switch question.Type {
 		case DecisionQuestionTypeScore:
@@ -75,7 +77,9 @@ func (p *lfm2D1OmniProtocol) Decide(ctx context.Context, req DecisionRequest) (D
 		if err != nil {
 			return DecisionResponse{}, err
 		}
-		native = escapeLFM2OmniValue(native)
+		native = escapeDecisionValue(native, func(text string) string {
+			return strings.ReplaceAll(escapeDecisionSpecial(text), "<<d1omni:", "<<d1omni ")
+		})
 		values := D{
 			"images": []any{}, "audio": false, "sep": lfm2OmniSeparator,
 			"mark_state": lfm2OmniStateMark, "mark_question": lfm2OmniQuestionMark, "mark_option": lfm2OmniOptionMark,
@@ -113,30 +117,6 @@ func (p *lfm2D1OmniProtocol) Decide(ctx context.Context, req DecisionRequest) (D
 		answers[question.ID] = answerSystemOneQuestion(question, optionsByQuestion[i], probabilities)
 	}
 	return DecisionResponse{Model: p.runtime.ModelID, Answers: answers, Usage: DecisionUsage{InputTokens: decisionInputTokens(work)}}, nil
-}
-
-// Escape decoded strings, including object keys, before adding template markers.
-// Ordered objects and scalar types stay intact for model-owned JSON rendering.
-func escapeLFM2OmniValue(value jinja.Value) jinja.Value {
-	clean := func(text string) string {
-		return strings.ReplaceAll(escapeDecisionSpecial(text), "<<d1omni:", "<<d1omni ")
-	}
-	switch {
-	case value.IsString():
-		return jinja.NewString(clean(value.AsString()))
-	case value.IsList():
-		for i, item := range value.AsList().Items {
-			value.AsList().Items[i] = escapeLFM2OmniValue(item)
-		}
-	case value.IsDict():
-		out := jinja.NewDict()
-		for _, key := range value.AsDict().OrderedKeys() {
-			item, _ := value.AsDict().Get(key)
-			out.AsDict().Set(clean(key), escapeLFM2OmniValue(item))
-		}
-		return out
-	}
-	return value
 }
 
 func (p *lfm2D1OmniProtocol) prepare(prompt string, optionCount int) (Work, error) {

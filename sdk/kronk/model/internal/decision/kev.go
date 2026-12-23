@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -18,6 +19,7 @@ var kevSpecialToken = regexp.MustCompile(`<\|([A-Za-z0-9_]+)\|>`)
 type kevProtocol struct {
 	runtime     *Runtime
 	template    systemOneTemplate
+	encode      func(string) []llama.Token
 	marker      llama.Token
 	outputWidth int
 }
@@ -40,6 +42,7 @@ func newKevProtocol(m *Runtime) (*kevProtocol, error) {
 	return &kevProtocol{
 		runtime:     m,
 		template:    tmpl,
+		encode:      func(text string) []llama.Token { return llama.Tokenize(m.Vocab, text, false, true) },
 		marker:      tokens[0],
 		outputWidth: outputWidth,
 	}, nil
@@ -54,16 +57,20 @@ func (p *kevProtocol) Decide(ctx context.Context, req DecisionRequest) (Decision
 	optionsByQuestion := make([][]systemOneOption, len(req.Questions))
 	work := make([]Work, len(req.Questions))
 	for i, question := range req.Questions {
+		if err := ctx.Err(); err != nil {
+			return DecisionResponse{}, err
+		}
 		options, err := decisionSystemOneOptions(question)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
-		for j := range options {
-			options[j].name, err = decisionKevText(options[j].name)
+		promptOptions := slices.Clone(options)
+		for j := range promptOptions {
+			promptOptions[j].name, err = decisionKevText(options[j].name)
 			if err != nil {
 				return DecisionResponse{}, fmt.Errorf("decision: question %q option[%d]: %w", question.ID, j, err)
 			}
-			options[j].description, err = decisionKevText(options[j].description)
+			promptOptions[j].description, err = decisionKevText(options[j].description)
 			if err != nil {
 				return DecisionResponse{}, fmt.Errorf("decision: question %q option[%d]: %w", question.ID, j, err)
 			}
@@ -72,11 +79,11 @@ func (p *kevProtocol) Decide(ctx context.Context, req DecisionRequest) (Decision
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
-		prompt, err := p.template.render(question, state, instructions, options)
+		prompt, err := p.template.render(question, state, instructions, promptOptions)
 		if err != nil {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: %w", question.ID, err)
 		}
-		tokens := llama.Tokenize(p.runtime.Vocab, prompt, false, true)
+		tokens := p.encode(prompt)
 		if len(tokens) == 0 {
 			return DecisionResponse{}, fmt.Errorf("decision: question %q: tokenize prompt: no tokens", question.ID)
 		}
