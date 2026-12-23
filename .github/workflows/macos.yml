@@ -224,6 +224,8 @@ jobs:
           go test -v -count=1 -timeout 10m -run '^TestSuite$' ./sdk/kronk/tests/embed
           go test -v -count=1 -timeout 10m -run '^TestSuite$' ./sdk/kronk/tests/rerank
           go test -v -count=1 -timeout 10m -run '^TestSuite$' ./sdk/kronk/tests/decision
+          go test -v -count=1 -timeout 10m -tags=decision_integration \
+            -run '^TestDecisionModels$/^laya$/^ggml-org$/^Julia-1-Q8_0$|^TestDecisionModels$/^lfm2-d1-omni$|^TestLFM3D1OmniPacking$' ./sdk/kronk/model
           go test -v -count=1 -timeout 20m ./sdk/kronk/tests/hybrid
           go test -v -count=1 -timeout 10m -run '^TestSuite$' ./sdk/kronk/tests/hybrid_vision_imc
           go test -v -count=1 -timeout 10m -run '^TestSuite$' ./sdk/kronk/tests/lfm

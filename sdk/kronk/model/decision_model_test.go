@@ -17,8 +17,8 @@ import (
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
 
-// TestDecisionModels runs with make test-decision, outside ordinary and GitHub
-// tests. make install-test-decision installs the pinned libraries and downloads
+// TestDecisionModels runs the full matrix with make test-decision. CI selects
+// Julia and LFM2 Omni. make install-test-decision installs the libraries and downloads
 // fixtures into the normal $HOME/.kronk store; allow tens of gigabytes of disk.
 // Only one model is loaded at a time. Missing fixtures fail rather than skip.
 //
@@ -171,13 +171,23 @@ func decisionModelRequest(state any) model.DecisionRequest {
 // TestLFM3D1Packing checks both the 16-question boundary and context-driven
 // splitting, through public decisions rather than native staging details.
 func TestLFM3D1Packing(t *testing.T) {
+	testLFM3D1Packing(t, "LiquidAI/d1-2B-Q4_K_M")
+}
+
+// TestLFM3D1OmniPacking exercises the same text path with CI's media fixture.
+func TestLFM3D1OmniPacking(t *testing.T) {
+	testLFM3D1Packing(t, "LiquidAI/d1-Omni-2B-Q8_0")
+}
+
+func testLFM3D1Packing(t *testing.T, modelID string) {
+	t.Helper()
 	mdls, err := models.New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	mp, err := mdls.FullPath("LiquidAI/d1-2B-Q4_K_M")
+	mp, err := mdls.FullPath(modelID)
 	if err != nil || len(mp.ModelFiles) == 0 {
-		t.Fatalf("missing LFM3 d1 fixture: %v; run make install-test-decision", err)
+		t.Fatalf("missing fixture %s: %v; run make install-test-decision", modelID, err)
 	}
 	if err := kronk.Init(); err != nil {
 		t.Fatal(err)
