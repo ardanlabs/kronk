@@ -181,9 +181,9 @@ func (a *Autoregressive) Step(ctx context.Context, promptTokens int) (Output, bo
 }
 
 func (a *Autoregressive) sample() {
-	// Capture the token before another sequence replaces the shared logits.
+	// SamplerSample also accepts the token. Sample before another sequence
+	// replaces the shared logits.
 	a.token = llama.SamplerSample(a.sampler, a.lctx, -1)
-	llama.SamplerAccept(a.sampler, a.token)
 }
 
 // Reset clears only this sequence's native state and per-request buffers.

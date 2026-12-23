@@ -70,18 +70,41 @@ type speechJob struct {
 	claimed      atomic.Bool
 }
 
-func initSpeechRuntime(ctx context.Context, m *Model) (err error) {
-	// Speech purpose and a generic backbone architecture do not identify an
-	// execution protocol. Use the same tensor-aware family resolution as planning.
-	data, err := gguf.ReadHeaderBytes(m.cfg.ModelFiles[0])
+func readSpeechProfile(file string) (modelprofile.Profile, error) {
+	data, err := gguf.ReadHeaderBytes(file)
 	if err != nil {
-		return fmt.Errorf("read speech model header: %w", err)
+		return modelprofile.Profile{}, fmt.Errorf("read speech header: %w", err)
 	}
 	metadata, tensors, err := gguf.ParseHeaderAndTensors(data, 0)
 	if err != nil {
-		return fmt.Errorf("parse speech model header: %w", err)
+		return modelprofile.Profile{}, fmt.Errorf("parse speech header: %w", err)
 	}
-	profile := arch.ResolveWithTensors(metadata, tensors)
+	return arch.ResolveWithTensors(metadata, tensors), nil
+}
+
+// Turbo and multilingual decoders share the native Chatterbox type but
+// require different sequence layouts. Match the planner's tensor checks.
+func validateChatterboxDecoder(file string) error {
+	decoder, err := readSpeechProfile(file)
+	if err != nil {
+		return fmt.Errorf("speech decoder: %w", err)
+	}
+	if decoder.ComputeKind != modelprofile.ComputeChatterboxTurboDecoder {
+		return fmt.Errorf("%w: Chatterbox Turbo requires a matching Turbo decoder", ErrSpeechUnsupported)
+	}
+	return nil
+}
+
+func initSpeechRuntime(ctx context.Context, m *Model) (err error) {
+	profile, err := readSpeechProfile(m.cfg.ModelFiles[0])
+	if err != nil {
+		return fmt.Errorf("speech backbone: %w", err)
+	}
+	if profile.ComputeKind == modelprofile.ComputeChatterboxTurboBackbone {
+		if err := validateChatterboxDecoder(m.projFile); err != nil {
+			return err
+		}
+	}
 
 	cfg, err := ResolveSpeechConfig(m.cfg)
 	if err != nil {
