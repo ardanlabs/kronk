@@ -114,8 +114,8 @@ func (c *Pool[H]) PublishMetrics() {
 
 	c.ticketsMu.Lock()
 	items, inflight := c.itemsInPool.Load(), len(c.loading)
-	c.ticketsMu.Unlock()
 	u := c.resman.Usage()
+	c.ticketsMu.Unlock()
 
 	pu := metrics.ResmanUsage{
 		BudgetPercent: u.BudgetPercent,

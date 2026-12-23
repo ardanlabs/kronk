@@ -15,13 +15,27 @@ import (
 func TestPlacementWithoutFreeMemory(t *testing.T) {
 	gpus := []devices.DeviceInfo{{Name: "small", TotalBytes: 2 << 30}, {Name: "large", TotalBytes: 6 << 30}}
 	order := []string{"large", "small"}
-	names, weights, err := resolvePlacement(gpus, order, nil)
+	names, weights, err := resolvePlacement(gpus, order, nil, true)
 	if err != nil || !slices.Equal(names, order) || !slices.Equal(weights, []float32{6 << 30, 2 << 30}) {
 		t.Fatalf("full devices: got %v %v, %v, want large then small weighted by capacity", names, weights, err)
 	}
 	gpus[0].TotalBytes, gpus[1].TotalBytes = 0, 0
-	if _, _, err := resolvePlacement(gpus, order, nil); err == nil || !errors.Is(err, resman.ErrNoGPUs) {
+	if _, _, err := resolvePlacement(gpus, order, nil, true); err == nil || !errors.Is(err, resman.ErrNoGPUs) {
 		t.Fatalf("zero capacity: got %v, want ErrNoGPUs", err)
+	}
+}
+
+func TestRAMPlacement(t *testing.T) {
+	rm, err := resman.New(resman.Config{Snapshot: resman.Snapshot{RAMBytes: 8 << 30}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLlama(nil, nil, nil, rm, devices.Devices{Devices: []devices.DeviceInfo{{Name: "CPU", Type: "cpu"}}}, false)
+	for _, cfg := range []model.Config{{}, {Devices: []string{"CPU"}}, {Devices: []string{"CPU"}, TensorSplit: []float32{0}}} {
+		got, err := l.preparePlacement(cfg)
+		if err != nil || !slices.Equal(got.Devices, cfg.Devices) || !slices.Equal(got.TensorSplit, cfg.TensorSplit) {
+			t.Errorf("got %v %v, %v, want unchanged %v %v", got.Devices, got.TensorSplit, err, cfg.Devices, cfg.TensorSplit)
+		}
 	}
 }
 

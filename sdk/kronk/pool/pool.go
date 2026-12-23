@@ -313,8 +313,9 @@ func (p *Pool) InvalidateSync(ctx context.Context, key string) error {
 // Status=ModelStatusLoading so BUI/observability can show them as
 // occupying budget while still being unavailable to serve requests.
 //
-// IDs retain profiles and workload suffixes. If the catalog cannot be read,
-// ModelStatus returns the pool details without catalog metadata and an error.
+// IDs retain profiles and workload suffixes. ModelStatus treats an unreadable
+// or malformed index as empty. If listing indexed files fails, it returns
+// the pool details without catalog metadata alongside the error.
 func (p *Pool) ModelStatus() ([]ModelDetail, error) {
 	entries, loading, usage := p.engine.StatusSnapshot()
 	ps := make([]ModelDetail, 0, len(entries)+len(loading))

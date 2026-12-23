@@ -329,7 +329,7 @@ export default function DocsSDKPool() {
               </pre>
               <p className="doc-description">ModelStatus returns information about the current models in the pool.</p>
               <p className="doc-description">The result includes both fully loaded models (entries currently in the cache) and in-flight loads (memory reservations that have not yet completed their GGUF read). The latter are returned with Status=ModelStatusLoading so BUI/observability can show them as occupying budget while still being unavailable to serve requests.</p>
-              <p className="doc-description">IDs retain profiles and workload suffixes. If the catalog cannot be read, ModelStatus returns the pool details without catalog metadata and an error.</p>
+              <p className="doc-description">IDs retain profiles and workload suffixes. ModelStatus treats an unreadable or malformed index as empty. If listing indexed files fails, it returns the pool details without catalog metadata alongside the error.</p>
             </div>
 
             <div className="doc-section" id="method-pool-resolvedkronkconfig">

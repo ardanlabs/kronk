@@ -161,8 +161,9 @@ func (p *Pool) InvalidateSync(ctx context.Context, key string) error {
 }
 
 // ModelStatus returns information about the bucky models currently
-// represented in the pool, including reserved loads. If the catalog cannot
-// be read, it returns the pool details without file sizes and an error.
+// represented in the pool, including reserved loads. ModelStatus treats an
+// unreadable or malformed index as empty. If listing indexed files fails,
+// it returns the pool details without file sizes alongside the error.
 //
 // VRAMTotal on each entry reports the bytes the resman has actually
 // charged for the model (model weights + planner overhead). Bucky

@@ -72,7 +72,8 @@ func (p *automaticPlacement) byBudget(devs []resman.DeviceUsage) model.Config {
 // preparePlacement resolves device order and initial split weights without
 // mutating the caller's configuration.
 func (l *Llama) preparePlacement(cfg model.Config) (model.Config, error) {
-	if !l.resman.HasGPUs() || l.resman.UnifiedMemory() {
+	discrete := l.resman.HasGPUs() && !l.resman.UnifiedMemory()
+	if !discrete && len(cfg.Devices) == 0 && len(cfg.TensorSplit) == 0 && cfg.PtrMainGPU == nil {
 		return cfg, nil
 	}
 	available := l.startupDevices.Devices
@@ -88,18 +89,28 @@ func (l *Llama) preparePlacement(cfg model.Config) (model.Config, error) {
 		return !strings.HasPrefix(device.Type, "gpu_")
 	})
 
-	var err *placementError
-	if cfg.NGpuLayers() != -1 {
-		cfg.Devices, cfg.TensorSplit, err = resolvePlacement(gpus, cfg.Devices, cfg.TensorSplit)
-		if err != nil {
-			return cfg, err
-		}
-		main := cfg.MainGPU()
-		single := cfg.PtrSplitMode != nil && *cfg.PtrSplitMode == model.SplitModeNone
-		if main >= len(cfg.Devices) || main < 0 && !single {
-			return cfg, &placementError{main: true, devices: main >= 0, mode: main < 0,
-				cause: fmt.Errorf("placement: main GPU[%d] outside selected devices: %w", main, resman.ErrInvalidPlan)}
-		}
+	// RAM-backed targets still pass explicit devices to the backend. Validate
+	// those names against its full inventory without freezing a GPU split.
+	planGPU := discrete && cfg.NGpuLayers() != -1
+	target := gpus
+	if !planGPU && len(cfg.Devices) > 0 {
+		target = available
+	}
+	names, split, err := resolvePlacement(target, cfg.Devices, cfg.TensorSplit, planGPU)
+	if err != nil {
+		return cfg, err
+	}
+	main := cfg.MainGPU()
+	single := cfg.PtrSplitMode != nil && *cfg.PtrSplitMode == model.SplitModeNone
+	if main >= max(1, len(names)) || main < 0 && !single {
+		return cfg, &placementError{main: true, devices: main >= 0, mode: main < 0,
+			cause: fmt.Errorf("placement: main GPU[%d] outside selected devices: %w", main, resman.ErrInvalidPlan)}
+	}
+	if !discrete {
+		return cfg, nil
+	}
+	if planGPU {
+		cfg.Devices, cfg.TensorSplit = names, split
 		if single {
 			if main < 0 {
 				cfg.PtrNGpuLayers = new(-1)
@@ -112,7 +123,7 @@ func (l *Llama) preparePlacement(cfg model.Config) (model.Config, error) {
 	}
 	if cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate() && cfg.SpeculationMode() != model.SpeculationDisabled && cfg.PtrDraftModel.NGpuLayers() != -1 {
 		draft := *cfg.PtrDraftModel
-		draft.Devices, draft.TensorSplit, err = resolvePlacement(gpus, draft.Devices, draft.TensorSplit)
+		draft.Devices, draft.TensorSplit, err = resolvePlacement(gpus, draft.Devices, draft.TensorSplit, true)
 		if err != nil {
 			return cfg, fmt.Errorf("draft: %w", err.cause)
 		}
@@ -130,7 +141,7 @@ func (l *Llama) preparePlacement(cfg model.Config) (model.Config, error) {
 	return cfg, nil
 }
 
-func resolvePlacement(available []devices.DeviceInfo, names []string, split []float32) ([]string, []float32, *placementError) {
+func resolvePlacement(available []devices.DeviceInfo, names []string, split []float32, planGPU bool) ([]string, []float32, *placementError) {
 	names = slices.Clone(names)
 	if len(names) == 0 {
 		// Native automatic placement prefers RPC devices, then local discrete
@@ -152,30 +163,33 @@ func resolvePlacement(available []devices.DeviceInfo, names []string, split []fl
 	if len(split) > 0 && len(split) != len(names) {
 		return nil, nil, &placementError{devices: true, split: true, cause: fmt.Errorf("placement: devices[%d] != tensor split[%d]: %w", len(names), len(split), resman.ErrInvalidPlan)}
 	}
-	var sum float32
 	for _, weight := range split {
 		if weight < 0 || math.IsNaN(float64(weight)) || math.IsInf(float64(weight), 0) {
 			return nil, nil, &placementError{split: true, cause: fmt.Errorf("placement: invalid tensor split: %w", resman.ErrInvalidPlan)}
 		}
-		sum += weight
 	}
+	automatic := planGPU && !hasSplit(split)
 	weights := slices.Clone(split)
-	if sum == 0 {
+	if automatic {
 		weights = make([]float32, len(names))
 	}
 	for i, name := range names {
 		index := slices.IndexFunc(available, func(device devices.DeviceInfo) bool { return device.Name == name })
+		if index < 0 && !planGPU && (strings.EqualFold(name, "hip") || strings.EqualFold(name, "rocm")) {
+			index = slices.IndexFunc(available, func(device devices.DeviceInfo) bool { return device.Type == "gpu_rocm" })
+		}
 		if index < 0 {
 			return nil, nil, &placementError{devices: true, cause: fmt.Errorf("placement: device[%s]: %w", name, resman.ErrUnknownDevice)}
 		}
-		if slices.Contains(names[:i], name) {
+		names[i] = available[index].Name
+		if slices.Contains(names[:i], names[i]) {
 			return nil, nil, &placementError{devices: true, cause: fmt.Errorf("placement: duplicate device[%s]: %w", name, resman.ErrInvalidPlan)}
 		}
-		if sum == 0 {
+		if automatic {
 			weights[i] = float32(available[index].FreeBytes)
 		}
 	}
-	if sum == 0 {
+	if automatic {
 		var free float32
 		for _, weight := range weights {
 			free += weight

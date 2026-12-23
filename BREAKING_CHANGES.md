@@ -6,6 +6,7 @@
   - [Thinking Defaults](#v1335-thinking-defaults)
   - [Embedding Vectors and Sequence Requests](#v1335-embedding-vectors-and-sequence-requests)
   - [AutoTune Placement and Precision](#v1335-autotune-placement-and-precision)
+  - [Zero RAM Budgets](#v1335-zero-ram-budgets)
   - [Automatic Drafter Selection](#v1335-automatic-drafter-selection)
   - [IMC Cache Hit Logs](#v1335-imc-cache-hit-logs)
   - [Chat Integer Parameters](#v1335-chat-integer-parameters)
@@ -136,6 +137,19 @@ To keep a quantized cache, set `cache-type-k: q8_0` and `cache-type-v: q8_0`.
 For CPU-only execution, set `ngpu-layers: -1`. For partial offload, specify
 the number of GPU layers. SDK callers can use `model.WithCacheTypeK`,
 `model.WithCacheTypeV`, and `model.WithNGpuLayers`.
+
+### v1.33.5: Zero RAM Budgets
+
+When Kronk knows the system RAM size, `budget-percent` values from 1 through 5
+now reject any load that needs RAM, including CPU-only loads. Kronk subtracts
+five percentage points for headroom. Previously, the pool treated the resulting
+zero budget as unlimited. If the RAM size is unknown, the pool still applies
+no RAM limit.
+
+Choose a percentage above 5 that fits your workload after headroom, or set
+`--budget-percent=0` to restore the defaults (85% of RAM and 100% of dedicated
+VRAM). The equivalent settings are `KRONK_POOL_BUDGET_PERCENT`,
+`kms.pool.budget-percent`, and the SDK's `BudgetPercent`.
 
 ### v1.33.5: Automatic Drafter Selection
 
