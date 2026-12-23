@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
@@ -31,9 +32,13 @@ func decisionLabelTokens(labelAt func(uint32) (string, error), encode func(strin
 }
 
 func decisionMetadataLabels(labelAt func(uint32) (string, error), encode func(string) []llama.Token) ([]llama.Token, []string, error) {
+	return readDecisionLabels(modelprofile.DecisionContractFor("").MaxChoiceOptions, labelAt, encode)
+}
+
+func readDecisionLabels(limit int, labelAt func(uint32) (string, error), encode func(string) []llama.Token) ([]llama.Token, []string, error) {
 	var tokens []llama.Token
 	var labels []string
-	for i := range maxChoiceOptions {
+	for i := range limit {
 		label, err := labelAt(uint32(i))
 		if err != nil {
 			return nil, nil, fmt.Errorf("read decision label %d: %w", i, err)
@@ -52,6 +57,7 @@ func decisionMetadataLabels(labelAt func(uint32) (string, error), encode func(st
 }
 
 func decisionAlphabetLabels(encode func(string) []llama.Token) ([]llama.Token, []string) {
+	maxChoiceOptions := modelprofile.DecisionContractFor("").MaxChoiceOptions
 	var tokens []llama.Token
 	var labels []string
 	appendLabel := func(label string) {

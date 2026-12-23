@@ -54,6 +54,7 @@ func TestDecisionProtocol(t *testing.T) {
 		{"PplxDecider", "pplx-decider", DecisionProtocolPplxDecider, false},
 		{"GraniteSwitch", "granite-switch", DecisionProtocolGraniteSwitch, false},
 		{"H2OLightning", "h2o-lightning", DecisionProtocolH2OLightning, false},
+		{"NvidiaNemotronDecision", "nvidia-nemotron-decision", DecisionProtocolNvidiaNemotronDecision, false},
 		{"Lfm2D1", "lfm2-d1", DecisionProtocolLfm2D1, false},
 		{"Lfm2D1Omni", "lfm2-d1-omni", DecisionProtocolLfm2D1Omni, false},
 		{"Lfm3D1", "lfm3-d1", DecisionProtocolLfm3D1, false},

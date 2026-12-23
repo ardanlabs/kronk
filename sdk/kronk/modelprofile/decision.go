@@ -16,8 +16,22 @@ type decisionValue struct {
 type Decision struct {
 	Type          string
 	maxHeadTokens string
+	stateEndToken decisionValue
 	temperatures  map[string]decisionValue
 	scoreBiases   map[string]decisionValue
+}
+
+// StateEndToken returns the optional separator between state and question.
+// The boolean distinguishes a full prompt from a declared token, including zero.
+func (d Decision) StateEndToken() (int32, bool, error) {
+	if d.stateEndToken.key == "" {
+		return 0, false, nil
+	}
+	id, err := strconv.ParseUint(d.stateEndToken.value, 10, 31)
+	if err != nil {
+		return 0, true, fmt.Errorf("invalid %s: %w", d.stateEndToken.key, err)
+	}
+	return int32(id), true, nil
 }
 
 // MaxHeadTokens returns the maximum number of tokens accepted by a decision
@@ -80,6 +94,9 @@ func ResolveDecision(metadata map[string]string, architecture string) Decision {
 	}
 
 	for key, value := range metadata {
+		if key == prefix+"state_end_token_id" {
+			decision.stateEndToken = decisionValue{key: key, value: value}
+		}
 		if suffix, ok := strings.CutPrefix(key, temperaturePrefix); ok {
 			decision.temperatures[suffix] = decisionValue{key: key, value: value}
 		}

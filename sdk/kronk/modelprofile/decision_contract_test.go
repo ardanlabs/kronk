@@ -8,6 +8,21 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 )
 
+func TestDecisionStateEndToken(t *testing.T) {
+	metadata := map[string]string{"other.decision.state_end_token_id": "12"}
+	if _, ok, err := modelprofile.ResolveDecision(metadata, "mistral3").StateEndToken(); ok || err != nil {
+		t.Fatalf("absent separator: got declared=%t, %v", ok, err)
+	}
+	for _, value := range []string{"0", "101", "", "-1", "2147483648"} {
+		metadata["mistral3.decision.state_end_token_id"] = value
+		id, ok, err := modelprofile.ResolveDecision(metadata, "mistral3").StateEndToken()
+		valid := value == "0" || value == "101"
+		if !ok || (err == nil) != valid || valid && strconv.Itoa(int(id)) != value {
+			t.Errorf("separator %q: got %d, declared=%t, %v", value, id, ok, err)
+		}
+	}
+}
+
 func TestDecisionContracts(t *testing.T) {
 	for _, tt := range []struct {
 		protocol string
@@ -22,6 +37,7 @@ func TestDecisionContracts(t *testing.T) {
 		{"pplx-decider", modelprofile.DecisionExecution{}},
 		{"granite-switch", modelprofile.DecisionExecution{}},
 		{"h2o-lightning", modelprofile.DecisionExecution{}},
+		{"nvidia-nemotron-decision", modelprofile.DecisionExecution{Batch: modelprofile.DecisionBatchWholePrompt, NonCausal: true}},
 		{"lfm2-d1", modelprofile.DecisionExecution{}},
 		{"lfm2-d1-omni", modelprofile.DecisionExecution{Batch: modelprofile.DecisionBatchWholePrompt, SingleSequence: true, NonCausal: true, Embeddings: true, AllTokenOutputs: true}},
 		{"laya", modelprofile.DecisionExecution{Batch: modelprofile.DecisionBatchPhysical, Embeddings: true, AllTokenOutputs: true}},
@@ -38,7 +54,7 @@ func TestDecisionContracts(t *testing.T) {
 			if contract.Execution != tt.want {
 				t.Errorf("Execution: got %+v, want %+v", contract.Execution, tt.want)
 			}
-			if want := tt.protocol == "vllm-d3" || tt.protocol == "h2o-lightning"; contract.InstructionsOptional != want {
+			if want := tt.protocol == "vllm-d3" || tt.protocol == "h2o-lightning" || tt.protocol == "nvidia-nemotron-decision"; contract.InstructionsOptional != want {
 				t.Errorf("InstructionsOptional: got %t, want %t", contract.InstructionsOptional, want)
 			}
 			for _, bucket := range []struct {
@@ -70,6 +86,7 @@ func TestDecisionTemperaturePrecision(t *testing.T) {
 		{"pplx-decider", 32}, {"lfm2-d1", 32}, {"lfm3-d1", 32},
 		{"granite-switch", 32},
 		{"h2o-lightning", 32},
+		{"nvidia-nemotron-decision", 32},
 		{"lfm2-d1-omni", 32},
 		{"lfm3-d1-omni", 32},
 		{"vllm-decision2", 32}, {"vllm-d3", 32}, {"lev", 64},

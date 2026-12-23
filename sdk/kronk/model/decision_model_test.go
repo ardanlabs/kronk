@@ -52,6 +52,7 @@ func TestDecisionModels(t *testing.T) {
 		{model.DecisionProtocolLfm3D1, "LiquidAI/d1-2B-Q4_K_M"},
 		{model.DecisionProtocolLfm3D1Omni, "LiquidAI/d1-Omni-2B-Q8_0"},
 		{model.DecisionProtocolVllmD3, "ggml-org/vllm-d3-edge-Q8_0"},
+		{model.DecisionProtocolNvidiaNemotronDecision, "ggml-org/NVIDIA-Nemotron-3.5-Decision-8B-Q4_K_M"},
 		{model.DecisionProtocolVllmDecision2, "vllm-sr/Decision-2.0-Kai-0.6B-Q8_0"},
 	} {
 		t.Run(fixture.protocol.String()+"/"+fixture.modelID, func(t *testing.T) {

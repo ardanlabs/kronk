@@ -298,7 +298,19 @@ func inputFromProfile(profile modelprofile.Profile, shards [][]gguf.TensorInfo, 
 		SWAFull:                     cfg.SWAFull,
 		VTransposed:                 cfg.VTransposed,
 	}
+	input.ApplyDecisionBatch(modelprofile.DecisionContractFor(profile.Decision.Type).Execution)
 	return input
+}
+
+// ApplyDecisionBatch sizes the shared attention mask for multi-sequence,
+// non-causal prompts. Each batch can attend over the entire unified cache.
+func (input *Input) ApplyDecisionBatch(execution modelprofile.DecisionExecution) {
+	if execution.Batch != modelprofile.DecisionBatchWholePrompt || !execution.NonCausal || execution.SingleSequence {
+		return
+	}
+	input.NBatch, input.NUBatch = input.ContextWindow, input.ContextWindow
+	input.KVUnified = true
+	input.OutputRows = max(modelprofile.DecisionMaxLogitOutputs, input.Slots)
 }
 
 // configureArchitectureInput wires estimator-owned preparation without another

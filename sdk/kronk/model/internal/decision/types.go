@@ -178,14 +178,15 @@ type DecisionResponse struct {
 	Usage   DecisionUsage             `json:"usage"`
 }
 
-const maxChoiceOptions = 255
-
 // ValidateRequest validates questions against the selected protocol's contract.
 // Encoded image media validation belongs to the caller.
 func ValidateRequest(req DecisionRequest, protocol string) error {
 	contract := modelprofile.DecisionContractFor(protocol)
 	if len(req.Questions) == 0 {
 		return fmt.Errorf("%w: questions must not be empty", ErrDecisionRequest)
+	}
+	if contract.MaxQuestions > 0 && len(req.Questions) > contract.MaxQuestions {
+		return fmt.Errorf("%w: at most %d questions allowed, got %d", ErrDecisionRequest, contract.MaxQuestions, len(req.Questions))
 	}
 
 	seen := make(map[string]bool, len(req.Questions))
@@ -207,7 +208,7 @@ func ValidateRequest(req DecisionRequest, protocol string) error {
 
 		switch question.Type {
 		case DecisionQuestionTypeChoice:
-			if err := validateDecisionChoice(question, contract.MinChoiceOptions); err != nil {
+			if err := validateDecisionChoice(question, contract.MinChoiceOptions, contract.MaxChoiceOptions); err != nil {
 				return err
 			}
 
@@ -226,9 +227,9 @@ func ValidateRequest(req DecisionRequest, protocol string) error {
 	return nil
 }
 
-func validateDecisionChoice(question DecisionQuestion, minOptions int) error {
-	if len(question.Options) < minOptions || len(question.Options) > maxChoiceOptions {
-		return fmt.Errorf("%w: choice question %q needs %d to %d options, got %d", ErrDecisionRequest, question.ID, minOptions, maxChoiceOptions, len(question.Options))
+func validateDecisionChoice(question DecisionQuestion, minOptions, maxOptions int) error {
+	if len(question.Options) < minOptions || len(question.Options) > maxOptions {
+		return fmt.Errorf("%w: choice question %q needs %d to %d options, got %d", ErrDecisionRequest, question.ID, minOptions, maxOptions, len(question.Options))
 	}
 
 	seen := make(map[string]bool, len(question.Options))

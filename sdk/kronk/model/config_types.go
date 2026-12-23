@@ -551,6 +551,9 @@ var (
 	// DecisionProtocolH2OLightning identifies the H2O Lightning label-readout protocol.
 	DecisionProtocolH2OLightning = newDecisionProtocol("h2o-lightning")
 
+	// DecisionProtocolNvidiaNemotronDecision identifies NVIDIA's masked decision protocol.
+	DecisionProtocolNvidiaNemotronDecision = newDecisionProtocol("nvidia-nemotron-decision")
+
 	// DecisionProtocolLfm2D1 identifies the LFM2 grouped-label protocol.
 	DecisionProtocolLfm2D1 = newDecisionProtocol("lfm2-d1")
 

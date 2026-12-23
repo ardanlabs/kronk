@@ -27,6 +27,21 @@ func TestH2OLightningProtocolDetection(t *testing.T) {
 	}
 }
 
+func TestNemotronDecisionProtocolDetection(t *testing.T) {
+	metadata := map[string]string{"general.architecture": "mistral3", "general.name": "NVIDIA-Nemotron-3.5-8B"}
+	if got := detectDecisionProtocol(DecisionProtocol{}, arch.Resolve(metadata)); !got.IsZero() {
+		t.Errorf("ordinary Nemotron: got %v, want no decision protocol", got)
+	}
+	metadata["mistral3.decision.type"] = "nvidia-nemotron-decision"
+	profile := arch.Resolve(metadata)
+	if got := detectDecisionProtocol(DecisionProtocol{}, profile); !got.Equal(DecisionProtocolNvidiaNemotronDecision) {
+		t.Errorf("detected protocol: got %v, want nvidia-nemotron-decision", got)
+	}
+	if got := detectDecisionProtocol(DecisionProtocolJevStyle, profile); !got.Equal(DecisionProtocolJevStyle) {
+		t.Errorf("override: got %v, want jev-style", got)
+	}
+}
+
 func TestLFM2D1OmniProtocolDetection(t *testing.T) {
 	profile := arch.Resolve(map[string]string{
 		"general.architecture": "lfm2",

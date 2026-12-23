@@ -722,7 +722,7 @@ func calculateProfile(p profileInput, contextWindow, slots int64) vram.Result {
 	}
 
 	k, v := p.cacheTypeK.ToVRAMType(), p.cacheTypeV.ToVRAMType()
-	return vram.Calculate(vram.Input{
+	input := vram.Input{
 		WeightLoading:               p.weightLoading,
 		LazyTable:                   p.lazyTable,
 		Architecture:                p.architecture,
@@ -787,7 +787,9 @@ func calculateProfile(p profileInput, contextWindow, slots int64) vram.Result {
 		KVCacheOnCPU:                p.kvCacheOnCPU,
 		SWAFull:                     p.swaFull,
 		VTransposed:                 profileVTransposed(p),
-	})
+	}
+	input.ApplyDecisionBatch(p.decisionExecution)
+	return vram.Calculate(input)
 }
 
 func profileVTransposed(p profileInput) bool {
