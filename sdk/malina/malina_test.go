@@ -15,6 +15,7 @@ import (
 type fakeBackend struct {
 	entered chan struct{}
 	release chan struct{}
+	stop    func()
 	err     error
 	mu      sync.Mutex
 	running int
@@ -46,7 +47,11 @@ func (fb *fakeBackend) GenerateVideo(context.Context, model.VideoParams) (model.
 	return model.GeneratedVideo{FPS: 1}, fb.err
 }
 
-func (fb *fakeBackend) Stop() {}
+func (fb *fakeBackend) Stop() {
+	if fb.stop != nil {
+		fb.stop()
+	}
+}
 
 func (fb *fakeBackend) Unload() error {
 	fb.mu.Lock()

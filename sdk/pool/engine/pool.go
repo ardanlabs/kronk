@@ -90,7 +90,7 @@ type Pool[H loader.Handle] struct {
 	cancelLoads  context.CancelFunc
 	loads        sync.WaitGroup
 	shuttingDown bool
-	shutdownMu   sync.Mutex // Serializes rejected handle cleanup across Shutdown calls.
+	cleanup      chan struct{} // One shutdown worker can own rejected handles at a time.
 	ticketsMu    sync.Mutex
 	tickets      map[string]*poolTicket
 	pendingLoads int // Slots held by loads in progress or awaiting cleanup; guarded by ticketsMu.
@@ -147,6 +147,7 @@ func New[H loader.Handle](cfg Config, l loader.Loader[H]) (*Pool[H], error) {
 		resman:       cfg.Resman,
 		loadsCtx:     loadsCtx,
 		cancelLoads:  cancelLoads,
+		cleanup:      make(chan struct{}, 1),
 		tickets:      make(map[string]*poolTicket),
 		rejected:     make(map[string]rejectedLoad),
 		evictionErrs: make(map[string]error),
@@ -236,12 +237,13 @@ func (c *Pool[H]) InvalidateSync(ctx context.Context, key string) error {
 }
 
 // Shutdown invalidates every entry, retries rejected loads' cleanup and waits
-// for eviction callbacks to drain. Honors the supplied context deadline; if none is
-// set, defaults to a 45s timeout to match prior behavior.
+// for eviction callbacks to drain. The caller waits up to its deadline (45s by
+// default). Cleanup continues if a load outlives that deadline.
 func (c *Pool[H]) Shutdown(ctx context.Context) error {
+	const shutdownTimeout = 45 * time.Second
 	if _, exists := ctx.Deadline(); !exists {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 45*time.Second)
+		ctx, cancel = context.WithTimeout(ctx, shutdownTimeout)
 		defer cancel()
 	}
 
@@ -253,24 +255,29 @@ func (c *Pool[H]) Shutdown(ctx context.Context) error {
 	c.clearEvictionErrors()
 	c.cache.InvalidateAll()
 
+	// A previous worker can outlive its caller. Wait here so timed-out
+	// retries don't accumulate workers behind a blocked native unload.
+	select {
+	case c.cleanup <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	loadsDone := make(chan error, 1)
 	go func() {
+		defer func() { <-c.cleanup }()
 		c.loads.Wait()
 
-		// Catch handles that completed loading as shutdown began.
-		c.cache.InvalidateAll()
-
-		// No load can modify rejected now. A previous Shutdown may still
-		// be unloading a handle after its caller timed out.
-		c.shutdownMu.Lock()
-		defer c.shutdownMu.Unlock()
+		// No load can modify rejected now. Give late handles a chance to
+		// release their reservations even if the caller has stopped waiting.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+		defer cancel()
 		var errs []error
 		for key := range c.rejected {
-			if ctx.Err() != nil {
-				loadsDone <- ctx.Err()
-				return
+			if err := cleanupCtx.Err(); err != nil {
+				errs = append(errs, err)
+				break
 			}
-			if err := c.unloadRejected(ctx, key); err != nil {
+			if err := c.unloadRejected(cleanupCtx, key); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -366,21 +373,24 @@ func (c *Pool[H]) unloadRejected(ctx context.Context, key string) error {
 	return nil
 }
 
-// storeLoaded commits a newly loaded handle, consuming the slot held for its
-// load, and reports whether the pool is still accepting acquisitions. During shutdown the handle is stored only so
-// the regular eviction path can unload it and release its reservation.
+// storeLoaded publishes the handle or leaves it and its pending slot for
+// Shutdown to clean up after all loads drain.
 func (c *Pool[H]) storeLoaded(key string, ticket resman.Ticket, h H) bool {
 	c.lifecycleMu.Lock()
 	defer c.lifecycleMu.Unlock()
 
 	c.ticketsMu.Lock()
 	defer c.ticketsMu.Unlock()
+	if c.shuttingDown {
+		c.rejected[key] = rejectedLoad{handle: h, reservation: ticket}
+		return false
+	}
 	c.tickets[key] = &poolTicket{reservation: ticket, done: make(chan struct{})}
 	c.cache.Set(key, h)
 	c.itemsInPool.Add(1)
 	c.pendingLoads--
 
-	return !c.shuttingDown
+	return true
 }
 
 // Coldest returns an iterator that yields cached entries in LRU

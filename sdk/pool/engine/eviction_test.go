@@ -1,135 +1,107 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"testing"
 
+	"github.com/ardanlabs/kronk/sdk/pool/engine/loader"
 	"github.com/ardanlabs/kronk/sdk/pool/engine/resman"
 )
 
 const GiB int64 = 1 << 30
 
-// TestSelectEvictionVictim_SmallestFitForBudget reproduces the AGENT
-// over-eviction case the user reported: with three idle models in cache
-// and a small request that just exceeds the remaining budget, the policy
-// must pick the smallest victim that frees enough — not the largest
-// (which used to happen because the cache walks coldest-first and the
-// AGENT was the LRU entry).
-func TestSelectEvictionVictim_SmallestFitForBudget(t *testing.T) {
-	idle := []string{
-		"AGENT-LARGE", // coldest first
-		"OMNI-MEDIUM",
-		"BASE-SMALL",
+func TestSelectEvictionVictim(t *testing.T) {
+	// 114 GiB budget, 100 GiB reserved. The coldest entry is the largest.
+	m, err := resman.New(resman.Config{Snapshot: resman.Snapshot{RAMBytes: 120 * GiB}, BudgetPercent: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	idle := []string{"large", "medium", "small"}
+	for i, size := range []int64{44, 33, 23} {
+		if _, _, err := m.Reserve(resman.PlanRequest{Key: idle[i], RAMBytes: size * GiB}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	usage := resman.Usage{
-		RAMBudget: 110 * GiB,
-		RAMUsed:   100 * GiB, // 10 GiB free
-		Reservations: []resman.LoadPlan{
-			{Key: "AGENT-LARGE", RAMBytes: 44 * GiB},
-			{Key: "OMNI-MEDIUM", RAMBytes: 33 * GiB},
-			{Key: "BASE-SMALL", RAMBytes: 23 * GiB},
-		},
-	}
-
-	req := resman.PlanRequest{Key: "Qwen3-8B", RAMBytes: 14 * GiB}
-
-	victim, mode := selectEvictionVictim("budget", req, idle, usage)
-
-	if victim != "BASE-SMALL" {
-		t.Fatalf("victim got %q, want BASE-SMALL (smallest single-fit)", victim)
-	}
-	if mode != "smallest-fit" {
-		t.Fatalf("mode got %q, want smallest-fit", mode)
-	}
-}
-
-// TestSelectEvictionVictim_FallbackToColdestWhenNoSingleFit verifies the
-// LRU fallback fires when no single idle reservation can free enough RAM
-// on its own. Each of three small entries individually fails to cover the
-// deficit, so we must drop back to the coldest-idle and let the outer
-// loop call us again.
-func TestSelectEvictionVictim_FallbackToColdestWhenNoSingleFit(t *testing.T) {
-	idle := []string{"COLD", "WARM", "HOT"}
-
-	usage := resman.Usage{
-		RAMBudget: 100 * GiB,
-		RAMUsed:   95 * GiB, // 5 GiB free
-		Reservations: []resman.LoadPlan{
-			{Key: "COLD", RAMBytes: 3 * GiB},
-			{Key: "WARM", RAMBytes: 3 * GiB},
-			{Key: "HOT", RAMBytes: 3 * GiB},
-		},
-	}
-
-	req := resman.PlanRequest{RAMBytes: 20 * GiB} // deficit = 15 GiB > any single victim
-
-	victim, mode := selectEvictionVictim("budget", req, idle, usage)
-
-	if victim != "COLD" {
-		t.Fatalf("victim got %q, want COLD (LRU fallback)", victim)
-	}
-	if mode != "coldest-idle" {
-		t.Fatalf("mode got %q, want coldest-idle", mode)
+	for _, tt := range []struct {
+		name, reason string
+		idle         []string
+		need         int64
+		victim, mode string
+		wantErr      error
+	}{
+		{"smallest fit", "budget", idle, 18, "small", "smallest-fit", nil},
+		{"multiple needed", "budget", idle, 70, "large", "coldest-idle", nil},
+		{"pure cap", "cap", idle, 1, "large", "coldest-idle", nil},
+		{"no idle", "budget", nil, 18, "", "", ErrServerBusy},
+		{"no idle at cap", "cap", nil, 1, "", "", ErrServerBusy},
+		{"untracked", "budget", []string{"ghost", "small"}, 18, "small", "smallest-fit", nil},
+		{"insufficient local RAM", "budget", []string{"small", "small"}, 40, "", "", ErrServerBusy},
+		{"pressure cleared", "budget", idle, 14, "", "", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := resman.PlanRequest{Key: "new", RAMBytes: tt.need * GiB}
+			victim, mode, err := selectEvictionVictim(tt.reason, req, tt.idle, m)
+			if victim != tt.victim || mode != tt.mode || !errors.Is(err, tt.wantErr) {
+				t.Errorf("selection: got (%q, %q, %v), want (%q, %q, %v)", victim, mode, err, tt.victim, tt.mode, tt.wantErr)
+			}
+		})
 	}
 }
 
-// TestSelectEvictionVictim_CapReasonAlwaysLRU confirms cap-driven
-// evictions ignore the smallest-fit logic — cap evictions don't have a
-// deficit, only a count limit, so coldest-idle is the correct policy.
-func TestSelectEvictionVictim_CapReasonAlwaysLRU(t *testing.T) {
-	idle := []string{"COLD-BIG", "WARM-SMALL"}
-
-	usage := resman.Usage{
-		Reservations: []resman.LoadPlan{
-			{Key: "COLD-BIG", RAMBytes: 50 * GiB},
-			{Key: "WARM-SMALL", RAMBytes: 5 * GiB},
-		},
+func TestAcquireRetriesWhenForeignPressureClears(t *testing.T) {
+	m := newTestResourceManager(t)
+	foreign, _, err := m.Reserve(resman.PlanRequest{Key: "foreign", RAMBytes: 400})
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	victim, mode := selectEvictionVictim("cap", resman.PlanRequest{RAMBytes: 1 * GiB}, idle, usage)
-
-	if victim != "COLD-BIG" {
-		t.Fatalf("victim got %q, want COLD-BIG (LRU regardless of size)", victim)
+	// Simulate another pool releasing its reservation between the failed
+	// Reserve and the eviction decision. Both local models now fit.
+	log := func(_ context.Context, msg string, args ...any) {
+		if msg == "reserve" && len(args) >= 2 && args[1] == "no-capacity" {
+			m.Release(foreign)
+		}
 	}
-	if mode != "coldest-idle" {
-		t.Fatalf("mode got %q, want coldest-idle", mode)
+	p, err := New(Config{Log: log, Resman: m, MaxItems: 2}, &preparedLoader{ramBytes: 400})
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-// TestSelectEvictionVictim_NoIdleCandidates returns empty when nothing
-// is evictable. Caller translates this to ErrServerBusy.
-func TestSelectEvictionVictim_NoIdleCandidates(t *testing.T) {
-	victim, mode := selectEvictionVictim("budget", resman.PlanRequest{RAMBytes: 1 * GiB}, nil, resman.Usage{RAMBudget: 100 * GiB})
-
-	if victim != "" || mode != "" {
-		t.Fatalf("got victim=%q mode=%q, want empty", victim, mode)
+	for _, key := range []string{"old", "new"} {
+		if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: key, Key: key}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := p.GetExisting("old"); !ok {
+		t.Error("old model evicted despite concurrent release")
+	}
+	if err := p.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// TestSelectEvictionVictim_SkipsUntrackedKeys checks that an idle cache
-// entry with no matching reservation in resman is treated as size-zero
-// (and therefore can't single-fit a positive deficit). The smallest-fit
-// pass must skip it; the LRU fallback may still pick it, but only if no
-// tracked candidate fits.
-func TestSelectEvictionVictim_SkipsUntrackedKeys(t *testing.T) {
-	idle := []string{"GHOST-LRU", "TRACKED"}
-
-	usage := resman.Usage{
-		RAMBudget: 100 * GiB,
-		RAMUsed:   95 * GiB, // 5 GiB free; deficit = 5 GiB
-		Reservations: []resman.LoadPlan{
-			{Key: "TRACKED", RAMBytes: 8 * GiB},
-		},
+func TestEvictOneIdleModelInUse(t *testing.T) {
+	h := &preparedHandle{unloadErr: ErrModelInUse}
+	p, err := New(Config{
+		Log:      func(context.Context, string, ...any) {},
+		Resman:   newTestResourceManager(t),
+		MaxItems: 1,
+	}, &preparedLoader{firstHandle: h})
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	req := resman.PlanRequest{RAMBytes: 10 * GiB}
-
-	victim, mode := selectEvictionVictim("budget", req, idle, usage)
-
-	if victim != "TRACKED" {
-		t.Fatalf("victim got %q, want TRACKED (only sized candidate that fits deficit)", victim)
+	if _, err := p.Acquire(t.Context(), loader.LoadRequest{ModelID: "old", Key: "old"}); err != nil {
+		t.Fatal(err)
 	}
-	if mode != "smallest-fit" {
-		t.Fatalf("mode got %q, want smallest-fit", mode)
+	_, err = p.Acquire(t.Context(), loader.LoadRequest{ModelID: "new", Key: "new"})
+	if !errors.Is(err, ErrServerBusy) || !errors.Is(err, ErrModelInUse) {
+		t.Errorf("Acquire: got %v, want ErrServerBusy and ErrModelInUse", err)
+	}
+	if got, ok := p.GetExisting("old"); !ok || got != h {
+		t.Error("old handle was not restored")
+	}
+	h.unloadErr = nil
+	if err := p.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }

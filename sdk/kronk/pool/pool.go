@@ -36,6 +36,9 @@ import (
 // the core sentinel so errors.Is works across both packages.
 var ErrServerBusy = engine.ErrServerBusy
 
+// ErrModelInUse reports that an active request prevented model eviction.
+var ErrModelInUse = engine.ErrModelInUse
+
 // ErrNoCapacity is returned when a request's memory footprint can never
 // fit in the configured budget on this hardware, even on an empty pool
 // (e.g. an over-spec'd context window). It is the pool's public

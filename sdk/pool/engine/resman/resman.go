@@ -11,6 +11,7 @@ package resman
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -169,32 +170,39 @@ func (m *Manager) UnifiedMemory() bool {
 	return m.unifiedMemory
 }
 
-// Reserve atomically plans and commits a reservation. On success it returns a
-// ticket that must be passed to Release when the model is unloaded. On
-// failure the manager state is unchanged.
-func (m *Manager) Reserve(req PlanRequest) (Ticket, LoadPlan, error) {
+func (m *Manager) validateLocked(req PlanRequest) error {
 	if req.Key == "" {
-		return Ticket{}, LoadPlan{}, fmt.Errorf("reserve: key required: %w", ErrInvalidPlan)
+		return fmt.Errorf("reserve: key required: %w", ErrInvalidPlan)
 	}
 	if req.VRAMBytes < 0 || req.RAMBytes < 0 {
-		return Ticket{}, LoadPlan{}, fmt.Errorf("reserve: bytes must be non-negative: %w", ErrInvalidPlan)
+		return fmt.Errorf("reserve: bytes must be non-negative: %w", ErrInvalidPlan)
 	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
 	if _, exists := m.reservations[req.Key]; exists {
-		return Ticket{}, LoadPlan{}, fmt.Errorf("reserve: key[%s]: %w", req.Key, ErrDuplicateKey)
+		return fmt.Errorf("reserve: key[%s]: %w", req.Key, ErrDuplicateKey)
 	}
+	return nil
+}
 
-	// Plan against the remaining budget on each device (budget minus what
-	// is already reserved).
+func (m *Manager) availableLocked() []int64 {
 	avail := make([]int64, len(m.devices))
 	for i := range m.devices {
 		avail[i] = m.deviceBudget[i] - m.deviceUsed[i]
 	}
+	return avail
+}
 
-	plan, err := m.planLocked(req, avail)
+// Reserve atomically plans and commits a reservation. On success it returns a
+// ticket that must be passed to Release when the model is unloaded. On
+// failure the manager state is unchanged.
+func (m *Manager) Reserve(req PlanRequest) (Ticket, LoadPlan, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.validateLocked(req); err != nil {
+		return Ticket{}, LoadPlan{}, err
+	}
+
+	plan, err := m.planLocked(req, m.availableLocked())
 	if err != nil {
 		return Ticket{}, LoadPlan{}, err
 	}
@@ -210,6 +218,7 @@ func (m *Manager) Reserve(req PlanRequest) (Ticket, LoadPlan, error) {
 	m.ramUsed += plan.RAMBytes
 	m.reservations[req.Key] = plan
 
+	plan.Per = slices.Clone(plan.Per)
 	return Ticket{Key: req.Key}, plan, nil
 }
 
@@ -271,6 +280,7 @@ func (m *Manager) Usage() Usage {
 	}
 
 	for _, p := range m.reservations {
+		p.Per = slices.Clone(p.Per)
 		out.Reservations = append(out.Reservations, p)
 	}
 
@@ -278,6 +288,79 @@ func (m *Manager) Usage() Usage {
 }
 
 // =============================================================================
+
+// ReclaimCandidate identifies one reservation to release from idle, ordered
+// coldest first. An empty key with no error means req fits already. A single
+// release is preferred; ErrNoCapacity means even releasing all idle keys
+// cannot help. This is advisory: retry Reserve after each actual release.
+func (m *Manager) ReclaimCandidate(req PlanRequest, idle []string) (key string, single bool, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if err := m.validateLocked(req); err != nil {
+		return "", false, err
+	}
+
+	// Only scratch balances change. Every trial uses the same reservations
+	// and the same per-device placement and RAM checks as Reserve.
+	avail, used := m.availableLocked(), m.ramUsed
+	check := func() error {
+		if _, err := m.planLocked(req, avail); err != nil {
+			return err
+		}
+		return m.checkRAM(req.RAMBytes, used)
+	}
+	if check() == nil {
+		return "", false, nil
+	}
+
+	adjust := func(p LoadPlan, direction int64) {
+		used -= direction * p.RAMBytes
+		for _, a := range p.Per {
+			avail[a.Index] += direction * a.Bytes
+		}
+	}
+
+	// Prefer the smallest sufficient reservation, breaking ties by age.
+	var best LoadPlan
+	var candidates []LoadPlan
+	seen := make(map[string]bool, len(idle))
+	for _, k := range idle {
+		p, ok := m.reservations[k]
+		if !ok || seen[k] {
+			continue
+		}
+		seen[k] = true
+		candidates = append(candidates, p)
+		adjust(p, 1)
+		if check() == nil && (best.Key == "" || max(p.RAMBytes, p.VRAMBytes) < max(best.RAMBytes, best.VRAMBytes)) {
+			best = p
+		}
+		adjust(p, -1)
+	}
+	if best.Key != "" {
+		return best.Key, true, nil
+	}
+
+	// If all releases suffice, put back the hottest entries first wherever
+	// placement still succeeds. The coldest remaining release is necessary
+	// for this feasible set, even when several GPUs could host the load.
+	for _, p := range candidates {
+		adjust(p, 1)
+	}
+	if err := check(); err != nil {
+		return "", false, err
+	}
+	var coldest string
+	for _, p := range slices.Backward(candidates) {
+		adjust(p, -1)
+		if check() != nil {
+			adjust(p, 1)
+			coldest = p.Key
+		}
+	}
+	return coldest, false, nil
+}
 
 // RAMFeasible reports whether req fits the RAM budget with no reservations.
 // An unknown RAM total imposes no limit, unlike a known zero budget.

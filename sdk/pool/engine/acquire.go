@@ -31,6 +31,9 @@ func handleReady(h loader.Handle) bool {
 // after Acquire returns.
 func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error) {
 	var zero H
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
 	start := time.Now()
 	ctx, span := otel.AddSpan(ctx, "pool-acquire")
 	defer span.End()
@@ -182,7 +185,6 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		}
 
 		if accepted := c.storeLoaded(req.Key, ticket, h); !accepted {
-			c.cache.Invalidate(req.Key)
 			return zero, ErrPoolClosed
 		}
 
@@ -199,29 +201,37 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 	}
 
 	sfStart := time.Now()
-	var result any
+	var result H
 	var err error
 	var shared bool
 	for range 2 {
+		if err = ctx.Err(); err != nil {
+			break
+		}
 		resultC := c.loadGroup.DoChan(req.Key, load)
 		select {
 		case <-ctx.Done():
 			err = ctx.Err()
 		case r := <-resultC:
-			result, err = r.Val, r.Err
+			err = r.Err
 			shared = shared || r.Shared
 		}
-		if err != nil || !shared && handleReady(result.(H)) {
+		if err != nil {
 			break
 		}
 
-		// A handle can close or be evicted before the flight returns.
-		// Use the current ready entry or retry once.
-		if entry, ok := c.cache.GetEntryQuietly(req.Key); ok && handleReady(entry.Value) {
-			result = entry.Value
+		// Even a lone waiter can race invalidation between publication and
+		// delivery. Use the current ready entry or retry once.
+		c.lifecycleMu.Lock()
+		if c.shuttingDown {
+			c.lifecycleMu.Unlock()
+			err = ErrPoolClosed
 			break
 		}
-		if err = ctx.Err(); err != nil {
+		entry, ok := c.cache.GetEntryQuietly(req.Key)
+		c.lifecycleMu.Unlock()
+		if ok && handleReady(entry.Value) {
+			result = entry.Value
 			break
 		}
 		err = ErrServerBusy
@@ -257,7 +267,7 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		return zero, err
 	}
 
-	return result.(H), nil
+	return result, nil
 }
 
 // reserveWithEviction reserves the request's memory footprint with the

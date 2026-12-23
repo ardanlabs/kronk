@@ -51,6 +51,8 @@ func TestFromSDK(t *testing.T) {
 		{name: "bucky model not found", err: buckymodels.ErrModelNotFound, code: NotFound},
 		{name: "malina model not found", err: malinamodels.ErrModelNotFound, code: NotFound},
 		{name: "server busy", err: kronkpool.ErrServerBusy, code: Unavailable},
+		{name: "explicit unload in use", err: kronkpool.ErrModelInUse, code: FailedPrecondition},
+		{name: "capacity victim in use", err: fmt.Errorf("%w: %w", kronkpool.ErrServerBusy, kronkpool.ErrModelInUse), code: Unavailable},
 		{name: "pool no capacity", err: kronkpool.ErrNoCapacity, code: ResourceExhausted},
 		{name: "resource manager no capacity", err: resman.ErrNoCapacity, code: ResourceExhausted},
 		{name: "hugging face not found", err: hf.ErrNotFound, code: NotFound},

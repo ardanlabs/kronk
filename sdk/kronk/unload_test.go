@@ -24,6 +24,9 @@ func TestUnloadRetryAfterFailure(t *testing.T) {
 
 		checkClosed := func() {
 			t.Helper()
+			if krn.Ready() {
+				t.Error("Ready: got true after shutdown started, want false")
+			}
 			if _, err := krn.acquireAdmission(ctx); err == nil {
 				krn.releaseAdmission()
 				t.Error("admitted a request after shutdown started")
@@ -92,13 +95,22 @@ func TestUnloadCanceledWhileActive(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	err := krn.Unload(ctx)
-	krn.releaseAdmission()
-	if !errors.Is(err, context.Canceled) {
+	if err := krn.Unload(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Unload: got %v, want context canceled", err)
 	}
 
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	err := krn.Unload(expired)
+	krn.releaseAdmission()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Unload: got %v, want deadline exceeded", err)
+	}
+
 	// The engine never started shutting down, so the handle is still usable.
+	if !krn.Ready() {
+		t.Error("Ready: got false after active request timeout, want true")
+	}
 	if _, err := krn.acquireAdmission(t.Context()); err != nil {
 		t.Fatalf("admission after canceled wait: %v", err)
 	}

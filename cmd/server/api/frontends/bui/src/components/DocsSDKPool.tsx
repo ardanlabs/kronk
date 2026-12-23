@@ -381,6 +381,14 @@ export default function DocsSDKPool() {
           <div className="card" id="variables">
             <h3>Variables</h3>
 
+            <div className="doc-section" id="var-errmodelinuse">
+              <h4>ErrModelInUse</h4>
+              <pre className="code-block">
+                <code>{`var ErrModelInUse = engine.ErrModelInUse`}</code>
+              </pre>
+              <p className="doc-description">ErrModelInUse reports that an active request prevented model eviction.</p>
+            </div>
+
             <div className="doc-section" id="var-errnocapacity">
               <h4>ErrNoCapacity</h4>
               <pre className="code-block">
@@ -457,6 +465,7 @@ export default function DocsSDKPool() {
             <div className="doc-index-section">
               <a href="#variables" className="doc-index-header">Variables</a>
               <ul>
+                <li><a href="#var-errmodelinuse">ErrModelInUse</a></li>
                 <li><a href="#var-errnocapacity">ErrNoCapacity</a></li>
                 <li><a href="#var-errserverbusy">ErrServerBusy</a></li>
               </ul>

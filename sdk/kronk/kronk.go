@@ -216,6 +216,15 @@ func (krn *Kronk) BatchEngineSnapshot() (model.BatchEngineSnapshot, bool) {
 	return krn.model.BatchEngineSnapshot()
 }
 
+// Ready reports whether the handle is open for admission. A timeout waiting
+// for active requests leaves it ready, but a failed model shutdown does not.
+func (krn *Kronk) Ready() bool {
+	krn.shutdown.Lock()
+	defer krn.shutdown.Unlock()
+
+	return krn.state == modelReady
+}
+
 // Unload waits for active requests to finish and releases the model. If the
 // wait times out, the handle remains usable. Once model shutdown starts, the
 // handle rejects new requests. If shutdown fails, retry Unload with a fresh
