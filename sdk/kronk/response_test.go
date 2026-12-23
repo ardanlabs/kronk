@@ -826,7 +826,7 @@ func TestResponsesMetadata(t *testing.T) {
 	if _, exists := d["instructions"]; exists {
 		t.Fatal("normalization no longer consumes instructions")
 	}
-	ss := streamState{d: request, params: extractInputParams(request), tools: extractTools(d)}
+	ss := streamState{d: responseStreamRequest(request)}
 	responses := []ResponseResponse{
 		*ss.start()[0].Response,
 		toChatResponseToResponses(model.ChatResponse{}, request),

@@ -1,7 +1,6 @@
 package kronk
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -15,8 +14,6 @@ type streamState struct {
 	responseID      string
 	createdAt       int64
 	modelID         string
-	tools           []any
-	params          inputParams
 	d               model.D
 	seq             int
 	nextOutputIndex int
@@ -28,11 +25,27 @@ type streamState struct {
 	reasoningID     string
 	reasoningIndex  int
 	fcItems         []ResponseOutputItem
-	fcIDs           []string
 	fcOutputIndexes []int
-	fcArgsAccum     []string
-	toolCallsSeenID map[string]int
-	terminal        model.ChatResponse
+	terminal        ResponseResponse
+	finishReason    string
+	errorText       string
+}
+
+// responseStreamRequest snapshots only the fields echoed by the stream. The
+// producer must not retain the caller's history or reread mutable request maps.
+func responseStreamRequest(d model.D) model.D {
+	echo := make(model.D)
+	for _, key := range []string{
+		"temperature", "top_p", "tool_choice", "truncation", "max_output_tokens",
+		"max_tokens", "parallel_tool_calls", "store", "instructions", "user",
+		"metadata", "reasoning", "reasoning_effort", "grammar", "json_schema",
+		"response_format", "text", "tools",
+	} {
+		if value, ok := d[key]; ok {
+			echo[key] = value
+		}
+	}
+	return echo.Clone()
 }
 
 func (ss *streamState) errorEvent(err error) ResponseStreamEvent {
@@ -59,6 +72,11 @@ func (ss *streamState) start() []ResponseStreamEvent {
 	ss.seq++
 
 	resp2 := ss.buildInProgressResponse()
+	// The terminal event needs its own mutable metadata, not the request
+	// snapshot or either of the responses about to be published.
+	ss.terminal = ss.buildInProgressResponse()
+	ss.d = nil
+
 	events = append(events, ResponseStreamEvent{
 		Type:           "response.in_progress",
 		SequenceNumber: ss.seq,
@@ -72,13 +90,18 @@ func (ss *streamState) start() []ResponseStreamEvent {
 func (ss *streamState) process(chatResp model.ChatResponse) []ResponseStreamEvent {
 	if len(chatResp.Choices) == 0 {
 		if chatResp.Usage != nil {
-			ss.terminal.Usage = chatResp.Usage
+			ss.terminal.Usage = responseUsage(chatResp.Usage)
 		}
 		return nil
 	}
 	choice := chatResp.Choices[0]
-	if choice.FinishReason() != "" {
-		ss.terminal = chatResp
+	if reason := choice.FinishReason(); reason != "" {
+		ss.finishReason = reason
+		ss.terminal.Model = chatResp.Model
+		ss.terminal.Usage = responseUsage(chatResp.Usage)
+		if reason == model.FinishReasonError {
+			ss.errorText = responseMessage(choice).Content
+		}
 	}
 
 	var events []ResponseStreamEvent
@@ -105,16 +128,13 @@ func (ss *streamState) process(chatResp model.ChatResponse) []ResponseStreamEven
 
 func (ss *streamState) complete() []ResponseStreamEvent {
 	var events []ResponseStreamEvent
-	if len(ss.terminal.Choices) == 0 {
+	finalResp := ss.terminal
+	if ss.finishReason == "" {
 		err := fmt.Errorf("responses: stream closed without a finish reason: %w", io.ErrUnexpectedEOF)
-		failure := model.ChatResponseErr(ss.responseID, model.ObjectChatUnknown, ss.modelID, 0, err, model.Usage{})
-		failure.Usage = ss.terminal.Usage
-		ss.terminal = failure
+		ss.finishReason = model.FinishReasonError
+		ss.errorText = err.Error()
 	}
-
-	finalResp := toChatResponseToResponses(ss.terminal, ss.d)
-	finalResp.ID = ss.responseID
-	finalResp.CreatedAt = ss.createdAt
+	finalResp.finish(ss.finishReason, ss.errorText)
 
 	if ss.reasoningID != "" {
 		events = append(events, ss.finalizeReasoningItem(finalResp.Status)...)
@@ -124,8 +144,7 @@ func (ss *streamState) complete() []ResponseStreamEvent {
 	}
 	events = append(events, ss.finalizeToolCalls(finalResp.Status)...)
 
-	// Rebuild output items from streaming state so IDs and arguments
-	// match what was already streamed to the client.
+	// Use the published indexes, IDs and serialized arguments directly.
 	output := make([]ResponseOutputItem, ss.nextOutputIndex)
 	if ss.reasoningID != "" {
 		output[ss.reasoningIndex] = ResponseOutputItem{
@@ -146,8 +165,6 @@ func (ss *streamState) complete() []ResponseStreamEvent {
 	}
 	for i, fcItem := range ss.fcItems {
 		fcItem.Status = finalResp.Status
-		a := ss.fcArgsAccum[i]
-		fcItem.Arguments = &a
 		output[ss.fcOutputIndexes[i]] = fcItem
 	}
 	finalResp.Output = output
@@ -162,28 +179,13 @@ func (ss *streamState) complete() []ResponseStreamEvent {
 }
 
 func (ss *streamState) buildInProgressResponse() ResponseResponse {
-	return ResponseResponse{
-		ID:               ss.responseID,
-		Object:           "response",
-		CreatedAt:        ss.createdAt,
-		Status:           "in_progress",
-		Model:            ss.modelID,
-		Output:           []ResponseOutputItem{},
-		Instructions:     ss.params.Instructions,
-		MaxOutputTokens:  ss.params.MaxOutputTokens,
-		ParallelToolCall: ss.params.ParallelToolCalls,
-		Reasoning:        ss.params.Reasoning,
-		Store:            ss.params.Store,
-		Temperature:      ss.params.Temperature,
-		Text:             ss.params.Text,
-		ToolChoice:       ss.params.ToolChoice,
-		Tools:            ss.tools,
-		TopP:             ss.params.TopP,
-		Truncation:       ss.params.Truncation,
-		Usage:            ResponseUsage{},
-		User:             ss.params.User,
-		Metadata:         ss.params.Metadata,
-	}
+	resp := responseMetadata(ss.d)
+	resp.ID = ss.responseID
+	resp.CreatedAt = ss.createdAt
+	resp.Status = "in_progress"
+	resp.Model = ss.modelID
+	resp.Output = []ResponseOutputItem{}
+	return resp
 }
 
 func (ss *streamState) handleReasoningDelta(delta string) []ResponseStreamEvent {
@@ -302,7 +304,7 @@ func (ss *streamState) emitMessageItemAdded() []ResponseStreamEvent {
 		Type:           "response.content_part.added",
 		SequenceNumber: ss.seq,
 		ItemID:         ss.msgID,
-		OutputIndex:    &outputIndex,
+		OutputIndex:    new(outputIndex),
 		ContentIndex:   &contentIndex,
 		Part:           &contentPart,
 	})
@@ -312,57 +314,32 @@ func (ss *streamState) emitMessageItemAdded() []ResponseStreamEvent {
 }
 
 func (ss *streamState) handleToolCalls(toolCalls []model.ResponseToolCall) []ResponseStreamEvent {
-	if ss.toolCallsSeenID == nil {
-		ss.toolCallsSeenID = make(map[string]int)
-	}
-
 	var events []ResponseStreamEvent
 
+	// Message.ToolCalls contains complete calls, not fragments keyed by ID.
 	for _, tc := range toolCalls {
-		idx, seen := ss.toolCallsSeenID[tc.ID]
-		if !seen {
-			idx = len(ss.fcItems)
-			ss.toolCallsSeenID[tc.ID] = idx
+		item := responseFunctionCall(tc, "in_progress")
+		outIdx := ss.nextOutputIndex
+		ss.nextOutputIndex++
+		ss.fcItems = append(ss.fcItems, item)
+		ss.fcOutputIndexes = append(ss.fcOutputIndexes, outIdx)
 
-			fcID := fmt.Sprintf("call_%s", uuid.New().String())
-			ss.fcIDs = append(ss.fcIDs, fcID)
-			ss.fcArgsAccum = append(ss.fcArgsAccum, "")
-			ss.fcOutputIndexes = append(ss.fcOutputIndexes, ss.nextOutputIndex)
-			ss.nextOutputIndex++
+		added := item
+		added.Arguments = new("")
+		events = append(events, ResponseStreamEvent{
+			Type:           "response.output_item.added",
+			SequenceNumber: ss.seq,
+			OutputIndex:    new(outIdx),
+			Item:           &added,
+		})
+		ss.seq++
 
-			emptyArgs := ""
-			fcItem := ResponseOutputItem{
-				Type:      "function_call",
-				ID:        fcID,
-				CallID:    tc.ID,
-				Name:      tc.Function.Name,
-				Status:    "in_progress",
-				Arguments: &emptyArgs,
-			}
-			ss.fcItems = append(ss.fcItems, fcItem)
-
-			outIdx := ss.fcOutputIndexes[idx]
-			events = append(events, ResponseStreamEvent{
-				Type:           "response.output_item.added",
-				SequenceNumber: ss.seq,
-				OutputIndex:    &outIdx,
-				Item:           &fcItem,
-			})
-			ss.seq++
-		}
-
-		args, _ := json.Marshal(map[string]any(tc.Function.Arguments))
-		argsDelta := string(args)
-
-		ss.fcArgsAccum[idx] = argsDelta
-
-		outIdx := ss.fcOutputIndexes[idx]
 		events = append(events, ResponseStreamEvent{
 			Type:           "response.function_call_arguments.delta",
 			SequenceNumber: ss.seq,
-			ItemID:         ss.fcIDs[idx],
-			OutputIndex:    &outIdx,
-			Delta:          argsDelta,
+			ItemID:         item.ID,
+			OutputIndex:    new(outIdx),
+			Delta:          *item.Arguments,
 		})
 		ss.seq++
 	}
@@ -390,8 +367,8 @@ func (ss *streamState) finalizeMessageItem(status string) []ResponseStreamEvent 
 		Type:           "response.content_part.done",
 		SequenceNumber: ss.seq,
 		ItemID:         ss.msgID,
-		OutputIndex:    &outputIndex,
-		ContentIndex:   &contentIndex,
+		OutputIndex:    new(outputIndex),
+		ContentIndex:   new(contentIndex),
 		Part:           &contentPart,
 	})
 	ss.seq++
@@ -408,7 +385,7 @@ func (ss *streamState) finalizeMessageItem(status string) []ResponseStreamEvent 
 	events = append(events, ResponseStreamEvent{
 		Type:           "response.output_item.done",
 		SequenceNumber: ss.seq,
-		OutputIndex:    &outputIndex,
+		OutputIndex:    new(outputIndex),
 		Item:           &outputItem,
 	})
 	ss.seq++
@@ -425,20 +402,19 @@ func (ss *streamState) finalizeToolCalls(status string) []ResponseStreamEvent {
 		events = append(events, ResponseStreamEvent{
 			Type:           "response.function_call_arguments.done",
 			SequenceNumber: ss.seq,
-			ItemID:         ss.fcIDs[i],
+			ItemID:         fcItem.ID,
 			OutputIndex:    &outIdx,
 			Name:           fcItem.Name,
-			Arguments:      ss.fcArgsAccum[i],
+			Arguments:      *fcItem.Arguments,
 		})
 		ss.seq++
 
 		fcItem.Status = status
-		a := ss.fcArgsAccum[i]
-		fcItem.Arguments = &a
+		fcItem.Arguments = new(*fcItem.Arguments)
 		events = append(events, ResponseStreamEvent{
 			Type:           "response.output_item.done",
 			SequenceNumber: ss.seq,
-			OutputIndex:    &outIdx,
+			OutputIndex:    new(outIdx),
 			Item:           &fcItem,
 		})
 		ss.seq++

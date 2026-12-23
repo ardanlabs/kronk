@@ -198,6 +198,37 @@ func TestStateMachineAtEveryMarkerSplit(t *testing.T) {
 	}
 }
 
+func TestStartsAfterMultiCallWrapper(t *testing.T) {
+	var sm stateMachine
+	for _, last := range []string{"c", "b"} {
+		input := toolOpen + `{"name":"a","arguments":{"x":"1"}},{"name":"b","arguments":{"x":"2"}}` + toolClose + toolOpen + last + `(x="3")` + toolClose
+		for _, tokenAware := range []bool{false, true} {
+			for split := range len(input) + 1 {
+				sm.Reset()
+				first, _ := sm.classify(input[:split], tokenAware, false)
+				starts := sm.ToolCallDeltas()
+				second, _ := sm.classify(input[split:], tokenAware, false)
+				starts = append(starts, sm.ToolCallDeltas()...)
+				if len(starts) != 2 || starts[0].Index != 0 || starts[0].Function.Name != "a" || starts[1].Index != 2 || starts[1].Function.Name != last {
+					t.Fatalf("split %d: got starts %+v, want a:0 and %s:2", split, starts, last)
+				}
+				if starts[0].ID == "" || starts[1].ID == "" || starts[0].ID == starts[1].ID || !slices.Equal(starts, sm.StartedToolCalls()) {
+					t.Fatalf("split %d: got deltas %+v and starts %+v, want stable distinct IDs", split, starts, sm.StartedToolCalls())
+				}
+				calls := parseToolCalls(first.Content + second.Content)
+				if len(calls) != 3 {
+					t.Fatalf("split %d: got calls %+v, want 3", split, calls)
+				}
+				for i, name := range []string{"a", "b", last} {
+					if calls[i].Function.Name != name || calls[i].Function.Arguments["x"] != []string{"1", "2", "3"}[i] {
+						t.Fatalf("split %d: got calls %+v, want a(1), b(2), %s(3)", split, calls, last)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestStateMachine(t *testing.T) {
 	sm := Parser{}.NewStateMachine()
 	steps := []struct {
@@ -244,6 +275,41 @@ func TestFlushAndReset(t *testing.T) {
 	}
 }
 
+func TestFragmentedStartTiming(t *testing.T) {
+	var sm stateMachine
+	sm.Reset()
+	index := 0
+	for _, tt := range []struct {
+		input string
+		want  []string
+	}{
+		{toolOpen + `[  {"arguments":{"s":["\"}]" ]},"name":"one"},{"name":"two","arguments":{}}]`, []string{"one", "two"}},
+		{toolClose + toolOpen + `[three  (`, []string{"three"}},
+		{`s='\', fake()'), four(`, []string{"four"}},
+		{`)]` + toolClose, nil},
+	} {
+		for i := range len(tt.input) {
+			sm.Classify(tt.input[i : i+1])
+			got := sm.ToolCallDeltas()
+			if i < len(tt.input)-1 {
+				if len(got) != 0 {
+					t.Fatalf("byte %d: unexpected starts %+v", i, got)
+				}
+				continue
+			}
+			if len(got) != len(tt.want) {
+				t.Fatalf("starts: got %+v, want %v", got, tt.want)
+			}
+			for j, name := range tt.want {
+				if got[j].Index != index || got[j].Function.Name != name {
+					t.Fatalf("start: got %+v, want %s at index %d", got[j], name, index)
+				}
+				index++
+			}
+		}
+	}
+}
+
 func TestDeltaDetectionIsStructural(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -258,9 +324,10 @@ func TestDeltaDetectionIsStructural(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := toolCallNames(tt.input)
+			var discovery callDiscovery
+			got := discovery.names(tt.input)
 			if !slices.Equal(got, tt.want) {
-				t.Errorf("toolCallNames: got %v, want %v", got, tt.want)
+				t.Errorf("names: got %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -432,6 +499,7 @@ func TestNativeTokenToolPayloads(t *testing.T) {
 		{"malformed sibling", []token{open, {`f()`, false}, close, open, {`g(x=)`, false}, close}, 0},
 		{"missing closer", []token{open, {`f()`, false}}, 0},
 		{"empty sibling", []token{open, {`f()`, false}, close, open, close}, 0},
+		{"trailing reasoning", []token{open, {`f()`, false}, close, {`<think>why`, false}}, 0},
 		{"split special opener is not native", []token{{toolOpen[:5], true}, {toolOpen[5:], true}, {`f()`, false}, close}, -1},
 		{"coalesced special wrapper is not native", []token{{toolOpen + `f()` + toolClose, true}}, -1},
 		{"trailing partial reasoning marker", []token{open, {`f()`, false}, close, {`<thi`, false}}, 0},
@@ -441,20 +509,31 @@ func TestNativeTokenToolPayloads(t *testing.T) {
 			sm := Parser{}.NewStateMachine().(*stateMachine)
 			sm.SetTokenVocabulary(func(marker string) bool { return marker == toolOpen || marker == toolClose })
 			for reuse := range 2 {
-				var tooling strings.Builder
+				var tooling, literal, input strings.Builder
+				collect := func(result parsers.Result) {
+					if result.Channel != parsers.ChannelTool {
+						return
+					}
+					tooling.WriteString(result.Content)
+					if result.LiteralSet {
+						literal.WriteString(result.Literal)
+						return
+					}
+					literal.WriteString(result.Content)
+				}
 				for _, token := range tt.tokens {
+					input.WriteString(token.text)
 					result, eog := sm.ClassifyToken(token.text, token.special)
 					if eog {
 						t.Fatal("unexpected EOG")
 					}
-					if result.Channel == parsers.ChannelTool {
-						tooling.WriteString(result.Content)
-					}
+					collect(result)
 				}
 				for result := sm.Flush(); result != (parsers.Result{}); result = sm.Flush() {
-					if result.Channel == parsers.ChannelTool {
-						tooling.WriteString(result.Content)
-					}
+					collect(result)
+				}
+				if tt.want >= 0 && literal.String() != input.String() {
+					t.Errorf("literal: got %q, want %q", literal.String(), input.String())
 				}
 				if tt.want < 0 {
 					if tooling.Len() != 0 || len(sm.StartedToolCalls()) != 0 {

@@ -2,6 +2,7 @@ package toolcall
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -67,6 +68,66 @@ func tokenOutput(t *testing.T, c parsers.StateMachine, pieces ...tokenPiece) map
 		output[result.Channel] += result.Content
 	}
 	return output
+}
+
+func TestTextSpansAndNearMarkers(t *testing.T) {
+	text := strings.Repeat("界<thinkx<|tool_cal!🙂<<", 64)
+	input := text + "<think>" + text + "</think>end<to"
+	var pieces []tokenPiece
+	for i := range len(input) {
+		pieces = append(pieces, tokenPiece{input[i : i+1], false})
+	}
+	for _, stream := range [][]tokenPiece{{{input, false}}, pieces} {
+		got := tokenOutput(t, tokenMachine(t), stream...)
+		if got[parsers.ChannelAnswer] != text+"end<to" || got[parsers.ChannelReasoning] != text || got[parsers.ChannelTool] != "" {
+			t.Fatalf("%d pieces: got %v, want unchanged spans and trailing prefix", len(stream), got)
+		}
+	}
+}
+
+func TestQueueDrainAndReset(t *testing.T) {
+	var sm stateMachine
+	sm.Reset()
+	for _, input := range []string{"a", strings.Repeat("<thinkx!", 1024)} {
+		if got := testing.AllocsPerRun(100, func() { sm.ClassifyToken(input, false) }); got != 0 {
+			t.Fatalf("%d-byte text: got %v allocations, want 0", len(input), got)
+		}
+	}
+	for range 2 {
+		first, _ := sm.Classify("a<think>b</think>c")
+		second, _ := sm.Classify("<think>d</think>e")
+		got := [...]parsers.Result{first, second, sm.Flush(), sm.Flush(), sm.Flush(), sm.Flush()}
+		want := [...]parsers.Result{
+			{Channel: parsers.ChannelAnswer, Content: "a"},
+			{Channel: parsers.ChannelReasoning, Content: "b"},
+			{Channel: parsers.ChannelAnswer, Content: "c"},
+			{Channel: parsers.ChannelReasoning, Content: "d"},
+			{Channel: parsers.ChannelAnswer, Content: "e"}, {},
+		}
+		if got != want {
+			t.Fatalf("drain: got %+v, want %+v", got, want)
+		}
+	}
+	sm.Classify("a<tool_call>{}</tool_call>")
+	sm.Reset()
+	if sm.Flush() != (parsers.Result{}) {
+		t.Fatal("reset retained queue or tool content")
+	}
+}
+
+func TestParser_EscapeRepairPreservesSiblings(t *testing.T) {
+	for _, key := range []string{"mode", "dry-run"} {
+		input := `<tool_call>{"name":"f","arguments":{"path":"C:\\","` + key + `":"safe","pattern":"\q"}}</tool_call>`
+		want := parsers.ToolCallArguments{"path": `C:\`, key: "safe", "pattern": `\q`}
+		for split := 0; split <= len(input); split++ {
+			got := tokenOutput(t, tokenMachine(t), tokenPiece{input[:split], false}, tokenPiece{input[split:], false})
+			calls := (Parser{}).ToolCall(t.Context(), noopLog, got[parsers.ChannelTool])
+			if len(calls) != 1 || calls[0].Status != 0 || calls[0].Function.Name != "f" || !reflect.DeepEqual(calls[0].Function.Arguments, want) {
+				t.Errorf("%s split %d: got %+v, want f with %#v", key, split, calls, want)
+				break
+			}
+		}
+	}
 }
 
 func TestParser_TokenMarkerProvenanceEverySplit(t *testing.T) {
@@ -207,6 +268,43 @@ func TestParser_TokenNativeCloserRequiresProvenance(t *testing.T) {
 		calls := (Parser{}).ToolCall(t.Context(), noopLog, got[parsers.ChannelTool])
 		if len(calls) != 1 || calls[0].Status != 2 {
 			t.Fatalf("fragmented special closer split %d: got %+v, want failure", split, calls)
+		}
+	}
+}
+
+func TestToolLiteralEverySplit(t *testing.T) {
+	const body = `{"name":"echo","arguments":{"text":"<empty-tool-call>"}}`
+	for _, tt := range []struct{ input, want string }{
+		{"<tool_call>" + body + "</tool_call><tool_call>bad</tool_call>", body + "bad"},
+		{"<tool_call></tool_call>", ""},
+		{"<|tool_call> \t<tool_call|>", " \t"},
+		{"<tool_call>", ""},
+		{"<tool_call>" + body + "</tool", body + "</tool"},
+		{"<tool_call>" + body + "</tool_call>junk", body + "junk"},
+		{"<tool_call>" + body + "</tool_call><tool", body + "<tool"},
+	} {
+		for split := range len(tt.input) + 1 {
+			sm := Parser{}.NewStateMachine().(*stateMachine)
+			var literal string
+			collect := func(result parsers.Result) {
+				if result == (parsers.Result{}) {
+					return
+				}
+				if result.Channel != parsers.ChannelTool || !result.LiteralSet {
+					t.Fatalf("%q split %d: got %+v, want tool literal", tt.input, split, result)
+				}
+				literal += result.Literal
+			}
+			for _, piece := range []string{tt.input[:split], tt.input[split:]} {
+				result, _ := sm.ClassifyToken(piece, false)
+				collect(result)
+			}
+			for result := sm.Flush(); result != (parsers.Result{}); result = sm.Flush() {
+				collect(result)
+			}
+			if literal != tt.want {
+				t.Fatalf("%q split %d: got %q, want %q", tt.input, split, literal, tt.want)
+			}
 		}
 	}
 }

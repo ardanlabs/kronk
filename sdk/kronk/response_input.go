@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 )
@@ -75,7 +76,7 @@ func extractInputParams(d model.D) inputParams {
 		params.User = &v
 	}
 	if metadata, ok := responseObject(d["metadata"]); ok {
-		params.Metadata = metadata
+		params.Metadata = metadata.Clone()
 	}
 	reasoning, _ := responseObject(d["reasoning"])
 	effort := reasoning["effort"]
@@ -166,6 +167,9 @@ func responseTextFormat(d model.D) ResponseTextFormat {
 			format.Name = "response"
 		}
 		format.Description, _ = config["description"].(string)
+		if schema != nil {
+			schema = schema.Clone()
+		}
 		format.Schema = &schema
 		if strict, ok := config["strict"].(bool); ok {
 			format.Strict = &strict
@@ -176,39 +180,49 @@ func responseTextFormat(d model.D) ResponseTextFormat {
 
 func responsesToolChoice(value any) any {
 	choice, ok := responseObject(value)
-	if !ok || choice["type"] != "function" {
+	if !ok {
 		return value
 	}
 	function, ok := responseObject(choice["function"])
-	if !ok {
-		return value
-	}
 	name, _ := function["name"].(string)
-	if name == "" {
-		return value
+	if ok && choice["type"] == "function" && name != "" {
+		return model.D{"type": "function", "name": name}
 	}
-	return model.D{"type": "function", "name": name}
+	return choice.Clone()
+}
+
+// Use the same declarations for prompt preparation and echoed metadata when
+// SDK callers decode JSON directly into model.D.
+func responseRequest(d model.D) model.D {
+	items, ok := d["tools"].([]any)
+	if !ok {
+		return d
+	}
+
+	tools := make([]model.D, len(items))
+	for i, item := range items {
+		obj, ok := responseObject(item)
+		if !ok {
+			return d
+		}
+		tools[i] = model.MapToModelD(obj)
+	}
+	request := d.ShallowClone()
+	request["tools"] = tools
+	return request
 }
 
 func extractTools(d model.D) []any {
-	toolsVal, exists := d["tools"]
-	if !exists {
-		return []any{}
-	}
-
-	tools, ok := toolsVal.([]model.D)
-	if !ok {
-		return []any{}
-	}
-
+	tools, _ := d["tools"].([]model.D)
 	result := make([]any, len(tools))
 	for i, t := range tools {
-		result[i] = t
 		if function, ok := responseObject(t["function"]); ok && t["type"] == "function" {
-			flat := function.ShallowClone()
+			flat := function.Clone()
 			flat["type"] = "function"
 			result[i] = flat
+			continue
 		}
+		result[i] = t.Clone()
 	}
 
 	return result
@@ -420,6 +434,14 @@ func normalizeResponsesItems(d model.D) error {
 				callID, _ := fc["call_id"].(string)
 				name, _ := fc["name"].(string)
 				args, _ := fc["arguments"].(string)
+				switch {
+				case strings.TrimSpace(callID) == "":
+					return fmt.Errorf("%w: function_call[%d].call_id must be a nonempty string", model.ErrInvalidRequest, i)
+				case strings.TrimSpace(name) == "":
+					return fmt.Errorf("%w: function_call[%d].name must be a nonempty string", model.ErrInvalidRequest, i)
+				case !strings.HasPrefix(strings.TrimSpace(args), "{") || !json.Valid([]byte(args)):
+					return fmt.Errorf("%w: function_call[%d].arguments must be a string containing a JSON object", model.ErrInvalidRequest, i)
+				}
 
 				toolCalls = append(toolCalls, model.D{
 					"id":   callID,
@@ -442,6 +464,9 @@ func normalizeResponsesItems(d model.D) error {
 			modified = true
 
 			callID, _ := msg["call_id"].(string)
+			if strings.TrimSpace(callID) == "" {
+				return fmt.Errorf("%w: function_call_output[%d].call_id must be a nonempty string", model.ErrInvalidRequest, i)
+			}
 			output, err := functionCallOutput(msg["output"])
 			if err != nil {
 				return fmt.Errorf("function_call_output[%d]: %w", i, err)
@@ -558,7 +583,7 @@ func normalizeTools(d model.D) {
 		return
 	}
 
-	var modified bool
+	shared := true
 	for i, tool := range tools {
 		if tool["type"] != "function" {
 			continue
@@ -576,11 +601,9 @@ func normalizeTools(d model.D) {
 			continue
 		}
 
-		if !modified {
-			newTools := make([]model.D, len(tools))
-			copy(newTools, tools)
-			tools = newTools
-			modified = true
+		if shared {
+			tools = slices.Clone(tools)
+			shared = false
 		}
 
 		fn := model.D{
@@ -605,9 +628,7 @@ func normalizeTools(d model.D) {
 		}
 	}
 
-	if modified {
-		d["tools"] = tools
-	}
+	d["tools"] = tools
 }
 
 // normalizeResponsesToolChoice converts the Responses forced-function shape
@@ -682,7 +703,8 @@ func inputToMessages(input any) ([]model.D, error) {
 			}, nil
 		}
 		if docs, ok := input.([]model.D); ok {
-			return docs, nil
+			// Content normalization replaces entries in the working slice.
+			return slices.Clone(docs), nil
 		}
 		return nil, model.ErrMessagesInvalid
 	}

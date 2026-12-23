@@ -96,6 +96,8 @@ func parseQwenXML(content string) []parsers.ResponseToolCall {
 			paramValue := content[valueStart:paramClose]
 			paramValue = strings.TrimPrefix(paramValue, "\n")
 			paramValue = strings.TrimSuffix(paramValue, "\n")
+			// Restore quoted controls only after locating the value boundaries.
+			paramValue = strings.ReplaceAll(paramValue, "<\x00", "<")
 			if _, exists := args[paramName]; exists {
 				return []parsers.ResponseToolCall{failedXMLToolCall(raw,
 					fmt.Errorf("parse qwen XML: parameter %q in function %q is duplicated", paramName, name))}
@@ -166,8 +168,8 @@ func normalizeXMLArguments(toolCalls []parsers.ResponseToolCall, tools []parsers
 				continue
 			}
 
-			parsed, ok := decodeJSONValue(raw)
-			if !ok {
+			parsed, err := decodeUniqueQwenJSON(raw)
+			if err != nil {
 				continue
 			}
 
@@ -250,22 +252,6 @@ func declaredSchemaType(value any) (string, bool) {
 	}
 
 	return "", false
-}
-
-func decodeJSONValue(raw string) (any, bool) {
-	if !json.Valid([]byte(raw)) {
-		return nil, false
-	}
-
-	decoder := json.NewDecoder(strings.NewReader(raw))
-	decoder.UseNumber()
-
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return nil, false
-	}
-
-	return value, true
 }
 
 func isJSONInteger(number json.Number) bool {
@@ -389,9 +375,9 @@ func decodeUniqueQwenJSON(raw string) (any, error) {
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.UseNumber()
 
-	value, err := decodeUniqueQwenJSONValue(decoder)
+	value, err := parsers.ReadUniqueJSON(decoder)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("parse qwen JSON: %w", err)
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		if err == nil {
@@ -401,60 +387,6 @@ func decodeUniqueQwenJSON(raw string) (any, error) {
 	}
 
 	return value, nil
-}
-
-func decodeUniqueQwenJSONValue(decoder *json.Decoder) (any, error) {
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, err
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return token, nil
-	}
-
-	switch delim {
-	case '{':
-		object := make(map[string]any)
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return nil, err
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return nil, errors.New("parse qwen JSON: object key is not a string")
-			}
-			if _, exists := object[key]; exists {
-				return nil, fmt.Errorf("parse qwen JSON: duplicate key %q", key)
-			}
-			value, err := decodeUniqueQwenJSONValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			object[key] = value
-		}
-		if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
-			return nil, errors.New("parse qwen JSON: object is not closed")
-		}
-		return object, nil
-
-	case '[':
-		array := []any{}
-		for decoder.More() {
-			value, err := decodeUniqueQwenJSONValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			array = append(array, value)
-		}
-		if token, err := decoder.Token(); err != nil || token != json.Delim(']') {
-			return nil, errors.New("parse qwen JSON: array is not closed")
-		}
-		return array, nil
-	}
-
-	return nil, fmt.Errorf("parse qwen JSON: unexpected delimiter %q", delim)
 }
 
 func findJSONObjectEnd(s string) int {

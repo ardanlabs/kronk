@@ -3,6 +3,8 @@ package qwen
 import (
 	"encoding/json"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 )
@@ -26,12 +28,13 @@ type stateMachine struct {
 	toolCallBuf  strings.Builder
 	inToolCall   bool
 	wrappedTool  bool
+	frame        toolFrame
 	toolCallDone bool // After a complete call; whitespace and another opener avoid EOG.
 
 	// Retain only a possible delimiter prefix and up to two separator newlines.
 	// A decoded piece can cross channels; queue its results in emission order.
 	pending string
-	results []parsers.Result
+	results parsers.ResultQueue
 
 	// OpenAI-compatible activity deltas for tool-call starts.
 	toolCallDeltas []parsers.ResponseToolCallDelta
@@ -60,9 +63,10 @@ func (sm *stateMachine) Reset() {
 	sm.toolCallBuf.Reset()
 	sm.inToolCall = false
 	sm.wrappedTool = false
+	sm.frame = toolFrame{}
 	sm.toolCallDone = false
 	sm.pending = ""
-	sm.results = nil
+	sm.results = parsers.ResultQueue{}
 	sm.toolCallDeltas = nil
 	sm.startedCalls = nil
 	sm.deltaCallID = ""
@@ -75,7 +79,7 @@ func (sm *stateMachine) Reset() {
 // eog=true. Reset must be invoked between requests.
 func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
 	sm.consume(content, false, false)
-	return sm.nextResult(), false
+	return sm.results.Pop(), false
 }
 
 // SetTokenVocabulary resolves framing once per slot. Qwen XML tags may be
@@ -91,49 +95,61 @@ func (sm *stateMachine) SetTokenVocabulary(isSpecial func(string) bool) {
 // Delimiters absent from the special vocabulary retain text-based matching.
 func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Result, bool) {
 	sm.consume(content, true, special)
-	return sm.nextResult(), false
+	return sm.results.Pop(), false
 }
 
 func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 	tokenStart, tokenLen := len(sm.pending), len(content)
 	markerAt := func(marker string, offset int) bool {
-		return !tokenAware || !sm.specialMarkers[marker] ||
-			(special && offset == tokenStart && len(marker) == tokenLen)
+		// Only native controls can interrupt a quoted JSON string.
+		if tokenAware && sm.specialMarkers[marker] {
+			return special && offset == tokenStart && len(marker) == tokenLen
+		}
+		return !sm.inToolCall || !sm.frame.quoted
 	}
 	content = sm.pending + content
 	sm.pending = ""
 	for content != "" {
 		if sm.inToolCall {
-			// Repeated standalone opener inside an open block — skip.
-			if (content == "<tool_call>" || content == "<|tool_call>") && markerAt(content, 0) {
-				return
-			}
-			// Only newly appended bytes and the overlap can form a closer.
 			previousLen := sm.toolCallBuf.Len()
-			start := max(0, previousLen-len("</tool_call>")+1)
 			sm.toolCallBuf.WriteString(content)
-			sm.updateToolCallDeltas()
 			accumulated := sm.toolCallBuf.String()
 			markers := []string{"</function>"}
 			if sm.wrappedTool {
 				markers = []string{"</tool_call>", "<tool_call|>"}
 			}
-			end, closer := len(accumulated), ""
-			for _, marker := range markers {
-				for offset := start; offset < end; {
-					i := strings.Index(accumulated[offset:], marker)
-					if i < 0 {
-						break
+			// Check at '>' so a split closer needs no replay of quoted bytes.
+			end, closer := 0, ""
+			for i := previousLen; i < len(accumulated) && closer == ""; i++ {
+				if sm.wrappedTool {
+					sm.frame.advance(accumulated[i])
+				}
+				if accumulated[i] != '>' && accumulated[i] != '=' {
+					continue
+				}
+				if sm.frame.first != '{' && tokenAware {
+					marker := "</function>"
+					if accumulated[i] == '=' {
+						marker = "<function="
 					}
-					offset += i
-					if offset < end && markerAt(marker, offset-previousLen) {
+					offset := i + 1 - len(marker)
+					if sm.specialMarkers[marker] && strings.HasSuffix(accumulated[:i+1], marker) && !markerAt(marker, offset-previousLen) {
+						sm.frame.literalXML = append(sm.frame.literalXML, offset)
+					}
+				}
+				if accumulated[i] != '>' {
+					continue
+				}
+				for _, marker := range markers {
+					offset := i + 1 - len(marker)
+					if strings.HasSuffix(accumulated[:i+1], marker) && markerAt(marker, offset-previousLen) {
 						end, closer = offset, marker
 						break
 					}
-					offset++
 				}
 			}
 			if closer == "" {
+				sm.updateToolCallDeltas()
 				return
 			}
 			payloadEnd := end
@@ -142,15 +158,16 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 			}
 			sm.toolCallBuf.Reset()
 			sm.toolCallBuf.WriteString(accumulated[:payloadEnd])
-			sm.results = append(sm.results, sm.completeToolCall())
+			sm.updateToolCallDeltas()
+			sm.results.Push(sm.completeToolCall())
 			tokenStart -= end + len(closer) - previousLen
 			content = accumulated[end+len(closer):]
 			continue
 		}
 
-		markers := []string{"<tool_call>", "<|tool_call>", "<function="}
-		if sm.status != parsers.ChannelTool {
-			markers = append(markers, "<think>", thinkClose)
+		markers := []string{"<tool_call>", "<|tool_call>", "<function=", "<think>", thinkClose}
+		if sm.status == parsers.ChannelTool {
+			markers = markers[:3]
 		}
 		if sm.toolCallDone {
 			trimmed := strings.TrimLeft(content, " \t\r\n")
@@ -199,7 +216,13 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 			// Once tooling starts, unexpected continuation belongs to the
 			// tool parser, not answer text. Never discard a failed prefix.
 			if sm.status == parsers.ChannelTool {
-				sm.emit(content)
+				// A bare object or ordinary dedicated opener could otherwise
+				// parse as another sibling after concatenation.
+				if content[0] == '{' || (content[0] == '<' && tokenAware && sm.specialMarkers["<function="]) {
+					sm.results.Push(toolResult("!"+content, content))
+				} else {
+					sm.emit(content)
+				}
 				sm.toolCallDone = false
 				return
 			}
@@ -208,6 +231,33 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 			sm.retain(content, len(content))
 			return
 		}
+	}
+}
+
+// toolFrame tracks quotes only in JSON envelopes. Wrapped XML parameter
+// values may contain unmatched quotes without affecting their delimiters.
+type toolFrame struct {
+	discovery  nameDiscovery
+	first      byte
+	quoted     bool
+	escaped    bool
+	literalXML []int // Offsets of ordinary spellings of dedicated XML controls.
+}
+
+func (f *toolFrame) advance(c byte) {
+	if f.first == 0 && c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+		f.first = c
+	}
+	if f.first != '{' {
+		return
+	}
+	switch {
+	case f.escaped:
+		f.escaped = false
+	case f.quoted && c == '\\':
+		f.escaped = true
+	case c == '"':
+		f.quoted = !f.quoted
 	}
 }
 
@@ -224,47 +274,101 @@ func (sm *stateMachine) retain(content string, end int) {
 
 func (sm *stateMachine) emit(content string) {
 	if content != "" {
-		sm.results = append(sm.results, parsers.Result{Channel: sm.status, Content: content})
+		sm.results.Push(parsers.Result{Channel: sm.status, Content: content})
 	}
-}
-
-func (sm *stateMachine) nextResult() parsers.Result {
-	if len(sm.results) == 0 {
-		return parsers.Result{}
-	}
-	result := sm.results[0]
-	sm.results[0] = parsers.Result{}
-	sm.results = sm.results[1:]
-	return result
 }
 
 func (sm *stateMachine) startToolCall(wrapped bool, content string) {
 	sm.status = parsers.ChannelTool
 	sm.inToolCall = true
 	sm.wrappedTool = wrapped
+	sm.frame = toolFrame{}
 	sm.toolCallDone = false
 	sm.toolCallBuf.Reset()
 	sm.toolCallBuf.WriteString(content)
 	sm.deltaCallID = ""
 	sm.updateToolCallDeltas()
-	sm.results = append(sm.results, parsers.Result{Channel: parsers.ChannelTool})
+	sm.results.Push(parsers.Result{Channel: parsers.ChannelTool})
 }
 
 func (sm *stateMachine) completeToolCall() parsers.Result {
-	content := strings.Trim(sm.toolCallBuf.String(), "\n")
-	if content != "" {
-		content += "\n"
+	raw := sm.toolCallBuf.String()
+	literal := strings.Trim(raw, "\n")
+	if literal != "" {
+		literal += "\n"
+	}
+	content := literal
+	if len(sm.frame.literalXML) > 0 || (sm.frame.first != '{' && strings.Contains(raw, "<\x00")) {
+		content = strings.Trim(sm.frame.escapeXML(raw), "\n") + "\n"
+	}
+	count := frameCallCount(content)
+	if count == 0 {
+		// Neither grammar accepts '!' between calls. A lone opener or
+		// empty wrapper must also leave nonempty evidence at finish.
+		content = "!" + content
+		if sm.deltaCallID != "" {
+			count = 1
+		}
 	}
 
 	sm.toolCallBuf.Reset()
 	sm.inToolCall = false
 	sm.wrappedTool = false
 	sm.toolCallDone = true
-	if sm.deltaCallID != "" {
-		sm.deltaCallIndex++
-	}
+	// Only the first name streams, but every sibling occupies an index.
+	sm.deltaCallIndex += count
 
-	return parsers.Result{Channel: parsers.ChannelTool, Content: content}
+	return toolResult(content, literal)
+}
+
+func toolResult(content, literal string) parsers.Result {
+	result := parsers.Result{Channel: parsers.ChannelTool, Content: content}
+	if literal != content {
+		result.Literal = literal
+		result.LiteralSet = true
+	}
+	return result
+}
+
+// frameCallCount returns zero for an empty or incomplete frame.
+// JSON decoding and escape repair still belong to the terminal parser.
+func frameCallCount(content string) int {
+	content = strings.TrimLeft(content, " \t\r\n")
+	if strings.HasPrefix(content, "<function=") {
+		calls := parseQwenXML(content)
+		if calls[0].Status != 0 {
+			return 0
+		}
+		return len(calls)
+	}
+	count := 0
+	for content != "" {
+		if content[0] != '{' {
+			return 0
+		}
+		end := findJSONObjectEnd(content)
+		if end < 0 {
+			return 0
+		}
+		count++
+		content = strings.TrimLeft(content[end:], " \t\r\n")
+	}
+	return count
+}
+
+// escapeXML keeps ordinary marker text out of the terminal XML grammar. Quote
+// an existing escape too, so arbitrary parameter text survives the round trip.
+func (f *toolFrame) escapeXML(raw string) string {
+	var escaped strings.Builder
+	escaped.Grow(len(raw) + len(f.literalXML))
+	start := 0
+	for _, offset := range f.literalXML {
+		escaped.WriteString(strings.ReplaceAll(raw[start:offset], "<\x00", "<\x00\x00"))
+		escaped.WriteString("<\x00")
+		start = offset + 1
+	}
+	escaped.WriteString(strings.ReplaceAll(raw[start:], "<\x00", "<\x00\x00"))
+	return escaped.String()
 }
 
 // ToolCallDeltas drains OpenAI-compatible tool-call deltas produced by the
@@ -282,12 +386,14 @@ func (sm *stateMachine) StartedToolCalls() []parsers.ResponseToolCallDelta {
 }
 
 func (sm *stateMachine) updateToolCallDeltas() {
-	if sm.deltaCallID != "" {
+	if sm.deltaCallID != "" || sm.frame.discovery.done {
 		return
 	}
-
-	name, ok := toolCallName(sm.toolCallBuf.String())
-	if !ok {
+	name := sm.frame.discovery.name(sm.toolCallBuf.String())
+	if name == "" {
+		return
+	}
+	if len(sm.frame.literalXML) != 0 && sm.frame.literalXML[0] == sm.frame.discovery.start {
 		return
 	}
 
@@ -304,110 +410,98 @@ func (sm *stateMachine) updateToolCallDeltas() {
 	sm.startedCalls = append(sm.startedCalls, delta)
 }
 
-func toolCallName(content string) (string, bool) {
-	content = strings.TrimSpace(content)
-	if strings.HasPrefix(content, "<function=") {
-		nameEnd := strings.IndexByte(content, '>')
-		if nameEnd == -1 {
-			return "", false
-		}
-
-		name := strings.TrimSpace(content[len("<function="):nameEnd])
-		return name, name != ""
-	}
-	if content == "" || content[0] != '{' {
-		return "", false
-	}
-
-	nameStart, ok := jsonFieldValueStart(content, "name")
-	if !ok || nameStart >= len(content) || content[nameStart] != '"' {
-		return "", false
-	}
-
-	nameEnd, ok := jsonStringEnd(content, nameStart)
-	if !ok {
-		return "", false
-	}
-
-	var name string
-	if err := json.Unmarshal([]byte(content[nameStart:nameEnd]), &name); err != nil {
-		return "", false
-	}
-	name = strings.TrimPrefix(name, ".")
-
-	return name, name != ""
+// nameDiscovery resumes at the next uninspected byte. Unlike terminal parsing,
+// discovery announces the first top-level name before its object closes.
+type nameDiscovery struct {
+	start, pos, depth, quoteStart             int
+	quoted, escaped, nameKey, nameValue, done bool
 }
 
-func jsonFieldValueStart(content string, field string) (int, bool) {
-	depth := 0
-	for i := 0; i < len(content); {
-		switch content[i] {
+func (d *nameDiscovery) name(content string) string {
+	body := strings.TrimLeftFunc(content[d.start:], unicode.IsSpace)
+	d.start = len(content) - len(body)
+	if body == "" || !utf8.FullRuneInString(body) {
+		return ""
+	}
+	if body[0] == '{' {
+		return d.jsonName(body)
+	}
+	const prefix = "<function="
+	if len(body) < len(prefix) {
+		return ""
+	}
+	if !strings.HasPrefix(body, prefix) {
+		d.done = true
+		return ""
+	}
+	// Completing a split wrapper strips previously buffered closer bytes.
+	if d.pos >= len(body) {
+		return ""
+	}
+	end := strings.IndexByte(body[d.pos:], '>')
+	if end < 0 {
+		d.pos = len(body)
+		return ""
+	}
+	d.done = true
+	return strings.TrimSpace(body[len(prefix) : d.pos+end])
+}
+
+func (d *nameDiscovery) jsonName(body string) string {
+	for ; d.pos < len(body); d.pos++ {
+		c := body[d.pos]
+		if d.quoted {
+			switch {
+			case d.escaped:
+				d.escaped = false
+			case c == '\\':
+				d.escaped = true
+			case c == '"':
+				d.quoted = false
+				if d.depth != 1 {
+					continue
+				}
+				var text string
+				if err := json.Unmarshal([]byte(body[d.quoteStart:d.pos+1]), &text); err != nil {
+					d.done = true
+					return ""
+				}
+				if d.nameValue {
+					d.done = true
+					return strings.TrimPrefix(text, ".")
+				}
+				d.nameKey = text == "name"
+			}
+			continue
+		}
+		if strings.ContainsRune(" \t\r\n", rune(c)) {
+			continue
+		}
+		if d.nameValue && c != '"' {
+			d.done = true
+			return ""
+		}
+		switch c {
 		case '{':
-			depth++
-			i++
+			d.depth++
 		case '}':
-			depth--
-			i++
+			d.depth--
+		case ':':
+			d.nameValue = d.nameKey
 		case '"':
-			end, ok := jsonStringEnd(content, i)
-			if !ok {
-				return 0, false
-			}
-			if depth != 1 {
-				i = end
-				continue
-			}
-
-			var key string
-			if err := json.Unmarshal([]byte(content[i:end]), &key); err != nil {
-				return 0, false
-			}
-			i = end
-			for i < len(content) && strings.ContainsRune(" \t\r\n", rune(content[i])) {
-				i++
-			}
-			if i >= len(content) || content[i] != ':' {
-				continue
-			}
-			i++
-			for i < len(content) && strings.ContainsRune(" \t\r\n", rune(content[i])) {
-				i++
-			}
-			if key == field {
-				return i, true
-			}
-		default:
-			i++
+			d.quoted = true
+			d.quoteStart = d.pos
 		}
+		d.nameKey = false
 	}
-
-	return 0, false
-}
-
-func jsonStringEnd(content string, start int) (int, bool) {
-	escape := false
-	for i := start + 1; i < len(content); i++ {
-		if escape {
-			escape = false
-			continue
-		}
-		if content[i] == '\\' {
-			escape = true
-			continue
-		}
-		if content[i] == '"' {
-			return i + 1, true
-		}
-	}
-
-	return 0, false
+	return ""
 }
 
 // Flush drains queued channel transitions, then any unresolved delimiter prefix
 // or tool call. At final EOF a partial delimiter is ordinary channel content.
 func (sm *stateMachine) Flush() parsers.Result {
-	if len(sm.results) != 0 {
-		return sm.nextResult()
+	if result := sm.results.Pop(); result != (parsers.Result{}) {
+		return result
 	}
 	if sm.pending != "" {
 		result := parsers.Result{Channel: sm.status, Content: sm.pending}

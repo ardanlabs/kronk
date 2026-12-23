@@ -36,7 +36,7 @@ const gemmaToken = "<|\"|>"
 //  4. Apply structural fixups.
 //  5. Re-check: if valid after normalization, return.
 //  6. Key-aware repair: walk the JSON structure, find true closing quotes
-//     by scanning right-to-left for " followed by } / ] / ,"key": patterns,
+//     by scanning for " followed by } / ] / ,"key": patterns,
 //     then quote bare keys after value boundaries are unambiguous.
 //  7. Verify the result with json.Unmarshal.
 //  8. If verification fails, try trimming a trailing extra } (Gemma double-brace).
@@ -645,8 +645,7 @@ func fixMissingKeyCloseQuote(s string) string {
 // comma + key pattern, or by } / ] / end-of-string. This identifies a
 // backtick that the model used as the closing delimiter for a value that
 // was opened with <|"|>. We scan right-to-left and accept the first match
-// so the longest (most inclusive) value wins, matching findKeyAwareClosingQuote
-// semantics.
+// so the longest (most inclusive) value wins.
 //
 // The key pattern includes the malformed variant filePath": (missing opening
 // quote on the key) since fixMissingKeyOpenQuote handles that downstream.
@@ -942,7 +941,7 @@ func repairQuotes(s string) string {
 				// proper JSON escaping (only raw control chars like
 				// TAB slipped through), so \n, \t are valid JSON
 				// escapes that must be preserved as-is.
-				hasUnescapedQuotes := containsUnescapedQuote(inner)
+				hasUnescapedQuotes := nextUnescapedQuote(inner, 0) >= 0
 
 				buf.WriteByte('"')
 				for j := 0; j < len(inner); j++ {
@@ -1003,80 +1002,53 @@ func repairQuotes(s string) string {
 	return buf.String()
 }
 
-// findKeyAwareClosingQuote finds the real closing quote of a JSON string value
-// starting at position start in s (start is the index right after the opening
-// quote). It scans right-to-left for a " followed by either end-of-object
-// (} / ]), or the start of a new key-value pair (,"key": or ,key:). Keys are
-// always short identifiers — never code fragments — so this distinguishes
-// structural quotes from content quotes even when content contains patterns
-// like "1", "2" that fool simpler heuristics.
-//
-// Returns the index of the closing quote in s, or -1 if not found.
+// findKeyAwareClosingQuote preserves an already delimited string, even when
+// a later field is malformed. Only look for a more distant boundary when
+// the first unescaped quote is inside the value, as in raw source code.
 func findKeyAwareClosingQuote(s string, start int) int {
-	// Scan right-to-left so the longest (most inclusive) value wins.
-	best := -1
-
-	for k := len(s) - 1; k >= start; k-- {
-		if s[k] != '"' {
-			continue
-		}
-
-		// Skip escaped quotes.
-		if k > 0 && s[k-1] == '\\' {
-			continue
-		}
-
-		// Check what follows this quote.
+	first := nextUnescapedQuote(s, start)
+	for k := first; k >= 0; k = nextUnescapedQuote(s, k+1) {
 		j := k + 1
-
-		// Skip whitespace.
 		for j < len(s) && isWhitespace(s[j]) {
 			j++
 		}
 
 		if j >= len(s) {
-			// Quote at end of string — structural.
-			if best == -1 || k < best {
-				best = k
-			}
-			continue
+			return k
 		}
 
 		switch s[j] {
 		case '}', ']':
-			// Only treat as structural if this is the outermost closing
-			// brace/bracket — i.e., nothing but whitespace and possibly
-			// extra } from Gemma's double-brace wrapping follows it.
-			// Content like [9]string{"3"} has } inside the value, but
-			// more content follows, so it's not the JSON object end.
+			if k == first {
+				return k
+			}
+			// Source like [9]string{"3"} may have more content after }.
 			after := j + 1
 			for after < len(s) && (isWhitespace(s[after]) || s[after] == '}') {
 				after++
 			}
 			if after >= len(s) {
-				if best == -1 || k < best {
-					best = k
-				}
+				return k
 			}
-			continue
 
 		case ',':
-			// Comma — check if followed by a key (short identifier + colon).
-			if isFollowedByKey(s, j+1) {
-				if best == -1 || k < best {
-					best = k
-				}
+			// A comma alone may be part of a source expression. Never
+			// swallow a quoted sibling of an intact value, even if its
+			// key is malformed; let validation reject it instead.
+			j++
+			for j < len(s) && isWhitespace(s[j]) {
+				j++
 			}
-			continue
+			if (k == first && j < len(s) && s[j] == '"') || isFollowedByKey(s, j) {
+				return k
+			}
 		}
 	}
 
-	return best
+	return -1
 }
 
-// isFollowedByKey checks whether position j in s starts with an identifier
-// key pattern: optional whitespace, then either "identifier": or identifier:
-// where identifier is a short (≤40 char) word made of [a-zA-Z0-9_].
+// isFollowedByKey recognizes a quoted JSON key or a short bare identifier.
 func isFollowedByKey(s string, j int) bool {
 	// Skip whitespace.
 	for j < len(s) && isWhitespace(s[j]) {
@@ -1087,36 +1059,20 @@ func isFollowedByKey(s string, j int) bool {
 		return false
 	}
 
-	// Quoted key: "identifier":
 	if s[j] == '"' {
-		j++
+		end := nextUnescapedQuote(s, j+1)
+		if end < 0 || !json.Valid([]byte(s[j:end+1])) {
+			return false
+		}
+		j = end + 1
+	} else {
 		keyStart := j
 		for j < len(s) && isIdentChar(s[j]) {
 			j++
 		}
-		keyLen := j - keyStart
-		if keyLen == 0 || keyLen > 40 {
+		if keyLen := j - keyStart; keyLen == 0 || keyLen > 40 {
 			return false
 		}
-		if j < len(s) && s[j] == '"' {
-			j++
-			// Skip whitespace after closing quote.
-			for j < len(s) && isWhitespace(s[j]) {
-				j++
-			}
-			return j < len(s) && s[j] == ':'
-		}
-		return false
-	}
-
-	// Bare key: identifier:
-	keyStart := j
-	for j < len(s) && isIdentChar(s[j]) {
-		j++
-	}
-	keyLen := j - keyStart
-	if keyLen == 0 || keyLen > 40 {
-		return false
 	}
 
 	// Skip whitespace before colon.
@@ -1233,14 +1189,16 @@ func isIdentChar(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
 }
 
-// containsUnescapedQuote returns true if s contains at least one " that is not
-// preceded by a backslash. This indicates the model produced raw source code
-// without JSON escaping its string values.
-func containsUnescapedQuote(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] == '"' && (i == 0 || s[i-1] != '\\') {
-			return true
+// nextUnescapedQuote skips escape pairs so only an odd run of backslashes
+// escapes the following quote.
+func nextUnescapedQuote(s string, start int) int {
+	for i := start; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '"':
+			return i
 		}
 	}
-	return false
+	return -1
 }

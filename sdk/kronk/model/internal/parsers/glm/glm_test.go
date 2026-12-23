@@ -10,6 +10,93 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 )
 
+func BenchmarkToolDiscovery(b *testing.B) {
+	for _, size := range []int{16, 32, 64} {
+		frame := `<tool_call>first<arg_key>x</arg_key><arg_value>` + strings.Repeat("x", size*1024) + `</arg_value></tool_call>`
+		for _, stream := range []bool{false, true} {
+			b.Run(fmt.Sprintf("%dKiB/stream=%t", size, stream), func(b *testing.B) {
+				b.SetBytes(int64(len(frame)))
+				var sm stateMachine
+				for b.Loop() {
+					sm.Reset()
+					for i := 0; i < len(frame); i += 16 {
+						sm.Classify(frame[i:min(i+16, len(frame))])
+						if stream {
+							sm.ToolCallDeltas()
+						}
+					}
+					if len(sm.StartedToolCalls()) != 1 {
+						b.Fatal("want one start")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestToolDiscoveryAcrossPieces(t *testing.T) {
+	var sm stateMachine
+	for _, closer := range glmClosers {
+		sm.Reset()
+		sm.Classify("<tool_call>" + strings.Repeat(" ", 1024) + "first<arg_key")
+		if got := sm.ToolCallDeltas(); len(got) != 0 {
+			t.Fatalf("partial key: got %+v, want no starts", got)
+		}
+		sm.Classify(">")
+		if got := sm.ToolCallDeltas(); len(got) != 1 || got[0].Index != 0 || got[0].Function.Name != "first" {
+			t.Fatalf("complete key: got %+v, want first at index zero", got)
+		}
+		sm.Classify("x</arg_key><arg_value>1</arg_value>" + closer[:len(closer)-1])
+		r, _ := sm.Classify("><tool_call>missing</tool_call><tool_call>second<arg_key>")
+		if got := sm.ToolCallDeltas(); r.Content == "" || len(got) != 1 || got[0].Index != 1 || got[0].Function.Name != "second" {
+			t.Fatalf("split %q: got result %+v, starts %+v, want closed frame and second only", closer, r, got)
+		}
+	}
+}
+
+func TestParser_FrameBoundaries(t *testing.T) {
+	const first = "first<arg_key>x</arg_key><arg_value>1"
+	const second = "second<arg_key>y</arg_key><arg_value>2</arg_value>"
+	for _, tokenMode := range []bool{true, false} {
+		sm := Parser{}.NewStateMachine().(*stateMachine)
+		classify := sm.Classify
+		if tokenMode {
+			classify = func(text string) (parsers.Result, bool) { return sm.ClassifyToken(text, false) }
+		}
+		a, _ := classify("<tool_call>" + first + "</tool_call>")
+		b, _ := classify("<tool_call>" + second + "</tool_call>")
+		starts := sm.StartedToolCalls()
+		calls := parseGLM(a.Content + b.Content)
+		if len(starts) != 2 || starts[0].Function.Name != "first" || starts[1].Function.Name != "second" || len(calls) != 1 || calls[0].Status != 2 || calls[0].Function.Name != "" || calls[0].Raw != first+"\n"+second+"\n" {
+			t.Fatalf("token mode %t: got starts %+v and calls %+v, want two starts and atomic failure", tokenMode, starts, calls)
+		}
+	}
+}
+
+func TestParser_ToolLiteral(t *testing.T) {
+	for _, closed := range []bool{true, false} {
+		for _, body := range []string{"", "echo<arg_key>x</arg_key><arg_value>a<b\x00l</arg_value>"} {
+			sm := Parser{}.NewStateMachine().(*stateMachine)
+			sm.ClassifyToken("<tool_call>"+body, false)
+			var r parsers.Result
+			if closed {
+				r, _ = sm.ClassifyToken("</tool_call>", false)
+			} else {
+				r = sm.Flush()
+			}
+			if !r.LiteralSet || r.Literal != body {
+				t.Fatalf("closed %t: got %+v, want literal %q", closed, r, body)
+			}
+			if closed {
+				r, _ = sm.ClassifyToken("bare<text>", false)
+				if !r.LiteralSet || r.Literal != "bare<text>" {
+					t.Fatalf("got %+v, want bare continuation", r)
+				}
+			}
+		}
+	}
+}
+
 func TestParser_TokenFraming(t *testing.T) {
 	type piece struct {
 		text    string

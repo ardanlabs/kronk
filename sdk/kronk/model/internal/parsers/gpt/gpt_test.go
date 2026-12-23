@@ -315,6 +315,65 @@ func TestParser_AnalysisToolCall(t *testing.T) {
 	}
 }
 
+func TestRoleRecipientEverySplit(t *testing.T) {
+	sm := Parser{}.NewStateMachine()
+	for _, tc := range []struct {
+		channel, recipient string
+		want               parsers.Result
+	}{
+		{"analysis", " to=functions.echo", parsers.Result{Channel: parsers.ChannelTool, Content: `.echo <|message|>{}`}},
+		{"commentary", " to=functions.echo", parsers.Result{Channel: parsers.ChannelTool, Content: `.echo <|message|>{}`}},
+		{"analysis", " to=browser", parsers.Result{Channel: parsers.ChannelReasoning, Content: `{}`}},
+		{"commentary", " to=browser", parsers.Result{}},
+	} {
+		for _, role := range []string{"<|start|>assistant", ""} {
+			for split := range len(tc.recipient) + 1 {
+				sm.Reset()
+				sm.Classify(role + tc.recipient[:split])
+				r, eog := sm.Classify(tc.recipient[split:] + "<|channel|>" + tc.channel + "<|message|>{}<|call|>")
+				flusher := sm.(parsers.StateMachineFlusher)
+				if r == (parsers.Result{}) {
+					r = flusher.Flush()
+				}
+				if !eog || r != tc.want || flusher.Flush() != (parsers.Result{}) {
+					t.Fatalf("%s %q split %d: got %+v, EOG=%v, want only %+v", tc.channel, role+tc.recipient, split, r, eog, tc.want)
+				}
+			}
+		}
+	}
+}
+
+func TestOnePayloadPerNativeMessage(t *testing.T) {
+	const payload = `{}.two <|message|>{}`
+	// Both EOF and request stop flush without delivering a native terminator.
+	for _, end := range []string{"", "<|call|>"} {
+		for split := range len(payload) + 1 {
+			sm := Parser{}.NewStateMachine()
+			consumer := sm.(parsers.TokenStateMachine)
+			consumer.ClassifyToken("<|channel|>", true)
+			consumer.ClassifyToken("commentary to=functions.one", false)
+			consumer.ClassifyToken("<|message|>", true)
+			consumer.ClassifyToken(payload[:split], false)
+			consumer.ClassifyToken(payload[split:], false)
+			if end != "" {
+				sm.(parsers.VocabEOGConsumer).ConsumeVocabEOG(end)
+			}
+			flusher := sm.(parsers.StateMachineFlusher)
+			r := flusher.Flush()
+			calls := Parser{}.ToolCall(t.Context(), nil, r.Content)
+			if r.Channel != parsers.ChannelTool || len(calls) != 1 || calls[0].Status == 0 || calls[0].Function.Name != "" {
+				t.Fatalf("end %q split %d: got %+v, calls %+v, want one failure", end, split, r, calls)
+			}
+			if end == "" && (!r.LiteralSet || r.Literal != ".one <|message|>"+payload) {
+				t.Fatalf("split %d: got %+v, want original tool text", split, r)
+			}
+			if next := flusher.Flush(); next != (parsers.Result{}) {
+				t.Fatalf("second flush: got %+v, want empty", next)
+			}
+		}
+	}
+}
+
 func TestParser_RoleRecipientToolCall(t *testing.T) {
 	c := Parser{}.NewStateMachine()
 	stream := `<|start|>assistant to=functions.get_weather<|channel|>commentary<|constrain|>json<|message|>{"location":"London"}<|call|>`

@@ -42,6 +42,67 @@ func TestNew(t *testing.T) {
 	}
 }
 
+func TestPythonTagProvenance(t *testing.T) {
+	const call = `{"name":"get_weather","parameters":{"location":"<|python_tag|>"}}`
+	sm := &stateMachine{}
+	for _, tc := range []struct {
+		name                              string
+		dedicated, native, bare, declared bool
+		want                              parsers.Channel
+	}{
+		{"literal", true, false, false, true, parsers.ChannelAnswer},
+		{"native", true, true, false, true, parsers.ChannelTool},
+		{"native undeclared", true, true, false, false, parsers.ChannelAnswer},
+		{"text", false, false, false, true, parsers.ChannelTool},
+		{"text undeclared", false, false, false, false, parsers.ChannelAnswer},
+		{"bare", true, false, true, true, parsers.ChannelTool},
+		{"bare undeclared", true, false, true, false, parsers.ChannelAnswer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sm.SetTokenVocabulary(func(string) bool { return tc.dedicated })
+			splits := len(pythonTag) + 1
+			if tc.native || tc.bare {
+				splits = 1
+			}
+			for split := range splits {
+				sm.Reset()
+				if tc.declared {
+					sm.SetTools(testTools())
+				}
+				got := map[parsers.Channel]string{}
+				feed := func(piece string, special bool) {
+					r, _ := sm.ClassifyToken(piece, special)
+					got[r.Channel] += r.Content
+				}
+				want := pythonTag + call
+				switch {
+				case tc.bare:
+					want = call
+					feed(call, false)
+				case tc.native:
+					feed(pythonTag, true)
+					feed(call, false)
+				default:
+					feed(pythonTag[:split], false)
+					feed(pythonTag[split:]+call, false)
+				}
+				for r := sm.Flush(); r != (parsers.Result{}); r = sm.Flush() {
+					got[r.Channel] += r.Content
+				}
+				if got[tc.want] != want {
+					t.Fatalf("split %d: got %q, want %v %q", split, got, tc.want, want)
+				}
+				if tc.want == parsers.ChannelTool {
+					calls := Parser{}.ToolCall(t.Context(), nil, got[tc.want])
+					if len(calls) != 1 || calls[0].Function.Arguments["location"] != pythonTag {
+						t.Fatalf("got %+v, want literal python tag argument", calls)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestBareJSONRequiresMatchingDeclaredTool(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -73,6 +134,55 @@ func TestBareJSONRequiresMatchingDeclaredTool(t *testing.T) {
 				t.Errorf("Classify: got %+v, want channel %v content %q", got, tt.channel, tt.content)
 			}
 		})
+	}
+}
+
+func TestBareJSONDiscoveryBoundary(t *testing.T) {
+	const call = `{"parameters":{"nested":[{"s":"\"}]"}]},"name":"get_weather"}`
+	var sm stateMachine
+	for _, tail := range []string{"", "extra"} {
+		sm.Reset()
+		sm.SetTools(testTools())
+		for _, c := range "  " + call + " \t" {
+			if got, _ := sm.Classify(string(c)); got != (parsers.Result{}) {
+				t.Fatalf("early result: %+v", got)
+			}
+		}
+		if tail != "" {
+			if got, _ := sm.Classify(tail); got.Channel != parsers.ChannelAnswer || got.Content != "  "+call+" \t"+tail {
+				t.Fatalf("unexpected tail result: %+v", got)
+			}
+			continue
+		}
+		if got := sm.Flush(); got.Channel != parsers.ChannelTool || got.Content != call {
+			t.Fatalf("flush: got %+v, want bare call", got)
+		}
+		sm.Classify(call)
+		if got := sm.Flush(); got.Channel != parsers.ChannelTool || got.Content != call {
+			t.Fatalf("second frame after flush: got %+v, want bare call", got)
+		}
+	}
+}
+
+func TestResultQueueReuse(t *testing.T) {
+	var sm stateMachine
+	sm.Reset()
+	if n := testing.AllocsPerRun(100, func() { sm.Classify("text") }); n != 0 {
+		t.Fatalf("plain token: got %v allocations, want zero", n)
+	}
+	for range 2 {
+		sm.Reset()
+		first, _ := sm.Classify(" <think>b</think>c")
+		second, _ := sm.Classify("d")
+		if first.Content != " " || second.Content != "b" || sm.Flush().Content != "cd" || sm.Flush() != (parsers.Result{}) {
+			t.Fatal("results not drained in order")
+		}
+	}
+	sm.Reset()
+	sm.Classify(" <think>b</think>c")
+	sm.Reset()
+	if sm.Flush() != (parsers.Result{}) {
+		t.Fatal("reset retained queue")
 	}
 }
 

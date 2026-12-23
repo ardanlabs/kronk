@@ -433,11 +433,13 @@ func convertValue(v any) any {
 			return result
 		}
 
+		// Mixed arrays can contain maps owned by the caller.
+		result := make([]any, len(val))
 		for i, elem := range val {
-			val[i] = convertValue(elem)
+			result[i] = convertValue(elem)
 		}
 
-		return val
+		return result
 
 	default:
 		return v

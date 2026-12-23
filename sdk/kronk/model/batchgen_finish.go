@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+	"uuid"
 
+	"github.com/ardanlabs/kronk/sdk/applog"
 	dflash2engine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/dflash2"
 	dsparkengine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/dspark"
 	"github.com/ardanlabs/kronk/sdk/kronk/observ/metrics"
@@ -395,7 +398,6 @@ func (e *batchEngine) flushSlotOutput(s *slot, usage *Usage) error {
 }
 
 type terminalTools struct {
-	started       []ResponseToolCallDelta
 	content       string
 	bufferedBytes int
 }
@@ -408,10 +410,11 @@ func (e *batchEngine) finishSlotTools(s *slot) (terminalTools, error) {
 	content := strings.TrimSuffix(s.finalTooling.String(), "\n")
 	if len(content) > 0 {
 
-		// Log the decoded model output captured before parser classification
-		// so tool call issues can be debugged. Only logged when insecure
-		// logging is enabled.
+		// Parser diagnostics can include the entire model output, even in
+		// error strings such as duplicate JSON keys.
+		parserLog := applog.DiscardLogger
 		if e.model.cfg.InsecureLogging() {
+			parserLog = e.model.log
 			rawContent := s.rawOutput.String()
 			if rawContent == "" {
 				rawContent = content
@@ -431,55 +434,46 @@ func (e *batchEngine) finishSlotTools(s *slot) (terminalTools, error) {
 		} else {
 			if parser, ok := e.model.parser.(ToolCallSchemaParser); ok {
 				tools, _ := s.job.d["tools"].([]D)
-				s.respToolCalls = parser.ToolCallWithSchema(ctx, e.model.log, content, tools)
+				s.respToolCalls = parser.ToolCallWithSchema(ctx, parserLog, content, tools)
 			} else {
-				s.respToolCalls = e.model.parser.ToolCall(ctx, e.model.log, content)
+				s.respToolCalls = e.model.parser.ToolCall(ctx, parserLog, content)
 			}
 
-			// Validate parsed tool call arguments produce valid JSON.
+			// Terminal errors also reach request logs and spans. Keep model
+			// data in the opt-in diagnostics only.
 			for i, tc := range s.respToolCalls {
 				if tc.Status != 0 {
-					e.model.log(ctx, "tool-call", "status", "parse-error",
-						"index", i, "func", tc.Function.Name,
-						"error", tc.Error, "raw", tc.Raw)
+					e.model.log(ctx, "tool-call", "status", "parse-error", "index", i, "parser", e.model.parser.Name())
+					parserLog(ctx, "tool-call", "status", "parse-error-detail", "index", i,
+						"func", tc.Function.Name, "error", tc.Error, "raw", tc.Raw)
 					if toolCallErr == nil {
-						toolCallErr = fmt.Errorf("model emitted an invalid tool call at index %d: %s", i, tc.Error)
+						toolCallErr = fmt.Errorf("model emitted an invalid tool call at index %d", i)
 					}
 					continue
 				}
 
+				if !s.allowsTool(tc.Function.Name) {
+					return terminalTools{}, fmt.Errorf("model emitted a function outside tool_choice at index %d", i)
+				}
+
 				if _, err := json.Marshal(map[string]any(tc.Function.Arguments)); err != nil {
-					e.model.log(ctx, "tool-call", "status", "invalid-args",
-						"index", i, "func", tc.Function.Name,
-						"error", err)
+					e.model.log(ctx, "tool-call", "status", "invalid-args", "index", i, "parser", e.model.parser.Name())
+					parserLog(ctx, "tool-call", "status", "invalid-args-detail", "index", i, "func", tc.Function.Name, "error", err)
 					s.respToolCalls[i].Status = 2
 					s.respToolCalls[i].Error = err.Error()
 					if toolCallErr == nil {
-						toolCallErr = fmt.Errorf("model emitted invalid tool call arguments at index %d: %w", i, err)
+						toolCallErr = fmt.Errorf("model emitted invalid tool call arguments at index %d", i)
 					}
 				}
 			}
 		}
 	}
 
-	var startedToolCalls []ResponseToolCallDelta
-	if s.job.params.Stream {
-		if streamer, ok := s.stateMachine.(ToolCallDeltaStreamer); ok {
-			startedToolCalls = streamer.StartedToolCalls()
-		}
-	}
-
 	if toolCallErr != nil && s.stopSource == "request-stop" {
-		valid := s.respToolCalls[:0]
-		for _, toolCall := range s.respToolCalls {
-			if toolCall.Status == 0 {
-				valid = append(valid, toolCall)
-			}
-		}
-		s.respToolCalls = valid
+		s.respToolCalls = validToolCalls(s.respToolCalls)
 	} else if toolCallErr != nil {
 		var recovered bool
-		replacement, recovered = recoverInvalidToolCallOutput(s.job.params.Stream, startedToolCalls, &s.finalContent, &s.respToolCalls)
+		replacement, recovered = recoverInvalidToolCallOutput(s.job.params.Stream, s.startedTools, &s.finalContent, &s.respToolCalls)
 		if recovered {
 			e.model.log(ctx, "tool-call", "status", "parse-error-recovered",
 				"parser", e.model.parser.Name(), "remaining", len(s.respToolCalls))
@@ -487,12 +481,17 @@ func (e *batchEngine) finishSlotTools(s *slot) (terminalTools, error) {
 		}
 	}
 
-	if toolCallErr != nil && s.finishReason != FinishReasonLength && s.stopSource != "request-stop" {
-		return terminalTools{}, toolCallErr
+	if s.finishReason != FinishReasonLength && s.stopSource != "request-stop" {
+		if toolCallErr != nil {
+			return terminalTools{}, toolCallErr
+		}
+		if s.requiredTools != nil && len(s.respToolCalls) == 0 {
+			return terminalTools{}, errors.New("model completed without the required tool call")
+		}
 	}
 
+	assignToolCallIDs(s.respToolCalls, s.startedTools)
 	return terminalTools{
-		started:       startedToolCalls,
 		content:       replacement,
 		bufferedBytes: len(content),
 	}, nil
@@ -519,7 +518,7 @@ func (e *batchEngine) deliverSlot(s *slot, usage Usage, tools terminalTools) (sl
 
 	var terminalToolCallDeltas []ResponseToolCallDelta
 	if s.job.params.Stream {
-		terminalToolCallDeltas = reconcileStartedToolCalls(s.respToolCalls, tools.started)
+		terminalToolCallDeltas = reconcileStartedToolCalls(s.respToolCalls, s.startedTools)
 	}
 
 	finalChannel := slotChannel(s)
@@ -603,19 +602,22 @@ func retainLengthTerminatedToolOutput(finishReason string, finalContent *strings
 	return lengthTerminatedToolMessage, true
 }
 
+// Clear rejected payloads from the backing array retained by the response.
+func validToolCalls(calls []ResponseToolCall) []ResponseToolCall {
+	calls = slices.DeleteFunc(calls, func(call ResponseToolCall) bool { return call.Status != 0 })
+	if len(calls) == 0 {
+		return nil
+	}
+	return calls
+}
+
 func recoverInvalidToolCallOutput(streaming bool, started []ResponseToolCallDelta, finalContent *strings.Builder, respToolCalls *[]ResponseToolCall) (string, bool) {
 	if streaming && len(started) > 0 {
 		return "", false
 	}
 
-	valid := (*respToolCalls)[:0]
-	for _, toolCall := range *respToolCalls {
-		if toolCall.Status == 0 {
-			valid = append(valid, toolCall)
-		}
-	}
-	*respToolCalls = valid
-	if len(valid) > 0 {
+	*respToolCalls = validToolCalls(*respToolCalls)
+	if len(*respToolCalls) > 0 {
 		return "", true
 	}
 
@@ -627,17 +629,42 @@ func recoverInvalidToolCallOutput(streaming bool, started []ResponseToolCallDelt
 	return delta, true
 }
 
+// Custom parsers may omit or reuse IDs. Reserve published identities before
+// assigning IDs to any calls that first appear in the terminal result.
+func assignToolCallIDs(calls []ResponseToolCall, started []ResponseToolCallDelta) {
+	if len(calls) == 0 {
+		return
+	}
+	used := make(map[string]bool, len(calls))
+	for _, start := range started {
+		used[start.ID] = true
+	}
+	for i := range calls {
+		if strings.TrimSpace(calls[i].ID) == "" || used[calls[i].ID] {
+			calls[i].ID = "call_" + uuid.New().String()
+		}
+		used[calls[i].ID] = true
+	}
+}
+
 func reconcileStartedToolCalls(toolCalls []ResponseToolCall, started []ResponseToolCallDelta) []ResponseToolCallDelta {
 	if len(toolCalls) == 0 {
 		return nil
 	}
 
 	terminal := make([]ResponseToolCallDelta, len(toolCalls))
-	matchedStarts := make([]bool, len(started))
-	nextUnannouncedIndex := 0
+	// A wrapper can contain several calls but announce only its first. Keep
+	// those gaps available, even when a later call has the same name.
+	byIndex := make(map[int]ResponseToolCallDelta, len(started))
+	displaced := make(map[string][]ResponseToolCallDelta)
 	for _, start := range started {
-		nextUnannouncedIndex = max(nextUnannouncedIndex, start.Index+1)
+		byIndex[start.Index] = start
+		name := start.Function.Name
+		if start.Index >= len(toolCalls) || toolCalls[start.Index].Function.Name != name {
+			displaced[name] = append(displaced[name], start)
+		}
 	}
+	nextUnannouncedIndex := 0
 
 	for i := range toolCalls {
 		arguments := "{}"
@@ -659,27 +686,32 @@ func reconcileStartedToolCalls(toolCalls []ResponseToolCall, started []ResponseT
 			},
 		}
 
-		startAt := -1
-		for j := range started {
-			if !matchedStarts[j] && toolCalls[i].Function.Name == started[j].Function.Name {
-				startAt = j
-				break
-			}
+		name := toolCalls[i].Function.Name
+		start, found := byIndex[i]
+		matched := found && start.Function.Name == name
+		if candidates := displaced[name]; !matched && len(candidates) > 0 {
+			start, matched = candidates[0], true
+			displaced[name] = candidates[1:]
 		}
-		if startAt == -1 {
+		if !matched {
+			for {
+				if _, reserved := byIndex[nextUnannouncedIndex]; !reserved {
+					break
+				}
+				nextUnannouncedIndex++
+			}
 			toolCalls[i].Index = nextUnannouncedIndex
 			terminal[i].Index = nextUnannouncedIndex
 			nextUnannouncedIndex++
 			continue
 		}
 
-		matchedStarts[startAt] = true
 		if toolCalls[i].Status == 0 {
-			toolCalls[i].ID = started[startAt].ID
-			toolCalls[i].Index = started[startAt].Index
+			toolCalls[i].ID = start.ID
+			toolCalls[i].Index = start.Index
 		}
 		terminal[i].ID = ""
-		terminal[i].Index = started[startAt].Index
+		terminal[i].Index = start.Index
 		terminal[i].Type = ""
 		terminal[i].Function.Name = ""
 	}

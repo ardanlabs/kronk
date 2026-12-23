@@ -2,10 +2,12 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/applog"
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	"go.opentelemetry.io/otel/trace/noop"
 )
@@ -100,6 +102,42 @@ func TestRecoverInvalidToolCallOutput(t *testing.T) {
 				t.Errorf("tool calls: got %d, want %d", len(toolCalls), tt.wantCalls)
 			}
 		})
+	}
+}
+
+type recoveryParser struct {
+	fakeParser
+	calls []ResponseToolCall
+}
+
+func (p recoveryParser) ToolCall(context.Context, applog.Logger, string) []ResponseToolCall {
+	return p.calls
+}
+
+func TestToolRecoveryReleasesRejectedCalls(t *testing.T) {
+	for _, source := range []string{"request-stop", "vocab-eog"} {
+		for _, keep := range []int{0, 2} {
+			calls := []ResponseToolCall{{ID: "a"}, {ID: "b"}, {
+				Status: 2, Raw: strings.Repeat("x", 64<<10),
+				Function: ResponseToolCallFunction{Arguments: ToolCallArguments{"rejected": true}},
+			}}
+			calls = calls[2-keep:]
+			e := batchEngine{model: &Model{parser: recoveryParser{calls: calls}, log: noopLog}}
+			s := slot{job: &chatJob{ctx: t.Context()}, stopSource: source}
+			s.finalTooling.WriteString("calls")
+			if _, err := e.finishSlotTools(&s); err != nil {
+				t.Fatal(err)
+			}
+			if keep == 0 && s.respToolCalls != nil {
+				t.Errorf("%s: empty result retained backing storage", source)
+			}
+			if keep == 2 && (len(s.respToolCalls) != 2 || s.respToolCalls[0].ID != "a" || s.respToolCalls[1].ID != "b") {
+				t.Errorf("%s: expected calls a and b in order", source)
+			}
+			if tail := calls[keep]; tail.Raw != "" || tail.Function.Arguments != nil || tail.Status != 0 {
+				t.Errorf("%s: rejected call retained %d raw bytes", source, len(tail.Raw))
+			}
+		}
 	}
 }
 
@@ -453,6 +491,131 @@ func TestProcessDecodedPieceRetainsResultOnParserEOG(t *testing.T) {
 	}
 	if got := s.completionTokens; got != 1 {
 		t.Fatalf("completionTokens: got %d, want parser-EOG piece counted", got)
+	}
+}
+
+func TestToolFrameTermination(t *testing.T) {
+	qwen := Fingerprint{Architecture: "qwen3"}
+	gpt := Fingerprint{ChatTemplate: "<|channel|> <|message|>"}
+	open := []stopPiece{{content: "<tool_call>"}}
+	unfinished := []stopPiece{
+		{content: "<|channel|>", special: true}, {content: "commentary to=functions.one"},
+		{content: "<|message|>", special: true}, {content: `{}.two <|message|>{}`},
+	}
+	for _, tc := range []struct {
+		name                 string
+		fp                   Fingerprint
+		pieces               []stopPiece
+		reason, source, want string
+	}{
+		{"empty wrapper", qwen, []stopPiece{{content: "<tool_call>\n</tool_call>"}}, FinishReasonStop, "", invalidToolCallMessage},
+		{"opener at limit", qwen, open, FinishReasonLength, "", lengthTerminatedToolMessage},
+		{"unfinished Harmony", gpt, unfinished, FinishReasonStop, "", invalidToolCallMessage},
+		{"request stop", gpt, unfinished, FinishReasonStop, "request-stop", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parser := selectDefaultParser(tc.fp)
+			e := batchEngine{model: &Model{parser: parser, log: noopLog}}
+			ch := make(chan ChatResponse, 1)
+			_, span := noop.NewTracerProvider().Tracer("test").Start(t.Context(), "finish-slot")
+			defer span.End()
+			s := slot{span: span, stateMachine: parser.NewStateMachine(), finishReason: tc.reason, stopSource: tc.source,
+				job: &chatJob{ctx: t.Context(), ch: ch, object: ObjectChatText}}
+			for _, piece := range tc.pieces {
+				if got := e.processDecodedPiece(&s, piece, -1, false); got.err != nil {
+					t.Fatal(got.err)
+				}
+			}
+			if _, err := e.finishSlotOutput(&s, Usage{}, nil); err != nil {
+				t.Fatal(err)
+			}
+			choice := (<-ch).Choices[0]
+			if choice.FinishReason() != tc.reason || choice.Message.Content != tc.want || len(choice.Message.ToolCalls) != 0 {
+				t.Errorf("got %s %+v, want %s %q without calls", choice.FinishReason(), choice.Message, tc.reason, tc.want)
+			}
+		})
+	}
+}
+
+func TestSuppressedToolOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		fp     Fingerprint
+		pieces []stopPiece
+		want   string
+	}{
+		{"native quotes", Fingerprint{Architecture: "gemma4"}, []stopPiece{
+			{content: "<|tool_call>", special: true}, {content: "call:echo{x:"}, {content: `<|"|>`, special: true},
+			{content: "a<b"}, {content: `<|"|>`, special: true}, {content: "}"}, {content: "<tool_call|>", special: true},
+		}, `call:echo{x:<|"|>a<b<|"|>}`},
+		{"ordinary separator", Fingerprint{Architecture: "mistral3"}, []stopPiece{
+			{content: "[TOOL_CALLS]", special: true}, {content: "echo[ARGS]{}"},
+		}, "[TOOL_CALLS]echo[ARGS]{}"},
+		{"missing closer", Fingerprint{ChatTemplate: `<tool_call>{"name":"echo","arguments":{}}</tool_call>`}, []stopPiece{
+			{content: "<tool_call>", special: true}, {content: `{"name":"echo","arguments":{"s":"<empty-tool-call>"}}`},
+		}, `{"name":"echo","arguments":{"s":"<empty-tool-call>"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parser := selectDefaultParser(tc.fp)
+			sm := parser.NewStateMachine().(*builtinTokenStateMachine)
+			sm.state.(parsers.TokenVocabularyStateMachine).SetTokenVocabulary(func(string) bool { return true })
+			e := batchEngine{model: &Model{parser: parser, log: noopLog}}
+			ch := make(chan ChatResponse, 16)
+			s := slot{stateMachine: sm, job: &chatJob{ctx: t.Context(), ch: ch, d: D{"tool_choice": "none"}, params: Params{Stream: true}}}
+			s.configureTools()
+			for _, piece := range tc.pieces {
+				if got := e.processDecodedPiece(&s, piece, -1, false); got.err != nil {
+					t.Fatal(got.err)
+				}
+			}
+			e.flushAllStateMachine(&s, sm)
+			close(ch)
+			var streamed strings.Builder
+			for resp := range ch {
+				delta := resp.Choices[0].Delta
+				if len(delta.ToolCallDeltas) != 0 {
+					t.Fatalf("unexpected tool delta: %+v", delta)
+				}
+				streamed.WriteString(delta.Content)
+			}
+			if streamed.String() != tc.want || s.finalContent.String() != tc.want || s.finalTooling.Len() != 0 {
+				t.Errorf("stream/final/tool: got %q/%q/%q, want %q for both answers and no tools", streamed.String(), s.finalContent.String(), s.finalTooling.String(), tc.want)
+			}
+		})
+	}
+}
+
+func TestFinishSlotToolLogging(t *testing.T) {
+	for _, raw := range []string{
+		`<tool_call>{"name":"lookup","arguments":{"privateKey":"privateValue`,
+		`<tool_call>{"name":"lookup","arguments":{"privateKey":"privateValue","privateKey":"x"}}</tool_call>`,
+	} {
+		for _, stream := range []bool{false, true} {
+			for _, insecure := range []bool{false, true} {
+				var logs strings.Builder
+				m := Model{cfg: NewConfig(WithInsecureLogging(insecure)), parser: selectDefaultParser(Fingerprint{Architecture: "qwen3"})}
+				m.log = func(_ context.Context, msg string, args ...any) {
+					fmt.Fprintln(&logs, msg, args)
+				}
+				e := batchEngine{model: &m}
+				e.speculation = speculation.NewDisabled(&e)
+				m.activeStreams.Add(1)
+				_, span := noop.NewTracerProvider().Tracer("test").Start(t.Context(), "finish-slot")
+				s := slot{active: true, span: span, stateMachine: m.parser.NewStateMachine(), finishReason: FinishReasonStop,
+					job: &chatJob{ctx: t.Context(), ch: make(chan ChatResponse, 8), params: Params{Stream: stream}, object: ObjectChatText}}
+				if got := e.processDecodedPiece(&s, stopPiece{content: raw}, -1, false); got.err != nil {
+					t.Fatal(got.err)
+				}
+				if stream && len(s.stateMachine.(ToolCallDeltaStreamer).StartedToolCalls()) != 1 {
+					t.Fatal("expected an announced tool call")
+				}
+				e.finishSlot(&s, nil)
+				got := logs.String()
+				if !strings.Contains(got, "parse-error") || strings.Contains(got, "privateKey") != insecure || strings.Contains(got, "privateValue") != insecure {
+					t.Errorf("stream=%t insecure=%t: got %s, want parse diagnostics with sensitive fields only when enabled", stream, insecure, got)
+				}
+			}
+		}
 	}
 }
 

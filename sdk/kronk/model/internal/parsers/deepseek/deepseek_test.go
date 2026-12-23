@@ -2,6 +2,7 @@ package deepseek
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,6 +50,23 @@ func TestStateMachineReasoningThenAnswer(t *testing.T) {
 	assertResult(t, sm, "plan", parsers.ChannelReasoning, "plan", false)
 	assertResult(t, sm, "</think>", parsers.ChannelNone, "", false)
 	assertResult(t, sm, "answer", parsers.ChannelAnswer, "answer", false)
+}
+
+func TestReasoningCloserBeforeDSML(t *testing.T) {
+	const block = toolCallsOpen + invokeOpen + ` name="echo">` + parameterOpen + ` name="text" string="true"></think>` + parameterClose + invokeClose + toolCallsClose
+	sm := Parser{}.NewStateMachine()
+	for split := 1; split < len(thinkClose); split++ {
+		sm.Reset()
+		assertResult(t, sm, thinkOpen+"plan"+thinkClose[:split], parsers.ChannelReasoning, "plan", false)
+		if got := sm.(parsers.ReasoningEnder).ReasoningEndMarker(); got != thinkClose {
+			t.Fatalf("split %d: got closer %q, want %q", split, got, thinkClose)
+		}
+		assertResult(t, sm, thinkClose[split:]+"answer"+block, parsers.ChannelAnswer, "answer", false)
+		got := sm.(parsers.StateMachineFlusher).Flush()
+		if got.Channel != parsers.ChannelTool || got.Content != block {
+			t.Fatalf("split %d: got %+v, want intact tool block %q", split, got, block)
+		}
+	}
 }
 
 func TestStateMachineSplitDSMLBlock(t *testing.T) {
@@ -207,6 +225,106 @@ func TestStateMachineMultipleToolBlocks(t *testing.T) {
 				t.Errorf("ToolCallDeltas: got %+v, want distinct calls at indexes 0 and 1", deltas)
 			}
 		})
+	}
+}
+
+func TestStructuralStarts(t *testing.T) {
+	for _, open := range []string{toolCallsOpen, toolCallsOpenV41} {
+		m := markersFor(open)
+		first := open + m.invokeOpen + ` name="echo">`
+		literal := m.invokeOpen + ` name="ping">`
+		body := first + m.parameterOpen + ` name="text" string="true">` + literal + m.parameterClose + m.invokeClose
+		for _, sibling := range []string{"", toolCallsOpen, toolCallsOpenV41} {
+			next := m
+			prefix := body + "\n"
+			if sibling != "" {
+				next = markersFor(sibling)
+				prefix += m.toolCallsClose + sibling
+			}
+			second := prefix + next.invokeOpen + ` name="done">`
+			input := second + next.invokeClose + next.toolCallsClose
+			for split := range len(input) + 1 {
+				var sm stateMachine
+				sm.Reset()
+				sm.SetTokenVocabulary(func(string) bool { return true })
+				a, _ := sm.ClassifyToken(input[:split], false)
+				deltas := sm.ToolCallDeltas()
+				want := 0
+				if split >= len(first) {
+					want++
+				}
+				if split >= len(second) {
+					want++
+				}
+				if len(deltas) != want {
+					t.Fatalf("split %d of %q: got starts %+v, want %d", split, input, deltas, want)
+				}
+				b, _ := sm.ClassifyToken(input[split:], false)
+				deltas = append(deltas, sm.ToolCallDeltas()...)
+				calls := parseDSML(a.Content + b.Content + sm.Flush().Content)
+				if len(calls) != 2 || calls[0].Function.Arguments["text"] != literal || len(deltas) != 2 || !slices.Equal(deltas, sm.StartedToolCalls()) {
+					t.Fatalf("split %d: got calls %+v, starts %+v, want echo(%q), done", split, calls, deltas, literal)
+				}
+				for i, name := range []string{"echo", "done"} {
+					if deltas[i].Index != i || deltas[i].Function.Name != name || calls[i].Function.Name != name {
+						t.Fatalf("split %d: got %+v and %+v, want %d %s", split, deltas[i], calls[i], i, name)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestSplitInvokeDiscovery(t *testing.T) {
+	var sm stateMachine
+	sm.Reset()
+	sm.Classify(toolCallsOpen + invokeOpen + " ")
+	for range 128 {
+		sm.Classify("                ")
+		if sm.scanAt != sm.toolCallBuf.Len() {
+			t.Fatalf("scanned to %d, want %d", sm.scanAt, sm.toolCallBuf.Len())
+		}
+	}
+	sm.Classify(`name="echo"`)
+	if got := sm.ToolCallDeltas(); len(got) != 0 {
+		t.Fatalf("premature starts: %+v", got)
+	}
+	sm.Classify(">")
+	if got := sm.ToolCallDeltas(); len(got) != 1 || got[0].Function.Name != "echo" {
+		t.Fatalf("got starts %+v, want echo", got)
+	}
+
+	sm.Reset()
+	sm.Classify(toolCallsOpen + invokeOpen + ` bad="x">`)
+	if got := testing.AllocsPerRun(100, func() { sm.Classify("x") }); got != 0 {
+		t.Errorf("invalid header: got %v allocations per piece, want 0", got)
+	}
+	sm.Classify(toolCallsClose + toolCallsOpen + invokeOpen + ` name="next">`)
+	if got := sm.ToolCallDeltas(); len(got) != 1 || got[0].Index != 0 || got[0].Function.Name != "next" {
+		t.Fatalf("got starts %+v, want next at index 0", got)
+	}
+}
+
+func TestOutputReuse(t *testing.T) {
+	var sm stateMachine
+	sm.Reset()
+	if got := testing.AllocsPerRun(100, func() { sm.Classify("plain") }); got != 0 {
+		t.Errorf("plain token: got %v allocations, want 0", got)
+	}
+	for range 2 {
+		assertResult(t, &sm, "a<think>b</think>", parsers.ChannelAnswer, "a", false)
+		assertResult(t, &sm, "c", parsers.ChannelReasoning, "b", false)
+		if got := sm.Flush(); got != (parsers.Result{Channel: parsers.ChannelAnswer, Content: "c"}) {
+			t.Fatalf("got flush %+v, want answer c", got)
+		}
+		if got := sm.Flush(); got != (parsers.Result{}) {
+			t.Fatalf("got extra result %+v after drain", got)
+		}
+	}
+	sm.Classify("a<think>old")
+	sm.Reset()
+	if sm.Flush() != (parsers.Result{}) {
+		t.Fatal("reset retained output")
 	}
 }
 

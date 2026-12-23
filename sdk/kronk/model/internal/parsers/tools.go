@@ -3,50 +3,13 @@ package parsers
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 )
 
 // D carries tool declarations and their nested schema objects.
 type D map[string]any
-
-// MapToD recursively normalizes JSON-decoded maps and arrays into D values.
-// Arrays containing only maps become []D, including empty arrays.
-func MapToD(m map[string]any) D {
-	d := make(D, len(m))
-	for k, v := range m {
-		d[k] = convertValue(v)
-	}
-	return d
-}
-
-func convertValue(v any) any {
-	switch val := v.(type) {
-	case map[string]any:
-		return MapToD(val)
-	case []any:
-		allMaps := true
-		for _, elem := range val {
-			if _, ok := elem.(map[string]any); !ok {
-				allMaps = false
-				break
-			}
-		}
-		if allMaps {
-			result := make([]D, len(val))
-			for i, elem := range val {
-				result[i] = convertValue(elem).(D)
-			}
-			return result
-		}
-		for i, elem := range val {
-			val[i] = convertValue(elem)
-		}
-		return val
-	default:
-		return v
-	}
-}
 
 // ToolCallArguments marshals as a JSON string and accepts strings or objects
 // while decoding, preserving numeric values as json.Number.
@@ -107,6 +70,62 @@ func decodeJSONWithNumber(data string, value any) error {
 		return err
 	}
 	return nil
+}
+
+// ErrDuplicateJSONKey identifies ambiguous objects that must not be repaired.
+var ErrDuplicateJSONKey = errors.New("duplicate JSON key")
+
+// ReadUniqueJSON reads one value without consuming the next frame. It returns
+// an error wrapping ErrDuplicateJSONKey for repeated keys at any depth.
+func ReadUniqueJSON(dec *json.Decoder) (any, error) {
+	token, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+
+	switch token {
+	case json.Delim('{'):
+		object := make(map[string]any)
+		for dec.More() {
+			name, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, ok := name.(string)
+			if !ok {
+				return nil, errors.New("expected JSON object key")
+			}
+			if _, exists := object[key]; exists {
+				return nil, fmt.Errorf("%w %q", ErrDuplicateJSONKey, key)
+			}
+			value, err := ReadUniqueJSON(dec)
+			if err != nil {
+				return nil, err
+			}
+			object[key] = value
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, err
+		}
+		return object, nil
+
+	case json.Delim('['):
+		array := []any{}
+		for dec.More() {
+			value, err := ReadUniqueJSON(dec)
+			if err != nil {
+				return nil, err
+			}
+			array = append(array, value)
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, err
+		}
+		return array, nil
+
+	default:
+		return token, nil
+	}
 }
 
 // ResponseToolCallFunction carries a function name and parsed arguments.

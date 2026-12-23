@@ -4,9 +4,45 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func BenchmarkDeserializeToolCallArguments(b *testing.B) {
+	for _, n := range []int{1, 32, 128} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			calls := make([]D, n)
+			for i := range calls {
+				calls[i] = D{"function": D{"arguments": `{"id":123}`}}
+			}
+			messages := []D{{"role": "assistant", "tool_calls": calls}}
+			b.ReportAllocs()
+			for b.Loop() {
+				deserializeToolCallArguments(D{"messages": messages})
+			}
+		})
+	}
+}
+
+func TestDeserializeMixedToolArguments(t *testing.T) {
+	args := []string{`{`, `{"city":"Austin"}`, `"{\"city\":\"Seattle\"}"`, `[]`}
+	calls := make([]D, len(args))
+	for i, arg := range args {
+		calls[i] = D{"function": D{"arguments": arg}}
+	}
+	d := D{"messages": []D{{"role": "assistant", "tool_calls": calls}}}
+	original := d.Clone()
+	got := deserializeToolCallArguments(d)["messages"].([]D)[0]["tool_calls"].([]D)
+	if !reflect.DeepEqual(d, original) {
+		t.Error("changed the original history")
+	}
+	for i, want := range []any{args[0], map[string]any{"city": "Austin"}, map[string]any{"city": "Seattle"}, args[3]} {
+		if value := got[i]["function"].(D)["arguments"]; !reflect.DeepEqual(value, want) {
+			t.Errorf("call %d: got %#v, want %#v", i, value, want)
+		}
+	}
+}
 
 func TestDeserializeToolCallArguments(t *testing.T) {
 	want := map[string]any{"location": "New York City, NY"}

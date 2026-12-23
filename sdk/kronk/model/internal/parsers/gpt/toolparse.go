@@ -167,7 +167,7 @@ func decodeJSONObject(data string) (parsers.ToolCallArguments, error) {
 func decodeUniqueJSON(data string) (any, error) {
 	dec := json.NewDecoder(bytes.NewBufferString(data))
 	dec.UseNumber()
-	value, err := decodeUniqueValue(dec)
+	value, err := parsers.ReadUniqueJSON(dec)
 	if err != nil {
 		return nil, err
 	}
@@ -178,58 +178,6 @@ func decodeUniqueJSON(data string) (any, error) {
 		return nil, err
 	}
 	return value, nil
-}
-
-func decodeUniqueValue(dec *json.Decoder) (any, error) {
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, err
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return tok, nil
-	}
-	switch delim {
-	case '{':
-		obj := make(map[string]any)
-		for dec.More() {
-			keyToken, err := dec.Token()
-			if err != nil {
-				return nil, err
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return nil, errors.New("object key is not a string")
-			}
-			if _, exists := obj[key]; exists {
-				return nil, fmt.Errorf("duplicate JSON key %q", key)
-			}
-			value, err := decodeUniqueValue(dec)
-			if err != nil {
-				return nil, err
-			}
-			obj[key] = value
-		}
-		if _, err := dec.Token(); err != nil {
-			return nil, err
-		}
-		return obj, nil
-	case '[':
-		values := make([]any, 0)
-		for dec.More() {
-			value, err := decodeUniqueValue(dec)
-			if err != nil {
-				return nil, err
-			}
-			values = append(values, value)
-		}
-		if _, err := dec.Token(); err != nil {
-			return nil, err
-		}
-		return values, nil
-	default:
-		return nil, errors.New("unexpected JSON delimiter")
-	}
 }
 
 func safeFunctionName(name string) bool {

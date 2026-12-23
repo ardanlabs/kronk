@@ -15,7 +15,7 @@ type stateMachine struct {
 	pending     strings.Builder
 	toolCallBuf strings.Builder
 	inToolCall  bool
-	output      []parsers.Result
+	output      parsers.ResultQueue
 	// Vocabulary policy survives Reset. Provenance is request-local.
 	specialMarkers map[string]bool
 	toolMarkers    map[int]bool
@@ -48,7 +48,7 @@ func (sm *stateMachine) Reset() {
 	sm.pending.Reset()
 	sm.toolCallBuf.Reset()
 	sm.inToolCall = false
-	sm.output = nil
+	sm.output = parsers.ResultQueue{}
 	sm.toolMarkers = nil
 	sm.tokenAware = false
 }
@@ -75,7 +75,7 @@ func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Res
 func (sm *stateMachine) classify(content string, tokenAware, special bool) (parsers.Result, bool) {
 	sm.tokenAware = sm.tokenAware || tokenAware
 	if sm.inToolCall {
-		if special && (content == toolCallsMarker || content == argsMarker) {
+		if special && (content == toolCallsMarker || content == argsMarker) && sm.specialMarkers[content] {
 			if sm.toolMarkers == nil {
 				sm.toolMarkers = make(map[int]bool)
 			}
@@ -87,7 +87,7 @@ func (sm *stateMachine) classify(content string, tokenAware, special bool) (pars
 		sm.pending.WriteString(content)
 		sm.scan(tokenAware, special, tokenStart, len(content))
 	}
-	return sm.popOutput(), false
+	return sm.output.Pop(), false
 }
 
 func (sm *stateMachine) scan(tokenAware, special bool, tokenStart, tokenLen int) {
@@ -105,7 +105,7 @@ func (sm *stateMachine) scan(tokenAware, special bool, tokenStart, tokenLen int)
 			if marker == toolCallsMarker {
 				sm.inToolCall = true
 				sm.status = parsers.ChannelTool
-				sm.toolMarkers = map[int]bool{0: true}
+				sm.toolMarkers = nil
 				sm.toolCallBuf.WriteString(marker)
 				sm.toolCallBuf.WriteString(rest)
 				return
@@ -128,12 +128,7 @@ func (sm *stateMachine) emit(content string) {
 	if content == "" {
 		return
 	}
-	result := parsers.Result{Channel: sm.status, Content: content}
-	if len(sm.output) > 0 && sm.output[len(sm.output)-1].Channel == result.Channel {
-		sm.output[len(sm.output)-1].Content += content
-		return
-	}
-	sm.output = append(sm.output, result)
+	sm.output.Append(parsers.Result{Channel: sm.status, Content: content})
 }
 
 func (sm *stateMachine) setReasoning(marker string) {
@@ -148,15 +143,6 @@ func (sm *stateMachine) setReasoning(marker string) {
 		sm.status = parsers.ChannelAnswer
 		sm.closer = ""
 	}
-}
-
-func (sm *stateMachine) popOutput() parsers.Result {
-	if len(sm.output) == 0 {
-		return parsers.Result{}
-	}
-	result := sm.output[0]
-	sm.output = sm.output[1:]
-	return result
 }
 
 func nextMarker(content string, allowed func(string, int) bool) (int, string) {
@@ -195,25 +181,29 @@ func partialMarkerSuffix(content string, allowed func(string, int) bool) int {
 // evidence so the strict full-buffer parser, rather than answer handling,
 // decides their validity.
 func (sm *stateMachine) Flush() parsers.Result {
-	if result := sm.popOutput(); result != (parsers.Result{}) {
+	if result := sm.output.Pop(); result != (parsers.Result{}) {
 		return result
 	}
 	if sm.toolCallBuf.Len() > 0 {
 		content := sm.toolCallBuf.String()
-		if sm.tokenAware {
-			_, err := parseCallsWithMarkers(content, func(marker string, offset int) bool {
-				return !sm.specialMarkers[marker] || sm.toolMarkers[offset]
-			})
+		result := parsers.Result{Channel: parsers.ChannelTool, Content: content}
+		if sm.tokenAware && (sm.specialMarkers[toolCallsMarker] || sm.specialMarkers[argsMarker]) {
+			err := scanCalls(content, func(marker string, offset int) bool {
+				// The stream scanner already admitted the opening marker.
+				return offset == 0 || !sm.specialMarkers[marker] || sm.toolMarkers[offset]
+			}, nil)
 			if errors.Is(err, errTokenProvenance) {
 				// The final parser has no token metadata. Carry failure across
 				// that boundary without allowing textual reparsing to bless it.
-				content = invalidTokenFrame + content
+				result.Literal, result.LiteralSet = content, true
+				result.Content = invalidTokenFrame + content
 			}
 			// Other syntax errors are reported by the final parser verbatim.
 		}
 		sm.toolCallBuf.Reset()
+		sm.toolMarkers = nil
 		sm.inToolCall = false
-		return parsers.Result{Channel: parsers.ChannelTool, Content: content}
+		return result
 	}
 	if sm.pending.Len() > 0 {
 		content := sm.pending.String()

@@ -22,11 +22,7 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 	s.job = job
 	s.stopGate = newStopGate(job.params.Stop)
 	job.imcUsageVersion = e.model.imcBeginRequestUsage(job.imcSession)
-	s.suppressTools = job.d["tool_choice"] == "none"
-	if stateMachine, ok := s.stateMachine.(ToolAwareStateMachine); ok {
-		tools, _ := job.d["tools"].([]D)
-		stateMachine.SetTools(tools)
-	}
+	s.configureTools()
 	s.primeReasoning(e.model.parser)
 	if job.params.MaxReasoningTokens > 0 {
 		if err := s.startReasoningBudget(e.model.parser, e.reasoningClosers); err != nil {
@@ -126,8 +122,7 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 	// Answer grammars do not constrain function-call syntax or arguments.
 	// Required and explicitly selected tools produce calls, not answer text.
 	// Tool choice has already been validated before the job reaches the slot.
-	toolMode, _, _ := parseToolChoice(job.d["tool_choice"])
-	if job.params.Grammar != "" && toolMode != "required" && toolMode != "function" {
+	if job.params.Grammar != "" && s.requiredTools == nil {
 		s.grammarSampler, err = newGrammarSampler(e.model.vocab, job.params.Grammar)
 		if err != nil {
 			e.finishSlot(s, fmt.Errorf("start-slot: %w", err))

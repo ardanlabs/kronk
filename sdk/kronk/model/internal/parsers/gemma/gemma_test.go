@@ -3,12 +3,61 @@ package gemma
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 )
+
+func BenchmarkToolDiscovery(b *testing.B) {
+	for _, size := range []int{16, 32, 64} {
+		frame := `<tool_call>call:first{x:[{"y":"` + strings.Repeat("x", size*1024) + `"}]}call:second{}</tool_call>`
+		for _, stream := range []bool{false, true} {
+			b.Run(fmt.Sprintf("%dKiB/stream=%t", size, stream), func(b *testing.B) {
+				b.SetBytes(int64(len(frame)))
+				var sm stateMachine
+				for b.Loop() {
+					sm.Reset()
+					for i := 0; i < len(frame); i += 16 {
+						sm.Classify(frame[i:min(i+16, len(frame))])
+						if stream {
+							sm.ToolCallDeltas()
+						}
+					}
+					if len(sm.StartedToolCalls()) != 2 {
+						b.Fatal("want two starts")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestToolDiscoveryAcrossPieces(t *testing.T) {
+	var sm stateMachine
+	for _, tc := range []struct{ piece, want string }{
+		{`<tool_call>ca`, ""}, {`ll:first`, ""}, {`{`, "first"},
+		{`x:[{"y":"\`, ""}, {`"}]}call:fake{}"}],z:<|`, ""},
+		{`"|>}call:fake{}<|"`, ""}, {`|>}cal`, ""}, {`l:second{`, "second"},
+		{`]call:fake{}</tool_call><tool_call>call:third{`, "third"},
+	} {
+		sm.Classify(tc.piece)
+		got := sm.ToolCallDeltas()
+		if tc.want == "" && len(got) == 0 {
+			continue
+		}
+		if len(got) != 1 || got[0].Function.Name != tc.want {
+			t.Fatalf("after %q: got %+v, want %q", tc.piece, got, tc.want)
+		}
+	}
+	sm.Reset()
+	sm.Classify(`<tool_call>call:fresh{`)
+	if got := sm.ToolCallDeltas(); len(got) != 1 || got[0].Index != 0 || got[0].Function.Name != "fresh" {
+		t.Fatalf("after reset: got %+v, want fresh at index zero", got)
+	}
+}
 
 func TestReasoningEndMarker(t *testing.T) {
 	sm := Parser{}.NewStateMachine()
@@ -65,6 +114,82 @@ func classifyPieces(t *testing.T, sm parsers.StateMachine, pieces []tokenPiece) 
 		output[r.Channel] += r.Content
 	}
 	return output
+}
+
+func TestParser_TextMarkerSplits(t *testing.T) {
+	for _, wrap := range [][2]string{{"<tool_call>", "</tool_call>"}, {"<|tool_call>", "<tool_call|>"}} {
+		input := "intro<|channel>thought\nPlan<channel|>answer" + wrap[0] + "call:first{}call:second{}" + wrap[1]
+		for split := range len(input) + 1 {
+			sm := Parser{}.NewStateMachine()
+			out := classifyPieces(t, sm, []tokenPiece{{input[:split], false}, {input[split:], false}})
+			calls := (Parser{}).ToolCall(t.Context(), nil, out[parsers.ChannelTool])
+			if out[parsers.ChannelAnswer] != "introanswer" || out[parsers.ChannelReasoning] != "\nPlan" || len(calls) != 2 || calls[0].Function.Name != "first" || calls[1].Function.Name != "second" {
+				t.Fatalf("split %d: got %+v and calls %+v, want introanswer, reasoning and both calls", split, out, calls)
+			}
+		}
+	}
+	const label = "thought\nPlan"
+	for split := range len(label) + 1 {
+		out := classifyPieces(t, newTokenStateMachine(), []tokenPiece{{"<|channel>", true}, {label[:split], false}, {label[split:], false}, {"<channel|>", true}, {"<tool_", false}})
+		if out[parsers.ChannelReasoning] != "\nPlan" || out[parsers.ChannelAnswer] != "<tool_" {
+			t.Fatalf("label split %d: got %+v, want reasoning and incomplete marker", split, out)
+		}
+	}
+}
+
+func TestParser_FrameBoundaries(t *testing.T) {
+	for _, native := range []bool{true, false} {
+		sm := newTokenStateMachine()
+		var tool string
+		for _, piece := range []tokenPiece{{"<|tool_call>", true}, {"call:echo{x:", false}, {"<tool_call|>", true}, {"<|tool_call>", true}, {"42}", false}, {"<tool_call|>", true}} {
+			var r parsers.Result
+			if native {
+				r, _ = sm.(parsers.TokenStateMachine).ClassifyToken(piece.text, piece.special)
+			} else {
+				r, _ = sm.Classify(piece.text)
+			}
+			tool += r.Content
+		}
+		starts := sm.(parsers.ToolCallDeltaStreamer).StartedToolCalls()
+		calls := (Parser{}).ToolCall(t.Context(), nil, tool)
+		if len(starts) != 1 || starts[0].Function.Name != "echo" || len(calls) != 1 || calls[0].Status != 2 || calls[0].Function.Name != "" || calls[0].Raw != "call:echo{x:\n42}\n" {
+			t.Fatalf("native %t: got starts %+v and calls %+v, want one start and atomic failure", native, starts, calls)
+		}
+	}
+}
+
+func TestParser_OpenerAtLength(t *testing.T) {
+	sm := newTokenStateMachine().(*stateMachine)
+	sm.ClassifyToken("<|tool_call>", true)
+	r := sm.Flush()
+	calls := parseGemma(t.Context(), nil, r.Content)
+	if r.Channel != parsers.ChannelTool || !r.LiteralSet || r.Literal != "" || len(sm.StartedToolCalls()) != 0 || len(calls) != 1 || calls[0].Status != 2 {
+		t.Fatalf("got %+v and calls %+v, want empty literal and failed tool evidence", r, calls)
+	}
+}
+
+func TestParser_ToolLiteral(t *testing.T) {
+	for _, closed := range []bool{true, false} {
+		sm := newTokenStateMachine().(*stateMachine)
+		for _, p := range []tokenPiece{{"<|tool_call>", true}, {"call:echo{x:", false}, {gemmaQuote, true}, {"a<\x00q", false}, {gemmaQuote, true}, {"}", false}} {
+			sm.ClassifyToken(p.text, p.special)
+		}
+		var r parsers.Result
+		if closed {
+			r, _ = sm.ClassifyToken("<tool_call|>", true)
+		} else {
+			r = sm.Flush()
+		}
+		if !r.LiteralSet || r.Literal != "call:echo{x:"+gemmaQuote+"a<\x00q"+gemmaQuote+"}" {
+			t.Fatalf("closed %t: got %+v, want original body", closed, r)
+		}
+		if closed {
+			r, _ = sm.ClassifyToken("call:bare{}", false)
+			if !r.LiteralSet || r.Literal != "call:bare{}" {
+				t.Fatalf("got %+v, want bare continuation", r)
+			}
+		}
+	}
 }
 
 func TestParser_TokenQuoteProvenance(t *testing.T) {

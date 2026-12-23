@@ -115,6 +115,57 @@ func stream(t *testing.T, chunks []string, vocabEnd string) map[parsers.Channel]
 	return output
 }
 
+func TestSplitParameterBoundariesAndReset(t *testing.T) {
+	const literal = "inline <|call|>\n<|callX\n</rfl:parameterX\n<rfl:parameter name=X"
+	body := "<rfl:parameter name=\"first\">\n" + literal + "\n<rfl:parameter name=\"last\">\nsecond\n"
+	wire := frame("write", body, "<|call|>")
+	sm := beam.Parser{}.NewStateMachine()
+	for i := range len(wire) {
+		got, ended := sm.Classify(wire[i : i+1])
+		if i < len(wire)-1 {
+			if ended || got != (parsers.Result{}) {
+				t.Fatalf("byte %d: premature result %+v, EOG %v", i, got, ended)
+			}
+			continue
+		}
+		if !ended || got.Channel != parsers.ChannelTool || got.Content != wire {
+			t.Fatalf("final byte: got %+v, EOG %v, want original tool frame and EOG", got, ended)
+		}
+	}
+	calls := (beam.Parser{}).ToolCall(t.Context(), nil, wire)
+	want := parsers.ToolCallArguments{"first": literal, "last": "second"}
+	if len(calls) != 1 || !reflect.DeepEqual(calls[0].Function.Arguments, want) {
+		t.Fatalf("calls: got %+v, want arguments %+v", calls, want)
+	}
+	sm.Reset()
+	sm.Classify(frame("write", body, "<|ca"))
+	sm.Reset()
+	fresh := frame("ping", "", "<|call|>")
+	if got, ended := sm.Classify(fresh); !ended || got.Channel != parsers.ChannelTool || got.Content != fresh {
+		t.Fatalf("after reset: got %+v, EOG %v, want fresh frame and EOG", got, ended)
+	}
+}
+
+func BenchmarkUnfinishedFrame(b *testing.B) {
+	for _, kib := range []int{16, 32, 64} {
+		b.Run(fmt.Sprintf("%dKiB", kib), func(b *testing.B) {
+			prefix := frame("write", parameter("first", "one")+"\n<rfl:parameter name=\"text\">\ninline <|call|>", "")
+			wire := prefix + strings.Repeat("x", kib*1024-len(prefix))
+			sm := beam.Parser{}.NewStateMachine()
+			flusher := sm.(parsers.StateMachineFlusher)
+			for b.Loop() {
+				sm.Reset()
+				for i := 0; i < len(wire); i += 4 {
+					sm.Classify(wire[i : i+4])
+				}
+				if got := flusher.Flush(); got.Channel != parsers.ChannelTool || got.Content != wire {
+					b.Fatal("truncated frame changed")
+				}
+			}
+		})
+	}
+}
+
 func TestStreamingToolCalls(t *testing.T) {
 	const raw = "  café & <tag> \\n literal <|call|> text\nsecond line  "
 	tools := []parsers.D{{"type": "function", "function": parsers.D{
@@ -202,17 +253,6 @@ func TestParameterTypes(t *testing.T) {
 				schema = parsers.D{"type": tc.ty}
 			}
 			tools := []parsers.D{{"type": "function", "function": parsers.D{"name": "test", "parameters": parsers.D{"properties": parsers.D{"value": schema}}}}}
-			// Exercise the same JSON decoding and document normalization used
-			// by the chat API, not just hand-built Go schema maps.
-			wire, err := json.Marshal(parsers.D{"tools": tools})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var request map[string]any
-			if err := json.Unmarshal(wire, &request); err != nil {
-				t.Fatal(err)
-			}
-			tools = parsers.MapToD(request)["tools"].([]parsers.D)
 			calls := (beam.Parser{}).ToolCallWithSchema(t.Context(), nil, frame("test", parameter("value", tc.raw), "<|call|>"), tools)
 			if len(calls) != 1 || (calls[0].Status != 0) != tc.wantErr {
 				t.Fatalf("calls: got %+v, wantErr %v", calls, tc.wantErr)
@@ -221,6 +261,30 @@ func TestParameterTypes(t *testing.T) {
 				t.Errorf("value: got %#v, want %#v", calls[0].Function.Arguments["value"], tc.want)
 			}
 		})
+	}
+}
+
+func TestUnframedRecipientEverySplit(t *testing.T) {
+	for _, end := range []string{"", "<|return|>"} {
+		for _, answer := range []string{"Set to=alice in the form.", " to=alice in the form."} {
+			wire := answer + end
+			for split := range len(wire) + 1 {
+				got := stream(t, []string{wire[:split], wire[split:]}, "")
+				if got[parsers.ChannelAnswer] != answer || got[parsers.ChannelTool] != "" {
+					t.Fatalf("%q split %d: got %+v, want only %q", wire, split, got, answer)
+				}
+			}
+		}
+		for _, role := range []string{"", "<|start|>assistant"} {
+			wire := role + " to=write<|channel|>analysis <|constrain|>xml" + end
+			for split := range len(wire) + 1 {
+				got := stream(t, []string{wire[:split], wire[split:]}, "")
+				calls := (beam.Parser{}).ToolCall(t.Context(), nil, got[parsers.ChannelTool])
+				if got[parsers.ChannelAnswer] != "" || got[parsers.ChannelTool] == "" || len(calls) != 1 || calls[0].Status == 0 {
+					t.Fatalf("%q split %d: got %+v, calls %+v, want failed tool", wire, split, got, calls)
+				}
+			}
+		}
 	}
 }
 

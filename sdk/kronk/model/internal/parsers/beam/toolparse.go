@@ -59,7 +59,8 @@ func parseToolCalls(raw string, tools []parsers.D) []parsers.ResponseToolCall {
 		if err != nil || channel != parsers.ChannelTool {
 			return fail(errors.New("beam: invalid tool header"))
 		}
-		end, marker := toolBoundary(body)
+		var scanner toolScanner
+		end, marker := scanner.boundary(body)
 		if end < 0 {
 			return fail(errors.New("beam: unterminated tool call"))
 		}
@@ -110,17 +111,42 @@ func splitParameter(s string) (string, string, string, error) {
 	if !ok || key == "" || strings.ContainsAny(key, "\"\n<>") {
 		return "", "", "", errors.New("beam: invalid parameter opener")
 	}
-	end := strings.Index(value, parameterEnd)
-	delimiter := parameterEnd
-	for _, candidate := range append([]string{parameterOpen}, frameMarkers...) {
-		if at := strings.Index(value, "\n"+candidate); at >= 0 && (end < 0 || at < end) {
-			end, delimiter = at, "\n"
-		}
-	}
-	if end < 0 {
+	end, width := parameterDelimiter(value)
+	if width == 0 {
 		return "", "", "", errors.New("beam: unterminated parameter")
 	}
-	return key, value[:end], value[end+len(delimiter):], nil
+	return key, value[:end], value[end+width:], nil
+}
+
+// parameterDelimiter accepts a missing closer only before a newline-delimited
+// parameter or frame. A zero width leaves any partial delimiter for the next piece.
+func parameterDelimiter(value string) (int, int) {
+	for pos := 0; pos < len(value); {
+		at := strings.IndexByte(value[pos:], '\n')
+		if at < 0 {
+			break
+		}
+		pos += at
+		tail := value[pos+1:]
+		switch {
+		case strings.HasPrefix(value[pos:], parameterEnd):
+			return pos, len(parameterEnd)
+		case strings.HasPrefix(tail, parameterOpen):
+			return pos, 1
+		case strings.HasPrefix(parameterEnd, value[pos:]), strings.HasPrefix(parameterOpen, tail):
+			return pos, 0
+		}
+		for _, marker := range frameMarkers {
+			switch {
+			case strings.HasPrefix(tail, marker):
+				return pos, 1
+			case strings.HasPrefix(marker, tail):
+				return pos, 0
+			}
+		}
+		pos++
+	}
+	return len(value), 0
 }
 
 // parameterValue preserves strings verbatim. Nonstring schemas use JSON, and

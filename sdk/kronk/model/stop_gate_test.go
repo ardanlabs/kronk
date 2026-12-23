@@ -184,7 +184,7 @@ func TestStopGateRemovedPieceLogprobs(t *testing.T) {
 func TestAppendStopPieceLogprobsPreservesUTF8Tokens(t *testing.T) {
 	first := &ContentLogprob{Token: "first"}
 	second := &ContentLogprob{Token: "second"}
-	s := slot{}
+	s := slot{job: &chatJob{}}
 
 	index := appendStopPieceLogprobs(&s, stopPiece{
 		logprob:      second,
@@ -198,6 +198,38 @@ func TestAppendStopPieceLogprobsPreservesUTF8Tokens(t *testing.T) {
 	}
 	if s.logprobsData[0].Token != "first" || s.logprobsData[1].Token != "second" {
 		t.Errorf("tokens: got %q, %q, want first, second", s.logprobsData[0].Token, s.logprobsData[1].Token)
+	}
+}
+
+func TestStreamedPieceLogprobs(t *testing.T) {
+	ch := make(chan ChatResponse, 1)
+	s := slot{job: &chatJob{ctx: t.Context(), ch: ch, params: Params{Stream: true, Logprobs: true}}, completionFlag: 1}
+	e := batchEngine{model: &Model{log: noopLog}}
+	for i := range 1024 {
+		piece := stopPiece{
+			content:      "é",
+			utf8Logprobs: []*ContentLogprob{{Bytes: []byte{0xc3}}},
+			logprob:      &ContentLogprob{Bytes: []byte{0xa9}, TopLogprobs: []TopLogprob{{Token: "other"}}},
+		}
+		s.currentLogprob = piece.logprob
+		index := appendStopPieceLogprobs(&s, piece)
+		if err := e.retainAndStreamResult(&s, Result{Channel: ChannelAnswer, Content: piece.content}, i+1, piece.logprob, index); err != nil {
+			t.Fatal(err)
+		}
+		resp := <-ch
+		lp := resp.Choices[0].Logprobs.Content
+		if len(lp) != 1 || string(lp[0].Bytes) != "\xa9" || len(lp[0].TopLogprobs) != 1 || lp[0].TopLogprobs[0].Token != "other" {
+			t.Fatalf("delta %d: unexpected logprobs %+v", i, lp)
+		}
+	}
+	if len(s.logprobsData) != 0 {
+		t.Errorf("stream retained %d token logprobs", len(s.logprobsData))
+	}
+	if err := e.retainAndStreamResult(&s, Result{Channel: ChannelAnswer, Content: "\n"}, 1025, s.currentLogprob, -1); err != nil {
+		t.Fatal(err)
+	}
+	if s.currentLogprob != nil || len(ch) != 0 {
+		t.Error("skipped newline retained or emitted its logprob")
 	}
 }
 

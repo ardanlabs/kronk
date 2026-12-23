@@ -152,8 +152,8 @@ type ResponseStreamEvent struct {
 // Response returns a complete Responses API result using the same NSeqMax
 // sequence slots as Chat.
 func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, error) {
-	request := d.ShallowClone()
-	d, err := prepareResponseRequest(d, false)
+	request := responseRequest(d)
+	d, err := prepareResponseRequest(request, false)
 	if err != nil {
 		return ResponseResponse{}, fmt.Errorf("response: %w", err)
 	}
@@ -173,8 +173,8 @@ func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, er
 // ResponseStreaming streams Responses API events using the same NSeqMax
 // sequence slots as Chat.
 func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (<-chan ResponseStreamEvent, error) {
-	request := d.ShallowClone()
-	d, err := prepareResponseRequest(d, true)
+	request := responseRequest(d)
+	d, err := prepareResponseRequest(request, true)
 	if err != nil {
 		return nil, fmt.Errorf("responses-streaming: %w", err)
 	}
@@ -187,9 +187,7 @@ func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (<-chan Resp
 		responseID: "resp_" + uuid.New().String(),
 		createdAt:  time.Now().Unix(),
 		modelID:    krn.ModelID(),
-		tools:      extractTools(request),
-		params:     extractInputParams(request),
-		d:          request,
+		d:          responseStreamRequest(request),
 	}
 
 	p := streamProcessor[model.ChatResponse, ResponseStreamEvent]{
@@ -280,111 +278,94 @@ func (krn *Kronk) ResponseStreamingHTTP(ctx context.Context, w http.ResponseWrit
 // =============================================================================
 
 func toChatResponseToResponses(chatResp model.ChatResponse, d model.D) ResponseResponse {
-	now := time.Now().Unix()
-
-	var outputText string
-	var finishReason string
-	var toolCalls []model.ResponseToolCall
-	var reasoning string
-
+	var choice model.Choice
 	if len(chatResp.Choices) > 0 {
-		choice := chatResp.Choices[0]
-		msg := choice.Message
-		if msg == nil && choice.Delta != nil {
-			msg = choice.Delta
-		}
-		if msg != nil {
-			outputText = msg.Content
-			toolCalls = msg.ToolCalls
-			reasoning = msg.Reasoning
-		}
-		if choice.FinishReasonPtr != nil {
-			finishReason = *choice.FinishReasonPtr
-		}
+		choice = chatResp.Choices[0]
 	}
 
-	status := "completed"
-	var respError *ResponseError
-	var incompleteDetail *IncompleteDetail
-	switch finishReason {
-	case model.FinishReasonLength:
-		status = "incomplete"
-		incompleteDetail = &IncompleteDetail{Reason: "max_output_tokens"}
-
-	case model.FinishReasonError:
-		status = "failed"
-		respError = &ResponseError{
-			Code:    "error",
-			Message: outputText,
-		}
-		outputText = ""
+	msg := responseMessage(choice)
+	resp := responseMetadata(d)
+	resp.ID = "resp_" + chatResp.ID
+	resp.CreatedAt = chatResp.Created
+	resp.Model = chatResp.Model
+	resp.Usage = responseUsage(chatResp.Usage)
+	resp.finish(choice.FinishReason(), msg.Content)
+	if resp.Error != nil {
+		msg.Content = ""
 	}
+	resp.Output = buildOutputItems(msg.Content, msg.Reasoning, chatResp.AnswerBeforeReasoning(), msg.ToolCalls, resp.Status)
+	return resp
+}
 
-	var completedAt *int64
-	if status == "completed" {
-		completedAt = &now
+func responseMessage(choice model.Choice) model.ResponseMessage {
+	if choice.Message != nil {
+		return *choice.Message
 	}
-
-	outputItems := buildOutputItems(outputText, toolCalls, status)
-
-	if reasoning != "" {
-		outputItems = append([]ResponseOutputItem{{
-			Type: "reasoning", ID: "rs_" + uuid.New().String(), Status: status,
-			Summary: []ResponseSummaryPart{{Type: "summary_text", Text: reasoning}},
-		}}, outputItems...)
+	if choice.Delta != nil {
+		return *choice.Delta
 	}
+	return model.ResponseMessage{}
+}
 
-	tools := extractTools(d)
+func responseMetadata(d model.D) ResponseResponse {
 	inputParams := extractInputParams(d)
-	chatUsage := model.Usage{}
-	if chatResp.Usage != nil {
-		chatUsage = *chatResp.Usage
-	}
-
 	return ResponseResponse{
-		ID:               "resp_" + chatResp.ID,
 		Object:           "response",
-		CreatedAt:        chatResp.Created,
-		Status:           status,
-		CompletedAt:      completedAt,
-		Error:            respError,
-		IncompleteDetail: incompleteDetail,
 		Instructions:     inputParams.Instructions,
 		MaxOutputTokens:  inputParams.MaxOutputTokens,
-		Model:            chatResp.Model,
-		Output:           outputItems,
 		ParallelToolCall: inputParams.ParallelToolCalls,
-		PrevResponseID:   nil,
 		Reasoning:        inputParams.Reasoning,
 		Store:            inputParams.Store,
 		Temperature:      inputParams.Temperature,
 		Text:             inputParams.Text,
 		ToolChoice:       inputParams.ToolChoice,
-		Tools:            tools,
+		Tools:            extractTools(d),
 		TopP:             inputParams.TopP,
 		Truncation:       inputParams.Truncation,
-		Usage: ResponseUsage{
-			InputTokens: chatUsage.PromptTokens,
-			InputTokensDetails: InputTokensDetails{
-				CachedTokens: chatUsage.PromptTokensDetails.CachedTokens,
-			},
-			OutputTokens: chatUsage.CompletionTokens,
-			OutputTokenDetail: OutputTokensDetails{
-				ReasoningTokens: chatUsage.CompletionTokensDetails.ReasoningTokens,
-			},
-			TotalTokens: chatUsage.TotalTokens,
-		},
-		User:     inputParams.User,
-		Metadata: inputParams.Metadata,
+		User:             inputParams.User,
+		Metadata:         inputParams.Metadata,
 	}
 }
 
-func buildOutputItems(outputText string, toolCalls []model.ResponseToolCall, status string) []ResponseOutputItem {
-	var outputItems []ResponseOutputItem
+func responseUsage(usage *model.Usage) ResponseUsage {
+	if usage == nil {
+		return ResponseUsage{}
+	}
+	return ResponseUsage{
+		InputTokens:        usage.PromptTokens,
+		InputTokensDetails: InputTokensDetails{CachedTokens: usage.PromptTokensDetails.CachedTokens},
+		OutputTokens:       usage.CompletionTokens,
+		OutputTokenDetail:  OutputTokensDetails{ReasoningTokens: usage.CompletionTokensDetails.ReasoningTokens},
+		TotalTokens:        usage.TotalTokens,
+	}
+}
+
+func (r *ResponseResponse) finish(reason, text string) {
+	switch reason {
+	case model.FinishReasonLength:
+		r.Status = "incomplete"
+		r.IncompleteDetail = &IncompleteDetail{Reason: "max_output_tokens"}
+	case model.FinishReasonError:
+		r.Status = "failed"
+		r.Error = &ResponseError{Code: "error", Message: text}
+	default:
+		r.Status = "completed"
+		r.CompletedAt = new(time.Now().Unix())
+	}
+}
+
+func buildOutputItems(outputText, reasoning string, answerFirst bool, toolCalls []model.ResponseToolCall, status string) []ResponseOutputItem {
+	outputItems := []ResponseOutputItem{}
+	if reasoning != "" {
+		outputItems = append(outputItems, ResponseOutputItem{
+			Type: "reasoning", ID: "rs_" + uuid.New().String(), Status: status,
+			Summary: []ResponseSummaryPart{{Type: "summary_text", Text: reasoning}},
+		})
+	}
 
 	// Keep any assistant text alongside tool calls, matching the
 	// streaming path which emits both the message and function_call items.
-	if outputText != "" || (status == "completed" && len(toolCalls) == 0) {
+	if outputText != "" {
 		outputItems = append(outputItems, ResponseOutputItem{
 			Type:   "message",
 			ID:     "msg_" + uuid.New().String(),
@@ -400,22 +381,33 @@ func buildOutputItems(outputText string, toolCalls []model.ResponseToolCall, sta
 		})
 	}
 
-	for _, tc := range toolCalls {
-		// Marshal the underlying map directly to avoid the custom
-		// MarshalJSON on ToolCallArguments which double-encodes
-		// (wraps in an extra JSON string layer for Chat Completions).
-		args, _ := json.Marshal(map[string]any(tc.Function.Arguments))
+	// Match the first output indexes published by streaming generation.
+	if answerFirst && len(outputItems) == 2 {
+		outputItems[0], outputItems[1] = outputItems[1], outputItems[0]
+	}
 
-		argsStr := string(args)
-		outputItems = append(outputItems, ResponseOutputItem{
-			Type:      "function_call",
-			ID:        fmt.Sprintf("call_%s", uuid.New().String()),
-			CallID:    tc.ID,
-			Name:      tc.Function.Name,
-			Arguments: &argsStr,
-			Status:    status,
-		})
+	for _, tc := range toolCalls {
+		outputItems = append(outputItems, responseFunctionCall(tc, status))
 	}
 
 	return outputItems
+}
+
+func responseFunctionCall(tc model.ResponseToolCall, status string) ResponseOutputItem {
+	// Generation validates these maps before publication. Encode the object
+	// directly, without Chat's extra JSON string layer.
+	args := "{}"
+	if tc.Function.Arguments != nil {
+		data, _ := json.Marshal(map[string]any(tc.Function.Arguments))
+		args = string(data)
+	}
+
+	return ResponseOutputItem{
+		Type:      "function_call",
+		ID:        "call_" + uuid.New().String(),
+		CallID:    tc.ID,
+		Name:      tc.Function.Name,
+		Arguments: &args,
+		Status:    status,
+	}
 }

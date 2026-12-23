@@ -23,7 +23,7 @@ type stateMachine struct {
 	toolDone bool
 	inString bool
 	escape   bool
-	queue    []parsers.Result
+	queue    parsers.ResultQueue
 }
 
 // ReasoningPrefixes lists assistant prefixes that open reasoning.
@@ -78,12 +78,13 @@ func (sm *stateMachine) classify(content string, tokenAware, special bool) (pars
 				sm.tool.Reset()
 				sm.inTool = false
 				sm.toolDone = true
+				literal := body
 				if strings.Trim(body, " \t\r\n") == "" {
 					body = "<empty-tool-call>"
 				} else if !completeObjectSequence(body) {
 					body += "<invalid-tool-call-boundary>"
 				}
-				sm.enqueue(parsers.ChannelTool, body+"\n")
+				sm.queue.Append(toolResult(body+"\n", literal))
 				continue
 			}
 			if !sm.inString && partial {
@@ -94,43 +95,63 @@ func (sm *stateMachine) classify(content string, tokenAware, special bool) (pars
 			continue
 		}
 
-		marker, partial := matchingMarker(sm.pending, openMarkers, markerAt)
-		if marker != "" {
-			sm.pending = sm.pending[len(marker):]
-			sm.beginTool()
-			continue
-		}
-		if partial {
+		marker := sm.scanText(markerAt)
+		if marker == "" {
 			break
 		}
-		if sm.toolDone && strings.ContainsRune(" \t\r\n", rune(sm.pending[0])) {
-			sm.pending = sm.pending[1:]
-			continue
+		sm.pending = sm.pending[len(marker):]
+		switch marker {
+		case "<think>":
+			sm.status = parsers.ChannelReasoning
+		case thinkClose:
+			sm.status = parsers.ChannelAnswer
+		default:
+			sm.beginTool()
 		}
-		if sm.toolDone {
-			sm.enqueue(parsers.ChannelTool, "<unexpected-content-after-tool>"+sm.pending)
+	}
+
+	return sm.queue.Pop(), false
+}
+
+// scanText keeps false prefixes in one span. Advance pending to each candidate
+// so markerAt sees its original byte offset, including a previous token's tail.
+func (sm *stateMachine) scanText(markerAt func(string) bool) string {
+	if sm.toolDone {
+		sm.pending = strings.TrimLeft(sm.pending, " \t\r\n")
+		if sm.pending == "" {
+			return ""
+		}
+		marker, partial := matchingMarker(sm.pending, openMarkers, markerAt)
+		if marker == "" && !partial {
+			sm.queue.Append(toolResult("<unexpected-content-after-tool>"+sm.pending, sm.pending))
+			sm.pending = ""
+		}
+		return marker
+	}
+
+	text := sm.pending
+	var marker string
+	for sm.pending != "" {
+		at := strings.IndexByte(sm.pending, '<')
+		if at < 0 {
 			sm.pending = ""
 			break
 		}
-		marker, partial = matchingMarker(sm.pending, []string{"<think>", thinkClose}, markerAt)
-		if marker == "<think>" {
-			sm.pending = sm.pending[len("<think>"):]
-			sm.status = parsers.ChannelReasoning
-			continue
+		sm.pending = sm.pending[at:]
+		var partial bool
+		marker, partial = matchingMarker(sm.pending, openMarkers, markerAt)
+		if marker == "" && !partial {
+			marker, partial = matchingMarker(sm.pending, []string{"<think>", thinkClose}, markerAt)
 		}
-		if marker == thinkClose {
-			sm.pending = sm.pending[len(thinkClose):]
-			sm.status = parsers.ChannelAnswer
-			continue
-		}
-		if partial {
+		if marker != "" || partial {
 			break
 		}
-		sm.enqueue(sm.status, sm.pending[:1])
 		sm.pending = sm.pending[1:]
 	}
-
-	return sm.dequeue(), false
+	if n := len(text) - len(sm.pending); n > 0 {
+		sm.queue.Append(parsers.Result{Channel: sm.status, Content: text[:n]})
+	}
+	return marker
 }
 
 func completeObjectSequence(body string) bool {
@@ -190,37 +211,21 @@ func (sm *stateMachine) consumeToolByte(c byte) {
 	}
 }
 
-func (sm *stateMachine) enqueue(channel parsers.Channel, content string) {
-	if content == "" {
-		return
-	}
-	if len(sm.queue) > 0 && sm.queue[len(sm.queue)-1].Channel == channel {
-		sm.queue[len(sm.queue)-1].Content += content
-		return
-	}
-	sm.queue = append(sm.queue, parsers.Result{Channel: channel, Content: content})
-}
-
-func (sm *stateMachine) dequeue() parsers.Result {
-	if len(sm.queue) == 0 {
-		return parsers.Result{}
-	}
-	result := sm.queue[0]
-	sm.queue = sm.queue[1:]
-	return result
+func toolResult(content, literal string) parsers.Result {
+	return parsers.Result{Channel: parsers.ChannelTool, Content: content, Literal: literal, LiteralSet: true}
 }
 
 // Flush emits incomplete framing as invalid tool-channel evidence.
 func (sm *stateMachine) Flush() parsers.Result {
-	if len(sm.queue) > 0 {
-		return sm.dequeue()
+	if result := sm.queue.Pop(); result != (parsers.Result{}) {
+		return result
 	}
 	if !sm.inTool {
 		if sm.pending != "" {
 			content := sm.pending
 			sm.pending = ""
 			if sm.toolDone {
-				return parsers.Result{Channel: parsers.ChannelTool, Content: "<unexpected-content-after-tool>" + content}
+				return toolResult("<unexpected-content-after-tool>"+content, content)
 			}
 			return parsers.Result{Channel: sm.status, Content: content}
 		}
@@ -231,9 +236,7 @@ func (sm *stateMachine) Flush() parsers.Result {
 	sm.pending = ""
 	sm.inTool = false
 	if body == "" {
-		body = "<tool_call>"
-	} else {
-		body += "<missing-tool-call-close>"
+		return toolResult("<tool_call>", "")
 	}
-	return parsers.Result{Channel: parsers.ChannelTool, Content: body}
+	return toolResult(body+"<missing-tool-call-close>", body)
 }

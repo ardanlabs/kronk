@@ -16,21 +16,49 @@ import (
 
 const parseErrorStatus = 2
 
+// Only token-framed blocks escape literal '<' and the escape byte. Decode
+// after finding field boundaries, never before looking for closing markers.
+const tokenToolPrefix = "\x00kimi:"
+
+var (
+	escapeText   = strings.NewReplacer("\x00", "\x000", "<", "\x00l")
+	unescapeText = strings.NewReplacer("\x000", "\x00", "\x00l", "<")
+)
+
+func decodeText(content string, encoded bool) string {
+	if encoded {
+		return unescapeText.Replace(content)
+	}
+	return content
+}
+
 func parseTools(content string) []parsers.ResponseToolCall {
 	var calls []parsers.ResponseToolCall
 	raw := content
 	remaining := strings.TrimSpace(content)
+	encoded := strings.HasPrefix(remaining, tokenToolPrefix)
+	if encoded {
+		raw = decodeText(strings.ReplaceAll(raw, tokenToolPrefix, ""), true)
+	}
 	if remaining == "" {
 		return []parsers.ResponseToolCall{failedToolCall("", nil, raw,
 			errors.New("parse kimi tools: tool call is empty"))}
 	}
 
 	for remaining != "" {
+		if encoded {
+			body, ok := strings.CutPrefix(remaining, tokenToolPrefix)
+			if !ok {
+				return []parsers.ResponseToolCall{failedToolCall("", nil, raw,
+					errors.New("parse kimi tools: missing token framing"))}
+			}
+			remaining = body
+		}
 		body, next, err := nextToolsBody(remaining, 0)
 		if err != nil {
 			return []parsers.ResponseToolCall{failedToolCall("", nil, raw, err)}
 		}
-		bodyCalls := parseToolsBody(body)
+		bodyCalls := parseToolsBody(body, encoded)
 		for _, call := range bodyCalls {
 			if call.Status != 0 {
 				return []parsers.ResponseToolCall{failedToolCall("", nil, raw,
@@ -44,7 +72,7 @@ func parseTools(content string) []parsers.ResponseToolCall {
 	return calls
 }
 
-func parseToolsBody(body string) []parsers.ResponseToolCall {
+func parseToolsBody(body string, encoded bool) []parsers.ResponseToolCall {
 	var calls []parsers.ResponseToolCall
 	for offset := skipSpace(body, 0); offset < len(body); offset = skipSpace(body, offset) {
 		if !hasKimiElementPrefix(body[offset:], callOpen) {
@@ -74,7 +102,7 @@ func parseToolsBody(body string) []parsers.ResponseToolCall {
 		raw := body[start:callEnd]
 		opener := body[start:openerEnd]
 		attributes, attributeErr := parseElementAttributes(opener, callOpen, sepToken, "tool", "index")
-		toolName := attributes["tool"]
+		toolName := decodeText(attributes["tool"], encoded)
 		indexText := attributes["index"]
 		indexErr := attributeErr
 		if indexErr == nil {
@@ -83,7 +111,7 @@ func parseToolsBody(body string) []parsers.ResponseToolCall {
 				indexErr = fmt.Errorf("parse call: index %q is not a positive integer", indexText)
 			}
 		}
-		args, argsErr := parseArguments(body[openerEnd:closeAt])
+		args, argsErr := parseArguments(body[openerEnd:closeAt], encoded)
 		parseErr := errors.Join(indexErr, argsErr)
 		if parseErr != nil {
 			return []parsers.ResponseToolCall{failedToolCall(toolName, args, raw, parseErr)}
@@ -124,7 +152,7 @@ func nextToolsBody(content string, offset int) (string, int, error) {
 	return content[bodyStart:closeAt], closeAt + len(toolsClose), nil
 }
 
-func parseArguments(body string) (parsers.ToolCallArguments, error) {
+func parseArguments(body string, encoded bool) (parsers.ToolCallArguments, error) {
 	args := make(parsers.ToolCallArguments)
 	var errs []error
 
@@ -156,7 +184,7 @@ func parseArguments(body string) (parsers.ToolCallArguments, error) {
 			offset = closeAt + len(argumentClose)
 			continue
 		}
-		key := attributes["key"]
+		key := decodeText(attributes["key"], encoded)
 		valueType := attributes["type"]
 
 		if _, exists := args[key]; exists {
@@ -165,7 +193,7 @@ func parseArguments(body string) (parsers.ToolCallArguments, error) {
 			continue
 		}
 
-		valueText := body[openerEnd:closeAt]
+		valueText := decodeText(body[openerEnd:closeAt], encoded)
 		value, err := typedValue(valueType, valueText)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("parse argument %q: %w", key, err))
@@ -202,7 +230,7 @@ func typedValue(valueType, text string) (any, error) {
 func decodeUniqueKimiJSON(raw string) (any, error) {
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.UseNumber()
-	value, err := decodeUniqueKimiJSONValue(decoder)
+	value, err := parsers.ReadUniqueJSON(decoder)
 	if err != nil {
 		return nil, err
 	}
@@ -213,60 +241,6 @@ func decodeUniqueKimiJSON(raw string) (any, error) {
 		return nil, err
 	}
 	return value, nil
-}
-
-func decodeUniqueKimiJSONValue(decoder *json.Decoder) (any, error) {
-	token, err := decoder.Token()
-	if err != nil {
-		return nil, err
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return token, nil
-	}
-
-	switch delim {
-	case '{':
-		object := make(map[string]any)
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return nil, err
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return nil, errors.New("JSON object key is not a string")
-			}
-			if _, exists := object[key]; exists {
-				return nil, fmt.Errorf("duplicate JSON key %q", key)
-			}
-			value, err := decodeUniqueKimiJSONValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			object[key] = value
-		}
-		if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
-			return nil, errors.New("JSON object is not closed")
-		}
-		return object, nil
-
-	case '[':
-		array := make([]any, 0)
-		for decoder.More() {
-			value, err := decodeUniqueKimiJSONValue(decoder)
-			if err != nil {
-				return nil, err
-			}
-			array = append(array, value)
-		}
-		if token, err := decoder.Token(); err != nil || token != json.Delim(']') {
-			return nil, errors.New("JSON array is not closed")
-		}
-		return array, nil
-	}
-
-	return nil, fmt.Errorf("unexpected JSON delimiter %q", delim)
 }
 
 func validateType(valueType string, value any) error {

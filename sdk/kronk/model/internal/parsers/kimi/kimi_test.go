@@ -190,8 +190,8 @@ func TestStateMachineEndOfMessageAfterTools(t *testing.T) {
 
 	sm := Parser{}.NewStateMachine()
 	result, eog := sm.Classify(block + "<|end_of_msg|>")
-	if result.Channel != parsers.ChannelTool || result.Content != block || eog {
-		t.Fatalf("coalesced end marker: got (%+v, %v), want tool block without immediate EOG", result, eog)
+	if result.Channel != parsers.ChannelTool || result.Content != block || !eog {
+		t.Fatalf("coalesced end marker: got (%+v, %v), want tool block with EOG", result, eog)
 	}
 	if tail := sm.(parsers.StateMachineFlusher).Flush(); tail != (parsers.Result{}) {
 		t.Fatalf("coalesced end marker Flush = %+v, want empty", tail)

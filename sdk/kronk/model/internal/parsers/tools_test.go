@@ -2,9 +2,22 @@ package parsers
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestReadUniqueJSONFrames(t *testing.T) {
+	dec := json.NewDecoder(strings.NewReader(`[] [{"x":null,"\u0078":2}]`))
+	first, err := ReadUniqueJSON(dec)
+	if err != nil || !reflect.DeepEqual(first, []any{}) {
+		t.Fatalf("first frame: got %#v, %v, want an empty array", first, err)
+	}
+	if _, err := ReadUniqueJSON(dec); !errors.Is(err, ErrDuplicateJSONKey) {
+		t.Errorf("second frame: got %v, want ErrDuplicateJSONKey", err)
+	}
+}
 
 func TestToolCallArgumentsJSON(t *testing.T) {
 	for _, tc := range []struct {
@@ -37,22 +50,6 @@ func TestToolCallArgumentsJSON(t *testing.T) {
 	}
 	if string(data) != `"{}"` {
 		t.Errorf("nil arguments: got %s, want quoted empty object", data)
-	}
-}
-
-func TestMapToD(t *testing.T) {
-	input := map[string]any{
-		"tools": []any{map[string]any{"function": map[string]any{"name": "lookup"}}},
-		"mixed": []any{map[string]any{"type": "string"}, "scalar"},
-		"empty": []any{},
-	}
-	want := D{
-		"tools": []D{{"function": D{"name": "lookup"}}},
-		"mixed": []any{D{"type": "string"}, "scalar"},
-		"empty": []D{},
-	}
-	if got := MapToD(input); !reflect.DeepEqual(got, want) {
-		t.Errorf("normalized schema: got %#v, want %#v", got, want)
 	}
 }
 

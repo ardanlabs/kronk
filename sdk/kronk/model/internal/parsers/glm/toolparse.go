@@ -24,20 +24,22 @@ func decodeTokenText(content string) string {
 // parseGLM parses GLM-style tool calls with <arg_key>/<arg_value> tags.
 // Format: get_weather<arg_key>location</arg_key><arg_value>NYC</arg_value>
 func parseGLM(content string) []parsers.ResponseToolCall {
+	body, encoded := strings.CutPrefix(strings.TrimSpace(content), tokenToolPrefix)
 	var toolCalls []parsers.ResponseToolCall
-	raw := content
-	remaining := strings.TrimSpace(content)
-	tokenStream := strings.HasPrefix(remaining, tokenToolPrefix)
+	// No name, key or value may borrow a delimiter from a sibling.
+	for frame := range strings.SplitSeq(body, tokenToolPrefix) {
+		calls := parseGLMFrame(frame, content, encoded)
+		if calls[0].Status != 0 {
+			return calls
+		}
+		toolCalls = append(toolCalls, calls...)
+	}
+	return toolCalls
+}
 
+func parseGLMFrame(remaining, raw string, encoded bool) []parsers.ResponseToolCall {
+	var toolCalls []parsers.ResponseToolCall
 	for remaining != "" {
-		body, encoded := strings.CutPrefix(remaining, tokenToolPrefix)
-		if tokenStream && !encoded {
-			return []parsers.ResponseToolCall{failedGLMToolCall(raw,
-				errors.New("parse glm: tool call has no native framing"))}
-		}
-		if encoded {
-			remaining = body
-		}
 		argKeyIdx := strings.Index(remaining, "<arg_key>")
 		if argKeyIdx == -1 {
 			return []parsers.ResponseToolCall{failedGLMToolCall(raw,
@@ -108,6 +110,10 @@ func parseGLM(content string) []parsers.ResponseToolCall {
 			}
 		}
 
+		if encoded && remaining != "" {
+			return []parsers.ResponseToolCall{failedGLMToolCall(raw,
+				errors.New("parse glm: tool call has no native framing"))}
+		}
 		toolCalls = append(toolCalls, newGLMToolCall(name, args))
 	}
 
@@ -131,8 +137,10 @@ func newGLMToolCall(name string, args parsers.ToolCallArguments) parsers.Respons
 }
 
 func failedGLMToolCall(raw string, err error) parsers.ResponseToolCall {
-	if strings.HasPrefix(raw, tokenToolPrefix) {
-		raw = decodeTokenText(strings.ReplaceAll(raw, tokenToolPrefix, ""))
+	encoded := strings.HasPrefix(strings.TrimSpace(raw), tokenToolPrefix)
+	raw = strings.ReplaceAll(raw, tokenToolPrefix, "")
+	if encoded {
+		raw = decodeTokenText(raw)
 	}
 	return parsers.ResponseToolCall{
 		ID:     newToolCallID(),

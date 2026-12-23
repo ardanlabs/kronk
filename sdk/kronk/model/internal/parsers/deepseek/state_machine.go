@@ -7,33 +7,39 @@ import (
 )
 
 // stateMachine classifies DeepSeek reasoning, answer, and DSML tool output.
-// The pending opener buffer handles tokenizers that split the DSML marker and
-// tag name across several decoded tokens.
+// The pending prefix can belong to a reasoning tag or either DSML opener.
 type stateMachine struct {
 	status  parsers.Channel
 	markers dsmlMarkers
+	special map[string]bool
 
-	pendingOpener strings.Builder
+	pending       string
 	toolCallBuf   strings.Builder
-	inPending     bool
 	inToolCall    bool
 	afterToolCall bool
 	malformedTool bool
 
 	toolCallDeltas []parsers.ResponseToolCallDelta
 	startedCalls   []parsers.ResponseToolCallDelta
-	detectedCalls  int
-	output         []parsers.Result
+	scanAt         int // Next byte to inspect, or -1 after an invalid invoke header.
+	headerAt       int // Start of a split invoke header, after the block opener.
+	inInvoke       bool
+	output         parsers.ResultQueue
 }
 
-const thinkClose = "</think>"
+const (
+	thinkOpen  = "<think>"
+	thinkClose = "</think>"
+)
 
 // ReasoningPrefixes lists assistant prefixes that open reasoning.
-func (*stateMachine) ReasoningPrefixes() []string { return []string{"<think>"} }
+func (*stateMachine) ReasoningPrefixes() []string { return []string{thinkOpen} }
 
 // ReasoningEndMarker excludes DSML blocks, which retain the preceding status.
+// A partial reasoning closer must stay active for reasoning-budget tracking.
 func (sm *stateMachine) ReasoningEndMarker() string {
-	if sm.status == parsers.ChannelReasoning && !sm.inPending && !sm.inToolCall && !sm.afterToolCall && !sm.malformedTool {
+	if sm.status == parsers.ChannelReasoning && !sm.inToolCall && !sm.afterToolCall && !sm.malformedTool &&
+		(strings.HasPrefix(thinkClose, sm.pending) || strings.HasPrefix(thinkOpen, sm.pending)) {
 		return thinkClose
 	}
 	return ""
@@ -41,83 +47,49 @@ func (sm *stateMachine) ReasoningEndMarker() string {
 
 // Reset returns the stateMachine to its initial state for reuse.
 func (sm *stateMachine) Reset() {
-	sm.status = parsers.ChannelAnswer
-	sm.markers = dsmlMarkers{}
-	sm.pendingOpener.Reset()
-	sm.toolCallBuf.Reset()
-	sm.inPending = false
-	sm.inToolCall = false
-	sm.afterToolCall = false
-	sm.malformedTool = false
-	sm.toolCallDeltas = nil
-	sm.startedCalls = nil
-	sm.detectedCalls = 0
-	sm.output = nil
+	*sm = stateMachine{status: parsers.ChannelAnswer, special: sm.special}
 }
 
-// Classify classifies one decoded token's content.
+// SetTokenVocabulary records which reasoning markers require native controls.
+func (sm *stateMachine) SetTokenVocabulary(isSpecial func(string) bool) {
+	sm.special = map[string]bool{thinkOpen: isSpecial(thinkOpen), thinkClose: isSpecial(thinkClose)}
+}
+
+// ClassifyToken matches dedicated reasoning tags only as complete special tokens.
+func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Result, bool) {
+	available := [4]string{toolCallsOpen, toolCallsOpenV41}
+	markers := available[:2]
+	for _, marker := range [...]string{thinkOpen, thinkClose} {
+		if !sm.special[marker] || special && content == marker {
+			markers = append(markers, marker)
+		}
+	}
+	return sm.classify(content, markers)
+}
+
+// Classify recognizes text markers and synthetic reasoning prefixes.
 func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
-	result, eog := sm.classify(content)
-	sm.enqueue(result)
-
-	return sm.popOutput(), eog
+	return sm.classify(content, []string{toolCallsOpen, toolCallsOpenV41, thinkOpen, thinkClose})
 }
 
-func (sm *stateMachine) classify(content string) (parsers.Result, bool) {
-	if sm.malformedTool {
-		return parsers.Result{Channel: parsers.ChannelTool, Content: content}, false
+func (sm *stateMachine) classify(content string, markers []string) (parsers.Result, bool) {
+	content = sm.pending + content
+	sm.pending = ""
+	switch {
+	case sm.malformedTool:
+		sm.output.Push(parsers.Result{Channel: parsers.ChannelTool, Content: content})
+	case sm.inToolCall, sm.afterToolCall:
+		sm.bufferToolContent(content)
+	default:
+		sm.classifyContent(content, markers)
 	}
 
-	if sm.inToolCall {
-		return sm.bufferToolContent(content), false
-	}
-
-	if sm.inPending {
-		sm.pendingOpener.WriteString(content)
-		candidate := sm.pendingOpener.String()
-
-		switch {
-		case strings.HasPrefix(candidate, toolCallsOpen) || strings.HasPrefix(candidate, toolCallsOpenV41):
-			sm.inPending = false
-			sm.pendingOpener.Reset()
-			sm.startToolCall(candidate)
-			return sm.completeBufferedTool(), false
-
-		case strings.HasPrefix(toolCallsOpen, candidate) || strings.HasPrefix(toolCallsOpenV41, candidate):
-			return parsers.Result{}, false
-
-		default:
-			sm.inPending = false
-			sm.pendingOpener.Reset()
-			if sm.afterToolCall {
-				sm.afterToolCall = false
-				sm.malformedTool = true
-				return parsers.Result{Channel: parsers.ChannelTool, Content: candidate}, false
-			}
-			return sm.classifyContent(candidate)
-		}
-	}
-
-	if sm.afterToolCall {
-		trimmed := strings.TrimLeft(content, " \t\r\n")
-		if trimmed == "" {
-			return parsers.Result{}, false
-		}
-		if strings.HasPrefix(trimmed, toolCallsOpen) || strings.HasPrefix(toolCallsOpen, trimmed) ||
-			strings.HasPrefix(trimmed, toolCallsOpenV41) || strings.HasPrefix(toolCallsOpenV41, trimmed) {
-			return sm.classifyContent(trimmed)
-		}
-		sm.afterToolCall = false
-		sm.malformedTool = true
-		return parsers.Result{Channel: parsers.ChannelTool, Content: trimmed}, false
-	}
-
-	return sm.classifyContent(content)
+	return sm.output.Pop(), false
 }
 
-// Flush drains an unresolved DSML opener prefix or an incomplete tools block.
+// Flush drains queued content, unresolved marker prefixes and incomplete tools.
 func (sm *stateMachine) Flush() parsers.Result {
-	if result := sm.popOutput(); result != (parsers.Result{}) {
+	if result := sm.output.Pop(); result != (parsers.Result{}) {
 		return result
 	}
 
@@ -127,7 +99,7 @@ func (sm *stateMachine) Flush() parsers.Result {
 		sm.inToolCall = false
 		return parsers.Result{Channel: parsers.ChannelTool, Content: content}
 	}
-	if !sm.inPending {
+	if sm.pending == "" {
 		return parsers.Result{}
 	}
 
@@ -136,9 +108,8 @@ func (sm *stateMachine) Flush() parsers.Result {
 		channel = parsers.ChannelTool
 		sm.afterToolCall = false
 	}
-	result := parsers.Result{Channel: channel, Content: sm.pendingOpener.String()}
-	sm.pendingOpener.Reset()
-	sm.inPending = false
+	result := parsers.Result{Channel: channel, Content: sm.pending}
+	sm.pending = ""
 
 	return result
 }
@@ -156,131 +127,136 @@ func (sm *stateMachine) StartedToolCalls() []parsers.ResponseToolCallDelta {
 	return sm.startedCalls
 }
 
-func (sm *stateMachine) classifyContent(content string) (parsers.Result, bool) {
-	switch content {
-	case "<think>":
-		sm.status = parsers.ChannelReasoning
-		return parsers.Result{}, false
-	case thinkClose:
-		sm.status = parsers.ChannelAnswer
-		return parsers.Result{}, false
-	}
-
-	openerAt := strings.Index(content, toolCallsOpen)
-	if v41At := strings.Index(content, toolCallsOpenV41); v41At != -1 && (openerAt == -1 || v41At < openerAt) {
-		openerAt = v41At
-	}
-	if openerAt != -1 {
-		sm.startToolCall(content[openerAt:])
-		result := sm.completeBufferedTool()
-		if openerAt > 0 {
-			prefix := parsers.Result{Channel: sm.status, Content: content[:openerAt]}
-			if result.Content == "" {
-				return prefix, false
+func (sm *stateMachine) classifyContent(content string, markers []string) {
+	start := 0
+	for i := 0; i < len(content); i++ {
+		if content[i] != '<' {
+			continue
+		}
+		tail := content[i:]
+		for _, marker := range markers {
+			if !strings.HasPrefix(tail, marker) && !strings.HasPrefix(marker, tail) {
+				continue
 			}
-			sm.enqueue(prefix)
-			sm.enqueue(result)
-			return parsers.Result{}, false
+			if start < i {
+				sm.output.Push(parsers.Result{Channel: sm.status, Content: content[start:i]})
+			}
+			if len(tail) < len(marker) {
+				sm.pending = tail
+				return
+			}
+			switch marker {
+			case thinkOpen:
+				sm.status = parsers.ChannelReasoning
+			case thinkClose:
+				sm.status = parsers.ChannelAnswer
+			default:
+				sm.bufferToolContent(tail)
+				return
+			}
+			start = i + len(marker)
+			i = start - 1
+			break
 		}
-		return result, false
 	}
+	if start < len(content) {
+		sm.output.Push(parsers.Result{Channel: sm.status, Content: content[start:]})
+	}
+}
 
-	if suffixAt := pendingOpenerSuffix(content); suffixAt != -1 {
-		sm.inPending = true
-		sm.pendingOpener.WriteString(content[suffixAt:])
-		content = content[:suffixAt]
-		if content == "" {
-			return parsers.Result{}, false
+// Each complete block owns its dialect and discovery cursor. Return adjacent
+// complete blocks together, but keep a partial sibling for the next piece.
+func (sm *stateMachine) bufferToolContent(content string) {
+	searchAt := 0
+	if sm.inToolCall {
+		// Only a split closer can begin before the new piece.
+		searchAt = max(0, sm.toolCallBuf.Len()-len(sm.markers.toolCallsClose)+1)
+		sm.toolCallBuf.WriteString(content)
+		content = sm.toolCallBuf.String()
+	}
+	remaining := content
+	complete := 0
+	for remaining != "" {
+		if !sm.inToolCall {
+			remaining = strings.TrimLeft(remaining, " \t\r\n")
+			sm.markers = markersFor(remaining)
+			if !strings.HasPrefix(remaining, sm.markers.toolCallsOpen) {
+				break
+			}
+			sm.inToolCall = true
+			sm.afterToolCall = false
+			sm.scanAt = len(sm.markers.toolCallsOpen)
+			sm.headerAt = 0
+			sm.inInvoke = false
 		}
+
+		closeAt := strings.Index(remaining[searchAt:], sm.markers.toolCallsClose)
+		if closeAt == -1 {
+			sm.updateToolCallDeltas(remaining)
+			if sm.toolCallBuf.Len() == 0 {
+				sm.toolCallBuf.WriteString(remaining)
+			}
+			break
+		}
+		closeAt += searchAt
+		sm.updateToolCallDeltas(remaining[:closeAt])
+		sm.toolCallBuf.Reset()
+		sm.inToolCall = false
+		sm.afterToolCall = true
+		remaining = remaining[closeAt+len(sm.markers.toolCallsClose):]
+		complete = len(content) - len(remaining)
+		searchAt = 0
 	}
-
-	return parsers.Result{Channel: sm.status, Content: content}, false
-}
-
-func (sm *stateMachine) enqueue(result parsers.Result) {
-	if result != (parsers.Result{}) {
-		sm.output = append(sm.output, result)
+	if complete != 0 {
+		sm.output.Push(parsers.Result{Channel: parsers.ChannelTool, Content: content[:complete]})
 	}
-}
-
-func (sm *stateMachine) popOutput() parsers.Result {
-	if len(sm.output) == 0 {
-		return parsers.Result{}
+	if sm.inToolCall || remaining == "" {
+		return
 	}
-
-	result := sm.output[0]
-	sm.output = sm.output[1:]
-	return result
-}
-
-func (sm *stateMachine) startToolCall(content string) {
-	sm.inToolCall = true
+	if strings.HasPrefix(toolCallsOpen, remaining) || strings.HasPrefix(toolCallsOpenV41, remaining) {
+		sm.pending = remaining
+		return
+	}
 	sm.afterToolCall = false
-	sm.markers = markersFor(content)
-	sm.toolCallBuf.Reset()
-	sm.toolCallBuf.WriteString(content)
-	sm.detectedCalls = 0
-	sm.updateToolCallDeltas()
+	sm.malformedTool = true
+	sm.output.Push(parsers.Result{Channel: parsers.ChannelTool, Content: remaining})
 }
 
-func (sm *stateMachine) bufferToolContent(content string) parsers.Result {
-	sm.toolCallBuf.WriteString(content)
-	sm.updateToolCallDeltas()
-	return sm.completeBufferedTool()
-}
-
-func (sm *stateMachine) completeBufferedTool() parsers.Result {
-	content := sm.toolCallBuf.String()
-	closeAt := strings.LastIndex(content, sm.markers.toolCallsClose)
-	if closeAt == -1 {
-		return parsers.Result{}
-	}
-
-	end := closeAt + len(sm.markers.toolCallsClose)
-	complete := content[:end]
-	remainder := content[end:]
-	sm.toolCallBuf.Reset()
-	sm.toolCallBuf.WriteString(remainder)
-	sm.inToolCall = remainder != ""
-	sm.afterToolCall = remainder == ""
-	sm.detectedCalls = countInvokeOpeners(remainder, sm.markers.invokeOpen)
-	return parsers.Result{Channel: parsers.ChannelTool, Content: complete}
-}
-
-func countInvokeOpeners(content, marker string) int {
-	count := 0
-	for offset := 0; ; count++ {
-		invokeAt := strings.Index(content[offset:], marker)
-		if invokeAt == -1 {
-			return count
-		}
-		offset += invokeAt + len(marker)
-	}
-}
-
-func (sm *stateMachine) updateToolCallDeltas() {
-	content := sm.toolCallBuf.String()
-	offset := 0
-	seen := 0
-	for {
-		invokeAt := strings.Index(content[offset:], sm.markers.invokeOpen)
-		if invokeAt == -1 {
-			return
-		}
-		invokeAt += offset
-		openerEnd := strings.IndexByte(content[invokeAt:], '>')
-		if openerEnd == -1 {
-			return
-		}
-		openerEnd += invokeAt
-		if seen >= sm.detectedCalls {
-			attributes, err := parseElementAttributes(content[invokeAt:openerEnd+1], sm.markers.invokeOpen, ">", "name")
-			if err == nil {
-				sm.addToolCallDelta(attributes["name"])
+// As in parseDSMLBody, only whitespace can precede the next invoke. Once
+// announced, skip the whole body even if a parameter contains another opener.
+func (sm *stateMachine) updateToolCallDeltas(block string) {
+	for sm.scanAt >= 0 && sm.scanAt < len(block) {
+		if sm.inInvoke {
+			_, rest, ok := strings.Cut(block[sm.scanAt:], sm.markers.invokeClose)
+			if !ok {
+				sm.scanAt = max(sm.scanAt, len(block)-len(sm.markers.invokeClose)+1)
+				return
 			}
+			sm.scanAt = len(block) - len(rest)
+			sm.inInvoke = false
 		}
-		seen++
-		offset = openerEnd + 1
+		if sm.headerAt == 0 {
+			sm.scanAt = skipDSMLSpace(block, sm.scanAt)
+			if !hasDSMLElementPrefix(block[sm.scanAt:], sm.markers.invokeOpen) {
+				return
+			}
+			sm.headerAt = sm.scanAt
+			sm.scanAt += len(sm.markers.invokeOpen)
+		}
+		end := strings.IndexByte(block[sm.scanAt:], '>')
+		if end == -1 {
+			sm.scanAt = len(block)
+			return
+		}
+		sm.scanAt += end + 1
+		attributes, err := parseElementAttributes(block[sm.headerAt:sm.scanAt], sm.markers.invokeOpen, ">", "name")
+		sm.headerAt = 0
+		if err != nil {
+			sm.scanAt = -1
+			return
+		}
+		sm.addToolCallDelta(attributes["name"])
+		sm.inInvoke = true
 	}
 }
 
@@ -295,17 +271,4 @@ func (sm *stateMachine) addToolCallDelta(name string) {
 	}
 	sm.toolCallDeltas = append(sm.toolCallDeltas, delta)
 	sm.startedCalls = append(sm.startedCalls, delta)
-	sm.detectedCalls++
-}
-
-func pendingOpenerSuffix(content string) int {
-	limit := min(len(content), max(len(toolCallsOpen), len(toolCallsOpenV41))-1)
-	for size := limit; size > 0; size-- {
-		if (size < len(toolCallsOpen) && strings.HasSuffix(content, toolCallsOpen[:size])) ||
-			(size < len(toolCallsOpenV41) && strings.HasSuffix(content, toolCallsOpenV41[:size])) {
-			return len(content) - size
-		}
-	}
-
-	return -1
 }

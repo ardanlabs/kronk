@@ -101,7 +101,8 @@ func (p *builtinParser) AdjustParams(params Params) Params {
 }
 
 type builtinStateMachine struct {
-	state parsers.StateMachine
+	state         parsers.StateMachine
+	suppressTools bool
 }
 
 // builtinTokenStateMachine exposes token provenance only for families that
@@ -113,15 +114,20 @@ type builtinTokenStateMachine struct {
 
 func (sm *builtinTokenStateMachine) ClassifyToken(content string, special bool) (Result, bool) {
 	result, eog := sm.tokenState.ClassifyToken(content, special)
-	return publicParserResult(result), eog
+	return sm.publicResult(result), eog
 }
 
 func (sm *builtinStateMachine) Classify(content string) (Result, bool) {
 	result, eog := sm.state.Classify(content)
-	return publicParserResult(result), eog
+	return sm.publicResult(result), eog
 }
 
-func (sm *builtinStateMachine) Reset() { sm.state.Reset() }
+func (sm *builtinStateMachine) Reset() {
+	sm.suppressTools = false
+	sm.state.Reset()
+}
+
+func (sm *builtinStateMachine) suppressToolFraming() { sm.suppressTools = true }
 
 func (sm *builtinStateMachine) ReasoningPrefixes() []string {
 	if ender, ok := sm.state.(parsers.ReasoningEnder); ok {
@@ -151,7 +157,7 @@ func (sm *builtinStateMachine) SetTools(tools []D) {
 
 func (sm *builtinStateMachine) Flush() Result {
 	if flusher, ok := sm.state.(parsers.StateMachineFlusher); ok {
-		return publicParserResult(flusher.Flush())
+		return sm.publicResult(flusher.Flush())
 	}
 	return Result{}
 }
@@ -170,7 +176,7 @@ func (sm *builtinStateMachine) StartedToolCalls() []ResponseToolCallDelta {
 	return nil
 }
 
-func publicParserResult(result parsers.Result) Result {
+func (sm *builtinStateMachine) publicResult(result parsers.Result) Result {
 	channel := ChannelNone
 	switch result.Channel {
 	case parsers.ChannelReasoning:
@@ -179,6 +185,9 @@ func publicParserResult(result parsers.Result) Result {
 		channel = ChannelAnswer
 	case parsers.ChannelTool:
 		channel = ChannelTool
+		if sm.suppressTools && result.LiteralSet {
+			result.Content = result.Literal
+		}
 	}
 	return Result{Channel: channel, Content: result.Content}
 }

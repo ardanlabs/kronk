@@ -127,6 +127,48 @@ func TestStreamingChannels(t *testing.T) {
 	}
 }
 
+func TestBufferedToolAfterAnswer(t *testing.T) {
+	sm := inkling.Parser{}.NewStateMachine()
+	prefix := header + invoke + `{"name":"write","args":{"text":"\`
+	got, ended := sm.Classify(header + text + "answer" + end + prefix)
+	if ended || got.Channel != parsers.ChannelAnswer || got.Content != "answer" {
+		t.Fatalf("first piece: got %+v, EOG %v, want answer only", got, ended)
+	}
+	continuation := `"` + eog + strings.Repeat("x", 4096) + `"}}` + end
+	for i := 0; i < len(continuation); i += 4 {
+		got, ended := sm.Classify(continuation[i:min(i+4, len(continuation))])
+		if ended || got != (parsers.Result{}) {
+			t.Fatalf("byte %d: premature result %+v, EOG %v", i, got, ended)
+		}
+	}
+	tool, ended := sm.Classify(eog)
+	sm.Reset()
+	sm.Classify(header + text + "fresh" + end)
+	if !ended || tool.Channel != parsers.ChannelTool || tool.Content != prefix+continuation+eog || got.Content != "answer" {
+		t.Fatal("queued answer or escaped tool frame changed across reset")
+	}
+}
+
+func BenchmarkUnfinishedFrame(b *testing.B) {
+	for _, kib := range []int{16, 32, 64} {
+		b.Run(fmt.Sprintf("%dKiB", kib), func(b *testing.B) {
+			prefix := header + invoke + `{"name":"write","args":{"text":"\"` + eog
+			wire := prefix + strings.Repeat("x", kib*1024-len(prefix))
+			sm := inkling.Parser{}.NewStateMachine()
+			flusher := sm.(parsers.StateMachineFlusher)
+			for b.Loop() {
+				sm.Reset()
+				for i := 0; i < len(wire); i += 4 {
+					sm.Classify(wire[i : i+4])
+				}
+				if got := flusher.Flush(); got.Channel != parsers.ChannelTool || got.Content != wire {
+					b.Fatal("truncated frame changed")
+				}
+			}
+		})
+	}
+}
+
 func TestStreamingTools(t *testing.T) {
 	// Every structural marker, escaped quotes, slashes, UTF-8 and nested JSON
 	// remain data inside JSON strings, even when split one byte at a time.
@@ -225,6 +267,8 @@ func TestMalformedToolsAreAtomic(t *testing.T) {
 		{"arguments-not-args", frame("ping", `{"name":"ping","arguments":{}}`)},
 		{"duplicate-name", frame("ping", `{"name":"other","name":"ping","args":{}}`)},
 		{"duplicate-args", frame("ping", `{"name":"ping","args":{},"args":{}}`)},
+		{"duplicate-key", frame("ping", `{"name":"ping","args":{"id":1,"id":2}}`)},
+		{"duplicate-nested-key", valid + frame("ping", `{"name":"ping","args":{"items":[{"id":1,"\u0069d":2}]}}`)},
 		{"truncated-json", frame("ping", `{"name":"ping","args":{`)},
 		{"unterminated-string", frame("ping", `{"name":"ping","args":{"s":"broken`)},
 		{"invalid-json", frame("ping", `{"name":"ping","args":{"x":}}`)},

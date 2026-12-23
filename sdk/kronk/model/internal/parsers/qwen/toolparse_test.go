@@ -13,6 +13,25 @@ import (
 
 var noopLog applog.Logger = func(context.Context, string, ...any) {}
 
+func TestToolCallEscapeRepairPreservesSiblings(t *testing.T) {
+	for _, key := range []string{"mode", "dry-run"} {
+		raw := `{"name":"f","arguments":{"path":"C:\\","` + key + `":"safe","pattern":"\q"}}`
+		p := Parser{}
+		state := p.NewStateMachine()
+		state.Classify("<tool_call>")
+		state.Classify(raw)
+		result, _ := state.Classify("</tool_call>")
+		if result.Channel != parsers.ChannelTool {
+			t.Fatalf("got %v, want tool channel", result.Channel)
+		}
+		calls := p.ToolCall(t.Context(), noopLog, result.Content)
+		want := parsers.ToolCallArguments{"path": `C:\`, key: "safe", "pattern": `\q`}
+		if len(calls) != 1 || calls[0].Status != 0 || calls[0].Function.Name != "f" || !reflect.DeepEqual(calls[0].Function.Arguments, want) {
+			t.Errorf("%s: got %+v, want f with %#v", key, calls, want)
+		}
+	}
+}
+
 func TestToolCall_EmptyArrays(t *testing.T) {
 	tests := []struct {
 		name, content, want string
@@ -193,13 +212,15 @@ func TestNormalizeXMLArguments(t *testing.T) {
 			"parameters": parsers.D{
 				"type": "object",
 				"properties": parsers.D{
-					"text":    parsers.D{"type": "string"},
-					"object":  parsers.D{"type": "object"},
-					"array":   parsers.D{"type": "array"},
-					"boolean": parsers.D{"type": "boolean"},
-					"integer": parsers.D{"type": "integer"},
-					"number":  parsers.D{"type": "number"},
-					"null":    parsers.D{"type": "null"},
+					"text":      parsers.D{"type": "string"},
+					"object":    parsers.D{"type": "object"},
+					"array":     parsers.D{"type": "array"},
+					"ambiguous": parsers.D{"type": "object"},
+					"nested":    parsers.D{"type": "array"},
+					"boolean":   parsers.D{"type": "boolean"},
+					"integer":   parsers.D{"type": "integer"},
+					"number":    parsers.D{"type": "number"},
+					"null":      parsers.D{"type": "null"},
 				},
 			},
 		},
@@ -209,6 +230,8 @@ func TestNormalizeXMLArguments(t *testing.T) {
 <parameter=text>{"name":"x"}</parameter>
 <parameter=object>{"name":"x"}</parameter>
 <parameter=array>[1,2]</parameter>
+<parameter=ambiguous>{"id":1,"id":2}</parameter>
+<parameter=nested>[{"id":1,"\u0069d":2}]</parameter>
 <parameter=boolean>True</parameter>
 <parameter=integer>42</parameter>
 <parameter=number>1.50</parameter>
@@ -217,14 +240,16 @@ func TestNormalizeXMLArguments(t *testing.T) {
 </function>`, tools)
 
 	want := parsers.ToolCallArguments{
-		"text":    `{"name":"x"}`,
-		"object":  map[string]any{"name": "x"},
-		"array":   []any{json.Number("1"), json.Number("2")},
-		"boolean": true,
-		"integer": json.Number("42"),
-		"number":  json.Number("1.50"),
-		"null":    nil,
-		"unknown": "true",
+		"text":      `{"name":"x"}`,
+		"object":    map[string]any{"name": "x"},
+		"array":     []any{json.Number("1"), json.Number("2")},
+		"ambiguous": `{"id":1,"id":2}`,
+		"nested":    `[{"id":1,"\u0069d":2}]`,
+		"boolean":   true,
+		"integer":   json.Number("42"),
+		"number":    json.Number("1.50"),
+		"null":      nil,
+		"unknown":   "true",
 	}
 	if got := toolCalls[0].Function.Arguments; !reflect.DeepEqual(got, want) {
 		t.Errorf("arguments: got %#v, want %#v", got, want)
