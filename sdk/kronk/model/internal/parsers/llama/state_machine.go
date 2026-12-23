@@ -26,7 +26,10 @@ type stateMachine struct {
 	toolNames     map[string]struct{}
 	answerStarted bool
 	marked        bool
-	queue         []parsers.Result
+	queue         parsers.ResultQueue
+	leading       int
+	frame         parsers.JSONFrame
+	bareTool      bool
 	dedicated     dedicatedMarkers
 }
 
@@ -43,12 +46,7 @@ func (sm *stateMachine) ReasoningEndMarker() string {
 
 // Reset returns the state machine to its initial state.
 func (sm *stateMachine) Reset() {
-	sm.status = parsers.ChannelAnswer
-	sm.pending.Reset()
-	sm.toolNames = nil
-	sm.answerStarted = false
-	sm.marked = false
-	sm.queue = nil
+	*sm = stateMachine{status: parsers.ChannelAnswer, dedicated: sm.dedicated}
 }
 
 // SetTools supplies the request's declared tools.
@@ -84,13 +82,7 @@ func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
 
 func (sm *stateMachine) classify(content string, literal dedicatedMarkers) (parsers.Result, bool) {
 	sm.process(content, literal)
-	if len(sm.queue) == 0 {
-		return parsers.Result{}, false
-	}
-
-	result := sm.queue[0]
-	sm.queue = sm.queue[1:]
-	return result, false
+	return sm.queue.Pop(), false
 }
 
 func (sm *stateMachine) process(content string, literal dedicatedMarkers) {
@@ -109,8 +101,20 @@ func (sm *stateMachine) process(content string, literal dedicatedMarkers) {
 
 	sm.pending.WriteString(content)
 	candidate := sm.pending.String()
-	trimmed := strings.TrimLeft(candidate, " \t\r\n")
-	leading := candidate[:len(candidate)-len(trimmed)]
+	if sm.bareTool {
+		// Only whitespace may follow a declared bare call until EOS.
+		if trimASCIIWhitespace(content) == "" {
+			return
+		}
+		sm.bareTool = false
+		sm.pending.Reset()
+		sm.answerStarted = true
+		sm.enqueue(parsers.ChannelAnswer, candidate)
+		return
+	}
+	trimmed := strings.TrimLeft(candidate[sm.leading:], " \t\r\n")
+	sm.leading = len(candidate) - len(trimmed)
+	leading := candidate[:sm.leading]
 
 	if !literal.python && strings.HasPrefix(pythonTag, trimmed) && len(trimmed) < len(pythonTag) {
 		return
@@ -125,6 +129,7 @@ func (sm *stateMachine) process(content string, literal dedicatedMarkers) {
 	}
 	if !literal.open && strings.HasPrefix(trimmed, thinkOpen) {
 		sm.pending.Reset()
+		sm.leading = 0
 		sm.status = parsers.ChannelReasoning
 		remainder := trimmed[len(thinkOpen):]
 		sm.enqueue(parsers.ChannelAnswer, leading)
@@ -135,16 +140,16 @@ func (sm *stateMachine) process(content string, literal dedicatedMarkers) {
 		return
 	}
 	if len(sm.toolNames) > 0 && strings.HasPrefix(trimmed, "{") {
-		if name, ok := envelopeName(trimmed); ok {
-			if _, declared := sm.toolNames[name]; declared {
-				return
-			}
-			sm.pending.Reset()
-			sm.answerStarted = true
-			sm.enqueue(parsers.ChannelAnswer, candidate)
+		end := sm.frame.End(trimmed)
+		if end == 0 {
 			return
 		}
-		if !firstJSONValueComplete(trimmed) {
+		if name, ok := envelopeName(trimmed); ok {
+			if _, declared := sm.toolNames[name]; declared {
+				sm.bareTool = true
+				return
+			}
+		} else if !json.Valid([]byte(trimmed[:end])) {
 			return
 		}
 	}
@@ -152,12 +157,6 @@ func (sm *stateMachine) process(content string, literal dedicatedMarkers) {
 	sm.pending.Reset()
 	sm.answerStarted = true
 	sm.enqueue(parsers.ChannelAnswer, candidate)
-}
-
-func firstJSONValueComplete(content string) bool {
-	decoder := json.NewDecoder(strings.NewReader(content))
-	var value json.RawMessage
-	return decoder.Decode(&value) == nil
 }
 
 func (sm *stateMachine) processReasoning(content string, literal dedicatedMarkers) {
@@ -186,11 +185,7 @@ func (sm *stateMachine) enqueue(channel parsers.Channel, content string) {
 	if content == "" {
 		return
 	}
-	if len(sm.queue) > 0 && sm.queue[len(sm.queue)-1].Channel == channel {
-		sm.queue[len(sm.queue)-1].Content += content
-		return
-	}
-	sm.queue = append(sm.queue, parsers.Result{Channel: channel, Content: content})
+	sm.queue.Append(parsers.Result{Channel: channel, Content: content})
 }
 
 func markerPrefixSuffix(content, marker string) int {
@@ -204,9 +199,7 @@ func markerPrefixSuffix(content, marker string) int {
 
 // Flush drains buffered output at EOS.
 func (sm *stateMachine) Flush() parsers.Result {
-	if len(sm.queue) > 0 {
-		result := sm.queue[0]
-		sm.queue = sm.queue[1:]
+	if result := sm.queue.Pop(); result != (parsers.Result{}) {
 		return result
 	}
 	if sm.pending.Len() == 0 {
@@ -215,6 +208,8 @@ func (sm *stateMachine) Flush() parsers.Result {
 
 	content := sm.pending.String()
 	sm.pending.Reset()
+	sm.leading = 0
+	sm.frame = parsers.JSONFrame{}
 	if sm.marked {
 		if name, ok := envelopeName(content); ok {
 			if _, declared := sm.toolNames[name]; !declared {
@@ -226,11 +221,9 @@ func (sm *stateMachine) Flush() parsers.Result {
 	if sm.status == parsers.ChannelReasoning {
 		return parsers.Result{Channel: parsers.ChannelReasoning, Content: content}
 	}
-	trimmed := trimASCIIWhitespace(content)
-	if name, ok := envelopeName(trimmed); ok {
-		if _, declared := sm.toolNames[name]; declared {
-			return parsers.Result{Channel: parsers.ChannelTool, Content: trimmed}
-		}
+	if sm.bareTool {
+		sm.bareTool = false
+		return parsers.Result{Channel: parsers.ChannelTool, Content: trimASCIIWhitespace(content)}
 	}
 	return parsers.Result{Channel: parsers.ChannelAnswer, Content: content}
 }

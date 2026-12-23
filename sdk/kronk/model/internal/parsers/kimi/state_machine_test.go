@@ -93,6 +93,32 @@ func TestStructuralStarts(t *testing.T) {
 	}
 }
 
+func TestCallDiscoveryAfterWhitespace(t *testing.T) {
+	const header = callOpen + ` tool="echo" index="1"` + sepToken
+	const argument = argumentOpen + ` key="text" type="string"` + sepToken
+	var sm stateMachine
+	for _, space := range []string{strings.Repeat(" \t\r\n", 1024), ""} {
+		sm.Reset()
+		sm.Classify(toolsOpen + space + header + argument)
+		if got := sm.ToolCallDeltas(); len(got) != 1 || got[0].Function.Name != "echo" || got[0].Index != 0 {
+			t.Fatalf("got starts %+v, want echo at index 0", got)
+		}
+		for range 64 {
+			sm.Classify(header)
+			if want := len(toolsOpen) + len(space); sm.nextCall != want {
+				t.Fatalf("got discovery offset %d, want %d", sm.nextCall, want)
+			}
+		}
+		r, _ := sm.Classify(argumentClose + callClose + toolsClose)
+		if got := sm.ToolCallDeltas(); len(got) != 0 {
+			t.Fatalf("literal tags produced starts %+v", got)
+		}
+		if calls := parseTools(r.Content); len(calls) != 1 || calls[0].Function.Arguments["text"] != strings.Repeat(header, 64) {
+			t.Fatal("literal call tags not preserved")
+		}
+	}
+}
+
 func TestTokenControls(t *testing.T) {
 	header := []string{openToken, "tools", sepToken, openToken, `call tool="ping" index="1"`, sepToken, openToken, `argument key="text" type="string"`, sepToken}
 	trailer := []string{closeToken, "argument", sepToken, closeToken, "call", sepToken, closeToken, "tools", sepToken}

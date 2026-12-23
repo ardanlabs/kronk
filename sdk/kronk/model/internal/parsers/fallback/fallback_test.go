@@ -74,6 +74,32 @@ func TestParserReasoningMarkersAtEverySplit(t *testing.T) {
 	}
 }
 
+func TestQueueDrainAndReset(t *testing.T) {
+	var sm stateMachine
+	sm.Reset()
+	if got := testing.AllocsPerRun(100, func() { sm.ClassifyToken("a", false) }); got != 0 {
+		t.Fatalf("plain token: got %v allocations, want 0", got)
+	}
+	for range 2 {
+		first, _ := sm.Classify("a<think>b</think>c<thi")
+		got := [...]parsers.Result{first, sm.Flush(), sm.Flush(), sm.Flush(), sm.Flush()}
+		want := [...]parsers.Result{
+			{Channel: parsers.ChannelAnswer, Content: "a"},
+			{Channel: parsers.ChannelReasoning, Content: "b"},
+			{Channel: parsers.ChannelAnswer, Content: "c"},
+			{Channel: parsers.ChannelAnswer, Content: "<thi"}, {},
+		}
+		if got != want {
+			t.Fatalf("drain: got %+v, want %+v", got, want)
+		}
+	}
+	sm.Classify("a<think>old<thi")
+	sm.Reset()
+	if sm.Flush() != (parsers.Result{}) {
+		t.Fatal("reset retained queue or pending content")
+	}
+}
+
 func TestParserFlushesIncompleteReasoningMarker(t *testing.T) {
 	sm := Parser{}.NewStateMachine()
 	if result, _ := sm.Classify("answer<thi"); result.Content != "answer" {

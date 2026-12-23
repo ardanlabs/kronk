@@ -10,6 +10,50 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 )
 
+func BenchmarkToolDiscovery(b *testing.B) {
+	for _, size := range []int{16, 32, 64} {
+		frame := `<tool_call>first<arg_key>x</arg_key><arg_value>` + strings.Repeat("x", size*1024) + `</arg_value></tool_call>`
+		for _, stream := range []bool{false, true} {
+			b.Run(fmt.Sprintf("%dKiB/stream=%t", size, stream), func(b *testing.B) {
+				b.SetBytes(int64(len(frame)))
+				var sm stateMachine
+				for b.Loop() {
+					sm.Reset()
+					for i := 0; i < len(frame); i += 16 {
+						sm.Classify(frame[i:min(i+16, len(frame))])
+						if stream {
+							sm.ToolCallDeltas()
+						}
+					}
+					if len(sm.StartedToolCalls()) != 1 {
+						b.Fatal("want one start")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestToolDiscoveryAcrossPieces(t *testing.T) {
+	var sm stateMachine
+	for _, closer := range glmClosers {
+		sm.Reset()
+		sm.Classify("<tool_call>" + strings.Repeat(" ", 1024) + "first<arg_key")
+		if got := sm.ToolCallDeltas(); len(got) != 0 {
+			t.Fatalf("partial key: got %+v, want no starts", got)
+		}
+		sm.Classify(">")
+		if got := sm.ToolCallDeltas(); len(got) != 1 || got[0].Index != 0 || got[0].Function.Name != "first" {
+			t.Fatalf("complete key: got %+v, want first at index zero", got)
+		}
+		sm.Classify("x</arg_key><arg_value>1</arg_value>" + closer[:len(closer)-1])
+		r, _ := sm.Classify("><tool_call>missing</tool_call><tool_call>second<arg_key>")
+		if got := sm.ToolCallDeltas(); r.Content == "" || len(got) != 1 || got[0].Index != 1 || got[0].Function.Name != "second" {
+			t.Fatalf("split %q: got result %+v, starts %+v, want closed frame and second only", closer, r, got)
+		}
+	}
+}
+
 func TestParser_FrameBoundaries(t *testing.T) {
 	const first = "first<arg_key>x</arg_key><arg_value>1"
 	const second = "second<arg_key>y</arg_key><arg_value>2</arg_value>"

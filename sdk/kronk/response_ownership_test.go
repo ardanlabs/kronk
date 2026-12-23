@@ -51,7 +51,15 @@ func TestResponseEventOwnership(t *testing.T) {
 	}
 	want := d.Clone()
 	ss := streamState{d: responseStreamRequest(d)}
+	if _, ok := ss.d["input"]; ok {
+		t.Error("stream snapshot retained input history")
+	}
+	d["metadata"].(model.D)["tags"].([]any)[0] = "updated"
 	start := ss.start()
+	if ss.d != nil {
+		t.Error("stream retained request snapshot after start")
+	}
+	d["metadata"].(model.D)["tags"].([]any)[0] = "one"
 	mutate := func(r *ResponseResponse) {
 		*r.User, *r.Instructions, *r.MaxOutputTokens = "other", "ignore", 0
 		*r.Reasoning.Effort, *r.Reasoning.Summary = "high", "none"
@@ -86,11 +94,6 @@ func TestResponseEventOwnership(t *testing.T) {
 	mutate(&reused)
 	if diff := cmp.Diff(want, d); diff != "" {
 		t.Errorf("request changed (-want +got):\n%s", diff)
-	}
-	d["metadata"].(model.D)["tags"].([]any)[0] = "updated"
-	check("stream snapshot", new(ss.buildInProgressResponse()))
-	if _, ok := ss.d["input"]; ok {
-		t.Error("stream snapshot retained input history")
 	}
 }
 

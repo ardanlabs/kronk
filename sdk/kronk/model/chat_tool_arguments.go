@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -99,6 +100,7 @@ func deserializeToolCallArguments(d D) D {
 			continue
 		}
 
+		var edited []D
 		for j, tc := range toolCalls {
 			fn, ok := tc["function"].(D)
 			if !ok {
@@ -131,11 +133,14 @@ func deserializeToolCallArguments(d D) D {
 			}
 
 			if !copied {
-				newMsgs := make([]D, len(messages))
-				copy(newMsgs, messages)
-				messages = newMsgs
-				d["messages"] = messages
+				d = d.ShallowClone()
+				messages = d["messages"].([]D)
 				copied = true
+			}
+			if edited == nil {
+				edited = slices.Clone(toolCalls)
+				messages[i] = msg.ShallowClone()
+				messages[i]["tool_calls"] = edited
 			}
 
 			newFn := fn.ShallowClone()
@@ -143,17 +148,7 @@ func deserializeToolCallArguments(d D) D {
 
 			newTC := tc.ShallowClone()
 			newTC["function"] = newFn
-
-			newTCs := make([]D, len(toolCalls))
-			copy(newTCs, toolCalls)
-			newTCs[j] = newTC
-
-			newMsg := msg.ShallowClone()
-			newMsg["tool_calls"] = newTCs
-
-			messages[i] = newMsg
-			msg = newMsg
-			toolCalls = newTCs
+			edited[j] = newTC
 		}
 	}
 

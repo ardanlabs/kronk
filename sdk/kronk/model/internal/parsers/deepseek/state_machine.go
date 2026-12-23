@@ -21,9 +21,10 @@ type stateMachine struct {
 
 	toolCallDeltas []parsers.ResponseToolCallDelta
 	startedCalls   []parsers.ResponseToolCallDelta
-	scanAt         int
+	scanAt         int // Next byte to inspect, or -1 after an invalid invoke header.
+	headerAt       int // Start of a split invoke header, after the block opener.
 	inInvoke       bool
-	output         []parsers.Result
+	output         parsers.ResultQueue
 }
 
 const (
@@ -46,18 +47,7 @@ func (sm *stateMachine) ReasoningEndMarker() string {
 
 // Reset returns the stateMachine to its initial state for reuse.
 func (sm *stateMachine) Reset() {
-	sm.status = parsers.ChannelAnswer
-	sm.markers = dsmlMarkers{}
-	sm.pending = ""
-	sm.toolCallBuf.Reset()
-	sm.inToolCall = false
-	sm.afterToolCall = false
-	sm.malformedTool = false
-	sm.toolCallDeltas = nil
-	sm.startedCalls = nil
-	sm.scanAt = 0
-	sm.inInvoke = false
-	sm.output = nil
+	*sm = stateMachine{status: parsers.ChannelAnswer, special: sm.special}
 }
 
 // SetTokenVocabulary records which reasoning markers require native controls.
@@ -87,19 +77,19 @@ func (sm *stateMachine) classify(content string, markers []string) (parsers.Resu
 	sm.pending = ""
 	switch {
 	case sm.malformedTool:
-		sm.enqueue(parsers.Result{Channel: parsers.ChannelTool, Content: content})
+		sm.output.Push(parsers.Result{Channel: parsers.ChannelTool, Content: content})
 	case sm.inToolCall, sm.afterToolCall:
 		sm.bufferToolContent(content)
 	default:
 		sm.classifyContent(content, markers)
 	}
 
-	return sm.popOutput(), false
+	return sm.output.Pop(), false
 }
 
 // Flush drains queued content, unresolved marker prefixes and incomplete tools.
 func (sm *stateMachine) Flush() parsers.Result {
-	if result := sm.popOutput(); result != (parsers.Result{}) {
+	if result := sm.output.Pop(); result != (parsers.Result{}) {
 		return result
 	}
 
@@ -149,7 +139,7 @@ func (sm *stateMachine) classifyContent(content string, markers []string) {
 				continue
 			}
 			if start < i {
-				sm.enqueue(parsers.Result{Channel: sm.status, Content: content[start:i]})
+				sm.output.Push(parsers.Result{Channel: sm.status, Content: content[start:i]})
 			}
 			if len(tail) < len(marker) {
 				sm.pending = tail
@@ -170,24 +160,8 @@ func (sm *stateMachine) classifyContent(content string, markers []string) {
 		}
 	}
 	if start < len(content) {
-		sm.enqueue(parsers.Result{Channel: sm.status, Content: content[start:]})
+		sm.output.Push(parsers.Result{Channel: sm.status, Content: content[start:]})
 	}
-}
-
-func (sm *stateMachine) enqueue(result parsers.Result) {
-	if result != (parsers.Result{}) {
-		sm.output = append(sm.output, result)
-	}
-}
-
-func (sm *stateMachine) popOutput() parsers.Result {
-	if len(sm.output) == 0 {
-		return parsers.Result{}
-	}
-
-	result := sm.output[0]
-	sm.output = sm.output[1:]
-	return result
 }
 
 // Each complete block owns its dialect and discovery cursor. Return adjacent
@@ -212,6 +186,7 @@ func (sm *stateMachine) bufferToolContent(content string) {
 			sm.inToolCall = true
 			sm.afterToolCall = false
 			sm.scanAt = len(sm.markers.toolCallsOpen)
+			sm.headerAt = 0
 			sm.inInvoke = false
 		}
 
@@ -233,7 +208,7 @@ func (sm *stateMachine) bufferToolContent(content string) {
 		searchAt = 0
 	}
 	if complete != 0 {
-		sm.enqueue(parsers.Result{Channel: parsers.ChannelTool, Content: content[:complete]})
+		sm.output.Push(parsers.Result{Channel: parsers.ChannelTool, Content: content[:complete]})
 	}
 	if sm.inToolCall || remaining == "" {
 		return
@@ -244,13 +219,13 @@ func (sm *stateMachine) bufferToolContent(content string) {
 	}
 	sm.afterToolCall = false
 	sm.malformedTool = true
-	sm.enqueue(parsers.Result{Channel: parsers.ChannelTool, Content: remaining})
+	sm.output.Push(parsers.Result{Channel: parsers.ChannelTool, Content: remaining})
 }
 
 // As in parseDSMLBody, only whitespace can precede the next invoke. Once
 // announced, skip the whole body even if a parameter contains another opener.
 func (sm *stateMachine) updateToolCallDeltas(block string) {
-	for sm.scanAt < len(block) {
+	for sm.scanAt >= 0 && sm.scanAt < len(block) {
 		if sm.inInvoke {
 			_, rest, ok := strings.Cut(block[sm.scanAt:], sm.markers.invokeClose)
 			if !ok {
@@ -260,21 +235,27 @@ func (sm *stateMachine) updateToolCallDeltas(block string) {
 			sm.scanAt = len(block) - len(rest)
 			sm.inInvoke = false
 		}
-		sm.scanAt = skipDSMLSpace(block, sm.scanAt)
-		tail := block[sm.scanAt:]
-		if !hasDSMLElementPrefix(tail, sm.markers.invokeOpen) {
-			return
+		if sm.headerAt == 0 {
+			sm.scanAt = skipDSMLSpace(block, sm.scanAt)
+			if !hasDSMLElementPrefix(block[sm.scanAt:], sm.markers.invokeOpen) {
+				return
+			}
+			sm.headerAt = sm.scanAt
+			sm.scanAt += len(sm.markers.invokeOpen)
 		}
-		end := strings.IndexByte(tail, '>')
+		end := strings.IndexByte(block[sm.scanAt:], '>')
 		if end == -1 {
+			sm.scanAt = len(block)
 			return
 		}
-		attributes, err := parseElementAttributes(tail[:end+1], sm.markers.invokeOpen, ">", "name")
+		sm.scanAt += end + 1
+		attributes, err := parseElementAttributes(block[sm.headerAt:sm.scanAt], sm.markers.invokeOpen, ">", "name")
+		sm.headerAt = 0
 		if err != nil {
+			sm.scanAt = -1
 			return
 		}
 		sm.addToolCallDelta(attributes["name"])
-		sm.scanAt += end + 1
 		sm.inInvoke = true
 	}
 }

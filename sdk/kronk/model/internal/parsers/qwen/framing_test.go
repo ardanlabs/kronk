@@ -44,6 +44,58 @@ func collectFrames(t *testing.T, sm *stateMachine, pieces ...framePiece) (string
 	return strings.TrimSuffix(content.String(), "\n"), literal.String()
 }
 
+func TestFragmentedNameTiming(t *testing.T) {
+	var sm stateMachine
+	sm.Reset()
+	for i, prefix := range []string{
+		`<tool_call>{"arguments":{"name":"wrong","s":"\"}</tool_call>"},"na\u006de" : ".f\u006fo"`,
+		`<tool_call><function=foo>`,
+	} {
+		for j := range len(prefix) {
+			sm.Classify(prefix[j : j+1])
+			got := sm.ToolCallDeltas()
+			if j < len(prefix)-1 {
+				if len(got) != 0 {
+					t.Fatalf("byte %d: unexpected starts %+v", j, got)
+				}
+				continue
+			}
+			if len(got) != 1 || got[0].Index != i || got[0].Function.Name != "foo" {
+				t.Fatalf("frame %d: got %+v, want foo at closing byte", i, got)
+			}
+		}
+		if i == 0 {
+			sm.Classify(`}</tool_call>`)
+		}
+	}
+	sm.Reset()
+	sm.Classify(`<tool_call><function=broken</tool`)
+	sm.Classify(`_call>`)
+	if got := sm.StartedToolCalls(); len(got) != 0 {
+		t.Fatalf("incomplete name: got %+v, want no starts", got)
+	}
+}
+
+func TestResultQueueReuse(t *testing.T) {
+	var sm stateMachine
+	sm.Reset()
+	if n := testing.AllocsPerRun(100, func() { sm.Classify("text") }); n != 0 {
+		t.Fatalf("plain token: got %v allocations, want zero", n)
+	}
+	for range 2 {
+		first, _ := sm.Classify("a<think>b</think>c")
+		second, _ := sm.Classify("d")
+		if first.Content != "a" || second.Content != "b" || sm.Flush().Content != "c" || sm.Flush().Content != "d" || sm.Flush() != (parsers.Result{}) {
+			t.Fatal("results not drained in order")
+		}
+	}
+	sm.Classify("a<think>b</think>c")
+	sm.Reset()
+	if sm.Flush() != (parsers.Result{}) {
+		t.Fatal("reset retained queue")
+	}
+}
+
 func TestToolFrameBoundaries(t *testing.T) {
 	const body = `{"name":"run","arguments":{}}`
 	const call = "<tool_call>" + body + "</tool_call>"

@@ -15,7 +15,7 @@ const (
 type stateMachine struct {
 	status  parsers.Channel
 	pending string
-	queue   []parsers.Result
+	queue   parsers.ResultQueue
 	special map[string]bool
 }
 
@@ -77,7 +77,7 @@ func (sm *stateMachine) classify(content string, markers []string) (parsers.Resu
 		break
 	}
 
-	return sm.dequeue(), false
+	return sm.queue.Pop(), false
 }
 
 func nextReasoningMarker(content string, markers []string) (int, string) {
@@ -108,26 +108,13 @@ func (sm *stateMachine) enqueue(channel parsers.Channel, content string) {
 	if content == "" {
 		return
 	}
-	if len(sm.queue) > 0 && sm.queue[len(sm.queue)-1].Channel == channel {
-		sm.queue[len(sm.queue)-1].Content += content
-		return
-	}
-	sm.queue = append(sm.queue, parsers.Result{Channel: channel, Content: content})
-}
-
-func (sm *stateMachine) dequeue() parsers.Result {
-	if len(sm.queue) == 0 {
-		return parsers.Result{}
-	}
-	result := sm.queue[0]
-	sm.queue = sm.queue[1:]
-	return result
+	sm.queue.Append(parsers.Result{Channel: channel, Content: content})
 }
 
 // Flush drains queued content and incomplete reasoning markers.
 func (sm *stateMachine) Flush() parsers.Result {
-	if len(sm.queue) > 0 {
-		return sm.dequeue()
+	if result := sm.queue.Pop(); result != (parsers.Result{}) {
+		return result
 	}
 	if sm.pending == "" {
 		return parsers.Result{}

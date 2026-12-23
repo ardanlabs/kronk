@@ -2,11 +2,68 @@ package kronk
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/google/go-cmp/cmp"
 )
+
+// BenchmarkResponseComplete isolates completion after argument deltas have been published.
+func BenchmarkResponseComplete(b *testing.B) {
+	calls := make([]model.ResponseToolCall, 64)
+	for i := range calls {
+		calls[i].Function.Arguments = model.ToolCallArguments{"data": strings.Repeat("x", 32<<10)}
+	}
+	var ss streamState
+	ss.start()
+	ss.process(model.ChatResponse{Choices: []model.Choice{{
+		Message: &model.ResponseMessage{ToolCalls: calls}, FinishReasonPtr: new(model.FinishReasonTool),
+	}}})
+	for b.Loop() {
+		ss.complete()
+	}
+}
+
+type countedArgument struct{ marshals int }
+
+func (a *countedArgument) MarshalJSON() ([]byte, error) {
+	a.marshals++
+	return []byte(`"value"`), nil
+}
+
+func TestResponseCompleteReusesStreamedCall(t *testing.T) {
+	for _, tt := range []struct{ reason, status string }{
+		{model.FinishReasonTool, "completed"},
+		{model.FinishReasonLength, "incomplete"},
+		{model.FinishReasonError, "failed"},
+	} {
+		t.Run(tt.status, func(t *testing.T) {
+			var arg countedArgument
+			ss := streamState{responseID: "resp_stream", createdAt: 123}
+			ss.start()
+			msg := model.ResponseMessage{Content: "terminal", ToolCalls: []model.ResponseToolCall{{
+				ID: "call", Function: model.ResponseToolCallFunction{Arguments: model.ToolCallArguments{"key": &arg}},
+			}}}
+			added := ss.process(model.ChatResponse{Model: "test", Choices: []model.Choice{{Message: &msg, FinishReasonPtr: &tt.reason}}})
+			ss.process(model.ChatResponse{Usage: &model.Usage{TotalTokens: 23}})
+			events := ss.complete()
+			resp := events[len(events)-1].Response
+			if resp.ID != "resp_stream" || resp.CreatedAt != 123 || resp.Model != "test" || resp.Status != tt.status || resp.Usage.TotalTokens != 23 {
+				t.Errorf("unexpected terminal response: %+v", resp)
+			}
+			if tt.status == "failed" && (resp.Error == nil || resp.Error.Message != "terminal") {
+				t.Errorf("unexpected error: %+v", resp.Error)
+			}
+			if len(resp.Output) != 1 || resp.Output[0].ID != added[0].Item.ID || resp.Output[0].Status != tt.status || *resp.Output[0].Arguments != added[1].Delta {
+				t.Errorf("unexpected final call: %+v", resp.Output)
+			}
+			if arg.marshals != 1 {
+				t.Errorf("argument marshals: got %d, want 1", arg.marshals)
+			}
+		})
+	}
+}
 
 func TestResponsesOutputParity(t *testing.T) {
 	for _, tt := range []struct {

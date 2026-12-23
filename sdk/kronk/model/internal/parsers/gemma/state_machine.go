@@ -25,7 +25,8 @@ type stateMachine struct {
 	emittedFrame   bool
 	toolCallDeltas []parsers.ResponseToolCallDelta
 	startedCalls   []parsers.ResponseToolCallDelta
-	detectedCalls  int
+	scan           delimiterScan
+	nameStart      int
 
 	// A decoded piece can end mid-marker or span multiple channels.
 	pending         string
@@ -62,7 +63,8 @@ func (sm *stateMachine) Reset() {
 	sm.awaitingChannel = false
 	sm.toolCallDeltas = nil
 	sm.startedCalls = nil
-	sm.detectedCalls = 0
+	sm.scan = delimiterScan{}
+	sm.nameStart = 0
 }
 
 // SetTokenVocabulary resolves native framing without changing text-only callers.
@@ -210,7 +212,6 @@ func (sm *stateMachine) marker(marker string) {
 		sm.toolCallDone = false
 		sm.inToolCall = true
 		sm.toolCallBuf.Reset()
-		sm.detectedCalls = 0
 		return
 	}
 	if sm.toolCallDone {
@@ -246,38 +247,40 @@ func (sm *stateMachine) updateToolCallDeltas() {
 	if sm.tokenMode {
 		quote = tokenQuote
 	}
-	names := gemmaToolCallNames(sm.toolCallBuf.String(), quote)
-	for _, name := range names[sm.detectedCalls:] {
-		delta := parsers.ResponseToolCallDelta{ID: newToolCallID(), Index: len(sm.startedCalls), Type: "function", Function: parsers.ResponseToolCallDeltaFunction{Name: name}}
-		sm.toolCallDeltas = append(sm.toolCallDeltas, delta)
-		sm.startedCalls = append(sm.startedCalls, delta)
+	const prefix = "call:"
+	body := sm.toolCallBuf.String()
+	scan := &sm.scan
+	if len(scan.stack) != 0 && !scan.advance(body, quote) {
+		return
 	}
-	sm.detectedCalls = len(names)
-}
+	for scan.pos < len(body) {
+		if sm.nameStart == 0 {
+			at := strings.Index(body[scan.pos:], prefix)
+			if at == -1 {
+				// Only a split prefix can still match in the inspected suffix.
+				scan.pos = max(scan.pos, len(body)-len(prefix)+1)
+				return
+			}
+			scan.pos += at + len(prefix)
+			sm.nameStart = scan.pos
+		}
 
-func gemmaToolCallNames(content, quote string) []string {
-	var names []string
-	for {
-		start := strings.Index(content, "call:")
-		if start == -1 {
-			break
+		at := strings.IndexByte(body[scan.pos:], '{')
+		if at == -1 {
+			scan.pos = len(body)
+			return
 		}
-		content = content[start+len("call:"):]
-		end := strings.IndexByte(content, '{')
-		if end == -1 {
-			break
+		scan.pos += at
+		if name := strings.TrimSpace(body[sm.nameStart:scan.pos]); name != "" {
+			delta := parsers.ResponseToolCallDelta{ID: newToolCallID(), Index: len(sm.startedCalls), Type: "function", Function: parsers.ResponseToolCallDeltaFunction{Name: name}}
+			sm.toolCallDeltas = append(sm.toolCallDeltas, delta)
+			sm.startedCalls = append(sm.startedCalls, delta)
 		}
-		if name := strings.TrimSpace(content[:end]); name != "" {
-			names = append(names, name)
+		sm.nameStart = 0
+		if !scan.advance(body, quote) {
+			return
 		}
-		content = content[end:]
-		braceEnd := findGemmaBraceEnd(content, quote)
-		if braceEnd == -1 {
-			break
-		}
-		content = content[braceEnd+1:]
 	}
-	return names
 }
 
 // Flush drains tool-call content held while waiting for a closing marker.
@@ -300,6 +303,8 @@ func (sm *stateMachine) flushToolCall() parsers.Result {
 	body := sm.toolCallBuf.String()
 	content := strings.Trim(body, "\n")
 	sm.toolCallBuf.Reset()
+	sm.scan = delimiterScan{}
+	sm.nameStart = 0
 	sm.inToolCall = false
 	if strings.TrimSpace(content) == "" {
 		content += "<empty-tool-call>"

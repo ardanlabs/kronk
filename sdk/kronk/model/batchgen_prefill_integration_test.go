@@ -41,17 +41,22 @@ func TestGrammarLogprobsHTTP(t *testing.T) {
 			t.Errorf("unload: %v", err)
 		}
 	})
-	for _, stream := range []bool{false, true} {
-		t.Run(fmt.Sprintf("stream=%t", stream), func(t *testing.T) {
+	for _, tc := range []struct{ stream, gated bool }{{}, {true, false}, {false, true}, {true, true}} {
+		t.Run(fmt.Sprintf("stream=%t/gated=%t", tc.stream, tc.gated), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 			defer cancel()
 			w := httptest.NewRecorder()
-			_, err := krn.ChatStreamingHTTP(ctx, w, model.D{
+			d := model.D{
 				"messages": model.Messages(model.TextMessage(model.RoleUser, "Reply with the single letter a.")),
 				"grammar":  `root ::= "a"`, "top_logprobs": 5,
 				"temperature": 0, "seed": uint32(42), "max_tokens": 8,
-				"enable_thinking": false, "stream": stream,
-			})
+				"enable_thinking": false, "stream": tc.stream,
+			}
+			if tc.gated {
+				// Hold the prefix until EOG releases the token and its logprob.
+				d["stop"] = "ab"
+			}
+			_, err := krn.ChatStreamingHTTP(ctx, w, d)
 			if err != nil {
 				t.Fatal(err)
 			}

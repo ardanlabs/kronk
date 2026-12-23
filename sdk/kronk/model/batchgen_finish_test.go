@@ -105,6 +105,42 @@ func TestRecoverInvalidToolCallOutput(t *testing.T) {
 	}
 }
 
+type recoveryParser struct {
+	fakeParser
+	calls []ResponseToolCall
+}
+
+func (p recoveryParser) ToolCall(context.Context, applog.Logger, string) []ResponseToolCall {
+	return p.calls
+}
+
+func TestToolRecoveryReleasesRejectedCalls(t *testing.T) {
+	for _, source := range []string{"request-stop", "vocab-eog"} {
+		for _, keep := range []int{0, 2} {
+			calls := []ResponseToolCall{{ID: "a"}, {ID: "b"}, {
+				Status: 2, Raw: strings.Repeat("x", 64<<10),
+				Function: ResponseToolCallFunction{Arguments: ToolCallArguments{"rejected": true}},
+			}}
+			calls = calls[2-keep:]
+			e := batchEngine{model: &Model{parser: recoveryParser{calls: calls}, log: noopLog}}
+			s := slot{job: &chatJob{ctx: t.Context()}, stopSource: source}
+			s.finalTooling.WriteString("calls")
+			if _, err := e.finishSlotTools(&s); err != nil {
+				t.Fatal(err)
+			}
+			if keep == 0 && s.respToolCalls != nil {
+				t.Errorf("%s: empty result retained backing storage", source)
+			}
+			if keep == 2 && (len(s.respToolCalls) != 2 || s.respToolCalls[0].ID != "a" || s.respToolCalls[1].ID != "b") {
+				t.Errorf("%s: expected calls a and b in order", source)
+			}
+			if tail := calls[keep]; tail.Raw != "" || tail.Function.Arguments != nil || tail.Status != 0 {
+				t.Errorf("%s: rejected call retained %d raw bytes", source, len(tail.Raw))
+			}
+		}
+	}
+}
+
 func TestLengthTerminatedToolOutputResponse(t *testing.T) {
 	const answer = "I will update the file. "
 	const tooling = `<tool_call>{"name":"write_file","arguments":{"path":"main.go","content":"package main</tool_ca`

@@ -70,6 +70,51 @@ func tokenOutput(t *testing.T, c parsers.StateMachine, pieces ...tokenPiece) map
 	return output
 }
 
+func TestTextSpansAndNearMarkers(t *testing.T) {
+	text := strings.Repeat("界<thinkx<|tool_cal!🙂<<", 64)
+	input := text + "<think>" + text + "</think>end<to"
+	var pieces []tokenPiece
+	for i := range len(input) {
+		pieces = append(pieces, tokenPiece{input[i : i+1], false})
+	}
+	for _, stream := range [][]tokenPiece{{{input, false}}, pieces} {
+		got := tokenOutput(t, tokenMachine(t), stream...)
+		if got[parsers.ChannelAnswer] != text+"end<to" || got[parsers.ChannelReasoning] != text || got[parsers.ChannelTool] != "" {
+			t.Fatalf("%d pieces: got %v, want unchanged spans and trailing prefix", len(stream), got)
+		}
+	}
+}
+
+func TestQueueDrainAndReset(t *testing.T) {
+	var sm stateMachine
+	sm.Reset()
+	for _, input := range []string{"a", strings.Repeat("<thinkx!", 1024)} {
+		if got := testing.AllocsPerRun(100, func() { sm.ClassifyToken(input, false) }); got != 0 {
+			t.Fatalf("%d-byte text: got %v allocations, want 0", len(input), got)
+		}
+	}
+	for range 2 {
+		first, _ := sm.Classify("a<think>b</think>c")
+		second, _ := sm.Classify("<think>d</think>e")
+		got := [...]parsers.Result{first, second, sm.Flush(), sm.Flush(), sm.Flush(), sm.Flush()}
+		want := [...]parsers.Result{
+			{Channel: parsers.ChannelAnswer, Content: "a"},
+			{Channel: parsers.ChannelReasoning, Content: "b"},
+			{Channel: parsers.ChannelAnswer, Content: "c"},
+			{Channel: parsers.ChannelReasoning, Content: "d"},
+			{Channel: parsers.ChannelAnswer, Content: "e"}, {},
+		}
+		if got != want {
+			t.Fatalf("drain: got %+v, want %+v", got, want)
+		}
+	}
+	sm.Classify("a<tool_call>{}</tool_call>")
+	sm.Reset()
+	if sm.Flush() != (parsers.Result{}) {
+		t.Fatal("reset retained queue or tool content")
+	}
+}
+
 func TestParser_EscapeRepairPreservesSiblings(t *testing.T) {
 	for _, key := range []string{"mode", "dry-run"} {
 		input := `<tool_call>{"name":"f","arguments":{"path":"C:\\","` + key + `":"safe","pattern":"\q"}}</tool_call>`

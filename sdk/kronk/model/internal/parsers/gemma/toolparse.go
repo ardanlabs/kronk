@@ -205,51 +205,59 @@ func findGemmaDelimitedEnd(s, quote string) int {
 		return -1
 	}
 
-	close := byte('}')
-	if s[0] == '[' {
-		close = ']'
+	var scan delimiterScan
+	if scan.advance(s, quote) {
+		return scan.pos
 	}
-	stack := []byte{close}
-	for i := 1; i < len(s); {
-		switch {
-		case quote != "" && strings.HasPrefix(s[i:], quote):
-			quoteEnd := strings.Index(s[i+len(quote):], quote)
-			if quoteEnd == -1 {
-				return -1
-			}
-			i += len(quote) + quoteEnd + len(quote)
-
-		case s[i] == '"':
-			quoteEnd := findClosingStandardQuote(s[i+1:])
-			if quoteEnd == -1 {
-				return -1
-			}
-			i += quoteEnd + 2
-
-		case s[i] == '{':
-			stack = append(stack, '}')
-			i++
-
-		case s[i] == '[':
-			stack = append(stack, ']')
-			i++
-
-		case s[i] == '}' || s[i] == ']':
-			if len(stack) == 0 || s[i] != stack[len(stack)-1] {
-				return -1
-			}
-			stack = stack[:len(stack)-1]
-			i++
-			if len(stack) == 0 {
-				return i
-			}
-
-		default:
-			i++
-		}
-	}
-
 	return -1
+}
+
+// delimiterScan follows one object or array in the growing frame. The marker
+// classifier appends Gemma quotes atomically; JSON escapes can span pieces.
+type delimiterScan struct {
+	pos      int
+	stack    []byte
+	gemma    bool
+	standard bool
+	escaped  bool
+	invalid  bool
+}
+
+func (d *delimiterScan) advance(s, quote string) bool {
+	for !d.invalid && d.pos < len(s) {
+		c := s[d.pos]
+		switch {
+		case d.escaped:
+			d.escaped = false
+		case d.standard:
+			d.escaped = c == '\\'
+			d.standard = c != '"'
+		case quote != "" && strings.HasPrefix(s[d.pos:], quote):
+			d.gemma = !d.gemma
+			d.pos += len(quote)
+			continue
+		case d.gemma:
+			// All other bytes inside a Gemma string are literal.
+		case c == '"':
+			d.standard = true
+		case c == '{':
+			d.stack = append(d.stack, '}')
+		case c == '[':
+			d.stack = append(d.stack, ']')
+		case c == '}' || c == ']':
+			if c != d.stack[len(d.stack)-1] {
+				d.invalid = true
+				return false
+			}
+			d.stack = d.stack[:len(d.stack)-1]
+			if len(d.stack) == 0 {
+				d.pos++
+				return true
+			}
+		}
+		d.pos++
+	}
+	return false
 }
 
 // parseGemmaArgs parses the key-value pairs inside a Gemma4 tool-call

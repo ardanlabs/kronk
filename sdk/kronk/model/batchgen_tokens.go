@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -117,7 +118,8 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 		return
 	}
 
-	if s.stopGate == nil && s.currentLogprob != nil {
+	// Streams send logprobs with each delta, never with the final response.
+	if !s.job.params.Stream && s.stopGate == nil && s.currentLogprob != nil {
 		s.logprobsData = append(s.logprobsData, *s.currentLogprob)
 	}
 
@@ -208,7 +210,7 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 	// current flags (partial bytes can't trigger a state transition) and skip
 	// the parser and streaming.
 	if len(content) == 0 {
-		if s.stopGate != nil && s.currentLogprob != nil {
+		if !s.job.params.Stream && s.stopGate != nil && s.currentLogprob != nil {
 			s.stopUTF8Logprobs = append(s.stopUTF8Logprobs, s.currentLogprob)
 		}
 
@@ -440,6 +442,9 @@ func unaccountStopPiece(s *slot, piece stopPiece) {
 }
 
 func appendStopPieceLogprobs(s *slot, piece stopPiece) int {
+	if s.job.params.Stream {
+		return -1
+	}
 	for _, logprob := range piece.utf8Logprobs {
 		s.logprobsData = append(s.logprobsData, *logprob)
 	}
@@ -473,8 +478,10 @@ func reconcileStopPiece(s *slot, piece stopPiece) {
 // accumulators and streaming deltas consume the content.
 func (e *batchEngine) retainAndStreamResult(s *slot, result Result, outputTokens int, logprob *ContentLogprob, logprobIndex int) error {
 	if result.Channel != ChannelTool && e.model.isUnnecessaryCRLF(s.reasonFlag, s.completionFlag, result.Content) {
-		if logprob != nil && logprobIndex >= 0 && logprobIndex < len(s.logprobsData) {
-			s.logprobsData = append(s.logprobsData[:logprobIndex], s.logprobsData[logprobIndex+1:]...)
+		if logprob != nil && logprobIndex >= 0 {
+			s.logprobsData = slices.Delete(s.logprobsData, logprobIndex, logprobIndex+1)
+		}
+		if logprob == s.currentLogprob {
 			s.currentLogprob = nil
 		}
 		return nil

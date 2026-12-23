@@ -137,6 +137,55 @@ func TestBareJSONRequiresMatchingDeclaredTool(t *testing.T) {
 	}
 }
 
+func TestBareJSONDiscoveryBoundary(t *testing.T) {
+	const call = `{"parameters":{"nested":[{"s":"\"}]"}]},"name":"get_weather"}`
+	var sm stateMachine
+	for _, tail := range []string{"", "extra"} {
+		sm.Reset()
+		sm.SetTools(testTools())
+		for _, c := range "  " + call + " \t" {
+			if got, _ := sm.Classify(string(c)); got != (parsers.Result{}) {
+				t.Fatalf("early result: %+v", got)
+			}
+		}
+		if tail != "" {
+			if got, _ := sm.Classify(tail); got.Channel != parsers.ChannelAnswer || got.Content != "  "+call+" \t"+tail {
+				t.Fatalf("unexpected tail result: %+v", got)
+			}
+			continue
+		}
+		if got := sm.Flush(); got.Channel != parsers.ChannelTool || got.Content != call {
+			t.Fatalf("flush: got %+v, want bare call", got)
+		}
+		sm.Classify(call)
+		if got := sm.Flush(); got.Channel != parsers.ChannelTool || got.Content != call {
+			t.Fatalf("second frame after flush: got %+v, want bare call", got)
+		}
+	}
+}
+
+func TestResultQueueReuse(t *testing.T) {
+	var sm stateMachine
+	sm.Reset()
+	if n := testing.AllocsPerRun(100, func() { sm.Classify("text") }); n != 0 {
+		t.Fatalf("plain token: got %v allocations, want zero", n)
+	}
+	for range 2 {
+		sm.Reset()
+		first, _ := sm.Classify(" <think>b</think>c")
+		second, _ := sm.Classify("d")
+		if first.Content != " " || second.Content != "b" || sm.Flush().Content != "cd" || sm.Flush() != (parsers.Result{}) {
+			t.Fatal("results not drained in order")
+		}
+	}
+	sm.Reset()
+	sm.Classify(" <think>b</think>c")
+	sm.Reset()
+	if sm.Flush() != (parsers.Result{}) {
+		t.Fatal("reset retained queue")
+	}
+}
+
 func TestBareJSONAcrossTokens(t *testing.T) {
 	sm := &stateMachine{status: parsers.ChannelAnswer}
 	sm.SetTools(testTools())

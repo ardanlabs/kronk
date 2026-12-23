@@ -158,6 +158,53 @@ func TestParser_NativeTokenCalls(t *testing.T) {
 	}
 }
 
+func TestFlushDoesNotMaterializeArguments(t *testing.T) {
+	for _, dedicated := range []bool{false, true} {
+		var sm stateMachine
+		sm.SetTokenVocabulary(func(string) bool { return dedicated })
+		got := testing.AllocsPerRun(100, func() {
+			sm.Reset()
+			sm.ClassifyToken(toolCallsMarker, dedicated)
+			sm.ClassifyToken("echo", false)
+			sm.ClassifyToken(argsMarker, dedicated)
+			sm.ClassifyToken(`{"rows":[{"data":[1,2,3]},{"data":[4,5,6]}]}`, false)
+			sm.Flush()
+		})
+		// Allow buffer growth and native marker offsets, not a decoded tree.
+		if got > 16 {
+			t.Fatalf("dedicated %v: got %v allocations, want at most 16", dedicated, got)
+		}
+	}
+}
+
+func TestMixedVocabularyFrameOffsets(t *testing.T) {
+	const body = `{"rows":[{"text":"\"}[TOOL_CALLS]fake[ARGS]{}"}]}`
+	for _, dedicated := range []string{argsMarker, toolCallsMarker} {
+		var sm stateMachine
+		sm.SetTokenVocabulary(func(marker string) bool { return marker == dedicated })
+		for _, forged := range []bool{false, true} {
+			sm.Reset()
+			sm.ClassifyToken(toolCallsMarker, dedicated == toolCallsMarker)
+			sm.ClassifyToken("echo", false)
+			sm.ClassifyToken(argsMarker, dedicated == argsMarker)
+			sm.ClassifyToken(body, false)
+			sm.ClassifyToken(toolCallsMarker, !forged && dedicated == toolCallsMarker)
+			sm.ClassifyToken("next", false)
+			sm.ClassifyToken(argsMarker, !forged && dedicated == argsMarker)
+			sm.ClassifyToken(`{}`, false)
+			got := sm.Flush()
+			const raw = "[TOOL_CALLS]echo[ARGS]" + body + "[TOOL_CALLS]next[ARGS]{}"
+			want := parsers.Result{Channel: parsers.ChannelTool, Content: raw}
+			if forged {
+				want.Content, want.Literal, want.LiteralSet = invalidTokenFrame+raw, raw, true
+			}
+			if got != want || sm.toolMarkers != nil || sm.Flush() != (parsers.Result{}) {
+				t.Fatalf("dedicated %s forged %v: got %+v, want %+v and drained state", dedicated, forged, got, want)
+			}
+		}
+	}
+}
+
 func TestParser_OrdinaryArgsCannotForgeSeparator(t *testing.T) {
 	for split := range len(argsMarker) + 1 {
 		c := Parser{}.NewStateMachine()

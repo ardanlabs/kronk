@@ -17,7 +17,7 @@ type stateMachine struct {
 	tools          strings.Builder
 	encoded        bool
 	inTools        bool
-	nextCall       int // End of the tools opener or the previous call closer.
+	nextCall       int // First non-space byte after toolsOpen or callClose.
 	messageClosed  bool
 	malformedTool  bool
 	toolCallDeltas []parsers.ResponseToolCallDelta
@@ -183,7 +183,13 @@ func (sm *stateMachine) classifyTag(tag string) {
 			sm.tools.Reset()
 		case tag == callClose:
 			sm.nextCall = sm.tools.Len()
-		case hasKimiElementPrefix(tag, callOpen) && skipSpace(sm.tools.String(), sm.nextCall) == start:
+		case hasKimiElementPrefix(tag, callOpen):
+			// Remember the first candidate. Literal call tags in its arguments
+			// must not rescan the whitespace before it or announce another call.
+			sm.nextCall = skipSpace(sm.tools.String(), sm.nextCall)
+			if sm.nextCall != start {
+				return
+			}
 			attrs, err := parseElementAttributes(tag, callOpen, sepToken, "tool", "index")
 			if err == nil {
 				sm.addToolCallDelta(decodeText(attrs["tool"], sm.encoded))

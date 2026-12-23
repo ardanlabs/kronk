@@ -8,9 +8,9 @@ import (
 )
 
 type stateMachine struct {
-	input   string
+	input   strings.Builder
 	channel parsers.Channel
-	output  []parsers.Result
+	output  parsers.ResultQueue
 	ended   bool
 	// Tool frames stay in input until EOG or Flush. The cursor scans only new
 	// bytes, ignoring marker-like strings in JSON, including escaped quotes.
@@ -35,9 +35,9 @@ func (sm *stateMachine) Reset() { *sm = stateMachine{} }
 
 // Classify consumes a piece independently of tokenizer boundaries.
 func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
-	sm.input += content
+	sm.input.WriteString(content)
 	sm.consume(false)
-	return sm.pop(), sm.ended
+	return sm.output.Pop(), sm.ended
 }
 
 // ClassifyToken recognizes message framing only as complete special tokens.
@@ -46,7 +46,7 @@ func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Res
 	framing := special && slices.Contains([]string{messageModel, thinking, text, invoke, endMessage, endSampling}, content)
 	if framing && content == endSampling {
 		sm.ConsumeVocabEOG(content)
-		return sm.pop(), sm.ended
+		return sm.output.Pop(), sm.ended
 	}
 	if framing && !(sm.channel == parsers.ChannelTool && sm.quoted) {
 		return sm.Classify(content)
@@ -57,7 +57,7 @@ func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Res
 	default:
 		sm.appendTokenText(content)
 	}
-	return sm.pop(), sm.ended
+	return sm.output.Pop(), sm.ended
 }
 
 // appendTokenText keeps literal '<' out of the buffered frame syntax. In JSON
@@ -66,7 +66,7 @@ func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Res
 func (sm *stateMachine) appendTokenText(content string) {
 	for content != "" {
 		prefix, tail, found := strings.Cut(content, "<")
-		sm.input += prefix
+		sm.input.WriteString(prefix)
 		if sm.channel == parsers.ChannelTool {
 			sm.scanTools()
 		}
@@ -79,7 +79,7 @@ func (sm *stateMachine) appendTokenText(content string) {
 			// valid escaped backslash followed by the letters u003c.
 			literal = "<"
 		}
-		sm.input += literal
+		sm.input.WriteString(literal)
 		if sm.channel == parsers.ChannelTool {
 			sm.scanTools()
 		}
@@ -89,91 +89,105 @@ func (sm *stateMachine) appendTokenText(content string) {
 
 // ConsumeVocabEOG retains the native turn terminator for final validation.
 func (sm *stateMachine) ConsumeVocabEOG(content string) {
+	sm.input.WriteString(content)
 	if content == endSampling && sm.channel == parsers.ChannelTool {
 		// Native token identity is authoritative even with truncated JSON.
-		sm.input += content
-		sm.emit(parsers.ChannelTool, sm.input)
-		sm.input = ""
+		sm.emit(parsers.ChannelTool, sm.input.String())
+		sm.input.Reset()
 		sm.ended = true
 		return
 	}
-	sm.input += content
 	sm.consume(false)
 }
 
 func (sm *stateMachine) consume(flush bool) {
-	for sm.input != "" && !sm.ended {
+	input := sm.input.String()
+	for input != "" && !sm.ended {
 		switch sm.channel {
 		case parsers.ChannelNone:
-			at, marker := nextMarker(sm.input, thinking, text, invoke, endSampling)
+			at, marker := nextMarker(input, thinking, text, invoke, endSampling)
 			if at < 0 {
-				if flush && strings.TrimSpace(sm.input) != "" && sm.input != messageModel {
-					sm.emit(parsers.ChannelTool, sm.input)
-					sm.input = ""
+				if flush && strings.TrimSpace(input) != "" && input != messageModel {
+					sm.emit(parsers.ChannelTool, input)
+					input = ""
 				}
+				sm.retain(input)
 				return
 			}
 			if marker == endSampling {
-				if strings.TrimSpace(sm.input[:at]) != "" {
-					sm.emit(parsers.ChannelTool, sm.input[:at])
+				if strings.TrimSpace(input[:at]) != "" {
+					sm.emit(parsers.ChannelTool, input[:at])
 				}
-				sm.input = sm.input[at+len(marker):]
+				input = input[at+len(marker):]
 				sm.ended = true
 				continue
 			}
 			if marker == invoke {
 				// Accept the open assistant header used by earlier Inkling
 				// templates, as well as Inkling 2's complete message prefix.
-				if !strings.HasPrefix(sm.input, messageModel) {
-					sm.input = messageModel + sm.input
+				if !strings.HasPrefix(input, messageModel) {
+					sm.input.Reset()
+					sm.input.WriteString(messageModel)
+					sm.input.WriteString(input)
+					input = sm.input.String()
 				}
 				sm.channel = parsers.ChannelTool
 				continue
 			}
-			sm.input = sm.input[at+len(marker):]
+			input = input[at+len(marker):]
 			sm.channel = parsers.ChannelAnswer
 			if marker == thinking {
 				sm.channel = parsers.ChannelReasoning
 			}
 		case parsers.ChannelTool:
+			sm.retain(input)
 			sm.scanTools()
 			if flush && !sm.ended {
-				sm.emit(parsers.ChannelTool, sm.input)
-				sm.input = ""
+				sm.emit(parsers.ChannelTool, input)
+				sm.input.Reset()
 			}
 			return
 		default:
-			at, marker := nextMarker(sm.input, endMessage, endSampling)
+			at, marker := nextMarker(input, endMessage, endSampling)
 			if at < 0 {
 				keep := 0
 				if !flush {
-					keep = max(partialSuffix(sm.input, endMessage), partialSuffix(sm.input, endSampling))
+					keep = max(partialSuffix(input, endMessage), partialSuffix(input, endSampling))
 				}
-				sm.emit(sm.channel, sm.input[:len(sm.input)-keep])
-				sm.input = sm.input[len(sm.input)-keep:]
+				sm.emit(sm.channel, input[:len(input)-keep])
+				sm.retain(input[len(input)-keep:])
 				return
 			}
-			sm.emit(sm.channel, sm.input[:at])
-			sm.input = sm.input[at+len(marker):]
+			sm.emit(sm.channel, input[:at])
+			input = input[at+len(marker):]
 			sm.channel = parsers.ChannelNone
 			sm.ended = marker == endSampling
 		}
 	}
-	if sm.ended && sm.input != "" {
+	if sm.ended && input != "" {
 		// Do not silently discard malformed continuations after a terminator.
-		sm.emit(parsers.ChannelTool, sm.input)
-		sm.input = ""
+		sm.emit(parsers.ChannelTool, input)
+	}
+	sm.input.Reset()
+}
+
+// retain drops consumed channels without recopying an unfinished frame.
+func (sm *stateMachine) retain(suffix string) {
+	if len(suffix) != sm.input.Len() {
+		sm.input.Reset()
+		sm.input.WriteString(suffix)
 	}
 }
 
 func (sm *stateMachine) scanTools() {
-	for sm.cursor < len(sm.input) {
-		c := sm.input[sm.cursor]
+	input := sm.input.String()
+	for sm.cursor < len(input) {
+		c := input[sm.cursor]
 		if !sm.quoted && c == '<' {
-			rest := sm.input[sm.cursor:]
+			rest := input[sm.cursor:]
 			if strings.HasPrefix(rest, endSampling) {
-				sm.emit(parsers.ChannelTool, sm.input)
-				sm.input = ""
+				sm.emit(parsers.ChannelTool, input)
+				sm.input.Reset()
 				sm.ended = true
 				return
 			}
@@ -195,25 +209,17 @@ func (sm *stateMachine) scanTools() {
 
 func (sm *stateMachine) emit(channel parsers.Channel, content string) {
 	if content != "" {
-		sm.output = append(sm.output, parsers.Result{Channel: channel, Content: content})
+		sm.output.Push(parsers.Result{Channel: channel, Content: content})
 	}
-}
-
-func (sm *stateMachine) pop() parsers.Result {
-	if len(sm.output) == 0 {
-		return parsers.Result{}
-	}
-	r := sm.output[0]
-	sm.output = sm.output[1:]
-	return r
 }
 
 // Flush drains trailing channels, including malformed or truncated tool frames.
 func (sm *stateMachine) Flush() parsers.Result {
-	if len(sm.output) == 0 {
-		sm.consume(true)
+	if r := sm.output.Pop(); r != (parsers.Result{}) {
+		return r
 	}
-	return sm.pop()
+	sm.consume(true)
+	return sm.output.Pop()
 }
 
 func nextMarker(s string, markers ...string) (int, string) {

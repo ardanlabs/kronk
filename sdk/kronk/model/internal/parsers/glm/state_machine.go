@@ -17,7 +17,7 @@ type stateMachine struct {
 	specialMarkers map[string]bool
 	tokenMode      bool
 	tokenPending   string
-	tokenResults   []parsers.Result
+	tokenResults   parsers.ResultQueue
 
 	toolCallBuf      strings.Builder
 	pendingEnvelope  strings.Builder
@@ -26,7 +26,7 @@ type stateMachine struct {
 	emittedFrame     bool
 	toolCallDeltas   []parsers.ResponseToolCallDelta
 	startedCalls     []parsers.ResponseToolCallDelta
-	detectedCalls    int
+	foundKey         bool
 }
 
 const thinkClose = "</think>"
@@ -48,7 +48,7 @@ func (sm *stateMachine) Reset() {
 	sm.status = parsers.ChannelAnswer
 	sm.tokenMode = false
 	sm.tokenPending = ""
-	sm.tokenResults = nil
+	sm.tokenResults = parsers.ResultQueue{}
 	sm.toolCallBuf.Reset()
 	sm.pendingEnvelope.Reset()
 	sm.inToolCall = false
@@ -56,7 +56,7 @@ func (sm *stateMachine) Reset() {
 	sm.emittedFrame = false
 	sm.toolCallDeltas = nil
 	sm.startedCalls = nil
-	sm.detectedCalls = 0
+	sm.foundKey = false
 }
 
 // SetTokenVocabulary resolves both envelope and argument-tag framing. Laguna
@@ -82,7 +82,7 @@ func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Res
 		sm.tokenLiteral(sm.tokenPending)
 		sm.tokenPending = ""
 		sm.tokenMarker(content)
-		return sm.popTokenResult(), false
+		return sm.tokenResults.Pop(), false
 	}
 	content = sm.tokenPending + content
 	sm.tokenPending = ""
@@ -104,7 +104,7 @@ func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Res
 			if strings.HasPrefix(marker, content[i:]) {
 				sm.tokenLiteral(content[start:i])
 				sm.tokenPending = content[i:]
-				return sm.popTokenResult(), false
+				return sm.tokenResults.Pop(), false
 			}
 		}
 		if !matched {
@@ -112,7 +112,7 @@ func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Res
 		}
 	}
 	sm.tokenLiteral(content[start:])
-	return sm.popTokenResult(), false
+	return sm.tokenResults.Pop(), false
 }
 
 func (sm *stateMachine) tokenMarker(marker string) {
@@ -141,17 +141,8 @@ func (sm *stateMachine) tokenLiteral(content string) {
 
 func (sm *stateMachine) pushTokenResult(r parsers.Result) {
 	if r.Content != "" {
-		sm.tokenResults = append(sm.tokenResults, r)
+		sm.tokenResults.Push(r)
 	}
-}
-
-func (sm *stateMachine) popTokenResult() parsers.Result {
-	if len(sm.tokenResults) == 0 {
-		return parsers.Result{}
-	}
-	r := sm.tokenResults[0]
-	sm.tokenResults = sm.tokenResults[1:]
-	return r
 }
 
 // Classify classifies a single decoded token's content.
@@ -244,7 +235,7 @@ func isGLMOpenerPrefix(content string) bool {
 func (sm *stateMachine) startToolCall() {
 	sm.inToolCall = true
 	sm.toolCallBuf.Reset()
-	sm.detectedCalls = 0
+	sm.foundKey = false
 }
 
 func (sm *stateMachine) toolResult(content, literal string) parsers.Result {
@@ -255,14 +246,16 @@ func (sm *stateMachine) toolResult(content, literal string) parsers.Result {
 }
 
 func (sm *stateMachine) consumeToolContent(content string) parsers.Result {
+	previous := sm.toolCallBuf.Len()
 	sm.toolCallBuf.WriteString(content)
-	sm.updateToolCallDeltas()
 	buffered := sm.toolCallBuf.String()
-	closeAt, closer := firstGLMCloser(buffered)
+	closeAt, closer := firstGLMCloser(buffered, previous)
 	if closeAt == -1 {
+		sm.updateToolCallDeltas(buffered, previous)
 		return parsers.Result{}
 	}
 
+	sm.updateToolCallDeltas(buffered[:closeAt], previous)
 	body := strings.Trim(buffered[:closeAt], "\n")
 	complete := body + "\n"
 	if strings.TrimSpace(body) == "" {
@@ -301,11 +294,24 @@ func (sm *stateMachine) consumeToolContent(content string) parsers.Result {
 	return result
 }
 
-func firstGLMCloser(content string) (int, string) {
+// Only a partial marker can begin in previously inspected bytes.
+func newMarkerIndex(content, marker string, previous int) int {
+	start := max(0, previous-len(marker)+1)
+	if start >= len(content) {
+		return -1
+	}
+	at := strings.Index(content[start:], marker)
+	if at == -1 {
+		return -1
+	}
+	return start + at
+}
+
+func firstGLMCloser(content string, previous int) (int, string) {
 	first := -1
 	var marker string
 	for _, closer := range glmClosers {
-		if at := strings.Index(content, closer); at != -1 && (first == -1 || at < first) {
+		if at := newMarkerIndex(content, closer, previous); at != -1 && (first == -1 || at < first) {
 			first = at
 			marker = closer
 		}
@@ -323,43 +329,37 @@ func (sm *stateMachine) ToolCallDeltas() []parsers.ResponseToolCallDelta {
 // StartedToolCalls returns all tool-call identities emitted for this request.
 func (sm *stateMachine) StartedToolCalls() []parsers.ResponseToolCallDelta { return sm.startedCalls }
 
-func (sm *stateMachine) updateToolCallDeltas() {
-	names := glmToolCallNames(sm.toolCallBuf.String())
-	for _, name := range names[sm.detectedCalls:] {
-		if sm.tokenMode {
-			name = decodeTokenText(name)
-		}
-		delta := parsers.ResponseToolCallDelta{ID: newToolCallID(), Index: len(sm.startedCalls), Type: "function", Function: parsers.ResponseToolCallDeltaFunction{Name: name}}
-		sm.toolCallDeltas = append(sm.toolCallDeltas, delta)
-		sm.startedCalls = append(sm.startedCalls, delta)
+func (sm *stateMachine) updateToolCallDeltas(body string, previous int) {
+	if sm.foundKey {
+		return
 	}
-	sm.detectedCalls = len(names)
-}
-
-func glmToolCallNames(content string) []string {
-	before, _, ok := strings.Cut(content, "<arg_key>")
-	if !ok {
-		return nil
+	at := newMarkerIndex(body, "<arg_key>", previous)
+	if at == -1 {
+		return
 	}
-
-	name := strings.TrimSpace(before)
+	sm.foundKey = true
+	name := strings.TrimSpace(body[:at])
 	if name == "" {
-		return nil
+		return
 	}
-
-	return []string{name}
+	if sm.tokenMode {
+		name = decodeTokenText(name)
+	}
+	delta := parsers.ResponseToolCallDelta{ID: newToolCallID(), Index: len(sm.startedCalls), Type: "function", Function: parsers.ResponseToolCallDeltaFunction{Name: name}}
+	sm.toolCallDeltas = append(sm.toolCallDeltas, delta)
+	sm.startedCalls = append(sm.startedCalls, delta)
 }
 
 // Flush drains tool-call content held while waiting for a closing marker.
 func (sm *stateMachine) Flush() parsers.Result {
-	if r := sm.popTokenResult(); r != (parsers.Result{}) {
+	if r := sm.tokenResults.Pop(); r != (parsers.Result{}) {
 		return r
 	}
 	if sm.tokenPending != "" {
 		content := sm.tokenPending
 		sm.tokenPending = ""
 		sm.tokenLiteral(content)
-		if r := sm.popTokenResult(); r != (parsers.Result{}) {
+		if r := sm.tokenResults.Pop(); r != (parsers.Result{}) {
 			return r
 		}
 	}

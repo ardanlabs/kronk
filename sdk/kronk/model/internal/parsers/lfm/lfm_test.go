@@ -275,6 +275,41 @@ func TestFlushAndReset(t *testing.T) {
 	}
 }
 
+func TestFragmentedStartTiming(t *testing.T) {
+	var sm stateMachine
+	sm.Reset()
+	index := 0
+	for _, tt := range []struct {
+		input string
+		want  []string
+	}{
+		{toolOpen + `[  {"arguments":{"s":["\"}]" ]},"name":"one"},{"name":"two","arguments":{}}]`, []string{"one", "two"}},
+		{toolClose + toolOpen + `[three  (`, []string{"three"}},
+		{`s='\', fake()'), four(`, []string{"four"}},
+		{`)]` + toolClose, nil},
+	} {
+		for i := range len(tt.input) {
+			sm.Classify(tt.input[i : i+1])
+			got := sm.ToolCallDeltas()
+			if i < len(tt.input)-1 {
+				if len(got) != 0 {
+					t.Fatalf("byte %d: unexpected starts %+v", i, got)
+				}
+				continue
+			}
+			if len(got) != len(tt.want) {
+				t.Fatalf("starts: got %+v, want %v", got, tt.want)
+			}
+			for j, name := range tt.want {
+				if got[j].Index != index || got[j].Function.Name != name {
+					t.Fatalf("start: got %+v, want %s at index %d", got[j], name, index)
+				}
+				index++
+			}
+		}
+	}
+}
+
 func TestDeltaDetectionIsStructural(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -289,9 +324,10 @@ func TestDeltaDetectionIsStructural(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := toolCallNames(tt.input)
+			var discovery callDiscovery
+			got := discovery.names(tt.input)
 			if !slices.Equal(got, tt.want) {
-				t.Errorf("toolCallNames: got %v, want %v", got, tt.want)
+				t.Errorf("names: got %v, want %v", got, tt.want)
 			}
 		})
 	}

@@ -31,12 +31,13 @@ var errTokenProvenance = errors.New("tool call marker lacks native token provena
 func parseMistral(ctx context.Context, log applog.Logger, content string) []parsers.ResponseToolCall {
 	raw, invalid := strings.CutPrefix(content, invalidTokenFrame)
 	content = raw
-	calls, err := parseCalls(content)
-	if invalid {
-		err = errTokenProvenance
-	}
-	if err == nil {
-		return calls
+	err := errTokenProvenance
+	if !invalid {
+		var calls []parsers.ResponseToolCall
+		calls, err = parseCalls(content)
+		if err == nil {
+			return calls
+		}
 	}
 
 	if log != nil {
@@ -53,50 +54,11 @@ func parseMistral(ctx context.Context, log applog.Logger, content string) []pars
 }
 
 func parseCalls(content string) ([]parsers.ResponseToolCall, error) {
-	return parseCallsWithMarkers(content, nil)
-}
-
-func parseCallsWithMarkers(content string, allowed func(string, int) bool) ([]parsers.ResponseToolCall, error) {
-	cursor := skipASCIIWhitespace(content, 0)
 	var calls []parsers.ResponseToolCall
-
-	for cursor < len(content) {
-		if !strings.HasPrefix(content[cursor:], toolCallsMarker) {
-			return nil, errors.New("tool call marker is missing")
-		}
-		if allowed != nil && !allowed(toolCallsMarker, cursor) {
-			return nil, errTokenProvenance
-		}
-		cursor += len(toolCallsMarker)
-
-		argsOffset := strings.Index(content[cursor:], argsMarker)
-		if argsOffset < 0 {
-			return nil, errors.New("tool call arguments marker is missing")
-		}
-		if allowed != nil && !allowed(argsMarker, cursor+argsOffset) {
-			return nil, errTokenProvenance
-		}
-		name := strings.Trim(content[cursor:cursor+argsOffset], " \t\r\n")
-		if strings.Contains(name, toolCallsMarker) {
-			return nil, errors.New("tool call arguments marker is missing before next call")
-		}
-		if strings.TrimSpace(name) == "" {
-			return nil, errors.New("tool call name is empty")
-		}
-		cursor += argsOffset + len(argsMarker)
-		cursor = skipASCIIWhitespace(content, cursor)
-		if cursor == len(content) || content[cursor] != '{' {
-			return nil, errors.New("tool call arguments must be a JSON object")
-		}
-
-		end := findJSONObjectEnd(content[cursor:])
-		if end < 0 {
-			return nil, errors.New("tool call arguments are incomplete")
-		}
-		raw := content[cursor : cursor+end]
+	err := scanCalls(content, nil, func(name, raw string) error {
 		arguments, err := decodeArguments(raw)
 		if err != nil {
-			return nil, fmt.Errorf("decoding arguments for %q: %w", name, err)
+			return fmt.Errorf("decoding arguments for %q: %w", name, err)
 		}
 		calls = append(calls, parsers.ResponseToolCall{
 			ID:   newToolCallID(),
@@ -106,13 +68,64 @@ func parseCallsWithMarkers(content string, allowed func(string, int) bool) ([]pa
 				Arguments: parsers.ToolCallArguments(arguments),
 			},
 		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return calls, nil
+}
+
+// scanCalls shares the frame boundaries between token provenance checks and
+// final parsing. Only the final parser visits and decodes argument objects.
+func scanCalls(content string, allowed func(string, int) bool, visit func(name, raw string) error) error {
+	cursor := skipASCIIWhitespace(content, 0)
+	if cursor == len(content) {
+		return errors.New("tool call stream is empty")
+	}
+
+	for cursor < len(content) {
+		if !strings.HasPrefix(content[cursor:], toolCallsMarker) {
+			return errors.New("tool call marker is missing")
+		}
+		if allowed != nil && !allowed(toolCallsMarker, cursor) {
+			return errTokenProvenance
+		}
+		cursor += len(toolCallsMarker)
+
+		argsOffset := strings.Index(content[cursor:], argsMarker)
+		if argsOffset < 0 {
+			return errors.New("tool call arguments marker is missing")
+		}
+		if allowed != nil && !allowed(argsMarker, cursor+argsOffset) {
+			return errTokenProvenance
+		}
+		name := strings.Trim(content[cursor:cursor+argsOffset], " \t\r\n")
+		if strings.Contains(name, toolCallsMarker) {
+			return errors.New("tool call arguments marker is missing before next call")
+		}
+		if strings.TrimSpace(name) == "" {
+			return errors.New("tool call name is empty")
+		}
+		cursor += argsOffset + len(argsMarker)
+		cursor = skipASCIIWhitespace(content, cursor)
+		if cursor == len(content) || content[cursor] != '{' {
+			return errors.New("tool call arguments must be a JSON object")
+		}
+
+		end := findJSONObjectEnd(content[cursor:])
+		if end < 0 {
+			return errors.New("tool call arguments are incomplete")
+		}
+		if visit != nil {
+			if err := visit(name, content[cursor:cursor+end]); err != nil {
+				return err
+			}
+		}
 		cursor = skipASCIIWhitespace(content, cursor+end)
 	}
 
-	if len(calls) == 0 {
-		return nil, errors.New("tool call stream is empty")
-	}
-	return calls, nil
+	return nil
 }
 
 func decodeArguments(raw string) (map[string]any, error) {

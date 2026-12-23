@@ -26,7 +26,9 @@ type streamState struct {
 	reasoningIndex  int
 	fcItems         []ResponseOutputItem
 	fcOutputIndexes []int
-	terminal        model.ChatResponse
+	terminal        ResponseResponse
+	finishReason    string
+	errorText       string
 }
 
 // responseStreamRequest snapshots only the fields echoed by the stream. The
@@ -70,6 +72,11 @@ func (ss *streamState) start() []ResponseStreamEvent {
 	ss.seq++
 
 	resp2 := ss.buildInProgressResponse()
+	// The terminal event needs its own mutable metadata, not the request
+	// snapshot or either of the responses about to be published.
+	ss.terminal = ss.buildInProgressResponse()
+	ss.d = nil
+
 	events = append(events, ResponseStreamEvent{
 		Type:           "response.in_progress",
 		SequenceNumber: ss.seq,
@@ -83,13 +90,18 @@ func (ss *streamState) start() []ResponseStreamEvent {
 func (ss *streamState) process(chatResp model.ChatResponse) []ResponseStreamEvent {
 	if len(chatResp.Choices) == 0 {
 		if chatResp.Usage != nil {
-			ss.terminal.Usage = chatResp.Usage
+			ss.terminal.Usage = responseUsage(chatResp.Usage)
 		}
 		return nil
 	}
 	choice := chatResp.Choices[0]
-	if choice.FinishReason() != "" {
-		ss.terminal = chatResp
+	if reason := choice.FinishReason(); reason != "" {
+		ss.finishReason = reason
+		ss.terminal.Model = chatResp.Model
+		ss.terminal.Usage = responseUsage(chatResp.Usage)
+		if reason == model.FinishReasonError {
+			ss.errorText = responseMessage(choice).Content
+		}
 	}
 
 	var events []ResponseStreamEvent
@@ -116,16 +128,13 @@ func (ss *streamState) process(chatResp model.ChatResponse) []ResponseStreamEven
 
 func (ss *streamState) complete() []ResponseStreamEvent {
 	var events []ResponseStreamEvent
-	if len(ss.terminal.Choices) == 0 {
+	finalResp := ss.terminal
+	if ss.finishReason == "" {
 		err := fmt.Errorf("responses: stream closed without a finish reason: %w", io.ErrUnexpectedEOF)
-		failure := model.ChatResponseErr(ss.responseID, model.ObjectChatUnknown, ss.modelID, 0, err, model.Usage{})
-		failure.Usage = ss.terminal.Usage
-		ss.terminal = failure
+		ss.finishReason = model.FinishReasonError
+		ss.errorText = err.Error()
 	}
-
-	finalResp := toChatResponseToResponses(ss.terminal, ss.d)
-	finalResp.ID = ss.responseID
-	finalResp.CreatedAt = ss.createdAt
+	finalResp.finish(ss.finishReason, ss.errorText)
 
 	if ss.reasoningID != "" {
 		events = append(events, ss.finalizeReasoningItem(finalResp.Status)...)
@@ -135,8 +144,7 @@ func (ss *streamState) complete() []ResponseStreamEvent {
 	}
 	events = append(events, ss.finalizeToolCalls(finalResp.Status)...)
 
-	// Rebuild output items from streaming state so IDs and arguments
-	// match what was already streamed to the client.
+	// Use the published indexes, IDs and serialized arguments directly.
 	output := make([]ResponseOutputItem, ss.nextOutputIndex)
 	if ss.reasoningID != "" {
 		output[ss.reasoningIndex] = ResponseOutputItem{
@@ -171,31 +179,13 @@ func (ss *streamState) complete() []ResponseStreamEvent {
 }
 
 func (ss *streamState) buildInProgressResponse() ResponseResponse {
-	// Extract each event independently: consumers can edit a delivered event
-	// while the stream is still publishing its siblings.
-	params := extractInputParams(ss.d)
-	return ResponseResponse{
-		ID:               ss.responseID,
-		Object:           "response",
-		CreatedAt:        ss.createdAt,
-		Status:           "in_progress",
-		Model:            ss.modelID,
-		Output:           []ResponseOutputItem{},
-		Instructions:     params.Instructions,
-		MaxOutputTokens:  params.MaxOutputTokens,
-		ParallelToolCall: params.ParallelToolCalls,
-		Reasoning:        params.Reasoning,
-		Store:            params.Store,
-		Temperature:      params.Temperature,
-		Text:             params.Text,
-		ToolChoice:       params.ToolChoice,
-		Tools:            extractTools(ss.d),
-		TopP:             params.TopP,
-		Truncation:       params.Truncation,
-		Usage:            ResponseUsage{},
-		User:             params.User,
-		Metadata:         params.Metadata,
-	}
+	resp := responseMetadata(ss.d)
+	resp.ID = ss.responseID
+	resp.CreatedAt = ss.createdAt
+	resp.Status = "in_progress"
+	resp.Model = ss.modelID
+	resp.Output = []ResponseOutputItem{}
+	return resp
 }
 
 func (ss *streamState) handleReasoningDelta(delta string) []ResponseStreamEvent {

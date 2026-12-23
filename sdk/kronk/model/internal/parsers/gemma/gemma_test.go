@@ -3,12 +3,61 @@ package gemma
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 )
+
+func BenchmarkToolDiscovery(b *testing.B) {
+	for _, size := range []int{16, 32, 64} {
+		frame := `<tool_call>call:first{x:[{"y":"` + strings.Repeat("x", size*1024) + `"}]}call:second{}</tool_call>`
+		for _, stream := range []bool{false, true} {
+			b.Run(fmt.Sprintf("%dKiB/stream=%t", size, stream), func(b *testing.B) {
+				b.SetBytes(int64(len(frame)))
+				var sm stateMachine
+				for b.Loop() {
+					sm.Reset()
+					for i := 0; i < len(frame); i += 16 {
+						sm.Classify(frame[i:min(i+16, len(frame))])
+						if stream {
+							sm.ToolCallDeltas()
+						}
+					}
+					if len(sm.StartedToolCalls()) != 2 {
+						b.Fatal("want two starts")
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestToolDiscoveryAcrossPieces(t *testing.T) {
+	var sm stateMachine
+	for _, tc := range []struct{ piece, want string }{
+		{`<tool_call>ca`, ""}, {`ll:first`, ""}, {`{`, "first"},
+		{`x:[{"y":"\`, ""}, {`"}]}call:fake{}"}],z:<|`, ""},
+		{`"|>}call:fake{}<|"`, ""}, {`|>}cal`, ""}, {`l:second{`, "second"},
+		{`]call:fake{}</tool_call><tool_call>call:third{`, "third"},
+	} {
+		sm.Classify(tc.piece)
+		got := sm.ToolCallDeltas()
+		if tc.want == "" && len(got) == 0 {
+			continue
+		}
+		if len(got) != 1 || got[0].Function.Name != tc.want {
+			t.Fatalf("after %q: got %+v, want %q", tc.piece, got, tc.want)
+		}
+	}
+	sm.Reset()
+	sm.Classify(`<tool_call>call:fresh{`)
+	if got := sm.ToolCallDeltas(); len(got) != 1 || got[0].Index != 0 || got[0].Function.Name != "fresh" {
+		t.Fatalf("after reset: got %+v, want fresh at index zero", got)
+	}
+}
 
 func TestReasoningEndMarker(t *testing.T) {
 	sm := Parser{}.NewStateMachine()

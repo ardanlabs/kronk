@@ -278,95 +278,79 @@ func (krn *Kronk) ResponseStreamingHTTP(ctx context.Context, w http.ResponseWrit
 // =============================================================================
 
 func toChatResponseToResponses(chatResp model.ChatResponse, d model.D) ResponseResponse {
-	now := time.Now().Unix()
-
-	var outputText string
-	var finishReason string
-	var toolCalls []model.ResponseToolCall
-	var reasoning string
-
+	var choice model.Choice
 	if len(chatResp.Choices) > 0 {
-		choice := chatResp.Choices[0]
-		msg := choice.Message
-		if msg == nil && choice.Delta != nil {
-			msg = choice.Delta
-		}
-		if msg != nil {
-			outputText = msg.Content
-			toolCalls = msg.ToolCalls
-			reasoning = msg.Reasoning
-		}
-		if choice.FinishReasonPtr != nil {
-			finishReason = *choice.FinishReasonPtr
-		}
+		choice = chatResp.Choices[0]
 	}
 
-	status := "completed"
-	var respError *ResponseError
-	var incompleteDetail *IncompleteDetail
-	switch finishReason {
-	case model.FinishReasonLength:
-		status = "incomplete"
-		incompleteDetail = &IncompleteDetail{Reason: "max_output_tokens"}
-
-	case model.FinishReasonError:
-		status = "failed"
-		respError = &ResponseError{
-			Code:    "error",
-			Message: outputText,
-		}
-		outputText = ""
+	msg := responseMessage(choice)
+	resp := responseMetadata(d)
+	resp.ID = "resp_" + chatResp.ID
+	resp.CreatedAt = chatResp.Created
+	resp.Model = chatResp.Model
+	resp.Usage = responseUsage(chatResp.Usage)
+	resp.finish(choice.FinishReason(), msg.Content)
+	if resp.Error != nil {
+		msg.Content = ""
 	}
+	resp.Output = buildOutputItems(msg.Content, msg.Reasoning, chatResp.AnswerBeforeReasoning(), msg.ToolCalls, resp.Status)
+	return resp
+}
 
-	var completedAt *int64
-	if status == "completed" {
-		completedAt = &now
+func responseMessage(choice model.Choice) model.ResponseMessage {
+	if choice.Message != nil {
+		return *choice.Message
 	}
+	if choice.Delta != nil {
+		return *choice.Delta
+	}
+	return model.ResponseMessage{}
+}
 
-	outputItems := buildOutputItems(outputText, reasoning, chatResp.AnswerBeforeReasoning(), toolCalls, status)
-
-	tools := extractTools(d)
+func responseMetadata(d model.D) ResponseResponse {
 	inputParams := extractInputParams(d)
-	chatUsage := model.Usage{}
-	if chatResp.Usage != nil {
-		chatUsage = *chatResp.Usage
-	}
-
 	return ResponseResponse{
-		ID:               "resp_" + chatResp.ID,
 		Object:           "response",
-		CreatedAt:        chatResp.Created,
-		Status:           status,
-		CompletedAt:      completedAt,
-		Error:            respError,
-		IncompleteDetail: incompleteDetail,
 		Instructions:     inputParams.Instructions,
 		MaxOutputTokens:  inputParams.MaxOutputTokens,
-		Model:            chatResp.Model,
-		Output:           outputItems,
 		ParallelToolCall: inputParams.ParallelToolCalls,
-		PrevResponseID:   nil,
 		Reasoning:        inputParams.Reasoning,
 		Store:            inputParams.Store,
 		Temperature:      inputParams.Temperature,
 		Text:             inputParams.Text,
 		ToolChoice:       inputParams.ToolChoice,
-		Tools:            tools,
+		Tools:            extractTools(d),
 		TopP:             inputParams.TopP,
 		Truncation:       inputParams.Truncation,
-		Usage: ResponseUsage{
-			InputTokens: chatUsage.PromptTokens,
-			InputTokensDetails: InputTokensDetails{
-				CachedTokens: chatUsage.PromptTokensDetails.CachedTokens,
-			},
-			OutputTokens: chatUsage.CompletionTokens,
-			OutputTokenDetail: OutputTokensDetails{
-				ReasoningTokens: chatUsage.CompletionTokensDetails.ReasoningTokens,
-			},
-			TotalTokens: chatUsage.TotalTokens,
-		},
-		User:     inputParams.User,
-		Metadata: inputParams.Metadata,
+		User:             inputParams.User,
+		Metadata:         inputParams.Metadata,
+	}
+}
+
+func responseUsage(usage *model.Usage) ResponseUsage {
+	if usage == nil {
+		return ResponseUsage{}
+	}
+	return ResponseUsage{
+		InputTokens:        usage.PromptTokens,
+		InputTokensDetails: InputTokensDetails{CachedTokens: usage.PromptTokensDetails.CachedTokens},
+		OutputTokens:       usage.CompletionTokens,
+		OutputTokenDetail:  OutputTokensDetails{ReasoningTokens: usage.CompletionTokensDetails.ReasoningTokens},
+		TotalTokens:        usage.TotalTokens,
+	}
+}
+
+func (r *ResponseResponse) finish(reason, text string) {
+	switch reason {
+	case model.FinishReasonLength:
+		r.Status = "incomplete"
+		r.IncompleteDetail = &IncompleteDetail{Reason: "max_output_tokens"}
+	case model.FinishReasonError:
+		r.Status = "failed"
+		r.Error = &ResponseError{Code: "error", Message: text}
+	default:
+		r.Status = "completed"
+		r.CompletedAt = new(time.Now().Unix())
 	}
 }
 

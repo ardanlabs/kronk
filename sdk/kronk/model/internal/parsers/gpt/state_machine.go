@@ -27,7 +27,7 @@ type stateMachine struct {
 	toolCallBuf       strings.Builder
 	toolFailure       string
 	inputBuf          string
-	results           []parsers.Result
+	results           parsers.ResultQueue
 	toolCallDeltas    []parsers.ResponseToolCallDelta
 	startedCalls      []parsers.ResponseToolCallDelta
 }
@@ -56,7 +56,7 @@ func (sm *stateMachine) Reset() {
 func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
 	sm.inputBuf += content
 	eog := sm.consume(false)
-	return sm.nextResult(), eog
+	return sm.results.Pop(), eog
 }
 
 // ClassifyToken recognizes Harmony framing only when the vocabulary identifies
@@ -71,7 +71,7 @@ func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Res
 	default:
 		eog = sm.consumeMarker(content)
 	}
-	return sm.nextResult(), eog
+	return sm.results.Pop(), eog
 }
 
 // ConsumeVocabEOG consumes Harmony framing that llama also identifies as a
@@ -146,7 +146,7 @@ func (sm *stateMachine) consumeText(text string) {
 		return
 	}
 	if sm.status != parsers.ChannelNone {
-		sm.results = append(sm.results, parsers.Result{Channel: sm.status, Content: text})
+		sm.results.Push(parsers.Result{Channel: sm.status, Content: text})
 	}
 }
 
@@ -357,23 +357,14 @@ func (sm *stateMachine) queueToolCall() {
 		r.Content += sm.toolFailure
 		sm.toolFailure = ""
 	}
-	sm.results = append(sm.results, r)
+	sm.results.Push(r)
 	sm.toolCallBuf.Reset()
-}
-
-func (sm *stateMachine) nextResult() parsers.Result {
-	if len(sm.results) == 0 {
-		return parsers.Result{}
-	}
-	result := sm.results[0]
-	sm.results = sm.results[1:]
-	return result
 }
 
 // Flush releases queued output and incomplete framing without discarding evidence.
 func (sm *stateMachine) Flush() parsers.Result {
-	if len(sm.results) > 0 {
-		return sm.nextResult()
+	if r := sm.results.Pop(); r != (parsers.Result{}) {
+		return r
 	}
 	sm.consume(true)
 	if sm.awaitingChannel && strings.HasPrefix(strings.TrimSpace(sm.channelBuf.String()), "commentary") {
@@ -394,7 +385,7 @@ func (sm *stateMachine) Flush() parsers.Result {
 		}
 		sm.queueToolCall()
 	}
-	return sm.nextResult()
+	return sm.results.Pop()
 }
 
 // ToolCallDeltas drains tool-call identity deltas produced by Classify.

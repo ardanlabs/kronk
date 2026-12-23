@@ -3,6 +3,8 @@ package lfm
 import (
 	"encoding/json"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"uuid"
 
@@ -21,12 +23,13 @@ type stateMachine struct {
 	inTool  bool
 	quote   byte
 	escaped bool
-	queue   []parsers.Result
+	queue   parsers.ResultQueue
 
-	deltas   []parsers.ResponseToolCallDelta
-	started  []parsers.ResponseToolCallDelta
-	seen     int
-	callBase int // Ordinal of the first call in the current wrapper.
+	deltas    []parsers.ResponseToolCallDelta
+	started   []parsers.ResponseToolCallDelta
+	seen      int
+	discovery callDiscovery
+	callBase  int // Ordinal of the first call in the current wrapper.
 }
 
 // ReasoningPrefixes lists assistant prefixes that open reasoning.
@@ -50,10 +53,11 @@ func (sm *stateMachine) Reset() {
 	sm.inTool = false
 	sm.quote = 0
 	sm.escaped = false
-	sm.queue = nil
+	sm.queue = parsers.ResultQueue{}
 	sm.deltas = nil
 	sm.started = nil
 	sm.seen = 0
+	sm.discovery = callDiscovery{}
 	sm.callBase = 0
 }
 
@@ -89,12 +93,7 @@ func (sm *stateMachine) classify(content string, tokenAware, special bool) (pars
 		}
 		return markerAt(marker, totalLen-remaining+pos)
 	})
-	if len(sm.queue) == 0 {
-		return parsers.Result{}, false
-	}
-	result := sm.queue[0]
-	sm.queue = sm.queue[1:]
-	return result, false
+	return sm.queue.Pop(), false
 }
 
 func (sm *stateMachine) process(text string, tokenAware bool, markerAt func(string, int, int) bool) {
@@ -153,6 +152,7 @@ func (sm *stateMachine) process(text string, tokenAware bool, markerAt func(stri
 			sm.inTool = true
 			sm.toolDone = false
 			sm.seen = 0
+			sm.discovery = callDiscovery{}
 		}
 	}
 }
@@ -202,19 +202,12 @@ func (sm *stateMachine) enqueue(result parsers.Result) {
 	if result.Content == "" {
 		return
 	}
-	if n := len(sm.queue); n > 0 && sm.queue[n-1].Channel == result.Channel {
-		sm.queue[n-1].Content += result.Content
-		sm.queue[n-1].Literal += result.Literal
-		return
-	}
-	sm.queue = append(sm.queue, result)
+	sm.queue.Append(result)
 }
 
 // Flush drains queued content or an incomplete marker or tool block.
 func (sm *stateMachine) Flush() parsers.Result {
-	if len(sm.queue) > 0 {
-		result := sm.queue[0]
-		sm.queue = sm.queue[1:]
+	if result := sm.queue.Pop(); result != (parsers.Result{}) {
 		return result
 	}
 	if sm.inTool {
@@ -252,26 +245,53 @@ func (sm *stateMachine) ToolCallDeltas() []parsers.ResponseToolCallDelta {
 func (sm *stateMachine) StartedToolCalls() []parsers.ResponseToolCallDelta { return sm.started }
 
 func (sm *stateMachine) updateDeltas(content string) {
-	names := toolCallNames(content)
-	if sm.seen > len(names) {
-		sm.seen = len(names)
-	}
-	for i, callName := range names[sm.seen:] {
-		delta := parsers.ResponseToolCallDelta{ID: "call_" + uuid.New().String(), Index: sm.callBase + sm.seen + i, Type: "function", Function: parsers.ResponseToolCallDeltaFunction{Name: callName}}
+	for _, callName := range sm.discovery.names(content) {
+		delta := parsers.ResponseToolCallDelta{ID: "call_" + uuid.New().String(), Index: sm.callBase + sm.seen, Type: "function", Function: parsers.ResponseToolCallDeltaFunction{Name: callName}}
 		sm.deltas = append(sm.deltas, delta)
 		sm.started = append(sm.started, delta)
+		sm.seen++
 	}
-	sm.seen = len(names)
 }
 
-func toolCallNames(content string) []string {
-	trimmed := strings.TrimSpace(content)
-	if trimmed == "" {
-		return nil
+// JSON starts wait for the entire value. Python starts fire as soon as the
+// opening parenthesis arrives, even if the identifier spanned several pieces.
+type callDiscovery struct {
+	start, pos           int
+	json, python         bool
+	frame                parsers.JSONFrame
+	depth                int
+	quote                byte
+	escaped, expectCall  bool
+	identStart, identEnd int
+}
+
+func (d *callDiscovery) names(content string) []string {
+	if !d.json && !d.python {
+		body := strings.TrimLeftFunc(content[d.start:], unicode.IsSpace)
+		d.start = len(content) - len(body)
+		if body == "" || !utf8.FullRuneInString(body) {
+			return nil
+		}
+		d.pos = max(d.pos, d.start)
+		if body[0] == '[' {
+			d.pos = skipWhitespace(content, max(d.pos, d.start+1))
+			if d.pos == len(content) {
+				return nil
+			}
+			d.depth = 1
+		}
+		d.json = content[d.pos] == '{'
+		d.python = !d.json
+		d.expectCall = true
 	}
-	if trimmed[0] == '{' || jsonArrayEnvelope(trimmed) {
+	if d.json {
+		body := content[d.start:]
+		end := d.frame.End(body)
+		if end == 0 {
+			return nil
+		}
 		var value any
-		decoder := json.NewDecoder(strings.NewReader(trimmed))
+		decoder := json.NewDecoder(strings.NewReader(body[:end]))
 		decoder.UseNumber()
 		if decoder.Decode(&value) != nil {
 			return nil
@@ -280,7 +300,7 @@ func toolCallNames(content string) []string {
 		collectJSONNames(value, &names)
 		return names
 	}
-	return pythonCallNames(trimmed)
+	return d.pythonNames(content)
 }
 
 func collectJSONNames(value any, names *[]string) {
@@ -301,47 +321,49 @@ func collectJSONNames(value any, names *[]string) {
 	}
 }
 
-func pythonCallNames(content string) []string {
-	pos := skipWhitespace(content, 0)
-	depth := 0
-	if pos < len(content) && content[pos] == '[' {
-		depth = 1
-		pos++
-	}
+func (d *callDiscovery) pythonNames(content string) []string {
 	var names []string
-	expectCall := true
-	for pos < len(content) {
-		pos = skipWhitespace(content, pos)
-		if expectCall && (depth == 0 || depth == 1) && pos < len(content) && isIdentStart(content[pos]) {
-			start := pos
-			for pos < len(content) && isIdent(content[pos]) {
-				pos++
+	for ; d.pos < len(content); d.pos++ {
+		ch := content[d.pos]
+		if d.quote != 0 {
+			switch {
+			case d.escaped:
+				d.escaped = false
+			case ch == '\\':
+				d.escaped = true
+			case ch == d.quote:
+				d.quote = 0
 			}
-			if next := skipWhitespace(content, pos); next < len(content) && content[next] == '(' {
-				names = append(names, content[start:pos])
-				expectCall = false
-				pos = next
+			continue
+		}
+		if d.identEnd != 0 {
+			switch {
+			case d.pos == d.identEnd && isIdent(ch):
+				d.identEnd++
+				continue
+			case strings.ContainsRune(" \t\r\n", rune(ch)):
+				continue
+			case ch == '(':
+				names = append(names, content[d.identStart:d.identEnd])
+				d.expectCall = false
 			}
-		}
-		if pos >= len(content) {
-			break
-		}
-		ch := content[pos]
-		if ch == '\'' || ch == '"' {
-			pos = skipString(content, pos)
+			d.identEnd = 0
+		} else if d.expectCall && (d.depth == 0 || d.depth == 1) && isIdentStart(ch) {
+			d.identStart, d.identEnd = d.pos, d.pos+1
 			continue
 		}
 		switch ch {
+		case '\'', '"':
+			d.quote = ch
 		case '(', '[', '{':
-			depth++
+			d.depth++
 		case ')', '}', ']':
-			depth--
+			d.depth--
 		case ',':
-			if depth == 1 || depth == 0 {
-				expectCall = true
+			if d.depth == 1 || d.depth == 0 {
+				d.expectCall = true
 			}
 		}
-		pos++
 	}
 	return names
 }

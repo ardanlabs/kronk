@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"uuid"
@@ -469,13 +470,7 @@ func (e *batchEngine) finishSlotTools(s *slot) (terminalTools, error) {
 	}
 
 	if toolCallErr != nil && s.stopSource == "request-stop" {
-		valid := s.respToolCalls[:0]
-		for _, toolCall := range s.respToolCalls {
-			if toolCall.Status == 0 {
-				valid = append(valid, toolCall)
-			}
-		}
-		s.respToolCalls = valid
+		s.respToolCalls = validToolCalls(s.respToolCalls)
 	} else if toolCallErr != nil {
 		var recovered bool
 		replacement, recovered = recoverInvalidToolCallOutput(s.job.params.Stream, s.startedTools, &s.finalContent, &s.respToolCalls)
@@ -607,19 +602,22 @@ func retainLengthTerminatedToolOutput(finishReason string, finalContent *strings
 	return lengthTerminatedToolMessage, true
 }
 
+// Clear rejected payloads from the backing array retained by the response.
+func validToolCalls(calls []ResponseToolCall) []ResponseToolCall {
+	calls = slices.DeleteFunc(calls, func(call ResponseToolCall) bool { return call.Status != 0 })
+	if len(calls) == 0 {
+		return nil
+	}
+	return calls
+}
+
 func recoverInvalidToolCallOutput(streaming bool, started []ResponseToolCallDelta, finalContent *strings.Builder, respToolCalls *[]ResponseToolCall) (string, bool) {
 	if streaming && len(started) > 0 {
 		return "", false
 	}
 
-	valid := (*respToolCalls)[:0]
-	for _, toolCall := range *respToolCalls {
-		if toolCall.Status == 0 {
-			valid = append(valid, toolCall)
-		}
-	}
-	*respToolCalls = valid
-	if len(valid) > 0 {
+	*respToolCalls = validToolCalls(*respToolCalls)
+	if len(*respToolCalls) > 0 {
 		return "", true
 	}
 

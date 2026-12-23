@@ -275,6 +275,59 @@ func TestStructuralStarts(t *testing.T) {
 	}
 }
 
+func TestSplitInvokeDiscovery(t *testing.T) {
+	var sm stateMachine
+	sm.Reset()
+	sm.Classify(toolCallsOpen + invokeOpen + " ")
+	for range 128 {
+		sm.Classify("                ")
+		if sm.scanAt != sm.toolCallBuf.Len() {
+			t.Fatalf("scanned to %d, want %d", sm.scanAt, sm.toolCallBuf.Len())
+		}
+	}
+	sm.Classify(`name="echo"`)
+	if got := sm.ToolCallDeltas(); len(got) != 0 {
+		t.Fatalf("premature starts: %+v", got)
+	}
+	sm.Classify(">")
+	if got := sm.ToolCallDeltas(); len(got) != 1 || got[0].Function.Name != "echo" {
+		t.Fatalf("got starts %+v, want echo", got)
+	}
+
+	sm.Reset()
+	sm.Classify(toolCallsOpen + invokeOpen + ` bad="x">`)
+	if got := testing.AllocsPerRun(100, func() { sm.Classify("x") }); got != 0 {
+		t.Errorf("invalid header: got %v allocations per piece, want 0", got)
+	}
+	sm.Classify(toolCallsClose + toolCallsOpen + invokeOpen + ` name="next">`)
+	if got := sm.ToolCallDeltas(); len(got) != 1 || got[0].Index != 0 || got[0].Function.Name != "next" {
+		t.Fatalf("got starts %+v, want next at index 0", got)
+	}
+}
+
+func TestOutputReuse(t *testing.T) {
+	var sm stateMachine
+	sm.Reset()
+	if got := testing.AllocsPerRun(100, func() { sm.Classify("plain") }); got != 0 {
+		t.Errorf("plain token: got %v allocations, want 0", got)
+	}
+	for range 2 {
+		assertResult(t, &sm, "a<think>b</think>", parsers.ChannelAnswer, "a", false)
+		assertResult(t, &sm, "c", parsers.ChannelReasoning, "b", false)
+		if got := sm.Flush(); got != (parsers.Result{Channel: parsers.ChannelAnswer, Content: "c"}) {
+			t.Fatalf("got flush %+v, want answer c", got)
+		}
+		if got := sm.Flush(); got != (parsers.Result{}) {
+			t.Fatalf("got extra result %+v after drain", got)
+		}
+	}
+	sm.Classify("a<think>old")
+	sm.Reset()
+	if sm.Flush() != (parsers.Result{}) {
+		t.Fatal("reset retained output")
+	}
+}
+
 func TestStateMachineEveryToolOpenerSplit(t *testing.T) {
 	for splitAt := 1; splitAt < len(toolCallsOpen); splitAt++ {
 		t.Run(fmt.Sprintf("split-%d", splitAt), func(t *testing.T) {
