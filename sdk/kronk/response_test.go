@@ -1,6 +1,7 @@
 package kronk
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
@@ -201,13 +202,70 @@ func TestResponseStreamingRequestsUsage(t *testing.T) {
 	}
 }
 
+func TestResponseStreamTermination(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		delta, cancel bool
+		finish, want  string
+	}{
+		{"empty", false, false, "", "response.failed"},
+		{"delta only", true, false, "", "response.failed"},
+		{"cancel before delta", false, true, "", "error"},
+		{"cancel after delta", true, true, "", "error"},
+		{"stop", true, false, model.FinishReasonStop, "response.completed"},
+		{"limit", true, false, model.FinishReasonLength, "response.incomplete"},
+		{"error", true, false, model.FinishReasonError, "response.failed"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			krn := newStreamTestKronk()
+			source := make(chan model.ChatResponse)
+			start := func(*model.Model) (<-chan model.ChatResponse, error) { return source, nil }
+			ss := streamState{modelID: "test"}
+			p := streamProcessor[model.ChatResponse, ResponseStreamEvent]{Start: ss.start, Process: ss.process, Complete: ss.complete}
+			out, err := streamingWith(ctx, krn, start, p, ss.errorEvent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.delta {
+				source <- model.ChatResponse{Choices: []model.Choice{{Delta: &model.ResponseMessage{Content: "partial"}}}}
+			}
+			if tt.finish != "" {
+				source <- model.ChatResponse{Choices: []model.Choice{{FinishReasonPtr: &tt.finish, Delta: &model.ResponseMessage{Content: "terminal"}}}}
+				source <- model.ChatResponse{Usage: &model.Usage{TotalTokens: 23}}
+			}
+			if tt.cancel {
+				cancel()
+			}
+			close(source)
+			var last ResponseStreamEvent
+			for event := range out {
+				if event.Type == "response.completed" && tt.want != event.Type {
+					t.Error("unexpected successful completion")
+				}
+				last = event
+			}
+			if last.Type != tt.want {
+				t.Fatalf("got %s, want %s", last.Type, tt.want)
+			}
+			if tt.finish != "" && (last.Response == nil || last.Response.Usage.TotalTokens != 23) {
+				t.Errorf("missing usage trailer: %+v", last.Response)
+			}
+			if tt.want == "response.failed" && (last.Response == nil || last.Response.Error == nil || last.Response.Error.Message == "") {
+				t.Errorf("missing failure reason: %+v", last.Response)
+			}
+		})
+	}
+}
+
 func TestResponseStreamingUsageChunk(t *testing.T) {
 	ss := streamState{}
 	finish := model.FinishReasonStop
 	ss.process(model.ChatResponse{Choices: []model.Choice{{FinishReasonPtr: &finish}}})
 	chunk := model.ChatResponse{Usage: &model.Usage{PromptTokens: 17, CompletionTokens: 6, TotalTokens: 23}}
 	ss.process(chunk)
-	events := ss.complete(chunk)
+	events := ss.complete()
 	last := events[len(events)-1]
 	if last.Type != "response.completed" || last.Response == nil {
 		t.Fatalf("terminal event: got %+v, want response.completed with response", last)
@@ -357,7 +415,8 @@ func TestStreamStateCompleteTokenLimit(t *testing.T) {
 	}
 	ss := streamState{}
 
-	events := ss.complete(chatResp)
+	ss.process(chatResp)
+	events := ss.complete()
 	if len(events) == 0 {
 		t.Fatal("complete: got no events")
 	}
@@ -799,7 +858,8 @@ func TestResponsesReasoningWireLifecycle(t *testing.T) {
 		events = append(events, ss.handleReasoningDelta("first ")...)
 		events = append(events, ss.handleReasoningDelta("second")...)
 		events = append(events, ss.handleTextDelta("answer")...)
-		events = append(events, ss.complete(model.ChatResponse{Choices: []model.Choice{{FinishReasonPtr: &finish}}})...)
+		ss.process(model.ChatResponse{Choices: []model.Choice{{FinishReasonPtr: &finish}}})
+		events = append(events, ss.complete()...)
 		var reasoningID string
 		var deltas string
 		var done bool

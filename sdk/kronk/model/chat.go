@@ -86,19 +86,31 @@ func (m *Model) ChatStreaming(ctx context.Context, d D) (<-chan ChatResponse, er
 	return m.chatStreaming(ctx, d, true)
 }
 
-func (m *Model) chatStreaming(ctx context.Context, d D, streaming bool) (<-chan ChatResponse, error) {
+func (m *Model) chatStreaming(ctx context.Context, d D, streaming bool) (out <-chan ChatResponse, err error) {
 	if m.batch == nil {
 		return nil, fmt.Errorf("chat: model %q doesn't support chat", m.modelInfo.ID)
 	}
 
 	requestStart := time.Now()
+	id := "chatcmpl-" + uuid.New().String()
 
 	// Increment active streams before preparing the request to prevent Unload
 	// from freeing the model during template rendering or tokenization.
 	active := m.activeStreams.Add(1)
 	metrics.AddPoolActiveStreams(m.modelInfo.ID, 1)
 
-	id := "chatcmpl-" + uuid.New().String()
+	var prepared preparedChat
+	defer func() {
+		if out != nil {
+			return
+		}
+		m.releaseIMCReservationIfHeld(prepared.cache)
+		remaining := m.activeStreams.Add(-1)
+		metrics.AddPoolActiveStreams(m.modelInfo.ID, -1)
+		if err != nil {
+			m.log(ctx, "chat-streaming", "status", "finished", "id", id, "active_streams", remaining)
+		}
+	}()
 
 	m.log(ctx, "chat-streaming", "status", "started", "id", id, "active_streams", active)
 	m.log(ctx, "request-lifecycle",
@@ -108,18 +120,10 @@ func (m *Model) chatStreaming(ctx context.Context, d D, streaming bool) (<-chan 
 		"id", id,
 	)
 
-	prepCtx, prepSpan := otel.AddSpan(ctx, "prepare-request")
-
-	prepared, err := m.prepareChat(prepCtx, d, streaming, requestStart)
-	if err != nil {
-		m.releaseIMCReservationIfHeld(prepared.cache)
-		prepSpan.End()
+	if err := m.prepareChat(ctx, d, streaming, requestStart, &prepared); err != nil {
 		m.log(ctx, "request-lifecycle", "stage", 2, "stage_name", "prepare-model-work",
 			"status", lifecycleStatus(err), "id", id, "elapsed", time.Since(requestStart).String(), "err", err)
 		m.recordChatFailure(ctx, requestStart, err)
-		remaining := m.activeStreams.Add(-1)
-		metrics.AddPoolActiveStreams(m.modelInfo.ID, -1)
-		m.log(ctx, "chat-streaming", "status", "finished", "id", id, "active_streams", remaining)
 		return nil, err
 	}
 
@@ -127,7 +131,6 @@ func (m *Model) chatStreaming(ctx context.Context, d D, streaming bool) (<-chan 
 		m.log(ctx, "chat-streaming", "IN-MESSAGES", prepared.d.Messages())
 	}
 
-	prepSpan.End()
 	m.log(ctx, "request-lifecycle",
 		"stage", 2,
 		"stage_name", "prepare-model-work",
@@ -183,7 +186,10 @@ type preparedChat struct {
 	textTokens []llama.Token
 }
 
-func (m *Model) prepareChat(ctx context.Context, d D, streaming bool, requestStart time.Time) (preparedChat, error) {
+func (m *Model) prepareChat(ctx context.Context, d D, streaming bool, requestStart time.Time, prepared *preparedChat) error {
+	ctx, span := otel.AddSpan(ctx, "prepare-request")
+	defer span.End()
+
 	// Establish ownership before preparation starts. Callers may reuse or modify
 	// their request after ChatStreaming returns; the queued job must retain a
 	// stable snapshot of all mutable JSON containers.
@@ -192,20 +198,20 @@ func (m *Model) prepareChat(ctx context.Context, d D, streaming bool, requestSta
 
 	params, d, err := m.validateOwnedDocument(ctx, d)
 	if err != nil {
-		return preparedChat{}, err
+		return err
 	}
 	params.Stream = streaming
 	if params.MaxReasoningTokens > 0 && len(m.batch.reasoningClosers) == 0 {
-		return preparedChat{}, fmt.Errorf("%w: max_reasoning_tokens requires a supported reasoning marker for this model", ErrInvalidRequest)
+		return fmt.Errorf("%w: max_reasoning_tokens requires a supported reasoning marker for this model", ErrInvalidRequest)
 	}
 
 	d, object, err := m.prepareContext(ctx, d)
 	if err != nil {
-		return preparedChat{}, err
+		return err
 	}
 
 	prompt, media, cache, err := m.prepareCacheAndPrompt(ctx, d, object, requestStart, params)
-	prepared := preparedChat{
+	*prepared = preparedChat{
 		d:      cache.modifiedD,
 		object: object,
 		prompt: prompt,
@@ -214,11 +220,11 @@ func (m *Model) prepareChat(ctx context.Context, d D, streaming bool, requestSta
 		cache:  cache,
 	}
 	if err != nil {
-		return prepared, err
+		return err
 	}
 
-	if err := m.prepareTextBudget(ctx, &prepared); err != nil {
-		return prepared, err
+	if err := m.prepareTextBudget(ctx, prepared); err != nil {
+		return err
 	}
 
 	// Keep the submitted history before media/text normalization and template
@@ -227,7 +233,7 @@ func (m *Model) prepareChat(ctx context.Context, d D, streaming bool, requestSta
 		prepared.imcRequest = request.Clone()
 	}
 
-	return prepared, nil
+	return nil
 }
 
 func (m *Model) prepareTextBudget(ctx context.Context, prepared *preparedChat) error {

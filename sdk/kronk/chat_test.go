@@ -2,6 +2,7 @@ package kronk
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
+	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
 
 func TestStreamIncludeUsage(t *testing.T) {
@@ -230,6 +232,58 @@ func TestChatValidatesRequestBeforeAdmission(t *testing.T) {
 			}
 			if _, err := krn.ChatStreaming(t.Context(), tt.d); !errors.Is(err, tt.want) {
 				t.Errorf("ChatStreaming: got %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestHTTPStreamFlushFailureReleasesAdmission(t *testing.T) {
+	if testing.Short() {
+		t.Skip("model inference skipped in short mode")
+	}
+	mdls, err := models.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := mdls.FullPath("unsloth/Qwen3-0.6B-Q8_0")
+	if err != nil || len(path.ModelFiles) == 0 {
+		t.Skip("Qwen3-0.6B model not downloaded")
+	}
+	if err := Init(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, api := range []string{"chat", "responses"} {
+		t.Run(api, func(t *testing.T) {
+			krn, err := New(model.WithModelFiles(path.ModelFiles), model.WithContextWindow(2048),
+				model.WithNSeqMax(1), model.WithQueueDepth(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Keep the caller alive through unload. An abandoned stream longer
+			// than the output buffer would otherwise block the only permit.
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cause := errors.New("connection lost")
+			w := streamResponseWriter{header: make(http.Header), flushErr: cause}
+			const prompt = "Count to 1000, one number per line, without skipping numbers."
+			if api == "chat" {
+				_, err = krn.ChatStreamingHTTP(ctx, &w, model.D{
+					"messages": model.Messages(model.TextMessage(model.RoleUser, prompt)),
+					"stream":   true, "max_tokens": 512,
+				})
+			} else {
+				_, err = krn.ResponseStreamingHTTP(ctx, &w, model.D{"input": prompt, "stream": true, "max_output_tokens": 512})
+			}
+			if !errors.Is(err, cause) || !errors.Is(err, ErrResponseCommitted) {
+				t.Errorf("got %v, want committed response and flush error", err)
+			}
+			if err := krn.Unload(ctx); err != nil {
+				t.Errorf("unload after failed flush: %v", err)
+				cancel()
+				if err := krn.Unload(t.Context()); err != nil {
+					t.Errorf("cleanup: %v", err)
+				}
 			}
 		})
 	}

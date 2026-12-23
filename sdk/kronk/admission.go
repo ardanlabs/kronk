@@ -83,6 +83,14 @@ func (krn *Kronk) acquireAdmission(ctx context.Context) (*model.Model, error) {
 	}
 
 	if krn.cfg.Log != nil {
+		// The caller cannot release the permit if its logger panics before
+		// acquireAdmission returns.
+		var logged bool
+		defer func() {
+			if !logged {
+				krn.releaseAdmission()
+			}
+		}()
 		krn.cfg.Log(ctx, "request-lifecycle",
 			"stage", 1,
 			"stage_name", "admit-request",
@@ -91,6 +99,7 @@ func (krn *Kronk) acquireAdmission(ctx context.Context) (*model.Model, error) {
 			"capacity", cap(krn.admissionCh),
 			"admitted", len(krn.admissionCh),
 		)
+		logged = true
 	}
 
 	return krn.model, nil

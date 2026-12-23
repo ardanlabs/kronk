@@ -243,6 +243,9 @@ func (krn *Kronk) ResponseStreamingHTTP(ctx context.Context, w http.ResponseWrit
 		return ResponseResponse{}, fmt.Errorf("responses-streaming-http: streaming not supported")
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	ch, err := krn.ResponseStreaming(ctx, d)
 	if err != nil {
 		return ResponseResponse{}, fmt.Errorf("responses-streaming-http: stream-response: %w", err)

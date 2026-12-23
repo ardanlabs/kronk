@@ -96,6 +96,9 @@ func (krn *Kronk) ChatStreamingHTTP(ctx context.Context, w http.ResponseWriter, 
 		return model.ChatResponse{}, fmt.Errorf("chat-streaming-http: streaming not supported")
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	ch, err := krn.ChatStreaming(ctx, d)
 	if err != nil {
 		return model.ChatResponse{}, fmt.Errorf("chat-streaming-http: stream-response: %w", err)

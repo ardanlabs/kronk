@@ -3,6 +3,7 @@ package kronk
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 
 	"uuid"
@@ -31,8 +32,7 @@ type streamState struct {
 	fcOutputIndexes []int
 	fcArgsAccum     []string
 	toolCallsSeenID map[string]int
-	lastChatResp    model.ChatResponse
-	usage           *model.Usage
+	terminal        model.ChatResponse
 }
 
 func (ss *streamState) errorEvent(err error) ResponseStreamEvent {
@@ -71,19 +71,22 @@ func (ss *streamState) start() []ResponseStreamEvent {
 
 func (ss *streamState) process(chatResp model.ChatResponse) []ResponseStreamEvent {
 	if len(chatResp.Choices) == 0 {
-		ss.usage = chatResp.Usage
+		if chatResp.Usage != nil {
+			ss.terminal.Usage = chatResp.Usage
+		}
 		return nil
 	}
-	ss.lastChatResp = chatResp
-
 	choice := chatResp.Choices[0]
+	if choice.FinishReason() != "" {
+		ss.terminal = chatResp
+	}
 
 	var events []ResponseStreamEvent
 
 	// When FinishReason is set, the text/reasoning content is duplicated from
 	// previous chunks, so skip processing it. However, tool calls may only
 	// arrive with the final response, so we must still process those.
-	if choice.FinishReasonPtr == nil {
+	if choice.FinishReasonPtr == nil && choice.Delta != nil {
 		if delta := choice.Delta.Reasoning; delta != "" {
 			events = append(events, ss.handleReasoningDelta(delta)...)
 		}
@@ -100,17 +103,16 @@ func (ss *streamState) process(chatResp model.ChatResponse) []ResponseStreamEven
 	return events
 }
 
-func (ss *streamState) complete(lastResp model.ChatResponse) []ResponseStreamEvent {
+func (ss *streamState) complete() []ResponseStreamEvent {
 	var events []ResponseStreamEvent
-	if len(lastResp.Choices) > 0 {
-		ss.lastChatResp = lastResp
+	if len(ss.terminal.Choices) == 0 {
+		err := fmt.Errorf("responses: stream closed without a finish reason: %w", io.ErrUnexpectedEOF)
+		failure := model.ChatResponseErr(ss.responseID, model.ObjectChatUnknown, ss.modelID, 0, err, model.Usage{})
+		failure.Usage = ss.terminal.Usage
+		ss.terminal = failure
 	}
-	if lastResp.Usage != nil {
-		ss.usage = lastResp.Usage
-	}
-	ss.lastChatResp.Usage = ss.usage
 
-	finalResp := toChatResponseToResponses(ss.lastChatResp, ss.d)
+	finalResp := toChatResponseToResponses(ss.terminal, ss.d)
 	finalResp.ID = ss.responseID
 	finalResp.CreatedAt = ss.createdAt
 

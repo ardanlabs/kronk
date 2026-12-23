@@ -163,6 +163,22 @@ func TestChatPreservesValidationError(t *testing.T) {
 	}
 }
 
+func TestChatStreamingStartupPanic(t *testing.T) {
+	want := errors.New("startup panic")
+	m := Model{batch: &batchEngine{}, log: func(context.Context, string, ...any) { panic(want) }}
+	defer func() {
+		if got := recover(); got != want {
+			t.Errorf("panic: got %v, want %v", got, want)
+		}
+		if n := m.activeStreams.Load(); n != 0 {
+			t.Errorf("active streams: got %d, want 0", n)
+		}
+	}()
+	if _, err := m.ChatStreaming(t.Context(), D{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestChatStreamingReturnsValidationError(t *testing.T) {
 	m := Model{log: noopLog, batch: &batchEngine{}}
 	d := D{
