@@ -4203,7 +4203,7 @@ data: {"type":"response.completed",...}`}</code></pre>
   -H 'Content-Type: application/json' \\
   --data-binary @decision.json`}</code></pre>
           <h4 id="question-types">Question types</h4>
-          <p>Each question needs a <code>type</code> and, unless the protocol allows a default, <code>instructions</code>. Use <code>criteria</code> to define the possible answers.</p>
+          <p>Each question needs a <code>type</code>. Include <code>instructions</code> unless the protocol allows you to omit them. Use <code>criteria</code> to define the possible answers.</p>
           <table className="flags-table">
             <thead>
               <tr>
@@ -4220,7 +4220,7 @@ data: {"type":"response.completed",...}`}</code></pre>
               </tr>
               <tr>
                 <td><code>score</code></td>
-                <td>Ordered array of 2–10 levels, or 1–255 for H2O Lightning within its label limit</td>
+                <td>Ordered array of 2–10 levels by default, 1–255 for H2O Lightning, or 2–256 for Nemotron</td>
                 <td>Numeric <code>score</code>, level <code>legend</code>, level <code>probabilities</code>, and <code>confidence</code></td>
               </tr>
               <tr>
@@ -4230,14 +4230,15 @@ data: {"type":"response.completed",...}`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>The 1–255 option limit applies to each <code>choice</code> question, including Kev. It does not limit the number of questions. Some models impose tighter limits:</p>
+          <p>Most protocols, including Kev, accept 1–255 options per <code>choice</code> question. Check the model's limits on individual questions and on the entire request:</p>
           <ul>
+            <li>NVIDIA Nemotron 3.5 Decision accepts up to 512 questions per request. Each <code>choice</code> question needs 2–256 options and each <code>score</code> question needs 2–256 levels. The state and each individual question must fit together in the context window.</li>
             <li>Decision2 accepts 2–255 options per choice question. Two questions with 128 options each are valid if each prompt fits.</li>
             <li>Clef and Clef Omni allow 255 scores across the entire request. Count one per choice option, one per score level, and two per <code>noul</code> question. For example, 127 two-option questions fit this limit, but 128 do not.</li>
             <li>OpenJEV with a <code>systemone</code> template accepts at most 52 options. Other OpenJEV models compare larger sets in groups, then compare the winners.</li>
             <li>Models that assign a label to each option need enough usable single-token labels for all options or score levels. The available labels depend on the model.</li>
           </ul>
-          <p>Field order can affect results. Keep the order of state fields, questions, instructions, and criteria stable when comparing runs. Nimble and both LFM3 d1 protocols preserve nested field order. Lev and Decision2 sort structured state keys. Clef sorts structured keys and choice options.</p>
+          <p>Field order can affect results. Keep the order of state fields, questions, instructions, and criteria stable when comparing runs. Nemotron, Nimble, and both LFM3 d1 protocols preserve nested field order. Lev and Decision2 sort structured state keys. Clef sorts structured keys and choice options.</p>
           <h4 id="decision-responses">Decision responses</h4>
           <p>Match <code>answers</code> to your question IDs. Score levels start at zero, so the four urgency levels below run from 0 to 3. A fractional score is possible even when every level is an integer. For example:</p>
           <pre className="code-block"><code className="language-json">{`{
@@ -4336,6 +4337,10 @@ data: {"type":"response.completed",...}`}</code></pre>
                 <td>Same scoring as <code>lfm3-d1</code>, with image and audio state and spoken instructions when a compatible projector is installed.</td>
               </tr>
               <tr>
+                <td><code>nvidia-nemotron-decision</code></td>
+                <td>Accepts text and structured JSON only. Scores are probability-weighted means of zero-based levels. Choice and score confidence follow the same rules as OpenJEV and Jev-Style.</td>
+              </tr>
+              <tr>
                 <td><code>vllm-decision2</code></td>
                 <td>Requires text, object, or array state and at least two choice options. Confidence measures how concentrated the answer probabilities are using normalized entropy.</td>
               </tr>
@@ -4345,6 +4350,7 @@ data: {"type":"response.completed",...}`}</code></pre>
               </tr>
             </tbody>
           </table>
+          <p>For Nemotron, the HTTP request must include <code>state</code>, but its value can be <code>null</code>. If you omit <code>instructions</code> or set them to <code>null</code>, Kronk sends the model a null question. Nemotron has no default question. An empty string stays an empty string.</p>
           <h4 id="images-and-audio">Images and audio</h4>
           <p>Send media separately from <code>state</code>. Use nonempty base64 strings or base64 data URLs such as <code>data:image/jpeg;base64,...</code> and <code>data:audio/wav;base64,...</code>. Kronk does not fetch remote URLs or interpret attachments nested inside <code>state</code>. Video is unsupported. A projector alone cannot enable media on a text-only model. See <a href="https://www.kronkai.com/manual#chapter-11-multimodal-models">Chapter 11</a> for media and projector requirements.</p>
           <table className="flags-table">
