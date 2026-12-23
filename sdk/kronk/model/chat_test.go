@@ -163,6 +163,22 @@ func TestChatPreservesValidationError(t *testing.T) {
 	}
 }
 
+func TestChatStreamingStartupPanic(t *testing.T) {
+	want := errors.New("startup panic")
+	m := Model{batch: &batchEngine{}, log: func(context.Context, string, ...any) { panic(want) }}
+	defer func() {
+		if got := recover(); got != want {
+			t.Errorf("panic: got %v, want %v", got, want)
+		}
+		if n := m.activeStreams.Load(); n != 0 {
+			t.Errorf("active streams: got %d, want 0", n)
+		}
+	}()
+	if _, err := m.ChatStreaming(t.Context(), D{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestChatStreamingReturnsValidationError(t *testing.T) {
 	m := Model{log: noopLog, batch: &batchEngine{}}
 	d := D{
@@ -201,6 +217,46 @@ func TestSendFinalResponseReturnsCancellation(t *testing.T) {
 	}
 }
 
+func TestChatChannelDelivery(t *testing.T) {
+	for _, logging := range []bool{false, true} {
+		m := Model{cfg: NewConfig(WithInsecureLogging(logging)), log: applog.DiscardLogger}
+		cause := errors.New("inference failed")
+		result, sender := m.chatChannels(t.Context(), false)
+		sender <- ChatResponseErr("id", ObjectChatText, "model", 0, cause, Usage{})
+		close(sender)
+		if _, err := collectChatResponse(t.Context(), result); !errors.Is(err, cause) {
+			t.Errorf("logging=%t: got %v, want original error", logging, err)
+		}
+
+		for _, streaming := range []bool{false, true} {
+			out, producer := m.chatChannels(t.Context(), streaming)
+			job := chatJob{ctx: t.Context(), ch: producer, id: "id", object: ObjectChatText}
+			usage := Usage{TotalTokens: 12}
+			var content strings.Builder
+			content.WriteString("answer")
+			err := m.sendFinalResponse(&job, &content, &strings.Builder{}, nil, nil, nil, FinishReasonStop, "", ChannelAnswer, 0, streaming, true, usage)
+			close(producer)
+			if err != nil || len(job.pending) != 0 {
+				t.Fatalf("logging=%t streaming=%t: err=%v, pending=%d", logging, streaming, err, len(job.pending))
+			}
+			if !streaming {
+				resp, err := collectChatResponse(t.Context(), out)
+				if err != nil || resp.Usage == nil || *resp.Usage != usage || resp.Choices[0].Message == nil || resp.Choices[0].Message.Content != "answer" {
+					t.Fatalf("logging=%t: got %+v, %v, want answer with usage", logging, resp, err)
+				}
+				continue
+			}
+			final, trailer := <-out, <-out
+			if len(final.Choices) != 1 || final.Choices[0].FinishReason() != FinishReasonStop || final.Usage != nil {
+				t.Fatalf("logging=%t: want terminal choice without usage, got %+v", logging, final)
+			}
+			if _, ok := <-out; ok || len(trailer.Choices) != 0 || trailer.Usage == nil || *trailer.Usage != usage {
+				t.Fatalf("logging=%t: want usage followed by EOF, got %+v", logging, trailer)
+			}
+		}
+	}
+}
+
 func TestLoggingWrapperDrainsAndPreservesTerminalResponseAfterCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -210,8 +266,7 @@ func TestLoggingWrapperDrainsAndPreservesTerminalResponseAfterCancellation(t *te
 		cfg: Config{PtrInsecureLogging: &insecureLogging},
 		log: applog.DiscardLogger,
 	}
-	returnCh := make(chan ChatResponse, streamChBuffer)
-	producerCh := m.wrapChannelForLogging(ctx, returnCh)
+	returnCh, producerCh := m.chatChannels(ctx, true)
 	producerCh <- chatResponseDelta("id", ObjectChatText, "model", 0, "ignored", false, nil)
 	terminal := chatResponseFinal("id", ObjectChatText, "model", 0, "done", "", nil, nil, FinishReasonStop, false, Usage{})
 	producerCh <- terminal

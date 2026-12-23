@@ -149,10 +149,8 @@ type ResponseStreamEvent struct {
 
 // =============================================================================
 
-// Response provides support to interact with an inference model.
-// For text models, NSeqMax controls parallel sequence processing within a single
-// model instance. For vision/audio models, NSeqMax creates multiple model
-// instances in a pool for concurrent request handling.
+// Response returns a complete Responses API result using the same NSeqMax
+// sequence slots as Chat.
 func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, error) {
 	request := d.ShallowClone()
 	d, err := prepareResponseRequest(d, false)
@@ -172,10 +170,8 @@ func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, er
 	return toChatResponseToResponses(chatResp, request), nil
 }
 
-// ResponseStreaming provides streaming support for the Responses API.
-// For text models, NSeqMax controls parallel sequence processing within a single
-// model instance. For vision/audio models, NSeqMax creates multiple model
-// instances in a pool for concurrent request handling.
+// ResponseStreaming streams Responses API events using the same NSeqMax
+// sequence slots as Chat.
 func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (<-chan ResponseStreamEvent, error) {
 	request := d.ShallowClone()
 	d, err := prepareResponseRequest(d, true)
@@ -205,10 +201,8 @@ func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (<-chan Resp
 	return streamingWith(ctx, krn, f, p, ss.errorEvent)
 }
 
-// ResponseStreamingHTTP provides http handler support for a responses call.
-// For text models, NSeqMax controls parallel sequence processing within a single
-// model instance. For vision/audio models, NSeqMax creates multiple model
-// instances in a pool for concurrent request handling.
+// ResponseStreamingHTTP writes a Responses API result as JSON or server-sent
+// events. It shares the model's NSeqMax sequence slots with Chat.
 func (krn *Kronk) ResponseStreamingHTTP(ctx context.Context, w http.ResponseWriter, d model.D) (ResponseResponse, error) {
 	var stream bool
 	if streamReq, ok := d["stream"].(bool); ok {
@@ -243,6 +237,9 @@ func (krn *Kronk) ResponseStreamingHTTP(ctx context.Context, w http.ResponseWrit
 		return ResponseResponse{}, fmt.Errorf("responses-streaming-http: streaming not supported")
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	ch, err := krn.ResponseStreaming(ctx, d)
 	if err != nil {
 		return ResponseResponse{}, fmt.Errorf("responses-streaming-http: stream-response: %w", err)
@@ -256,6 +253,7 @@ func (krn *Kronk) ResponseStreamingHTTP(ctx context.Context, w http.ResponseWrit
 	}
 
 	var lr ResponseResponse
+	var frame sseFrame
 
 	for event := range ch {
 		if err := ctx.Err(); err != nil {
@@ -267,7 +265,7 @@ func (krn *Kronk) ResponseStreamingHTTP(ctx context.Context, w http.ResponseWrit
 			return lr, fmt.Errorf("responses-streaming-http: %w: marshal: %w", ErrResponseCommitted, err)
 		}
 
-		if err := writeAndFlush(w, fmt.Appendf(nil, "event: %s\ndata: %s\n\n", event.Type, data)); err != nil {
+		if err := frame.write(w, event.Type, data); err != nil {
 			return lr, fmt.Errorf("responses-streaming-http: %w: write event: %w", ErrResponseCommitted, err)
 		}
 

@@ -111,6 +111,8 @@ func FromSDK(err error) *Error {
 	code := Internal
 
 	switch {
+	case errors.Is(err, kronk.ErrModelUnavailable):
+		code = Unavailable
 	case errors.Is(err, kronk.ErrAdmissionTimeout):
 		code = ResourceExhausted
 	case errors.Is(err, malina.ErrAdmissionTimeout):

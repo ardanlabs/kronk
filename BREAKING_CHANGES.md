@@ -11,6 +11,8 @@
   - [IMC Cache Hit Logs](#v1335-imc-cache-hit-logs)
   - [Chat Integer Parameters](#v1335-chat-integer-parameters)
   - [Decision Request Errors](#v1335-decision-request-errors)
+  - [Model Eviction Before Admission](#v1335-model-eviction-before-admission)
+  - [Interrupted Model Shutdown](#v1335-interrupted-model-shutdown)
   - [Model Index Results](#v1335-model-index-results)
   - [MCP File Editing Removed](#v1335-mcp-file-editing-removed)
   - [Detached Server Identity](#v1335-detached-server-identity)
@@ -185,6 +187,23 @@ labels on Lev, Nimble, or SystemOne OpenJEV now return HTTP 400
 (`invalid_argument`) instead of HTTP 500. Handle `model.ErrDecisionRequest`
 in the Go SDK. Reduce the option count or split Clef questions across requests
 instead of retrying the same request.
+
+### v1.33.5: Model Eviction Before Admission
+
+If the pool evicts a model before it admits a request, the server now returns
+HTTP 503 instead of HTTP 500. Handle 503 as temporary unavailability. Admission
+timeouts still return HTTP 429. In Go, check `errors.Is(err, kronk.ErrModelUnavailable)`
+and acquire a fresh handle from the pool before retrying.
+
+### v1.33.5: Interrupted Model Shutdown
+
+Decision models now honor the unload deadline while waiting for evaluation
+to finish. If that wait times out, retry `Unload` with a fresh context. The
+model rejects new requests while cleanup is pending.
+
+For callers using `model.Model` directly, a concurrent `Unload` now returns
+an error instead of reporting success before cleanup finishes. Serialize
+unload calls and wait for the first call to return before retrying.
 
 ### v1.33.5: Model Index Results
 

@@ -2,6 +2,7 @@ package kronk
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
+	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
 
 func TestStreamIncludeUsage(t *testing.T) {
@@ -88,6 +90,26 @@ func TestMarshalChatStreamError(t *testing.T) {
 	}
 }
 
+func TestSSEFrameReuse(t *testing.T) {
+	var w streamResponseWriter
+	var frame sseFrame
+	for _, event := range []struct{ name, data string }{
+		{"response.output_text.delta", `{"delta":"hello"}`},
+		{"response.completed", `{"id":1}`},
+		{"", `{"choices":[]}`},
+	} {
+		if err := frame.write(&w, event.name, []byte(event.data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const want = "event: response.output_text.delta\ndata: {\"delta\":\"hello\"}\n\n" +
+		"event: response.completed\ndata: {\"id\":1}\n\n" +
+		"data: {\"choices\":[]}\n\n"
+	if got := w.data.String(); got != want || w.writes != 3 || w.flushes != 3 {
+		t.Errorf("got %q (%d writes, %d flushes), want %q with one write and flush per event", got, w.writes, w.flushes, want)
+	}
+}
+
 func TestWriteChatStreamErrorTerminatesStream(t *testing.T) {
 	resp := model.ChatResponseErr(
 		"id",
@@ -99,7 +121,8 @@ func TestWriteChatStreamErrorTerminatesStream(t *testing.T) {
 	)
 	w := streamResponseWriter{header: make(http.Header)}
 
-	if err := writeChatStreamError(&w, resp); err != nil {
+	var frame sseFrame
+	if err := frame.writeChatStreamError(&w, resp); err != nil {
 		t.Fatalf("writeChatStreamError: %v", err)
 	}
 
@@ -235,6 +258,58 @@ func TestChatValidatesRequestBeforeAdmission(t *testing.T) {
 	}
 }
 
+func TestHTTPStreamFlushFailureReleasesAdmission(t *testing.T) {
+	if testing.Short() {
+		t.Skip("model inference skipped in short mode")
+	}
+	mdls, err := models.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := mdls.FullPath("unsloth/Qwen3-0.6B-Q8_0")
+	if err != nil || len(path.ModelFiles) == 0 {
+		t.Skip("Qwen3-0.6B model not downloaded")
+	}
+	if err := Init(); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, api := range []string{"chat", "responses"} {
+		t.Run(api, func(t *testing.T) {
+			krn, err := New(model.WithModelFiles(path.ModelFiles), model.WithContextWindow(2048),
+				model.WithNSeqMax(1), model.WithQueueDepth(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Keep the caller alive through unload. An abandoned stream longer
+			// than the output buffer would otherwise block the only permit.
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			cause := errors.New("connection lost")
+			w := streamResponseWriter{header: make(http.Header), flushErr: cause}
+			const prompt = "Count to 1000, one number per line, without skipping numbers."
+			if api == "chat" {
+				_, err = krn.ChatStreamingHTTP(ctx, &w, model.D{
+					"messages": model.Messages(model.TextMessage(model.RoleUser, prompt)),
+					"stream":   true, "max_tokens": 512,
+				})
+			} else {
+				_, err = krn.ResponseStreamingHTTP(ctx, &w, model.D{"input": prompt, "stream": true, "max_output_tokens": 512})
+			}
+			if !errors.Is(err, cause) || !errors.Is(err, ErrResponseCommitted) {
+				t.Errorf("got %v, want committed response and flush error", err)
+			}
+			if err := krn.Unload(ctx); err != nil {
+				t.Errorf("unload after failed flush: %v", err)
+				cancel()
+				if err := krn.Unload(t.Context()); err != nil {
+					t.Errorf("cleanup: %v", err)
+				}
+			}
+		})
+	}
+}
+
 func TestWriteAndFlush(t *testing.T) {
 	errWrite := errors.New("write failed")
 	errFlush := errors.New("flush failed")
@@ -289,6 +364,7 @@ type streamResponseWriter struct {
 	header   http.Header
 	writeErr error
 	flushErr error
+	writes   int
 	flushes  int
 	data     bytes.Buffer
 }
@@ -298,6 +374,7 @@ func (w *streamResponseWriter) Header() http.Header {
 }
 
 func (w *streamResponseWriter) Write(data []byte) (int, error) {
+	w.writes++
 	if w.writeErr != nil {
 		return 0, w.writeErr
 	}

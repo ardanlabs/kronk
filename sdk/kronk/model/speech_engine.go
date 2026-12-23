@@ -139,12 +139,7 @@ func initSpeechRuntime(ctx context.Context, m *Model) (err error) {
 		return fmt.Errorf("init speech context: %w", err)
 	}
 	engine := speechEngine{}
-	defer func() {
-		if err != nil {
-			engine.free()
-			err = errors.Join(err, llama.Free(lctx))
-		}
-	}()
+	defer engine.rollback(&err, lctx, llama.Free)
 
 	mem, err := llama.GetMemory(lctx)
 	if err != nil {
@@ -217,30 +212,15 @@ func initSpeechRuntime(ctx context.Context, m *Model) (err error) {
 		}
 	}
 
-	for i := range cfg.NSeqMax() {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		slot := speechSlot{input: input}
-		slot.input.SeqID = llama.SeqId(i)
-		execution, err := engine.adapter.NewExecution(ctx, m.log, speech.ExecutionConfig{
-			Model:          m.model,
-			Context:        lctx,
-			Memory:         mem,
-			Decoder:        m.mtmdMetaCtx,
-			Input:          slot.input,
-			SuppressTokens: suppressed,
-			MaxFrames:      cfg.SpeechMaxFrames(),
-		})
-		if err != nil {
-			return fmt.Errorf("init speech sequence %d: %w: %w", i, ErrSpeechUnsupported, err)
-		}
-		slot.execution = execution
-		engine.slots = append(engine.slots, slot)
-		m.log(ctx, "speech-runtime", "status", "slot-ready", "slot", i)
-	}
-
-	if err := ctx.Err(); err != nil {
+	if err := engine.initSlots(ctx, m.log, cfg.NSeqMax(), speech.ExecutionConfig{
+		Model:          m.model,
+		Context:        lctx,
+		Memory:         mem,
+		Decoder:        m.mtmdMetaCtx,
+		Input:          input,
+		SuppressTokens: suppressed,
+		MaxFrames:      cfg.SpeechMaxFrames(),
+	}); err != nil {
 		return err
 	}
 
@@ -266,6 +246,31 @@ func initSpeechRuntime(ctx context.Context, m *Model) (err error) {
 	go engine.processLoop()
 
 	return nil
+}
+
+func (e *speechEngine) initSlots(ctx context.Context, log applog.Logger, count int, cfg speech.ExecutionConfig) error {
+	e.slots = make([]speechSlot, 0, count)
+	for i := range count {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		cfg.Input.SeqID = llama.SeqId(i)
+		execution, err := e.adapter.NewExecution(ctx, log, cfg)
+		if err != nil {
+			return fmt.Errorf("init speech sequence %d: %w: %w", i, ErrSpeechUnsupported, err)
+		}
+		e.slots = append(e.slots, speechSlot{input: cfg.Input, execution: execution})
+		log(ctx, "speech-runtime", "status", "slot-ready", "slot", i)
+	}
+	return ctx.Err()
+}
+
+// Executions borrow the context, including during their own cleanup.
+func (e *speechEngine) rollback(err *error, lctx llama.Context, freeContext func(llama.Context) error) {
+	if *err != nil {
+		e.free()
+		*err = errors.Join(*err, freeContext(lctx))
+	}
 }
 
 func (e *speechEngine) prepare(slot *speechSlot) error {

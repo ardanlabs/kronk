@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -159,7 +160,7 @@ func TestDecisionSchedulerIsolatesReadouts(t *testing.T) {
 		scheduler.requestQ <- b
 		scheduler.start()
 		first, second := <-a.resultCh, <-b.resultCh
-		scheduler.stop()
+		<-scheduler.stop()
 		cancel()
 
 		want := [][]llama.Token{{10, 20}, {11, 21}}
@@ -208,7 +209,7 @@ func TestDecisionSchedulerCoalescesQueuedJobs(t *testing.T) {
 	}
 
 	scheduler.start()
-	t.Cleanup(scheduler.stop)
+	t.Cleanup(func() { <-scheduler.stop() })
 
 	for i, job := range jobs {
 		result := <-job.resultCh
@@ -219,6 +220,39 @@ func TestDecisionSchedulerCoalescesQueuedJobs(t *testing.T) {
 
 	if got := <-batchWidths; got != len(jobs) {
 		t.Fatalf("batch width: got %d, want %d", got, len(jobs))
+	}
+}
+
+func TestDecisionJobCompaction(t *testing.T) {
+	for _, canceled := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(t.Context())
+		a, b := newDecisionJob(ctx, nil), newDecisionJob(ctx, nil)
+		c, d := newDecisionJob(t.Context(), nil), newDecisionJob(t.Context(), nil)
+		jobs := []*decisionJob{a, c, b, d}
+		cancel()
+		var remaining []*decisionJob
+		if canceled {
+			remaining = completeCanceledDecisionJobs(jobs)
+			for _, job := range []*decisionJob{a, b} {
+				if result := <-job.resultCh; !errors.Is(result.err, context.Canceled) {
+					t.Errorf("canceled job: got %v, want cancellation", result.err)
+				}
+			}
+		} else {
+			remaining = removeDecisionJobs(jobs, []*decisionJob{a, b})
+		}
+		if len(remaining) != 2 || !slices.Equal(jobs, []*decisionJob{c, d, nil, nil}) {
+			t.Errorf("canceled=%t: got %v, want survivors in order and cleared tail", canceled, jobs)
+		}
+		if canceled {
+			c.ctx, d.ctx = ctx, ctx
+			remaining = completeCanceledDecisionJobs(remaining)
+		} else {
+			remaining = removeDecisionJobs(remaining, []*decisionJob{c, d})
+		}
+		if len(remaining) != 0 || !slices.Equal(jobs, []*decisionJob{nil, nil, nil, nil}) {
+			t.Errorf("canceled=%t: idle queue retained jobs: %v", canceled, jobs)
+		}
 	}
 }
 
@@ -245,11 +279,7 @@ func TestDecisionSchedulerStopDrainsQueuedJobs(t *testing.T) {
 	<-evaluating
 	scheduler.requestQ <- second
 
-	stopped := make(chan struct{})
-	go func() {
-		scheduler.stop()
-		close(stopped)
-	}()
+	stopped := scheduler.stop()
 	<-scheduler.admissionCh
 	close(release)
 	<-stopped
@@ -288,7 +318,7 @@ func TestDecisionSchedulerContinuesAfterRecoverableEvaluationError(t *testing.T)
 	scheduler.requestQ <- first
 	scheduler.requestQ <- second
 	scheduler.start()
-	t.Cleanup(scheduler.stop)
+	t.Cleanup(func() { <-scheduler.stop() })
 
 	if result := <-first.resultCh; !errors.Is(result.err, recoverableErr) {
 		t.Fatalf("first job: got %v, want %v", result.err, recoverableErr)
@@ -299,7 +329,7 @@ func TestDecisionSchedulerContinuesAfterRecoverableEvaluationError(t *testing.T)
 	if scheduler.stopped.Load() {
 		t.Fatal("scheduler stopped after recoverable error")
 	}
-	scheduler.stop()
+	<-scheduler.stop()
 	if evaluations != 2 {
 		t.Errorf("evaluations: got %d, want 2", evaluations)
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
@@ -177,6 +178,34 @@ func TestAcquireAdmissionWait(t *testing.T) {
 	}
 }
 
+func TestAdmissionCanceledWithFreeCapacity(t *testing.T) {
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	expired, stop := context.WithTimeout(t.Context(), 0)
+	defer stop()
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+		want error
+	}{
+		{"canceled", canceled, context.Canceled},
+		{"expired", expired, context.DeadlineExceeded},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			krn := newStreamTestKronk()
+			for range 64 {
+				called, err := nonStreaming(tt.ctx, krn, func(*model.Model) (bool, error) { return true, nil })
+				if called || !errors.Is(err, tt.want) {
+					t.Fatalf("called=%t, err=%v, want no dispatch and %v", called, err, tt.want)
+				}
+				if krn.ActiveStreams() != 0 || len(krn.admissionCh) != 0 {
+					t.Fatal("canceled request retained admission")
+				}
+			}
+		})
+	}
+}
+
 func TestAcquireAdmissionConfiguredTimeout(t *testing.T) {
 	krn := Kronk{
 		cfg:         model.NewConfig(model.WithAdmissionTimeout(time.Millisecond)),
@@ -237,13 +266,96 @@ func TestAcquireAdmissionTimeoutIsLocal(t *testing.T) {
 	}
 }
 
-func TestStreamingStartupErrorReleasesAdmission(t *testing.T) {
-	wantErr := errors.New("startup failed")
-	krn := Kronk{
+func newStreamTestKronk() *Kronk {
+	return &Kronk{
 		cfg:         model.NewConfig(model.WithAdmissionTimeout(time.Hour)),
 		model:       &model.Model{},
 		admissionCh: make(chan struct{}, 1),
 	}
+}
+
+func TestStreamCancellationWaitsForSource(t *testing.T) {
+	for _, api := range []string{"chat", "responses"} {
+		t.Run(api, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				krn := newStreamTestKronk()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				source := make(chan int, streamChBuffer+1)
+				for i := range cap(source) {
+					source <- i
+				}
+				start := func(*model.Model) (<-chan int, error) { return source, nil }
+				ef := func(error) int { return -1 }
+				var out <-chan int
+				var err error
+				if api == "chat" {
+					out, err = streaming(ctx, krn, start, ef)
+				} else {
+					p := streamProcessor[int, int]{
+						Start:    func() []int { return make([]int, streamChBuffer+1) },
+						Process:  func(i int) []int { return []int{i} },
+						Complete: func() []int { return nil },
+					}
+					out, err = streamingWith(ctx, krn, start, p, ef)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				cancel()
+				synctest.Wait()
+				<-out
+				synctest.Wait()
+				if krn.ActiveStreams() != 1 || len(krn.admissionCh) != 1 {
+					t.Error("admission released before producer cleanup")
+				}
+				close(source)
+				for range out {
+				}
+				if len(source) != 0 || krn.ActiveStreams() != 0 || len(krn.admissionCh) != 0 {
+					t.Error("output closed before draining source and releasing admission")
+				}
+			})
+		})
+	}
+}
+
+func TestStreamingStartupPanicReleasesAdmission(t *testing.T) {
+	krn := newStreamTestKronk()
+	want := errors.New("startup panic")
+	check := func() {
+		t.Helper()
+		defer func() {
+			if got := recover(); got != want {
+				t.Errorf("panic: got %v, want %v", got, want)
+			}
+			if krn.ActiveStreams() != 0 || len(krn.admissionCh) != 0 {
+				t.Fatal("startup panic leaked admission")
+			}
+		}()
+		start := func(*model.Model) (<-chan int, error) { panic(want) }
+		if _, err := streaming(t.Context(), krn, start, func(error) int { return -1 }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check()
+	krn.cfg.Log = func(context.Context, string, ...any) {
+		if len(krn.admissionCh) != 0 {
+			panic(want)
+		}
+	}
+	check()
+	krn.cfg.Log = nil
+	if _, err := krn.acquireAdmission(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	krn.releaseAdmission()
+}
+
+func TestStreamingStartupErrorReleasesAdmission(t *testing.T) {
+	wantErr := errors.New("startup failed")
+	krn := newStreamTestKronk()
 
 	f := func(*model.Model) (<-chan model.ChatResponse, error) {
 		return nil, wantErr
@@ -252,7 +364,7 @@ func TestStreamingStartupErrorReleasesAdmission(t *testing.T) {
 		return model.ChatResponseErr("id", model.ObjectChatUnknown, "model", 0, err, model.Usage{})
 	}
 
-	ch, err := streaming(t.Context(), &krn, f, ef)
+	ch, err := streaming(t.Context(), krn, f, ef)
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("streaming: got %v, want %v", err, wantErr)
 	}

@@ -30,8 +30,8 @@ func TestUnloadRetryAfterFailure(t *testing.T) {
 			if _, err := krn.acquireAdmission(ctx); err == nil {
 				krn.releaseAdmission()
 				t.Error("admitted a request after shutdown started")
-			} else if errors.Is(err, ErrAdmissionTimeout) {
-				t.Error("admission waited for capacity instead of rejecting the request")
+			} else if !errors.Is(err, ErrModelUnavailable) {
+				t.Errorf("closed admission: got %v, want ErrModelUnavailable", err)
 			}
 		}
 
@@ -88,6 +88,61 @@ func TestUnloadRetryAfterFailure(t *testing.T) {
 			t.Errorf("retire unloaded handle: got %t, %v, want true, nil", completed, err)
 		}
 		checkClosed()
+	})
+}
+
+func TestUnloadDrainsPermitHandoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		krn := newStreamTestKronk()
+		ctx := t.Context()
+		if _, err := krn.acquireAdmission(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		// The waiter registers before shutdown but cannot run until the first
+		// caller returns the only permit.
+		waiter := make(chan error, 1)
+		go func() {
+			_, err := krn.acquireAdmission(ctx)
+			waiter <- err
+		}()
+		synctest.Wait()
+		if got := krn.ActiveStreams(); got != 2 {
+			t.Fatalf("holder and waiter: got %d active, want 2", got)
+		}
+
+		var calls int
+		done := make(chan error, 1)
+		go func() {
+			_, err := krn.unload(ctx, false, func(context.Context) error {
+				calls++
+				if krn.ActiveStreams() != 0 || len(krn.admissionCh) != 0 {
+					t.Error("cleanup began with outstanding work")
+				}
+				return nil
+			})
+			done <- err
+		}()
+		synctest.Wait()
+		if _, err := krn.acquireAdmission(ctx); !errors.Is(err, ErrModelUnavailable) {
+			t.Fatalf("late arrival: got %v, want ErrModelUnavailable", err)
+		}
+		krn.releaseAdmission()
+		if err := <-waiter; err != nil {
+			t.Fatalf("registered waiter: %v", err)
+		}
+		// Keep the waiter active across multiple drain polls.
+		synctest.Sleep(250 * time.Millisecond)
+		if got := krn.ActiveStreams(); got != 1 || calls != 0 {
+			t.Errorf("after handoff: got %d active, %d cleanups, want 1, 0", got, calls)
+		}
+		krn.releaseAdmission()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if got := krn.ActiveStreams(); got != 0 || calls != 1 || krn.Ready() {
+			t.Errorf("after unload: got %d active, %d cleanups, ready=%t, want 0, 1, false", got, calls, krn.Ready())
+		}
 	})
 }
 

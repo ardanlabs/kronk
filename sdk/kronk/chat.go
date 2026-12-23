@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
@@ -15,10 +16,9 @@ import (
 // committed before the operation failed.
 var ErrResponseCommitted = errors.New("response already committed")
 
-// Chat provides support to interact with an inference model.
-// For text models, NSeqMax controls parallel sequence processing within a single
-// model instance. For vision/audio models, NSeqMax creates multiple model
-// instances in a pool for concurrent request handling.
+// Chat returns a complete chat response. Text, image and audio inputs share
+// one model. NSeqMax sets the number of parallel sequence slots without
+// duplicating the model weights.
 func (krn *Kronk) Chat(ctx context.Context, d model.D) (model.ChatResponse, error) {
 	if err := model.ValidateChatRequest(d); err != nil {
 		return model.ChatResponse{}, fmt.Errorf("chat: %w", err)
@@ -31,10 +31,7 @@ func (krn *Kronk) Chat(ctx context.Context, d model.D) (model.ChatResponse, erro
 	return nonStreaming(ctx, krn, f)
 }
 
-// ChatStreaming provides support to interact with an inference model.
-// For text models, NSeqMax controls parallel sequence processing within a single
-// model instance. For vision/audio models, NSeqMax creates multiple model
-// instances in a pool for concurrent request handling.
+// ChatStreaming streams a chat response using the same NSeqMax sequence slots as Chat.
 // When stream_options.include_usage is true, the terminal choice is followed
 // by a usage response with an empty Choices slice.
 func (krn *Kronk) ChatStreaming(ctx context.Context, d model.D) (<-chan model.ChatResponse, error) {
@@ -53,10 +50,8 @@ func (krn *Kronk) ChatStreaming(ctx context.Context, d model.D) (<-chan model.Ch
 	return streaming(ctx, krn, f, ef)
 }
 
-// ChatStreamingHTTP provides http handler support for a chat/completions call.
-// For text models, NSeqMax controls parallel sequence processing within a single
-// model instance. For vision/audio models, NSeqMax creates multiple model
-// instances in a pool for concurrent request handling.
+// ChatStreamingHTTP writes a chat completion as JSON or server-sent events.
+// It shares the model's NSeqMax sequence slots with Chat.
 func (krn *Kronk) ChatStreamingHTTP(ctx context.Context, w http.ResponseWriter, d model.D) (model.ChatResponse, error) {
 	// [DEBUG]: Show raw input content.
 	// fmt.Printf("[DEBUG]: {\"req\":%s}\n", debugChatRequest(d))
@@ -96,6 +91,9 @@ func (krn *Kronk) ChatStreamingHTTP(ctx context.Context, w http.ResponseWriter, 
 		return model.ChatResponse{}, fmt.Errorf("chat-streaming-http: streaming not supported")
 	}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	ch, err := krn.ChatStreaming(ctx, d)
 	if err != nil {
 		return model.ChatResponse{}, fmt.Errorf("chat-streaming-http: stream-response: %w", err)
@@ -116,6 +114,7 @@ func (krn *Kronk) ChatStreamingHTTP(ctx context.Context, w http.ResponseWriter, 
 	defer ticker.Stop()
 
 	var lr model.ChatResponse
+	var frame sseFrame
 
 	for {
 		select {
@@ -135,14 +134,14 @@ func (krn *Kronk) ChatStreamingHTTP(ctx context.Context, w http.ResponseWriter, 
 				if err != nil {
 					return lr, fmt.Errorf("chat-streaming-http: %w: marshal usage event: %w", ErrResponseCommitted, err)
 				}
-				if err := writeAndFlush(w, fmt.Appendf(nil, "data: %s\n\n", d)); err != nil {
+				if err := frame.write(w, "", d); err != nil {
 					return lr, fmt.Errorf("chat-streaming-http: %w: write usage event: %w", ErrResponseCommitted, err)
 				}
 				continue
 			}
 
 			if resp.Choices[0].FinishReason() == model.FinishReasonError {
-				if err := writeChatStreamError(w, resp); err != nil {
+				if err := frame.writeChatStreamError(w, resp); err != nil {
 					return resp, fmt.Errorf("chat-streaming-http: %w: %w", ErrResponseCommitted, err)
 				}
 				return resp, nil
@@ -169,7 +168,7 @@ func (krn *Kronk) ChatStreamingHTTP(ctx context.Context, w http.ResponseWriter, 
 			// [DEBUG]: Show raw output content.
 			// fmt.Printf("[DEBUG]: {\"resp\":%q}", string(d))
 
-			if err := writeAndFlush(w, fmt.Appendf(nil, "data: %s\n\n", d)); err != nil {
+			if err := frame.write(w, "", d); err != nil {
 				return resp, fmt.Errorf("chat-streaming-http: %w: write event: %w", ErrResponseCommitted, err)
 			}
 
@@ -185,6 +184,22 @@ func (krn *Kronk) ChatStreamingHTTP(ctx context.Context, w http.ResponseWriter, 
 			}
 		}
 	}
+}
+
+// Each HTTP stream reuses its frame after the synchronous write returns.
+type sseFrame []byte
+
+func (f *sseFrame) write(w http.ResponseWriter, event string, data []byte) error {
+	buf := slices.Grow((*f)[:0], len("event: \ndata: \n\n")+len(event)+len(data))
+	if event != "" {
+		buf = append(buf, "event: "...)
+		buf = append(buf, event...)
+		buf = append(buf, '\n')
+	}
+	buf = append(buf, "data: "...)
+	buf = append(buf, data...)
+	*f = append(buf, '\n', '\n')
+	return writeAndFlush(w, *f)
 }
 
 func writeAndFlush(w http.ResponseWriter, data []byte) error {
@@ -212,13 +227,13 @@ func supportsResponseFlush(w http.ResponseWriter) bool {
 	return false
 }
 
-func writeChatStreamError(w http.ResponseWriter, resp model.ChatResponse) error {
+func (f *sseFrame) writeChatStreamError(w http.ResponseWriter, resp model.ChatResponse) error {
 	d, err := marshalChatStreamError(resp)
 	if err != nil {
 		return fmt.Errorf("marshal error: %w", err)
 	}
 
-	if err := writeAndFlush(w, fmt.Appendf(nil, "data: %s\n\n", d)); err != nil {
+	if err := f.write(w, "", d); err != nil {
 		return fmt.Errorf("write error event: %w", err)
 	}
 
