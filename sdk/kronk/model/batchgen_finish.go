@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ardanlabs/kronk/sdk/applog"
 	dflash2engine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/dflash2"
 	dsparkengine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/dspark"
 	"github.com/ardanlabs/kronk/sdk/kronk/observ/metrics"
@@ -408,10 +409,11 @@ func (e *batchEngine) finishSlotTools(s *slot) (terminalTools, error) {
 	content := strings.TrimSuffix(s.finalTooling.String(), "\n")
 	if len(content) > 0 {
 
-		// Log the decoded model output captured before parser classification
-		// so tool call issues can be debugged. Only logged when insecure
-		// logging is enabled.
+		// Parser diagnostics can include the entire model output, even in
+		// error strings such as duplicate JSON keys.
+		parserLog := applog.DiscardLogger
 		if e.model.cfg.InsecureLogging() {
+			parserLog = e.model.log
 			rawContent := s.rawOutput.String()
 			if rawContent == "" {
 				rawContent = content
@@ -431,31 +433,31 @@ func (e *batchEngine) finishSlotTools(s *slot) (terminalTools, error) {
 		} else {
 			if parser, ok := e.model.parser.(ToolCallSchemaParser); ok {
 				tools, _ := s.job.d["tools"].([]D)
-				s.respToolCalls = parser.ToolCallWithSchema(ctx, e.model.log, content, tools)
+				s.respToolCalls = parser.ToolCallWithSchema(ctx, parserLog, content, tools)
 			} else {
-				s.respToolCalls = e.model.parser.ToolCall(ctx, e.model.log, content)
+				s.respToolCalls = e.model.parser.ToolCall(ctx, parserLog, content)
 			}
 
-			// Validate parsed tool call arguments produce valid JSON.
+			// Terminal errors also reach request logs and spans. Keep model
+			// data in the opt-in diagnostics only.
 			for i, tc := range s.respToolCalls {
 				if tc.Status != 0 {
-					e.model.log(ctx, "tool-call", "status", "parse-error",
-						"index", i, "func", tc.Function.Name,
-						"error", tc.Error, "raw", tc.Raw)
+					e.model.log(ctx, "tool-call", "status", "parse-error", "index", i, "parser", e.model.parser.Name())
+					parserLog(ctx, "tool-call", "status", "parse-error-detail", "index", i,
+						"func", tc.Function.Name, "error", tc.Error, "raw", tc.Raw)
 					if toolCallErr == nil {
-						toolCallErr = fmt.Errorf("model emitted an invalid tool call at index %d: %s", i, tc.Error)
+						toolCallErr = fmt.Errorf("model emitted an invalid tool call at index %d", i)
 					}
 					continue
 				}
 
 				if _, err := json.Marshal(map[string]any(tc.Function.Arguments)); err != nil {
-					e.model.log(ctx, "tool-call", "status", "invalid-args",
-						"index", i, "func", tc.Function.Name,
-						"error", err)
+					e.model.log(ctx, "tool-call", "status", "invalid-args", "index", i, "parser", e.model.parser.Name())
+					parserLog(ctx, "tool-call", "status", "invalid-args-detail", "index", i, "func", tc.Function.Name, "error", err)
 					s.respToolCalls[i].Status = 2
 					s.respToolCalls[i].Error = err.Error()
 					if toolCallErr == nil {
-						toolCallErr = fmt.Errorf("model emitted invalid tool call arguments at index %d: %w", i, err)
+						toolCallErr = fmt.Errorf("model emitted invalid tool call arguments at index %d", i)
 					}
 				}
 			}

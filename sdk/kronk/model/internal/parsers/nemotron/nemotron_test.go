@@ -2,10 +2,50 @@ package nemotron
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/qwen"
 )
+
+func TestQuotedJSONMarkers(t *testing.T) {
+	for _, parser := range []parsers.Parser{qwen.Parser{}, Parser{}} {
+		for _, dedicated := range []bool{false, true} {
+			for _, marker := range []string{"<tool_call>", "</tool_call>", "<|tool_call>", "<tool_call|>"} {
+				t.Run(fmt.Sprintf("%s/dedicated=%t/%s", parser.Name(), dedicated, marker), func(t *testing.T) {
+					state := parser.NewStateMachine()
+					state.(parsers.TokenVocabularyStateMachine).SetTokenVocabulary(func(string) bool { return dedicated })
+					for split := range len(marker) + 1 {
+						state.Reset()
+						var tooling strings.Builder
+						feed := func(piece string, special bool) {
+							result, eog := state.(parsers.TokenStateMachine).ClassifyToken(piece, special)
+							if eog || (result.Content != "" && result.Channel != parsers.ChannelTool) {
+								t.Fatalf("split %d: unexpected result %+v, eog %t", split, result, eog)
+							}
+							tooling.WriteString(result.Content)
+						}
+						feed("<tool_call>", dedicated)
+						feed("\n", false)
+						feed(`{"name":"echo","arguments":{"text":"before\`, false)
+						feed(`"`, false)
+						feed(marker[:split], false)
+						feed(marker[split:], false)
+						feed(`after\\"}}`, false)
+						feed("</tool_call>", dedicated)
+						calls := parser.ToolCall(t.Context(), nil, tooling.String())
+						want := `before"` + marker + `after\`
+						if len(calls) != 1 || calls[0].Status != 0 || calls[0].Function.Name != "echo" || calls[0].Function.Arguments["text"] != want {
+							t.Fatalf("split %d: got calls %+v, want echo(%q)", split, calls, want)
+						}
+					}
+				})
+			}
+		}
+	}
+}
 
 func TestNew(t *testing.T) {
 	tests := []struct {

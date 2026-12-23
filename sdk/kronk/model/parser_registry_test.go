@@ -243,6 +243,34 @@ func TestBuiltinParser_PublicToolSchema(t *testing.T) {
 	}
 }
 
+func TestBuiltinParser_ResetPendingToolCall(t *testing.T) {
+	withCleanRegistry(t)
+	sm := selectParser(Fingerprint{Architecture: "qwen3"}).NewStateMachine()
+	streamer := sm.(ToolCallDeltaStreamer)
+	sm.Classify(`<tool_call>{"name":"old","arguments":{"key":"unfinished`)
+	started := streamer.StartedToolCalls()
+	if len(started) != 1 || started[0].ID == "" || started[0].Function.Name != "old" {
+		t.Fatalf("started calls: got %+v, want old before reset", started)
+	}
+	oldID := started[0].ID
+
+	// Reset before draining either the identity delta or the partial payload.
+	sm.Reset()
+	if got := streamer.ToolCallDeltas(); len(got) != 0 {
+		t.Errorf("pending deltas after reset: got %+v, want none", got)
+	}
+	if got := streamer.StartedToolCalls(); len(got) != 0 {
+		t.Errorf("started calls after reset: got %+v, want none", got)
+	}
+	if got := sm.(StateMachineFlusher).Flush(); got != (Result{}) {
+		t.Errorf("flush after reset: got %+v, want no partial payload", got)
+	}
+	sm.Classify(`<tool_call>{"name":"fresh","arguments":{}}</tool_call>`)
+	if got := streamer.ToolCallDeltas(); len(got) != 1 || got[0].Index != 0 || got[0].ID == "" || got[0].ID == oldID || got[0].Function.Name != "fresh" {
+		t.Errorf("reused parser: got %+v, want fresh start at index 0 with a new ID", got)
+	}
+}
+
 func TestBuiltinParser_ConditioningAndReuse(t *testing.T) {
 	withCleanRegistry(t)
 	parser := selectParser(Fingerprint{ChatTemplate: "<|python_tag|>"})
@@ -255,10 +283,19 @@ func TestBuiltinParser_ConditioningAndReuse(t *testing.T) {
 	if result.Channel != ChannelTool || result.Content != raw {
 		t.Fatalf("declared tool: got %+v, want tool content %q", result, raw)
 	}
+
+	// Leave the answer queued behind reasoning, with lookup still declared.
+	result, _ = sm.Classify("<think>plan</think>queued answer")
+	if result.Channel != ChannelReasoning || result.Content != "plan" {
+		t.Fatalf("before reset: got %+v, want reasoning with answer queued", result)
+	}
 	sm.Reset()
 	result, _ = sm.Classify(raw)
 	if result.Channel != ChannelAnswer || result.Content != raw {
 		t.Errorf("reused slot without tools: got %+v, want answer content %q", result, raw)
+	}
+	if got := sm.(StateMachineFlusher).Flush(); got != (Result{}) {
+		t.Errorf("flush after reuse: got %+v, want no queued text", got)
 	}
 
 	beam := selectParser(Fingerprint{Architecture: "beam"})

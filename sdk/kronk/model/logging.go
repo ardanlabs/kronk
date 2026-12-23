@@ -49,7 +49,7 @@ type StreamingResponseLogger struct {
 	finishReason string
 	content      string
 	reasoning    string
-	toolCalls    []ResponseToolCall
+	toolCalls    string
 }
 
 // Capture captures data from a streaming response. Call this for each response
@@ -68,7 +68,18 @@ func (l *StreamingResponseLogger) Capture(resp ChatResponse) {
 	if msg := resp.Choices[0].Message; msg != nil {
 		l.content = msg.Content
 		l.reasoning = msg.Reasoning
-		l.toolCalls = append([]ResponseToolCall(nil), msg.ToolCalls...)
+		var b strings.Builder
+		if len(msg.ToolCalls) > 0 {
+			fmt.Fprintf(&b, "ToolCalls len=%d\n", len(msg.ToolCalls))
+			for j, tc := range msg.ToolCalls {
+				args, err := json.Marshal(map[string]any(tc.Function.Arguments))
+				if err != nil {
+					args = []byte("<invalid JSON>")
+				}
+				fmt.Fprintf(&b, "  tc[%d]: id=%s funcName=%s args=%s\n", j, tc.ID, tc.Function.Name, args)
+			}
+		}
+		l.toolCalls = b.String()
 	}
 }
 
@@ -88,13 +99,7 @@ func (l *StreamingResponseLogger) String() string {
 		fmt.Fprintf(&b, "Reasoning (%d bytes total, first 400 characters shown): %.400s\n", len(l.reasoning), l.reasoning)
 	}
 
-	if len(l.toolCalls) > 0 {
-		fmt.Fprintf(&b, "ToolCalls len=%d\n", len(l.toolCalls))
-		for j, tc := range l.toolCalls {
-			args, _ := json.Marshal(map[string]any(tc.Function.Arguments))
-			fmt.Fprintf(&b, "  tc[%d]: id=%s funcName=%s args=%s\n", j, tc.ID, tc.Function.Name, args)
-		}
-	}
+	b.WriteString(l.toolCalls)
 
 	return b.String()
 }

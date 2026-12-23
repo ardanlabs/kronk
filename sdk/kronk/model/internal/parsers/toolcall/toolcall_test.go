@@ -2,6 +2,7 @@ package toolcall
 
 import (
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -67,6 +68,21 @@ func tokenOutput(t *testing.T, c parsers.StateMachine, pieces ...tokenPiece) map
 		output[result.Channel] += result.Content
 	}
 	return output
+}
+
+func TestParser_EscapeRepairPreservesSiblings(t *testing.T) {
+	for _, key := range []string{"mode", "dry-run"} {
+		input := `<tool_call>{"name":"f","arguments":{"path":"C:\\","` + key + `":"safe","pattern":"\q"}}</tool_call>`
+		want := parsers.ToolCallArguments{"path": `C:\`, key: "safe", "pattern": `\q`}
+		for split := 0; split <= len(input); split++ {
+			got := tokenOutput(t, tokenMachine(t), tokenPiece{input[:split], false}, tokenPiece{input[split:], false})
+			calls := (Parser{}).ToolCall(t.Context(), noopLog, got[parsers.ChannelTool])
+			if len(calls) != 1 || calls[0].Status != 0 || calls[0].Function.Name != "f" || !reflect.DeepEqual(calls[0].Function.Arguments, want) {
+				t.Errorf("%s split %d: got %+v, want f with %#v", key, split, calls, want)
+				break
+			}
+		}
+	}
 }
 
 func TestParser_TokenMarkerProvenanceEverySplit(t *testing.T) {

@@ -152,7 +152,7 @@ type ResponseStreamEvent struct {
 // Response returns a complete Responses API result using the same NSeqMax
 // sequence slots as Chat.
 func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, error) {
-	request := d.ShallowClone()
+	request := d
 	d, err := prepareResponseRequest(d, false)
 	if err != nil {
 		return ResponseResponse{}, fmt.Errorf("response: %w", err)
@@ -173,7 +173,7 @@ func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, er
 // ResponseStreaming streams Responses API events using the same NSeqMax
 // sequence slots as Chat.
 func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (<-chan ResponseStreamEvent, error) {
-	request := d.ShallowClone()
+	request := d
 	d, err := prepareResponseRequest(d, true)
 	if err != nil {
 		return nil, fmt.Errorf("responses-streaming: %w", err)
@@ -187,9 +187,7 @@ func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (<-chan Resp
 		responseID: "resp_" + uuid.New().String(),
 		createdAt:  time.Now().Unix(),
 		modelID:    krn.ModelID(),
-		tools:      extractTools(request),
-		params:     extractInputParams(request),
-		d:          request,
+		d:          responseStreamRequest(request),
 	}
 
 	p := streamProcessor[model.ChatResponse, ResponseStreamEvent]{

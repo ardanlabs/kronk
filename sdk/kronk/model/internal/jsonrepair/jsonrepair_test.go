@@ -12,6 +12,32 @@ import (
 	"testing"
 )
 
+func TestRepairPreservesStringBoundaries(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{
+			name:  "nested path before invalid escape",
+			input: `{"dir":{"path":"C:\\"},"dry-run":"safe","pattern":"\q"}`,
+			want:  `{"dir":{"path":"C:\\"},"dry-run":"safe","pattern":"\\q"}`,
+		},
+		{
+			name:  "quoted keys during source repair",
+			input: `{"path":"C:\\","dry-run":"safe","":"empty","content":"import "fmt"","a\"b":"ok"}`,
+			want:  `{"path":"C:\\","dry-run":"safe","":"empty","content":"import \"fmt\"","a\"b":"ok"}`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Repair(tt.input)
+			if err != nil || got != tt.want {
+				t.Errorf("Repair: got %s, %v, want %s, nil", got, err, tt.want)
+			}
+		})
+	}
+}
+
 func TestRepair(t *testing.T) {
 	tests := []struct {
 		name      string

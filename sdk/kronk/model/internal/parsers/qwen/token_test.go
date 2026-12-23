@@ -182,6 +182,20 @@ func TestParser_ReasoningEndMarker(t *testing.T) {
 	check("")
 }
 
+func TestParser_WrappedPayloadQuotes(t *testing.T) {
+	for _, payload := range []string{
+		`{"name":"echo","arguments":{"text":"</tool_call> and <tool_call|>"}}`,
+		`<function=echo><parameter=text>12"</parameter></function>`,
+	} {
+		state := Parser{}.NewStateMachine()
+		state.Classify("<tool_call>")
+		got, _ := state.Classify(payload + "</tool_call>")
+		if got.Channel != parsers.ChannelTool || got.Content != payload+"\n" {
+			t.Errorf("got %+v, want tool payload %q", got, payload+"\n")
+		}
+	}
+}
+
 func TestParser_TextOnlyVocabulary(t *testing.T) {
 	state := Parser{}.NewStateMachine()
 	state.(parsers.TokenVocabularyStateMachine).SetTokenVocabulary(func(string) bool { return false })

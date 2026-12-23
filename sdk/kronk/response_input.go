@@ -75,7 +75,7 @@ func extractInputParams(d model.D) inputParams {
 		params.User = &v
 	}
 	if metadata, ok := responseObject(d["metadata"]); ok {
-		params.Metadata = metadata
+		params.Metadata = metadata.Clone()
 	}
 	reasoning, _ := responseObject(d["reasoning"])
 	effort := reasoning["effort"]
@@ -166,6 +166,9 @@ func responseTextFormat(d model.D) ResponseTextFormat {
 			format.Name = "response"
 		}
 		format.Description, _ = config["description"].(string)
+		if schema != nil {
+			schema = schema.Clone()
+		}
 		format.Schema = &schema
 		if strict, ok := config["strict"].(bool); ok {
 			format.Strict = &strict
@@ -176,18 +179,15 @@ func responseTextFormat(d model.D) ResponseTextFormat {
 
 func responsesToolChoice(value any) any {
 	choice, ok := responseObject(value)
-	if !ok || choice["type"] != "function" {
-		return value
-	}
-	function, ok := responseObject(choice["function"])
 	if !ok {
 		return value
 	}
+	function, ok := responseObject(choice["function"])
 	name, _ := function["name"].(string)
-	if name == "" {
-		return value
+	if ok && choice["type"] == "function" && name != "" {
+		return model.D{"type": "function", "name": name}
 	}
-	return model.D{"type": "function", "name": name}
+	return choice.Clone()
 }
 
 func extractTools(d model.D) []any {
@@ -203,12 +203,13 @@ func extractTools(d model.D) []any {
 
 	result := make([]any, len(tools))
 	for i, t := range tools {
-		result[i] = t
 		if function, ok := responseObject(t["function"]); ok && t["type"] == "function" {
-			flat := function.ShallowClone()
+			flat := function.Clone()
 			flat["type"] = "function"
 			result[i] = flat
+			continue
 		}
+		result[i] = t.Clone()
 	}
 
 	return result
@@ -682,7 +683,8 @@ func inputToMessages(input any) ([]model.D, error) {
 			}, nil
 		}
 		if docs, ok := input.([]model.D); ok {
-			return docs, nil
+			// Content normalization replaces entries in the working slice.
+			return slices.Clone(docs), nil
 		}
 		return nil, model.ErrMessagesInvalid
 	}

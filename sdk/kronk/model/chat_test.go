@@ -3,12 +3,32 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/applog"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
+
+func TestChatChannelsLogToolSnapshot(t *testing.T) {
+	var logs strings.Builder
+	m := Model{cfg: NewConfig(WithInsecureLogging(true)), log: func(_ context.Context, msg string, args ...any) {
+		fmt.Fprintln(&logs, msg, args)
+	}}
+	out, producer := m.chatChannels(t.Context(), true)
+	calls := []ResponseToolCall{{Function: ResponseToolCallFunction{Name: "lookup", Arguments: ToolCallArguments{"filter": D{"value": "original"}}}}}
+	producer <- chatResponseFinal("id", ObjectChatText, "model", 0, "", "", calls, nil, FinishReasonTool, false, Usage{})
+	resp := <-out
+	resp.Choices[0].Message.ToolCalls[0].Function.Arguments["filter"].(D)["value"] = "edited"
+	close(producer)
+	if _, ok := <-out; ok {
+		t.Fatal("expected EOF after terminal response")
+	}
+	if !strings.Contains(logs.String(), `args={"filter":{"value":"original"}}`) {
+		t.Errorf("log: got %s, want original nested arguments", logs.String())
+	}
+}
 
 func TestCollectChatResponseCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())

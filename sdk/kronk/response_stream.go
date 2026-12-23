@@ -15,8 +15,6 @@ type streamState struct {
 	responseID      string
 	createdAt       int64
 	modelID         string
-	tools           []any
-	params          inputParams
 	d               model.D
 	seq             int
 	nextOutputIndex int
@@ -33,6 +31,23 @@ type streamState struct {
 	fcArgsAccum     []string
 	toolCallsSeenID map[string]int
 	terminal        model.ChatResponse
+}
+
+// responseStreamRequest snapshots only the fields echoed by the stream. The
+// producer must not retain the caller's history or reread mutable request maps.
+func responseStreamRequest(d model.D) model.D {
+	echo := make(model.D)
+	for _, key := range []string{
+		"temperature", "top_p", "tool_choice", "truncation", "max_output_tokens",
+		"max_tokens", "parallel_tool_calls", "store", "instructions", "user",
+		"metadata", "reasoning", "reasoning_effort", "grammar", "json_schema",
+		"response_format", "text", "tools",
+	} {
+		if value, ok := d[key]; ok {
+			echo[key] = value
+		}
+	}
+	return echo.Clone()
 }
 
 func (ss *streamState) errorEvent(err error) ResponseStreamEvent {
@@ -162,6 +177,9 @@ func (ss *streamState) complete() []ResponseStreamEvent {
 }
 
 func (ss *streamState) buildInProgressResponse() ResponseResponse {
+	// Extract each event independently: consumers can edit a delivered event
+	// while the stream is still publishing its siblings.
+	params := extractInputParams(ss.d)
 	return ResponseResponse{
 		ID:               ss.responseID,
 		Object:           "response",
@@ -169,20 +187,20 @@ func (ss *streamState) buildInProgressResponse() ResponseResponse {
 		Status:           "in_progress",
 		Model:            ss.modelID,
 		Output:           []ResponseOutputItem{},
-		Instructions:     ss.params.Instructions,
-		MaxOutputTokens:  ss.params.MaxOutputTokens,
-		ParallelToolCall: ss.params.ParallelToolCalls,
-		Reasoning:        ss.params.Reasoning,
-		Store:            ss.params.Store,
-		Temperature:      ss.params.Temperature,
-		Text:             ss.params.Text,
-		ToolChoice:       ss.params.ToolChoice,
-		Tools:            ss.tools,
-		TopP:             ss.params.TopP,
-		Truncation:       ss.params.Truncation,
+		Instructions:     params.Instructions,
+		MaxOutputTokens:  params.MaxOutputTokens,
+		ParallelToolCall: params.ParallelToolCalls,
+		Reasoning:        params.Reasoning,
+		Store:            params.Store,
+		Temperature:      params.Temperature,
+		Text:             params.Text,
+		ToolChoice:       params.ToolChoice,
+		Tools:            extractTools(ss.d),
+		TopP:             params.TopP,
+		Truncation:       params.Truncation,
 		Usage:            ResponseUsage{},
-		User:             ss.params.User,
-		Metadata:         ss.params.Metadata,
+		User:             params.User,
+		Metadata:         params.Metadata,
 	}
 }
 
@@ -302,7 +320,7 @@ func (ss *streamState) emitMessageItemAdded() []ResponseStreamEvent {
 		Type:           "response.content_part.added",
 		SequenceNumber: ss.seq,
 		ItemID:         ss.msgID,
-		OutputIndex:    &outputIndex,
+		OutputIndex:    new(outputIndex),
 		ContentIndex:   &contentIndex,
 		Part:           &contentPart,
 	})
@@ -390,8 +408,8 @@ func (ss *streamState) finalizeMessageItem(status string) []ResponseStreamEvent 
 		Type:           "response.content_part.done",
 		SequenceNumber: ss.seq,
 		ItemID:         ss.msgID,
-		OutputIndex:    &outputIndex,
-		ContentIndex:   &contentIndex,
+		OutputIndex:    new(outputIndex),
+		ContentIndex:   new(contentIndex),
 		Part:           &contentPart,
 	})
 	ss.seq++
@@ -408,7 +426,7 @@ func (ss *streamState) finalizeMessageItem(status string) []ResponseStreamEvent 
 	events = append(events, ResponseStreamEvent{
 		Type:           "response.output_item.done",
 		SequenceNumber: ss.seq,
-		OutputIndex:    &outputIndex,
+		OutputIndex:    new(outputIndex),
 		Item:           &outputItem,
 	})
 	ss.seq++
@@ -438,7 +456,7 @@ func (ss *streamState) finalizeToolCalls(status string) []ResponseStreamEvent {
 		events = append(events, ResponseStreamEvent{
 			Type:           "response.output_item.done",
 			SequenceNumber: ss.seq,
-			OutputIndex:    &outIdx,
+			OutputIndex:    new(outIdx),
 			Item:           &fcItem,
 		})
 		ss.seq++

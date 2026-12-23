@@ -200,6 +200,89 @@ func TestSlowReaderYieldsToPeerAndResumesInOrder(t *testing.T) {
 	})
 }
 
+func TestCanceledToolDeliverySlotReuse(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		parser := selectDefaultParser(Fingerprint{Architecture: "qwen3"})
+		sm := parser.NewStateMachine()
+		s := &slot{stateMachine: sm}
+		e := batchEngine{model: &Model{parser: parser, log: applog.DiscardLogger}, slots: []*slot{s}, wakeCh: make(chan struct{}, 1)}
+		e.speculation = speculation.NewDisabled(&e)
+		start := func(ctx context.Context, capacity int) chan ChatResponse {
+			ch := make(chan ChatResponse, capacity)
+			s.active = true
+			s.job = &chatJob{ctx: ctx, ch: ch, params: Params{Stream: true}, object: ObjectChatText}
+			s.span = trace.SpanFromContext(ctx)
+			e.model.activeStreams.Add(1)
+			return ch
+		}
+		process := func(content string) {
+			t.Helper()
+			if got := e.processDecodedPiece(s, stopPiece{content: content}, -1, false); got.err != nil || got.parserEOG {
+				t.Fatalf("processing %q: got %+v, want no error or EOG", content, got)
+			}
+		}
+		readDelta := func(ch <-chan ChatResponse) ResponseToolCallDelta {
+			t.Helper()
+			resp := <-ch
+			if len(resp.Choices) != 1 || resp.Choices[0].Delta == nil || len(resp.Choices[0].Delta.ToolCallDeltas) != 1 {
+				t.Fatalf("response: got %+v, want one tool delta", resp)
+			}
+			return resp.Choices[0].Delta.ToolCallDeltas[0]
+		}
+
+		// The first start fills the channel. Park the second start while its
+		// argument is still incomplete in the parser.
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ch := start(ctx, 1)
+		process(`<tool_call>{"name":"first","arguments":{}}</tool_call>`)
+		process(`<tool_call>{"name":"pending","arguments":{"old":"unfinished`)
+		started := sm.(ToolCallDeltaStreamer).StartedToolCalls()
+		if len(started) != 2 || started[0].ID == "" || started[1].ID == "" || started[1].Index != 1 || started[1].Function.Name != "pending" {
+			t.Fatalf("starts: got %+v, want first and pending", started)
+		}
+		first, pending := started[0], started[1]
+		e.releaseCanceledSlots()
+		synctest.Wait()
+		if s.delivery == nil || e.slotAvailable(s) || e.model.activeStreams.Load() != 1 {
+			t.Fatal("blocked tool delivery did not retain the slot and stream")
+		}
+		cancel()
+		<-e.wakeCh
+		e.releaseCanceledSlots()
+		if s.job != nil || !e.slotAvailable(s) || e.model.activeStreams.Load() != 0 || s.stateMachine != sm {
+			t.Fatal("cancellation did not release the slot and stream with the same parser")
+		}
+		if got := readDelta(ch); got != first {
+			t.Fatalf("buffered start: got %+v, want %+v", got, first)
+		}
+		if resp, ok := <-ch; ok {
+			t.Fatalf("after cancellation: got %+v, want EOF", resp)
+		}
+
+		ch = start(t.Context(), 4)
+		process(`<tool_call>{"name":"fresh","arguments":{"key":"new"}}</tool_call>`)
+		e.finishSlot(s, nil)
+		fresh := readDelta(ch)
+		if fresh.Index != 0 || fresh.ID == "" || fresh.ID == first.ID || fresh.ID == pending.ID || fresh.Function.Name != "fresh" || fresh.Function.Arguments != "" {
+			t.Fatalf("reused slot: got %+v, want fresh start at index 0 with a new ID", fresh)
+		}
+		if got := readDelta(ch); got.Index != 0 || got.Function.Arguments != `{"key":"new"}` {
+			t.Fatalf("arguments: got %+v, want only new arguments at index 0", got)
+		}
+		final := <-ch
+		if len(final.Choices) != 1 || final.Choices[0].Message == nil || len(final.Choices[0].Message.ToolCalls) != 1 {
+			t.Fatalf("final response: got %+v, want one completed call", final)
+		}
+		if got := final.Choices[0].Message.ToolCalls[0]; got.Index != 0 || got.ID != fresh.ID || got.Function.Name != "fresh" {
+			t.Errorf("completed call: got %+v, want identity %+v", got, fresh)
+		}
+		if _, ok := <-ch; ok || !e.slotAvailable(s) || e.model.activeStreams.Load() != 0 {
+			t.Fatal("expected EOF and released slot and stream after reuse")
+		}
+	})
+}
+
 func TestTerminalDeliveryLifetime(t *testing.T) {
 	for _, mode := range []string{"drain", "cancel", "shutdown", "mtp-drain"} {
 		t.Run(mode, func(t *testing.T) {

@@ -26,6 +26,7 @@ type stateMachine struct {
 	toolCallBuf  strings.Builder
 	inToolCall   bool
 	wrappedTool  bool
+	frame        toolFrame
 	toolCallDone bool // After a complete call; whitespace and another opener avoid EOG.
 
 	// Retain only a possible delimiter prefix and up to two separator newlines.
@@ -60,6 +61,7 @@ func (sm *stateMachine) Reset() {
 	sm.toolCallBuf.Reset()
 	sm.inToolCall = false
 	sm.wrappedTool = false
+	sm.frame = toolFrame{}
 	sm.toolCallDone = false
 	sm.pending = ""
 	sm.results = nil
@@ -97,8 +99,11 @@ func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Res
 func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 	tokenStart, tokenLen := len(sm.pending), len(content)
 	markerAt := func(marker string, offset int) bool {
-		return !tokenAware || !sm.specialMarkers[marker] ||
-			(special && offset == tokenStart && len(marker) == tokenLen)
+		// Only native controls can interrupt a quoted JSON string.
+		if tokenAware && sm.specialMarkers[marker] {
+			return special && offset == tokenStart && len(marker) == tokenLen
+		}
+		return !sm.inToolCall || !sm.frame.quoted
 	}
 	content = sm.pending + content
 	sm.pending = ""
@@ -108,9 +113,7 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 			if (content == "<tool_call>" || content == "<|tool_call>") && markerAt(content, 0) {
 				return
 			}
-			// Only newly appended bytes and the overlap can form a closer.
 			previousLen := sm.toolCallBuf.Len()
-			start := max(0, previousLen-len("</tool_call>")+1)
 			sm.toolCallBuf.WriteString(content)
 			sm.updateToolCallDeltas()
 			accumulated := sm.toolCallBuf.String()
@@ -118,19 +121,21 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 			if sm.wrappedTool {
 				markers = []string{"</tool_call>", "<tool_call|>"}
 			}
-			end, closer := len(accumulated), ""
-			for _, marker := range markers {
-				for offset := start; offset < end; {
-					i := strings.Index(accumulated[offset:], marker)
-					if i < 0 {
-						break
-					}
-					offset += i
-					if offset < end && markerAt(marker, offset-previousLen) {
+			// Check at '>' so a split closer needs no replay of quoted bytes.
+			end, closer := 0, ""
+			for i := previousLen; i < len(accumulated) && closer == ""; i++ {
+				if sm.wrappedTool {
+					sm.frame.advance(accumulated[i])
+				}
+				if accumulated[i] != '>' {
+					continue
+				}
+				for _, marker := range markers {
+					offset := i + 1 - len(marker)
+					if strings.HasSuffix(accumulated[:i+1], marker) && markerAt(marker, offset-previousLen) {
 						end, closer = offset, marker
 						break
 					}
-					offset++
 				}
 			}
 			if closer == "" {
@@ -211,6 +216,31 @@ func (sm *stateMachine) consume(content string, tokenAware, special bool) {
 	}
 }
 
+// toolFrame tracks quotes only in JSON envelopes. Wrapped XML parameter
+// values may contain unmatched quotes without affecting their delimiters.
+type toolFrame struct {
+	first   byte
+	quoted  bool
+	escaped bool
+}
+
+func (f *toolFrame) advance(c byte) {
+	if f.first == 0 && c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+		f.first = c
+	}
+	if f.first != '{' {
+		return
+	}
+	switch {
+	case f.escaped:
+		f.escaped = false
+	case f.quoted && c == '\\':
+		f.escaped = true
+	case c == '"':
+		f.quoted = !f.quoted
+	}
+}
+
 func (sm *stateMachine) retain(content string, end int) {
 	// A newline cannot be emitted until the following delimiter is known.
 	for range 2 {
@@ -242,6 +272,7 @@ func (sm *stateMachine) startToolCall(wrapped bool, content string) {
 	sm.status = parsers.ChannelTool
 	sm.inToolCall = true
 	sm.wrappedTool = wrapped
+	sm.frame = toolFrame{}
 	sm.toolCallDone = false
 	sm.toolCallBuf.Reset()
 	sm.toolCallBuf.WriteString(content)

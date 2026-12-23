@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -453,6 +454,40 @@ func TestProcessDecodedPieceRetainsResultOnParserEOG(t *testing.T) {
 	}
 	if got := s.completionTokens; got != 1 {
 		t.Fatalf("completionTokens: got %d, want parser-EOG piece counted", got)
+	}
+}
+
+func TestFinishSlotToolLogging(t *testing.T) {
+	for _, raw := range []string{
+		`<tool_call>{"name":"lookup","arguments":{"privateKey":"privateValue`,
+		`<tool_call>{"name":"lookup","arguments":{"privateKey":"privateValue","privateKey":"x"}}</tool_call>`,
+	} {
+		for _, stream := range []bool{false, true} {
+			for _, insecure := range []bool{false, true} {
+				var logs strings.Builder
+				m := Model{cfg: NewConfig(WithInsecureLogging(insecure)), parser: selectDefaultParser(Fingerprint{Architecture: "qwen3"})}
+				m.log = func(_ context.Context, msg string, args ...any) {
+					fmt.Fprintln(&logs, msg, args)
+				}
+				e := batchEngine{model: &m}
+				e.speculation = speculation.NewDisabled(&e)
+				m.activeStreams.Add(1)
+				_, span := noop.NewTracerProvider().Tracer("test").Start(t.Context(), "finish-slot")
+				s := slot{active: true, span: span, stateMachine: m.parser.NewStateMachine(), finishReason: FinishReasonStop,
+					job: &chatJob{ctx: t.Context(), ch: make(chan ChatResponse, 8), params: Params{Stream: stream}, object: ObjectChatText}}
+				if got := e.processDecodedPiece(&s, stopPiece{content: raw}, -1, false); got.err != nil {
+					t.Fatal(got.err)
+				}
+				if stream && len(s.stateMachine.(ToolCallDeltaStreamer).StartedToolCalls()) != 1 {
+					t.Fatal("expected an announced tool call")
+				}
+				e.finishSlot(&s, nil)
+				got := logs.String()
+				if !strings.Contains(got, "parse-error") || strings.Contains(got, "privateKey") != insecure || strings.Contains(got, "privateValue") != insecure {
+					t.Errorf("stream=%t insecure=%t: got %s, want parse diagnostics with sensitive fields only when enabled", stream, insecure, got)
+				}
+			}
+		}
 	}
 }
 

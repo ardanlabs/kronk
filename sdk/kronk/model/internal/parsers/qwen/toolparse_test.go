@@ -13,6 +13,25 @@ import (
 
 var noopLog applog.Logger = func(context.Context, string, ...any) {}
 
+func TestToolCallEscapeRepairPreservesSiblings(t *testing.T) {
+	for _, key := range []string{"mode", "dry-run"} {
+		raw := `{"name":"f","arguments":{"path":"C:\\","` + key + `":"safe","pattern":"\q"}}`
+		p := Parser{}
+		state := p.NewStateMachine()
+		state.Classify("<tool_call>")
+		state.Classify(raw)
+		result, _ := state.Classify("</tool_call>")
+		if result.Channel != parsers.ChannelTool {
+			t.Fatalf("got %v, want tool channel", result.Channel)
+		}
+		calls := p.ToolCall(t.Context(), noopLog, result.Content)
+		want := parsers.ToolCallArguments{"path": `C:\`, key: "safe", "pattern": `\q`}
+		if len(calls) != 1 || calls[0].Status != 0 || calls[0].Function.Name != "f" || !reflect.DeepEqual(calls[0].Function.Arguments, want) {
+			t.Errorf("%s: got %+v, want f with %#v", key, calls, want)
+		}
+	}
+}
+
 func TestToolCall_EmptyArrays(t *testing.T) {
 	tests := []struct {
 		name, content, want string

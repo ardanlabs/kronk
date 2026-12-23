@@ -150,6 +150,7 @@ func TestParseJSON_RejectsStructuralRepairs(t *testing.T) {
 		"{\"name\":`bash`,\"arguments\":{\"command\":`id`}}",
 		`{name:"bash",arguments:{command:"id"}}`,
 		`{"name":"bash","arguments":{"confirm:true}}`,
+		`{"name":"f","arguments":{"path":"C:\\","dry-run" "safe","pattern":"\q"}}`,
 	} {
 		calls := parseJSON(t.Context(), noopLog, content)
 		if len(calls) != 1 || calls[0].Status != 2 || calls[0].Function.Name != "" {
