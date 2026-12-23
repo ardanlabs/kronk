@@ -131,7 +131,8 @@ func TestUnloadDrainsPermitHandoff(t *testing.T) {
 		if err := <-waiter; err != nil {
 			t.Fatalf("registered waiter: %v", err)
 		}
-		synctest.Wait()
+		// Keep the waiter active across multiple drain polls.
+		synctest.Sleep(250 * time.Millisecond)
 		if got := krn.ActiveStreams(); got != 1 || calls != 0 {
 			t.Errorf("after handoff: got %d active, %d cleanups, want 1, 0", got, calls)
 		}

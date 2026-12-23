@@ -139,8 +139,7 @@ func (m *Model) chatStreaming(ctx context.Context, d D, streaming bool) (out <-c
 		"imc_match_kind", prepared.cache.imcMatchKind,
 	)
 
-	returnCh := make(chan ChatResponse, streamChBuffer)
-	ch := m.wrapChannelForLogging(ctx, returnCh)
+	returnCh, ch := m.chatChannels(ctx, streaming)
 
 	go func() {
 		var submitErr error
@@ -271,14 +270,19 @@ func (m *Model) prepareTextBudget(ctx context.Context, prepared *preparedChat) e
 	return nil
 }
 
-// wrapChannelForLogging wraps the response channel with logging when insecure
-// logging is enabled. Returns the channel to use for sending responses.
-func (m *Model) wrapChannelForLogging(ctx context.Context, returnCh chan ChatResponse) chan ChatResponse {
+// chatChannels returns the caller's channel and the batch producer's channel.
+// Synchronous requests only deliver a single final response or error.
+func (m *Model) chatChannels(ctx context.Context, streaming bool) (<-chan ChatResponse, chan ChatResponse) {
+	size := 1
+	if streaming {
+		size = streamChBuffer
+	}
+	returnCh := make(chan ChatResponse, size)
 	if !m.cfg.InsecureLogging() {
-		return returnCh
+		return returnCh, returnCh
 	}
 
-	ch := make(chan ChatResponse, streamChBuffer)
+	ch := make(chan ChatResponse, size)
 
 	go func() {
 		var srl StreamingResponseLogger
@@ -314,7 +318,7 @@ func (m *Model) wrapChannelForLogging(ctx context.Context, returnCh chan ChatRes
 		close(returnCh)
 	}()
 
-	return ch
+	return returnCh, ch
 }
 
 // prepareContext prepares the document for inference, handling both text-only

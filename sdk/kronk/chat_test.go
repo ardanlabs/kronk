@@ -90,6 +90,26 @@ func TestMarshalChatStreamError(t *testing.T) {
 	}
 }
 
+func TestSSEFrameReuse(t *testing.T) {
+	var w streamResponseWriter
+	var frame sseFrame
+	for _, event := range []struct{ name, data string }{
+		{"response.output_text.delta", `{"delta":"hello"}`},
+		{"response.completed", `{"id":1}`},
+		{"", `{"choices":[]}`},
+	} {
+		if err := frame.write(&w, event.name, []byte(event.data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const want = "event: response.output_text.delta\ndata: {\"delta\":\"hello\"}\n\n" +
+		"event: response.completed\ndata: {\"id\":1}\n\n" +
+		"data: {\"choices\":[]}\n\n"
+	if got := w.data.String(); got != want || w.writes != 3 || w.flushes != 3 {
+		t.Errorf("got %q (%d writes, %d flushes), want %q with one write and flush per event", got, w.writes, w.flushes, want)
+	}
+}
+
 func TestWriteChatStreamErrorTerminatesStream(t *testing.T) {
 	resp := model.ChatResponseErr(
 		"id",
@@ -101,7 +121,8 @@ func TestWriteChatStreamErrorTerminatesStream(t *testing.T) {
 	)
 	w := streamResponseWriter{header: make(http.Header)}
 
-	if err := writeChatStreamError(&w, resp); err != nil {
+	var frame sseFrame
+	if err := frame.writeChatStreamError(&w, resp); err != nil {
 		t.Fatalf("writeChatStreamError: %v", err)
 	}
 
@@ -343,6 +364,7 @@ type streamResponseWriter struct {
 	header   http.Header
 	writeErr error
 	flushErr error
+	writes   int
 	flushes  int
 	data     bytes.Buffer
 }
@@ -352,6 +374,7 @@ func (w *streamResponseWriter) Header() http.Header {
 }
 
 func (w *streamResponseWriter) Write(data []byte) (int, error) {
+	w.writes++
 	if w.writeErr != nil {
 		return 0, w.writeErr
 	}

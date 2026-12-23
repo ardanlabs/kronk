@@ -357,7 +357,7 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func (krn *Kronk) Chat(ctx context.Context, d model.D) (model.ChatResponse, error)</code>
               </pre>
-              <p className="doc-description">Chat provides support to interact with an inference model. For text models, NSeqMax controls parallel sequence processing within a single model instance. For vision/audio models, NSeqMax creates multiple model instances in a pool for concurrent request handling.</p>
+              <p className="doc-description">Chat returns a complete chat response. Text, image and audio inputs share one model. NSeqMax sets the number of parallel sequence slots without duplicating the model weights.</p>
             </div>
 
             <div className="doc-section" id="method-kronk-chatstreaming">
@@ -365,7 +365,7 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func (krn *Kronk) ChatStreaming(ctx context.Context, d model.D) (&lt;-chan model.ChatResponse, error)</code>
               </pre>
-              <p className="doc-description">ChatStreaming provides support to interact with an inference model. For text models, NSeqMax controls parallel sequence processing within a single model instance. For vision/audio models, NSeqMax creates multiple model instances in a pool for concurrent request handling. When stream_options.include_usage is true, the terminal choice is followed by a usage response with an empty Choices slice.</p>
+              <p className="doc-description">ChatStreaming streams a chat response using the same NSeqMax sequence slots as Chat. When stream_options.include_usage is true, the terminal choice is followed by a usage response with an empty Choices slice.</p>
             </div>
 
             <div className="doc-section" id="method-kronk-chatstreaminghttp">
@@ -373,7 +373,7 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func (krn *Kronk) ChatStreamingHTTP(ctx context.Context, w http.ResponseWriter, d model.D) (model.ChatResponse, error)</code>
               </pre>
-              <p className="doc-description">ChatStreamingHTTP provides http handler support for a chat/completions call. For text models, NSeqMax controls parallel sequence processing within a single model instance. For vision/audio models, NSeqMax creates multiple model instances in a pool for concurrent request handling.</p>
+              <p className="doc-description">ChatStreamingHTTP writes a chat completion as JSON or server-sent events. It shares the model's NSeqMax sequence slots with Chat.</p>
             </div>
 
             <div className="doc-section" id="method-kronk-decision">
@@ -489,7 +489,7 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, error)</code>
               </pre>
-              <p className="doc-description">Response provides support to interact with an inference model. For text models, NSeqMax controls parallel sequence processing within a single model instance. For vision/audio models, NSeqMax creates multiple model instances in a pool for concurrent request handling.</p>
+              <p className="doc-description">Response returns a complete Responses API result using the same NSeqMax sequence slots as Chat.</p>
             </div>
 
             <div className="doc-section" id="method-kronk-responsestreaming">
@@ -497,7 +497,7 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (&lt;-chan ResponseStreamEvent, error)</code>
               </pre>
-              <p className="doc-description">ResponseStreaming provides streaming support for the Responses API. For text models, NSeqMax controls parallel sequence processing within a single model instance. For vision/audio models, NSeqMax creates multiple model instances in a pool for concurrent request handling.</p>
+              <p className="doc-description">ResponseStreaming streams Responses API events using the same NSeqMax sequence slots as Chat.</p>
             </div>
 
             <div className="doc-section" id="method-kronk-responsestreaminghttp">
@@ -505,7 +505,7 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func (krn *Kronk) ResponseStreamingHTTP(ctx context.Context, w http.ResponseWriter, d model.D) (ResponseResponse, error)</code>
               </pre>
-              <p className="doc-description">ResponseStreamingHTTP provides http handler support for a responses call. For text models, NSeqMax controls parallel sequence processing within a single model instance. For vision/audio models, NSeqMax creates multiple model instances in a pool for concurrent request handling.</p>
+              <p className="doc-description">ResponseStreamingHTTP writes a Responses API result as JSON or server-sent events. It shares the model's NSeqMax sequence slots with Chat.</p>
             </div>
 
             <div className="doc-section" id="method-kronk-speech">

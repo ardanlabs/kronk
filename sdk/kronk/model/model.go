@@ -22,6 +22,7 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/applog"
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	"github.com/ardanlabs/kronk/sdk/kronk/imc"
+	"github.com/ardanlabs/kronk/sdk/kronk/internal/drain"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/decision"
 	internalspec "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	mtpengine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/mtp"
@@ -1418,13 +1419,8 @@ func (m *Model) Unload(ctx context.Context) error {
 
 	m.log(ctx, "unload", "status", "waiting-for-streams", "active", m.activeStreams.Load())
 
-	for m.activeStreams.Load() > 0 {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("unload: cannot unload %d active streams: %w", m.activeStreams.Load(), ctx.Err())
-
-		case <-time.After(100 * time.Millisecond):
-		}
+	if err := drain.Wait(ctx, &m.activeStreams); err != nil {
+		return fmt.Errorf("unload: cannot unload %d active streams: %w", m.activeStreams.Load(), err)
 	}
 
 	m.log(ctx, "unload", "status", "streams-drained")

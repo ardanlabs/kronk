@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ardanlabs/kronk/sdk/kronk/internal/drain"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
@@ -265,15 +266,11 @@ func (krn *Kronk) unload(ctx context.Context, idleOnly bool, unloadModel func(co
 	krn.state = modelUnloading
 	krn.shutdown.Unlock()
 
-	for krn.activeStreams.Load() > 0 {
-		select {
-		case <-ctx.Done():
-			krn.shutdown.Lock()
-			krn.state = modelReady
-			krn.shutdown.Unlock()
-			return false, fmt.Errorf("unload: cannot unload, too many active-streams[%d]: %w", krn.activeStreams.Load(), ctx.Err())
-		case <-time.After(100 * time.Millisecond):
-		}
+	if err := drain.Wait(ctx, &krn.activeStreams); err != nil {
+		krn.shutdown.Lock()
+		krn.state = modelReady
+		krn.shutdown.Unlock()
+		return false, fmt.Errorf("unload: cannot unload, too many active-streams[%d]: %w", krn.activeStreams.Load(), err)
 	}
 
 	// The engine may have stopped accepting work even if cleanup times out.
