@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -87,6 +88,65 @@ func TestKronkResolvedConfigBasePath(t *testing.T) {
 		if cfg.NGpuLayers() != -1 || cfg.ContextWindow() != 4096 || cfg.NSeqMax() != 2 || cfg.CacheTypeK != model.GGMLTypeQ8_0 || cfg.CacheTypeV != model.GGMLTypeF16 {
 			t.Errorf("explicit constraints changed: %s", cfg)
 		}
+	}
+}
+
+func TestKronkResolvedConfigDraftDependencies(t *testing.T) {
+	m := newTestModels(t)
+	const id, draftID = "owner/target", "owner/draft"
+	target := filepath.Join(m.Path(), "target.gguf")
+	if err := os.WriteFile(target, mtpTestHeader(t, 0), 0600); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(m.Path(), "mtp.gguf")
+	if err := os.WriteFile(broken, []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	index, err := yaml.Marshal(map[string]Path{
+		id:      {ModelFiles: []string{target}, MTPFile: broken},
+		draftID: {ModelFiles: []string{target}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.Path(), indexFile), index, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name    string
+		mode    model.SpeculationMode
+		draft   string
+		missing bool
+	}{
+		{"disabled", model.SpeculationDisabled, "owner/missing", false},
+		{"auto classic", model.SpeculationAuto, draftID, false},
+		{"forced classic", model.SpeculationClassic, draftID, false},
+		{"re-enabled missing draft", model.SpeculationAuto, "owner/missing", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			settings := map[string]ModelConfig{id: {Speculation: tt.mode, PtrNGpuLayers: new(-1), DraftModel: &DraftModelConfig{ModelID: tt.draft}}}
+			budget := AutoTuneBudget{SystemRAMBytes: 8 << 30}
+			cfg, err := m.KronkResolvedConfigWithBudget(id, settings, budget)
+			if tt.missing {
+				if !errors.Is(err, ErrModelNotFound) {
+					t.Errorf("draft lookup: got %v, want ErrModelNotFound", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.DrafterFile != "" {
+				t.Errorf("got unused companion %q", cfg.DrafterFile)
+			}
+			view, err := m.ResolvedModelConfigWithBudget(id, settings, budget)
+			if err != nil || view.DraftModel == nil || view.DraftModel.ModelID != tt.draft {
+				t.Errorf("draft settings: got %+v, %v, want %s", view.DraftModel, err, tt.draft)
+			}
+			if separate := cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate(); separate != (tt.mode != model.SpeculationDisabled) {
+				t.Errorf("separate draft: got %t in %s", separate, tt.mode)
+			}
+		})
 	}
 }
 

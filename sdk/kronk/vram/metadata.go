@@ -198,25 +198,6 @@ func inputFromProfile(profile modelprofile.Profile, shards [][]gguf.TensorInfo, 
 	if computeContexts == 1 && embeddedMTP && cfg.EmbeddedMTPStateCopies > 1 {
 		computeContexts = 2
 	}
-	outputRows := cfg.OutputRows
-	// Kev's Qwen3.5 graph reserves the vocabulary projection for every
-	// embedding row. Leave the full-batch estimate in place for that graph.
-	fullBatch := profile.ComputeKind == modelprofile.ComputeQwen35 && modelprofile.DecisionContractFor(profile.Decision.Type).Execution.AllTokenOutputs
-	if outputRows <= 0 && profile.Purpose == modelprofile.PurposeGeneration && !fullBatch {
-		switch profile.ComputeKind {
-		case modelprofile.ComputeQwen35, modelprofile.ComputeGPTOSS,
-			modelprofile.ComputeMistral3, modelprofile.ComputeLFM2,
-			modelprofile.ComputeGLM4MoE, modelprofile.ComputeGemma3, modelprofile.ComputeLlama,
-			modelprofile.ComputeDeepSeek41, modelprofile.ComputeNemoChonk:
-			// Generation caps logits at one current row plus NDraft rows
-			// per slot, matching current/rollback copies from callers.
-			// Own-KV MTP emits only one row per slot.
-			outputRows = max(cfg.Slots, 1) * recurrentStateCopies
-			if cfg.MTPContext {
-				outputRows = max(cfg.Slots, 1)
-			}
-		}
-	}
 	vocabularySize := profile.Dimensions.VocabularySize
 	if vocabularySize <= 0 {
 		// GGUF commonly omits vocab_size. Tensor dimensions retain the
@@ -282,7 +263,7 @@ func inputFromProfile(profile modelprofile.Profile, shards [][]gguf.TensorInfo, 
 		NBatch:                      cfg.NBatch,
 		NUBatch:                     cfg.NUBatch,
 		Speech:                      cfg.Speech,
-		OutputRows:                  outputRows,
+		OutputRows:                  cfg.OutputRows,
 		KVUnified:                   cfg.KVUnified,
 		EmbeddingLength:             embeddingLength,
 		OutputEmbeddingLength:       profile.Dimensions.OutputEmbeddingLength,
@@ -298,19 +279,65 @@ func inputFromProfile(profile modelprofile.Profile, shards [][]gguf.TensorInfo, 
 		SWAFull:                     cfg.SWAFull,
 		VTransposed:                 cfg.VTransposed,
 	}
-	input.ApplyDecisionBatch(modelprofile.DecisionContractFor(profile.Decision.Type).Execution)
+	if profile.Purpose == modelprofile.PurposeGeneration {
+		input.ApplyDecisionBatch(modelprofile.DecisionContractFor(profile.Decision.Type).Execution)
+	}
 	return input
 }
 
-// ApplyDecisionBatch sizes the shared attention mask for multi-sequence,
-// non-causal prompts. Each batch can attend over the entire unified cache.
+// ApplyDecisionBatch sizes a generation graph with an optional decision head.
+// Only recognized decision graphs override the ordinary generation row limit.
 func (input *Input) ApplyDecisionBatch(execution modelprofile.DecisionExecution) {
-	if execution.Batch != modelprofile.DecisionBatchWholePrompt || !execution.NonCausal || execution.SingleSequence {
+	if execution.Batch == modelprofile.DecisionBatchPhysical {
+		// Embedding heads emit the whole batch, including Kev's vocabulary
+		// projection. Leave OutputRows unset to retain the full estimate.
+		input.NUBatch = min(input.ContextWindow, cmp.Or(input.NUBatch, DefaultNUBatch))
+		input.NBatch = input.NUBatch
+		input.KVUnified = true
 		return
+	}
+	if execution.Batch != modelprofile.DecisionBatchWholePrompt || !execution.NonCausal {
+		input.applyGenerationRows()
+		return
+	}
+
+	switch {
+	case !execution.SingleSequence:
+		input.OutputRows = max(modelprofile.DecisionMaxLogitOutputs, input.Slots)
+	case input.ComputeKind == modelprofile.ComputeLFM2 && execution.AllTokenOutputs:
+		input.lfm2Omni = true
+		input.OutputRows = input.ContextWindow
+	case input.ComputeKind == modelprofile.ComputeQwen35 && !execution.AllTokenOutputs:
+		input.OutputRows = modelprofile.DecisionMaxLogitOutputs
+	case input.ComputeKind == modelprofile.ComputeLFM3 && !execution.AllTokenOutputs:
+		input.OutputRows = 1 // LFM3 projects only the final readout.
+	default:
+		input.applyGenerationRows()
+		return
+	}
+	if execution.SingleSequence {
+		input.Slots = 1
 	}
 	input.NBatch, input.NUBatch = input.ContextWindow, input.ContextWindow
 	input.KVUnified = true
-	input.OutputRows = max(modelprofile.DecisionMaxLogitOutputs, input.Slots)
+}
+
+func (input *Input) applyGenerationRows() {
+	if input.OutputRows > 0 {
+		return
+	}
+	switch input.ComputeKind {
+	case modelprofile.ComputeQwen35, modelprofile.ComputeGPTOSS,
+		modelprofile.ComputeMistral3, modelprofile.ComputeLFM2,
+		modelprofile.ComputeGLM4MoE, modelprofile.ComputeGemma3, modelprofile.ComputeLlama,
+		modelprofile.ComputeDeepSeek41, modelprofile.ComputeNemoChonk:
+		// One current row plus rollback rows per slot. Own-KV MTP
+		// emits only one row per slot.
+		input.OutputRows = max(input.Slots, 1)
+		if !input.MTPContext {
+			input.OutputRows *= max(input.RecurrentStateCopies, 1)
+		}
+	}
 }
 
 // configureArchitectureInput wires estimator-owned preparation without another
@@ -333,7 +360,6 @@ func configureArchitectureInput(input *Input, profile modelprofile.Profile, meta
 	if input.Speech != nil && (input.VocabularySize <= 0 || input.EmbeddingLength <= 0) {
 		return fmt.Errorf("speech requires vocabulary and embedding dimensions")
 	}
-	configureLFM3(input, profile)
 	if input.Architecture == "dflash" {
 		if err := gguf.ValidateDFlashFeatureTap(metadata); err != nil {
 			return err

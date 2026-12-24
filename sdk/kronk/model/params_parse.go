@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"math/big"
 	"strconv"
-	"strings"
+
+	"github.com/ardanlabs/kronk/sdk/kronk/internal/param"
 )
 
 func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
@@ -439,67 +439,11 @@ func parseInt[T int | int32 | uint32](fieldName string, val any) (T, error) {
 		lo, hi = 0, math.MaxUint32
 	}
 
-	n, ok := wholeNumber(val)
+	n, ok := param.WholeNumber(val)
 	if !ok || n < lo || n > hi {
 		return 0, fmt.Errorf("%w: parse-int: field-name[%s] must be an integer between %d and %d", ErrInvalidRequest, fieldName, lo, hi)
 	}
 	return T(n), nil
-}
-
-func wholeNumber(val any) (int64, bool) {
-	switch v := val.(type) {
-	case int:
-		return int64(v), true
-	case int8:
-		return int64(v), true
-	case int16:
-		return int64(v), true
-	case int32:
-		return int64(v), true
-	case int64:
-		return v, true
-	case uint:
-		return wholeNumber(uint64(v))
-	case uint8:
-		return int64(v), true
-	case uint16:
-		return int64(v), true
-	case uint32:
-		return int64(v), true
-	case uint64:
-		if v > math.MaxInt64 {
-			return 0, false
-		}
-		return int64(v), true
-	case float32:
-		return wholeNumber(float64(v))
-	case float64:
-		// The upper bound is exclusive: float64(math.MaxInt64) rounds to 2^63.
-		if v < math.MinInt64 || v >= 1<<63 || math.Trunc(v) != v {
-			return 0, false
-		}
-		return int64(v), true
-	case json.Number:
-		return wholeNumber(v.String())
-	case string:
-		if !strings.ContainsAny(v, ".eEpP") {
-			n, err := strconv.ParseInt(v, 10, 64)
-			return n, err == nil
-		}
-
-		// Check decimal and exponent forms exactly: rounding to float64 can
-		// turn a fraction into an integer. Reject non-float syntax such as 2/1.
-		if _, err := strconv.ParseFloat(v, 64); err != nil {
-			return 0, false
-		}
-		n, ok := new(big.Rat).SetString(v)
-		if !ok || !n.IsInt() || !n.Num().IsInt64() {
-			return 0, false
-		}
-		return n.Num().Int64(), true
-	default:
-		return 0, false
-	}
 }
 
 func parseSeed(val any) (uint32, error) {

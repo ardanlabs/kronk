@@ -284,6 +284,65 @@ func TestAdjustDefaultGenerationBatchBySlotCount(t *testing.T) {
 	}
 }
 
+func TestPrepareClassicBatchLimits(t *testing.T) {
+	const last = math.MaxInt32 - DefaultPrefillBatchSize - 1
+	for _, tt := range []struct {
+		name    string
+		mode    SpeculationMode
+		nDraft  int
+		image   int
+		want    int
+		wantErr bool
+	}{
+		{"negative defaults", SpeculationAuto, -1, 0, 1 + defNDraft, false},
+		{"disabled ignores count", SpeculationDisabled, math.MaxInt, 0, 1, false},
+		{"last logical batch", SpeculationClassic, last, 0, 1 + last, false},
+		{"prefill exceeds batch", SpeculationAuto, last + 1, 0, 0, true},
+		{"image floor exceeds batch", SpeculationClassic, last, DefaultPrefillBatchSize + 1, 0, true},
+		{"base addition wraps", SpeculationAuto, 1, math.MaxInt, 0, true},
+		{"row count exceeds int32", SpeculationClassic, math.MaxInt32, 0, 0, true},
+		{"row count wraps", SpeculationAuto, math.MaxInt, 0, 0, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{
+				ModelFiles: []string{"target.gguf"}, Speculation: tt.mode,
+				PtrDraftModel:              &DraftModelConfig{ModelFiles: []string{"draft.gguf"}, NDraft: tt.nDraft},
+				PtrImageBatchTokenCapacity: new(tt.image),
+			}
+			m := Model{cfg: cfg}
+			err := m.prepareModelConfig(t.Context())
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("prepareModelConfig: got %v, wantErr %t", err, tt.wantErr)
+			}
+			if err == nil && m.cfg.speculationPlan.RowsPerSequence() != tt.want {
+				t.Errorf("rows per sequence: got %d, want %d", m.cfg.speculationPlan.RowsPerSequence(), tt.want)
+			}
+		})
+	}
+}
+
+func TestGenerationBatchSizeLimits(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		slots  int
+		nDraft int
+		want   int
+	}{
+		{"last logical batch", 2, math.MaxInt32/2 - 1, math.MaxInt32},
+		{"product exceeds int32", 2, math.MaxInt32 / 2, 0},
+		{"product wraps", math.MaxInt/2 + 1, 3, 0},
+		{"count wraps", 1, math.MaxInt, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Config{PtrPrefillBatchSize: new(1), PtrNSeqMax: new(tt.slots), PtrDraftModel: &DraftModelConfig{NDraft: tt.nDraft}}
+			logical, physical := cfg.GenerationBatchSizes(0, true)
+			if logical != tt.want || physical != tt.want {
+				t.Errorf("MTP batch: got %d/%d, want %d/%d", logical, physical, tt.want, tt.want)
+			}
+		})
+	}
+}
+
 func TestValidateGenerationBatchCapacity(t *testing.T) {
 	tests := []struct {
 		name              string

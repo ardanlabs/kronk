@@ -2,6 +2,7 @@ package transcribe_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -168,6 +169,39 @@ func Test_PooledTranscribe(t *testing.T) {
 	}
 
 	t.Logf("All %d concurrent transcribe requests completed successfully", numInstances)
+}
+
+func TestTranscribeChannelsCanceledBetweenChannels(t *testing.T) {
+	cfg := testlib.CfgTinyEn()
+	cfg.NSeqMax = 1
+	testlib.WithWhisper(t, cfg, func(t *testing.T, w *bucky.Bucky) {
+		samples := testlib.LoadSamples(t, testlib.AudioFile)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		// Count channel starts, not segments: the first call can emit several.
+		var started int
+		_, err := w.TranscribeChannels(ctx, [][]float32{samples, samples},
+			model.WithLanguage("en"),
+			func(*model.TranscribeConfig) { started++ },
+			model.WithOnSegment(func(model.Segment) { cancel() }),
+		)
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("TranscribeChannels: got %v, want context.Canceled", err)
+		}
+		if started != 1 {
+			t.Errorf("channels started: got %d, want 1", started)
+		}
+
+		// With one state, a fresh transcription must reuse the canceled call's state.
+		retry, stop := context.WithTimeout(t.Context(), testlib.TestDuration)
+		defer stop()
+		tr, err := w.Transcribe(retry, samples, model.WithLanguage("en"))
+		if err != nil {
+			t.Fatalf("Transcribe after cancellation: %v", err)
+		}
+		testlib.AssertTranscriptContains(t, tr.Text, "ask not", "country")
+	})
 }
 
 // pollPeakActiveStreams samples w.ActiveStreams at a tight cadence

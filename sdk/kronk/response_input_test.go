@@ -3,6 +3,7 @@ package kronk
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -105,6 +106,70 @@ func TestResponseEffectiveControls(t *testing.T) {
 	}
 }
 
+func TestResponseExactTokenLimit(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		d    model.D
+		want int64
+	}{
+		{"output", model.D{"max_output_tokens": json.Number("9007199254740993"), "max_completion_tokens": 5}, 9007199254740993},
+		{"completion", model.D{"max_completion_tokens": uint32(32), "max_tokens": 7}, 32},
+		{"legacy", model.D{"max_tokens": "9.007199254740993e15"}, 9007199254740993},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if strconv.IntSize == 32 && tt.want > 1<<31-1 {
+				t.Skip("limit exceeds a 32-bit int")
+			}
+			complete := toChatResponseToResponses(model.ChatResponse{}, tt.d)
+			ss := streamState{d: tt.d}
+			start := ss.start()
+			ss.process(model.ChatResponse{Choices: []model.Choice{{FinishReasonPtr: new(model.FinishReasonStop)}}})
+			for _, r := range []*ResponseResponse{&complete, start[0].Response, start[1].Response, ss.complete()[0].Response} {
+				if r.MaxOutputTokens == nil {
+					t.Errorf("%s: missing max_output_tokens, want %d", r.Status, tt.want)
+				} else if got := *r.MaxOutputTokens; int64(got) != tt.want {
+					t.Errorf("%s: got %d, want %d", r.Status, got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestResponseFormatPrecedence(t *testing.T) {
+	schema := model.D{"name": "answer", "schema": model.D{"type": "integer"}}
+	for _, tt := range []struct {
+		format model.D
+		chat   model.D
+	}{
+		{model.D{"type": "json_object"}, model.D{"type": "json_object"}},
+		{model.D{"type": "json_schema", "name": "answer", "schema": schema["schema"]}, model.D{"type": "json_schema", "json_schema": schema}},
+	} {
+		for _, d := range []model.D{{}, {"response_format": nil}, {"response_format": model.D{"type": "text"}}} {
+			d["input"] = "hello"
+			d["text"] = model.D{"format": tt.format}
+			want := tt.chat
+			if legacy, ok := d["response_format"].(model.D); ok {
+				want = legacy
+			}
+			chat, err := prepareResponseRequest(d, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(want, chat["response_format"]); diff != "" {
+				t.Errorf("%#v: Chat format (-want +got):\n%s", d, diff)
+			}
+			complete := toChatResponseToResponses(model.ChatResponse{}, d)
+			ss := streamState{d: d}
+			start := ss.start()
+			for _, resp := range []*ResponseResponse{&complete, start[0].Response, start[1].Response, &ss.terminal} {
+				if resp.Text.Format.Type != want["type"] {
+					t.Errorf("%#v: got %q, want %q", d, resp.Text.Format.Type, want["type"])
+				}
+			}
+		}
+	}
+}
+
 func TestResponseFlatInput(t *testing.T) {
 	text := model.D{"type": "input_text", "text": "describe"}
 	image := model.D{"type": "input_image", "image_url": "https://example.com/image.png"}
@@ -145,6 +210,65 @@ func TestResponseFlatInput(t *testing.T) {
 				t.Errorf("stream=%t %#v: got %v, want indexed invalid request", stream, input, err)
 			}
 		}
+	}
+}
+
+func TestResponseHistoryContentParts(t *testing.T) {
+	text := model.D{"type": "input_text", "text": "first"}
+	image := model.ImageMessage("second", []byte{0xff, 0xd8, 0xff, 0xe1}, "jpeg")[0]
+	for _, tt := range []struct {
+		name   string
+		part   map[string]any
+		second model.D
+	}{
+		{"text", map[string]any{"type": "input_text", "text": " second"}, model.TextMessage("assistant", "ok")},
+		{"images", map[string]any{"type": "input_image", "image_url": "data:image/jpeg;base64,/9j/4A=="}, image},
+	} {
+		for _, key := range []string{"input", "messages"} {
+			t.Run(tt.name+"/"+key, func(t *testing.T) {
+				for _, content := range []any{[]model.D{text, tt.part}, []any{text, tt.part}, []map[string]any{text, tt.part}} {
+					d := model.D{key: []model.D{{"role": "user", "content": content}, tt.second}}
+					body, err := json.Marshal(d)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var wire model.D
+					if err := json.Unmarshal(body, &wire); err != nil {
+						t.Fatal(err)
+					}
+					for _, stream := range []bool{false, true} {
+						want, err := prepareResponseRequest(model.MapToModelD(wire), stream)
+						if err != nil {
+							t.Fatal(err)
+						}
+						got, err := prepareResponseRequest(d, stream)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if diff := cmp.Diff(want, got); diff != "" {
+							t.Errorf("stream=%t %T request (-want +got):\n%s", stream, content, diff)
+						}
+					}
+					after, err := json.Marshal(d)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if diff := cmp.Diff(string(body), string(after)); diff != "" {
+						t.Errorf("%T caller changed (-want +got):\n%s", content, diff)
+					}
+				}
+			})
+		}
+	}
+
+	parts := []any{"before", []byte{1, 2}, "after"}
+	d := model.D{"input": []model.D{{"role": "user", "content": parts}}}
+	got, err := prepareResponseRequest(d, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(d["input"], got["messages"]); diff != "" {
+		t.Errorf("normalized parts changed (-want +got):\n%s", diff)
 	}
 }
 

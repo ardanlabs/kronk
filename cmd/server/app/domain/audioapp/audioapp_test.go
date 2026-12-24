@@ -6,12 +6,51 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/errs"
 	"github.com/ardanlabs/kronk/sdk/bucky/model"
 )
+
+func TestMultipartQueryErrorCleanup(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("TMP", dir)
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	file, err := w.CreateFormFile("file", "audio.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(make([]byte, maxUploadBytes+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Timeout passes a copy whose form net/http cannot clean up.
+	original := httptest.NewRequest(http.MethodPost, "/v1/audio/transcriptions?x=a;b", &body)
+	original.Header.Set("Content-Type", w.FormDataContentType())
+	r := original.WithContext(t.Context())
+	resp := new(app).transcriptions(t.Context(), r)
+	if e, ok := resp.(*errs.Error); !ok || e.HTTPStatus() != http.StatusBadRequest || !strings.Contains(e.Message, "invalid semicolon") {
+		t.Errorf("got %v, want 400 for invalid query", resp)
+	}
+	if r.MultipartForm == nil || len(r.MultipartForm.File["file"]) != 1 || r.MultipartForm.File["file"][0].Size <= maxUploadBytes {
+		t.Fatal("expected a file larger than the in-memory limit on the request copy")
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 0 {
+		t.Errorf("temporary files: got %v, want none", files)
+	}
+}
 
 func TestMultipartEpilogue(t *testing.T) {
 	const limit = maxUploadBytes + maxMultipartOverhead

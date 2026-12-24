@@ -1,8 +1,35 @@
 package model
 
 import (
+	"reflect"
 	"testing"
 )
+
+func TestChatHistoryContentParts(t *testing.T) {
+	first := D{"type": "text", "text": "one"}
+	second := map[string]any{"type": "text", "text": " two"}
+	m := Model{log: noopLog, projFile: "vision", template: Template{Script: `{{ messages[0].content }}`}}
+	for _, content := range []any{[]D{first, second}, []any{first, second}, []map[string]any{first, second}} {
+		d := D{"messages": []D{{"role": "user", "content": content}}, "bos_token": "", "eos_token": ""}
+		got, object, err := m.prepareContext(t.Context(), d.Clone())
+		if err != nil || object != ObjectChatText {
+			t.Fatalf("%T: got %q, %v, want text", content, object, err)
+		}
+		prompt, media, err := m.applyRequestJinjaTemplate(t.Context(), got)
+		if err != nil || prompt.text != "one two" || len(media) != 0 {
+			t.Errorf("%T: got %q, %v, %v, want one two without media", content, prompt.text, media, err)
+		}
+		if !reflect.DeepEqual(d["messages"].([]D)[0]["content"], content) {
+			t.Errorf("%T: caller content changed", content)
+		}
+	}
+
+	parts := []any{"before", []byte{1, 2}, "after"}
+	d := D{"messages": []D{{"role": "user", "content": parts}}}
+	if got := m.prepareTextContext(d.Clone()); !reflect.DeepEqual(got, d) {
+		t.Errorf("normalized content: got %#v, want %#v", got, d)
+	}
+}
 
 func TestFormatLogContentPreservesTextPartBoundaries(t *testing.T) {
 	tests := []struct {

@@ -623,6 +623,7 @@ func run(ctx context.Context, log *logger.Logger, showHelp bool, ready func()) e
 	if err != nil {
 		return fmt.Errorf("listening for API requests: %w", err)
 	}
+	listener = web.TrackDeadlines(&api, listener)
 	defer listener.Close()
 	if ready != nil {
 		ready()

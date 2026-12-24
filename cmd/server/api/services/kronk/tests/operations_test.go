@@ -17,6 +17,7 @@ import (
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/apitest"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
+	"github.com/ardanlabs/kronk/sdk/kronk/observ/metrics"
 	"github.com/ardanlabs/kronk/sdk/kronk/tests/testlib"
 )
 
@@ -58,6 +59,58 @@ type disconnectedWriter struct {
 func (w *disconnectedWriter) Write([]byte) (int, error) {
 	w.writes++
 	return 0, io.ErrClosedPipe
+}
+
+type batchSeqStats struct {
+	started uint64
+	items   float64
+	ok      float64
+	cancel  float64
+	other   float64
+}
+
+func readBatchSeqStats(t *testing.T, modelID, operation string) batchSeqStats {
+	t.Helper()
+	families, err := metrics.Gatherer().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var stats batchSeqStats
+	for _, family := range families {
+		name := family.GetName()
+		if name != "inference_requests_total" && name != "batchseq_queue_wait_seconds" && name != "batchseq_items" {
+			continue
+		}
+		for _, m := range family.GetMetric() {
+			labels := make(map[string]string)
+			for _, label := range m.GetLabel() {
+				labels[label.GetName()] = label.GetValue()
+			}
+			if labels["model_id"] != modelID || labels["operation"] != operation {
+				continue
+			}
+			switch name {
+			case "batchseq_queue_wait_seconds":
+				stats.started = m.GetHistogram().GetSampleCount()
+			case "batchseq_items":
+				stats.items = m.GetHistogram().GetSampleSum()
+			case "inference_requests_total":
+				if labels["runtime"] != "batchseq" {
+					continue
+				}
+				switch labels["status"] {
+				case "ok":
+					stats.ok += m.GetCounter().GetValue()
+				case "cancel":
+					stats.cancel += m.GetCounter().GetValue()
+				default:
+					stats.other += m.GetCounter().GetValue()
+				}
+			}
+		}
+	}
+	return stats
 }
 
 // Operation checks run inside their existing serial model groups. Concurrent
@@ -273,20 +326,35 @@ func operationIntegrity(t *testing.T, test *apitest.Test, token, id, path string
 		}
 		check(reference, 1)
 
+		operation := "embedding"
+		if path == "/v1/rerank" {
+			operation = "rerank"
+		}
+		modelID := krn.ModelInfo().ID
+		before := readBatchSeqStats(t, modelID, operation)
+		const victimCount, peerCount = 2048, 128
 		victimCtx, stopVictim := context.WithCancel(ctx)
 		defer stopVictim()
 		go func() {
-			_, err := post(victimCtx, request("Berlin is the capital of Germany.", 2048), true)
+			_, err := post(victimCtx, request("Berlin is the capital of Germany.", victimCount), true)
 			victimResult <- err
 		}()
-		wait("victim admitted", func() bool { return krn.ActiveStreams() == 1 })
+		wait("victim evaluated a batch", func() bool {
+			return readBatchSeqStats(t, modelID, operation).items > before.items
+		})
 		go func() {
-			data, err := post(ctx, request(peerText, 128), false)
+			data, err := post(ctx, request(peerText, peerCount), false)
 			peer <- result{data, err}
 		}()
-		// Admission proves two live SDK operations, not native decode-batch overlap.
-		// Shared-batch cancellation is covered separately by the engine unit tests.
-		wait("victim and peer admitted", func() bool { return krn.ActiveStreams() == 2 && handlers.Load() == 2 })
+		// Queue wait is recorded once per job at its first native batch. Even
+		// counting all evaluated items as the victim's, it must have work left.
+		wait("victim and peer scheduled", func() bool {
+			stats := readBatchSeqStats(t, modelID, operation)
+			if stats.items-before.items >= victimCount {
+				t.Fatalf("%s: too late to cancel: %g items evaluated", operation, stats.items-before.items)
+			}
+			return stats.started == before.started+2 && krn.ActiveStreams() == 2 && handlers.Load() == 2
+		})
 		stopVictim()
 		select {
 		case err := <-victimResult:
@@ -309,17 +377,26 @@ func operationIntegrity(t *testing.T, test *apitest.Test, token, id, path string
 			if result.err != nil {
 				t.Fatalf("surviving peer: %v", result.err)
 			}
-			check(result.data, 128)
+			check(result.data, peerCount)
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
 		wait("cancelled operation and peer release capacity", func() bool { return krn.ActiveStreams() == 0 && handlers.Load() == 0 })
+		after := readBatchSeqStats(t, modelID, operation)
+		if after.cancel != before.cancel+1 || after.ok != before.ok+1 || after.other != before.other {
+			t.Fatalf("%s %s batchseq: got cancel=%g ok=%g other=%g, want cancel=1 ok=1 other=0", modelID, operation,
+				after.cancel-before.cancel, after.ok-before.ok, after.other-before.other)
+		}
+		if evaluated := after.items - before.items; evaluated >= victimCount+peerCount {
+			t.Fatalf("%s: cancellation skipped no work: %g items evaluated", operation, evaluated)
+		}
+
 		data, err := post(ctx, request(peerText, 1), false)
 		if err != nil {
 			t.Fatalf("recovery: %v", err)
 		}
 		check(data, 1)
 		wait("recovery releases capacity", func() bool { return krn.ActiveStreams() == 0 && handlers.Load() == 0 })
-		t.Log("client cancellation reached handler; peer and recovery matched isolated reference; no active operations remain")
+		t.Logf("batchseq: one cancellation, one success, %g/%d items evaluated; peer and recovery matched isolated reference", after.items-before.items, victimCount+peerCount)
 	})
 }

@@ -129,8 +129,23 @@ func generationOutcomes(t *testing.T, api *apitest.Test, tokens map[string]strin
 			if id == 999999 {
 				want, count = tc.failure, 1
 			}
-			if got := httpErrorCount(t) - before; w.Code != http.StatusOK || strings.Count(w.Body.String(), want) != 1 || got != count {
-				t.Errorf("%s: got HTTP %d, %v errors and %s, want 200, %v errors and one %q", tc.path, w.Code, got, w.Body, count, want)
+			raw := w.Body.String()
+			if got := httpErrorCount(t) - before; w.Code != http.StatusOK || strings.Count(raw, want) != 1 || got != count {
+				t.Errorf("%s: got HTTP %d, %v errors and %s, want 200, %v errors and one %q", tc.path, w.Code, got, raw, count, want)
+			}
+			if tc.path != "/v1/responses" {
+				continue
+			}
+			events, err := apitest.ReadSSE(w.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := validateRespStream(events); diff != "" {
+				t.Errorf("%s: %s", tc.path, diff)
+			}
+			// SSE readers ignore unknown fields, including appended JSON.
+			if len(events) == 0 || !strings.HasSuffix(raw, want+"\ndata: "+string(events[len(events)-1].Data)+"\n\n") {
+				t.Errorf("%s: got %q, want body ending with %s", tc.path, raw, want)
 			}
 		}
 	}

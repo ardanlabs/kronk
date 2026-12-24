@@ -181,6 +181,14 @@ func (e *batchEngine) resumeResidentSequence(s *slot, match residentMatch) (int,
 // before sampling the next token. Sampling and response emission alone are not
 // evidence of native coverage. The full input is certified only after prefill.
 func (e *batchEngine) recordOrdinaryDecoded(s *slot) {
+	if _, classic := e.model.draft.(*classicDrafter); classic {
+		// A draft that stopped at its first EOG already decoded this input.
+		// An adaptive skip or a full tray left it entirely to the target.
+		if s.prefillDone && s.draftNPast > 0 && s.draftNPast < s.nPast {
+			s.classic.QueueInput(s.sampled)
+		}
+		return
+	}
 	if !e.tracksResidentText(s) {
 		return
 	}

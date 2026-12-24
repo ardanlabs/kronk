@@ -3,6 +3,7 @@ package speculation
 
 import (
 	"fmt"
+	"math"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
@@ -17,16 +18,36 @@ func (p Plan) MTP() bool {
 	return p.Source == SourceMTP
 }
 
+// ProposalRows includes the sampled token. Zero means the effective proposal
+// count cannot be represented in a native batch or TargetRange.
+func ProposalRows(nDraft int) int {
+	if nDraft < 0 || nDraft >= math.MaxInt32 {
+		return 0
+	}
+	return 1 + nDraft
+}
+
 // RowsPerSequence returns the worst-case target rows contributed per sequence.
 func (p Plan) RowsPerSequence() int {
 	if !p.Active() {
 		return 1
 	}
-	return 1 + p.NDraft
+	return ProposalRows(p.NDraft)
 }
 
 // Resolve selects one concrete implementation from config and capabilities.
 func Resolve(cfg Config) (Plan, error) {
+	plan, err := selectPlan(cfg)
+	if err != nil {
+		return Plan{}, err
+	}
+	if plan.RowsPerSequence() == 0 {
+		return Plan{}, fmt.Errorf("%s NDraft=%d cannot fit the sampled token and proposals in a native batch", plan.Source, plan.NDraft)
+	}
+	return plan, nil
+}
+
+func selectPlan(cfg Config) (Plan, error) {
 	switch cfg.Mode {
 	case ModeDisabled:
 		return Plan{Mode: cfg.Mode}, nil

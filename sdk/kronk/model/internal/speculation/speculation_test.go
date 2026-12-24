@@ -1,6 +1,7 @@
 package speculation
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -43,6 +44,34 @@ func TestResolve(t *testing.T) {
 			}
 			if got.LoadMTP != tt.wantLoadMTP {
 				t.Errorf("LoadMTP = %t, want %t", got.LoadMTP, tt.wantLoadMTP)
+			}
+		})
+	}
+}
+
+func TestResolveProposalLimits(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		available bool
+		nDraft    int
+		want      int
+		wantErr   bool
+	}{
+		{"last row count", true, math.MaxInt32 - 1, math.MaxInt32, false},
+		{"row count exceeds int32", true, math.MaxInt32, 0, true},
+		{"row count wraps", true, math.MaxInt, 0, true},
+		{"inactive ignores count", false, math.MaxInt, 1, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan, err := Resolve(Config{
+				Mode: ModeAuto, EmbeddedMTPArchitecture: MTPArchitectureQwen35OwnKV,
+				MTPArchitectureEnabled: true, MTPAvailable: tt.available, MTPNDraft: tt.nDraft,
+			})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Resolve: got %v, wantErr %t", err, tt.wantErr)
+			}
+			if err == nil && plan.RowsPerSequence() != tt.want {
+				t.Errorf("rows per sequence: got %d, want %d", plan.RowsPerSequence(), tt.want)
 			}
 		})
 	}

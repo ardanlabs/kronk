@@ -37,8 +37,8 @@ type DistributionTarget struct {
 
 // DistributionInput contains a proposal and callbacks into target/output plumbing.
 // Probabilities are normalized, vocabulary-indexed target laws. Each sparse draft
-// row is normalized and contains unique, valid vocabulary tokens with positive
-// proposal probabilities; omitted tokens have zero proposal probability.
+// row is normalized and contains unique, valid vocabulary tokens. Masked
+// entries with zero proposal probability are equivalent to omitted tokens.
 // Candidates must be sampled from these same draft laws. Random returns
 // independent draws in [0, 1); a nil callback uses zero.
 // Target is called in order through the first rejection, or through the bonus row
@@ -152,6 +152,10 @@ func (target DistributionTarget) weights(draft []llama.DraftCandidate, yield fun
 	p := target.Probabilities
 	indices := target.Survivors
 	for _, entry := range draft {
+		// Masked entries belong only to the outside-support pass below.
+		if entry.Prob == 0 {
+			continue
+		}
 		delta := float64(p[entry.Tok]) - float64(entry.Prob)
 		if delta > 0 && !yield(entry.Tok, delta) {
 			return
@@ -165,6 +169,9 @@ func (target DistributionTarget) weights(draft []llama.DraftCandidate, yield fun
 		for gap := range len(draft) + 1 {
 			end := len(p)
 			if gap < len(draft) {
+				if draft[gap].Prob == 0 {
+					continue
+				}
 				end = int(draft[gap].Tok)
 			}
 			for i := start; i < end; i++ {

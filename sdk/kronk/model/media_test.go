@@ -8,10 +8,88 @@ import (
 	"testing"
 )
 
+func TestChatStreamingMediaValidation(t *testing.T) {
+	jpeg := append([]byte{0xff, 0xd8, 0xff}, make([]byte, 100)...)
+	wav := append([]byte("RIFF0000WAVE"), make([]byte, 100)...)
+	image := ImageMessage("look", jpeg, "jpeg")[0]
+	audio := AudioMessage("listen", wav, "wav")[0]
+	plainImage := D{"role": "user", "content": base64.StdEncoding.EncodeToString(jpeg)}
+	plainAudio := D{"role": "user", "content": base64.StdEncoding.EncodeToString(wav)}
+	rawAudio := D{"role": "user", "content": wav}
+	badBytes := D{"role": "user", "content": []byte("hi")}
+	for _, tt := range []struct {
+		name     string
+		messages []D
+		vision   bool
+		audio    bool
+	}{
+		{"vision image first", []D{image, audio}, true, false},
+		{"vision audio first", []D{audio, image}, true, false},
+		{"audio image first", []D{image, audio}, false, true},
+		{"audio audio first", []D{audio, image}, false, true},
+		{"same turn", []D{{"role": "user", "content": append(image["content"].([]D), audio["content"].([]D)...)}}, true, false},
+		{"plain image first", []D{plainImage, plainAudio}, false, true},
+		{"plain audio first", []D{plainAudio, plainImage}, true, false},
+		{"raw before structured", []D{rawAudio, image}, true, false},
+		{"raw after structured", []D{image, rawAudio}, true, false},
+		{"unknown raw", []D{badBytes}, true, true},
+		{"unknown raw after structured", []D{image, badBytes}, true, true},
+		{"audio as image", ImageMessage("look", wav, "png"), true, true},
+		{"later audio as image", []D{image, ImageMessage("look", wav, "png")[0]}, true, true},
+		{"audio as video", VideoMessage("look", wav, "mp4"), true, true},
+		{"image as audio", AudioMessage("listen", jpeg, "wav"), true, true},
+		{"invalid signature", ImageMessage("look", []byte("hi"), "png"), true, true},
+		{"invalid base64", []D{{"role": "user", "content": []D{{"type": "input_audio", "input_audio": D{"data": "!"}}}}}, true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := Model{log: noopLog, batch: &batchEngine{}, projFile: "projector", mtmdMetaCtx: 1}
+			m.mtmdCapabilities.Vision, m.mtmdCapabilities.Audio = tt.vision, tt.audio
+			ch, err := m.ChatStreaming(t.Context(), D{"messages": tt.messages})
+			if ch != nil || !errors.Is(err, ErrInvalidRequest) {
+				t.Errorf("ChatStreaming: got %v, %v, want nil channel and ErrInvalidRequest", ch, err)
+			}
+			if got := m.activeStreams.Load(); got != 0 {
+				t.Errorf("active streams: got %d, want 0", got)
+			}
+		})
+	}
+}
+
+func TestPrepareMediaProjector(t *testing.T) {
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xe0}
+	wav := []byte("RIFF0000WAVE")
+	d := D{"messages": []D{AudioMessage("listen", wav, "wav")[0], ImageMessage("look", jpeg, "jpeg")[0]}}
+	m := Model{log: noopLog, batch: &batchEngine{}}
+	text, object, err := m.prepareContext(t.Context(), d.Clone())
+	if err != nil || object != ObjectChatText {
+		t.Fatalf("no projector: got %q, %v, want text", object, err)
+	}
+	if msgs := text["messages"].([]D); msgs[0]["content"] != "listen" || msgs[1]["content"] != "look" {
+		t.Errorf("no projector: got %v, want both text parts", msgs)
+	}
+
+	m.projFile = "projector"
+	if ch, err := m.ChatStreaming(t.Context(), d); ch != nil || err == nil || errors.Is(err, ErrInvalidRequest) {
+		t.Errorf("missing model context: got %v, %v, want nil channel and server error", ch, err)
+	}
+	m.mtmdMetaCtx = 1
+	m.mtmdCapabilities.Vision, m.mtmdCapabilities.Audio = true, true
+	got, object, err := m.prepareContext(t.Context(), d)
+	if err != nil || object != ObjectChatMedia {
+		t.Fatalf("dual projector: got %q, %v, want media", object, err)
+	}
+	for i, want := range [][]byte{wav, jpeg} {
+		parts := got["messages"].([]D)[i]["content"].([]any)
+		if !bytes.Equal(parts[0].([]byte), want) {
+			t.Errorf("message %d: got %v, want %v", i, parts[0], want)
+		}
+	}
+}
+
 func TestPrepareMediaInvalidLaterTurn(t *testing.T) {
 	m := Model{projFile: "vision"}
 	image := []byte{0xff, 0xd8, 0xff, 0xe0}
-	msgs := []D{openAIMediaMessage("look", base64.StdEncoding.EncodeToString(image)), {"role": "user", "content": 42}}
+	msgs := []D{ImageMessage("look", image, "jpeg")[0], {"role": "user", "content": 42}}
 	d := D{"messages": msgs}
 	if _, _, err := m.prepareContext(t.Context(), d); !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "messages[1].content") {
 		t.Fatalf("got %v, want invalid request at messages[1].content", err)
@@ -24,8 +102,8 @@ func TestPrepareMediaInvalidLaterTurn(t *testing.T) {
 		t.Fatalf("got %q, %v, want media", object, err)
 	}
 	parts := got["messages"].([]D)[0]["content"].([]any)
-	if !bytes.Equal(parts[1].([]byte), image) {
-		t.Errorf("image: got %v, want %v", parts[1], image)
+	if !bytes.Equal(parts[0].([]byte), image) {
+		t.Errorf("image: got %v, want %v", parts[0], image)
 	}
 }
 
@@ -49,7 +127,7 @@ func TestDetectMixedMedia(t *testing.T) {
 	if converted[1]["content"] != invalid || msgs[0]["content"] != encoded {
 		t.Fatal("invalid text or original message changed")
 	}
-	d["messages"] = append(msgs, openAIMediaMessage("look", encoded))
+	d["messages"] = append(msgs, ImageMessage("look", image, "jpeg")[0])
 	_, structured, detected, err := detectMediaContent(d)
 	if err != nil || !structured || detected.Messages[0].Content != encoded || detected.Messages[3].Content != msgs[3]["content"] {
 		t.Fatalf("structured priority: got %t, %v, want unchanged strings", structured, err)
@@ -76,10 +154,17 @@ func Test_OpenAIToMediaMessage(t *testing.T) {
 	jpegHeader := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46}
 	data := append(jpegHeader, make([]byte, 64)...)
 	openEncoded := base64.StdEncoding.EncodeToString(data)
+	audioEncoded := base64.StdEncoding.EncodeToString([]byte("RIFF0000WAVE"))
+	const text = "what do you see in the picture?"
 
 	d := D{
 		"messages": DocumentArray(
-			openAIMediaMessage("what do you see in the picture?", openEncoded),
+			D{"role": "user", "content": []D{
+				{"type": "text", "text": text},
+				{"type": "image_url", "image_url": D{"url": openEncoded}},
+				{"type": "input_audio", "input_audio": D{"data": audioEncoded}},
+				{"type": "text", "text": text},
+			}},
 			D{
 				"role":    "user",
 				"content": "follow up question",
@@ -87,13 +172,13 @@ func Test_OpenAIToMediaMessage(t *testing.T) {
 		),
 	}
 
-	mediaType, isOpenAIFormat, chMsgs, err := detectMediaContent(d)
+	required, isOpenAIFormat, chMsgs, err := detectMediaContent(d)
 	if err != nil {
 		t.Fatalf("detect-media: unable to check document: %s", err)
 	}
 
-	if mediaType == MediaTypeNone {
-		t.Fatal("expected media to be detected")
+	if !required.vision || !required.audio {
+		t.Fatalf("got %+v, want both vision and audio", required)
 	}
 
 	if !isOpenAIFormat {
@@ -136,7 +221,7 @@ func Test_OpenAIToMediaMessage(t *testing.T) {
 	if b, ok := parts[1].([]byte); !ok || base64.StdEncoding.EncodeToString(b) != openEncoded {
 		t.Fatalf("parts[1] should be the decoded image bytes")
 	}
-	if b, ok := parts[2].([]byte); !ok || base64.StdEncoding.EncodeToString(b) != openEncoded {
+	if b, ok := parts[2].([]byte); !ok || base64.StdEncoding.EncodeToString(b) != audioEncoded {
 		t.Fatalf("parts[2] should be the decoded audio bytes")
 	}
 	if s, ok := parts[3].(string); !ok || s != "what do you see in the picture?" {
@@ -168,13 +253,13 @@ func Test_PlainBase64MediaDetection(t *testing.T) {
 	originalMsgs := d["messages"].([]D)
 	originalMediaMsg := originalMsgs[1]
 
-	mediaType, isOpenAIFormat, detected, err := detectMediaContent(d)
+	required, isOpenAIFormat, detected, err := detectMediaContent(d)
 	if err != nil {
 		t.Fatalf("detect-media: %s", err)
 	}
 
-	if mediaType != MediaTypeVision {
-		t.Fatalf("expected MediaTypeVision, got %v", mediaType)
+	if !required.vision || required.audio {
+		t.Fatalf("got %+v, want vision only", required)
 	}
 
 	if isOpenAIFormat {
@@ -219,13 +304,13 @@ func Test_PlainBase64WithDataURI(t *testing.T) {
 		),
 	}
 
-	mediaType, isOpenAIFormat, _, err := detectMediaContent(d)
+	required, isOpenAIFormat, _, err := detectMediaContent(d)
 	if err != nil {
 		t.Fatalf("detect-media: %s", err)
 	}
 
-	if mediaType != MediaTypeVision {
-		t.Fatalf("expected MediaTypeVision, got %v", mediaType)
+	if !required.vision || required.audio {
+		t.Fatalf("got %+v, want vision only", required)
 	}
 
 	if isOpenAIFormat {
@@ -247,13 +332,13 @@ func Test_NoMediaDetection(t *testing.T) {
 		),
 	}
 
-	mediaType, isOpenAIFormat, _, err := detectMediaContent(d)
+	required, isOpenAIFormat, _, err := detectMediaContent(d)
 	if err != nil {
 		t.Fatalf("detect-media: %s", err)
 	}
 
-	if mediaType != MediaTypeNone {
-		t.Fatalf("expected MediaTypeNone, got %v", mediaType)
+	if required.vision || required.audio {
+		t.Fatalf("got %+v, want no media", required)
 	}
 
 	if isOpenAIFormat {
@@ -279,13 +364,13 @@ func Test_PlainBase64AudioDetection(t *testing.T) {
 		),
 	}
 
-	mediaType, isOpenAIFormat, detected, err := detectMediaContent(d)
+	required, isOpenAIFormat, detected, err := detectMediaContent(d)
 	if err != nil {
 		t.Fatalf("detect-media: %s", err)
 	}
 
-	if mediaType != MediaTypeAudio {
-		t.Fatalf("expected MediaTypeAudio, got %v", mediaType)
+	if !required.audio || required.vision {
+		t.Fatalf("got %+v, want audio only", required)
 	}
 
 	if isOpenAIFormat {
@@ -322,13 +407,13 @@ func Test_LongTextNotMedia(t *testing.T) {
 		),
 	}
 
-	mediaType, _, _, err := detectMediaContent(d)
+	required, _, _, err := detectMediaContent(d)
 	if err != nil {
 		t.Fatalf("detect-media: %s", err)
 	}
 
-	if mediaType != MediaTypeNone {
-		t.Fatalf("expected MediaTypeNone for long plain text, got %v", mediaType)
+	if required.vision || required.audio {
+		t.Fatalf("got %+v, want no media for long plain text", required)
 	}
 }
 
@@ -353,10 +438,9 @@ func Test_OpenAIToMediaMessage_PreservesMessageFields(t *testing.T) {
 	// Add one image-bearing message to trigger the OpenAI media path.
 	jpegHeader := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46}
 	data := append(jpegHeader, make([]byte, 64)...)
-	encoded := base64.StdEncoding.EncodeToString(data)
 
 	msgs := d["messages"].([]D)
-	msgs = append(msgs, openAIMediaMessage("look", encoded))
+	msgs = append(msgs, ImageMessage("look", data, "jpeg")[0])
 	d["messages"] = msgs
 
 	_, isOpenAI, chMsgs, err := detectMediaContent(d)
@@ -468,37 +552,9 @@ func Test_DecodeMediaData_RejectsBadInput(t *testing.T) {
 
 	for name, input := range cases {
 		t.Run(name, func(t *testing.T) {
-			if _, err := decodeMediaData(input); err == nil {
+			if _, err := decodeMediaData(input, MediaTypeVision); err == nil {
 				t.Fatalf("expected error for %q input, got nil", name)
 			}
 		})
-	}
-}
-
-func openAIMediaMessage(text string, media string) D {
-	return D{
-		"role": "user",
-		"content": []D{
-			{
-				"type": "text",
-				"text": text,
-			},
-			{
-				"type": "image_url",
-				"image_url": D{
-					"url": media,
-				},
-			},
-			{
-				"type": "input_audio",
-				"input_audio": D{
-					"data": media,
-				},
-			},
-			{
-				"type": "text",
-				"text": text,
-			},
-		},
 	}
 }

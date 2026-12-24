@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -56,6 +57,44 @@ func TestEditStrength(t *testing.T) {
 		} else if err == nil {
 			t.Errorf("standard strength %q: got nil, want validation error", value)
 		}
+	}
+}
+
+func TestEditMultipartQueryErrorCleanup(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	t.Setenv("TMP", dir)
+
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	file, err := w.CreateFormFile("image", "edit.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write(make([]byte, maxImageUploadBytes+1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Timeout passes a copy whose form net/http cannot clean up.
+	original := httptest.NewRequest(http.MethodPost, "/v1/images/edits?x=a;b", &body)
+	original.Header.Set("Content-Type", w.FormDataContentType())
+	r := original.WithContext(t.Context())
+	resp := new(app).edits(t.Context(), r)
+	if e, ok := resp.(*errs.Error); !ok || e.HTTPStatus() != http.StatusBadRequest || !strings.Contains(e.Message, "invalid semicolon") {
+		t.Errorf("got %v, want 400 for invalid query", resp)
+	}
+	if r.MultipartForm == nil || len(r.MultipartForm.File["image"]) != 1 || r.MultipartForm.File["image"][0].Size <= maxImageUploadBytes {
+		t.Fatal("expected a file larger than the in-memory limit on the request copy")
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 0 {
+		t.Errorf("temporary files: got %v, want none", files)
 	}
 }
 

@@ -63,21 +63,22 @@ func (s *audioSource) Read(p []byte) (int, error) {
 func decodeAudio(ctx context.Context, input io.Reader, separate bool, limit int) ([][]float32, error) {
 	src := audioSource{ctx: ctx, r: input}
 	r := bufio.NewReader(&src)
-	head, err := r.Peek(12)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("sniff: %w", err)
-	}
+	head, err := peekAudioHeader(r)
 
 	var channels [][]float32
 	var fallback bool
 	switch {
+	case err != nil:
+		err = fmt.Errorf("sniff: %w", err)
 	case len(head) == 0:
 		err = errors.New("empty audio")
 	case bytes.HasPrefix(head, []byte("RIFF")) && (len(head) < 12 || string(head[8:]) == "WAVE"):
 		channels, err = decodeWAV(r, separate, limit)
 	case bytes.HasPrefix(head, []byte("fLaC")):
 		channels, err = decodeFLAC(r, separate, limit)
-	case bytes.HasPrefix(head, []byte("ID3")), len(head) >= 2 && head[0] == 0xff && head[1]&0xe0 == 0xe0:
+	case len(head) >= 2 && head[0] == 0xff && head[1]&0xe6 == 0xe2:
+		// Require both the MPEG sync and Layer III (01). ADTS AAC shares
+		// the sync bits but has layer 00 and must go through ffmpeg.
 		channels, err = decodeMP3(r, separate, limit)
 	default:
 		fallback = true
@@ -98,6 +99,36 @@ func decodeAudio(ctx context.Context, input io.Reader, separate bool, limit int)
 		return nil, fmt.Errorf("%w: no audio samples", audio.ErrUnsupportedFormat)
 	}
 	return channels, nil
+}
+
+// ID3v2 can precede both MP3 and AAC. Discard tags before identifying the
+// codec, without allocating the tag size declared by the input.
+func peekAudioHeader(r *bufio.Reader) ([]byte, error) {
+	for {
+		h, err := r.Peek(12)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		if !bytes.HasPrefix(h, []byte("ID3")) {
+			return h, nil
+		}
+		if len(h) < 10 {
+			return nil, errors.New("truncated ID3 header")
+		}
+		size := 0
+		for _, v := range h[6:10] {
+			if v > 127 {
+				return nil, errors.New("invalid ID3 size")
+			}
+			size = size<<7 | int(v)
+		}
+		if h[3] == 4 && h[5]&0x10 != 0 {
+			size += 10 // ID3v2.4 excludes the optional footer from its size.
+		}
+		if _, err := r.Discard(10 + size); err != nil {
+			return nil, fmt.Errorf("truncated ID3 tag: %w", err)
+		}
+	}
 }
 
 // =============================================================================

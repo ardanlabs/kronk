@@ -98,6 +98,45 @@ func TestNeedsTargetSpecSnapshot(t *testing.T) {
 	}
 }
 
+func TestClassicSamplingEligibility(t *testing.T) {
+	for _, tt := range []struct {
+		name                  string
+		vocab                 int
+		k                     int32
+		greedy, penalty, want bool
+	}{
+		{"probe limit", 150000, 131072, false, false, true},
+		{"above probe", 150000, 131073, false, false, false},
+		{"vocabulary limit", 32000, 32000, false, false, true},
+		{"above vocabulary", 32000, 32001, false, false, false},
+		{"maximum", 150000, 2147483647, false, false, false},
+		{"disabled", 32000, 0, false, false, true},
+		{"greedy", 32000, 131073, true, false, true},
+		{"penalty", 32000, 40, false, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := Params{TopK: tt.k, Temperature: 0.7, RepeatPenalty: DefRepeatPenalty}
+			if tt.greedy {
+				p.Temperature = 0
+			}
+			if tt.penalty {
+				p.RepeatPenalty = 1.1
+			}
+			s := &slot{job: &chatJob{params: p}, prefillDone: true, draftPrefillNeeded: true}
+			m := &Model{draft: &classicDrafter{c: &draftCore{targetProbs: make([]float32, tt.vocab)}}}
+			m.cfg.speculationPlan.Source = speculationSourceClassic
+			e := batchEngine{model: m, slots: []*slot{s}}
+			if got := e.SlotNeedsDraftPrefill(0); got != tt.want {
+				t.Errorf("prefill: got %t, want %t", got, tt.want)
+			}
+			s.draftPrefillNeeded, s.draftNPast = false, 10
+			if got := e.CanSpeculate(0); got != tt.want {
+				t.Errorf("generation: got %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestIndependentDraftSamplingSupported(t *testing.T) {
 	tests := []struct {
 		name   string

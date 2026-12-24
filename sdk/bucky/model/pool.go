@@ -70,10 +70,17 @@ type poolState struct {
 func (p *statePool) acquire(ctx context.Context) (poolState, error) {
 	select {
 	case idx := <-p.avail:
-		return poolState{
+		ps := poolState{
 			idx:   idx,
 			state: p.states[idx],
-		}, nil
+		}
+
+		// The state can win the select even when ctx.Done is ready.
+		if err := ctx.Err(); err != nil {
+			p.release(ps)
+			return poolState{}, err
+		}
+		return ps, nil
 
 	case <-ctx.Done():
 		return poolState{}, ctx.Err()

@@ -193,9 +193,22 @@ func (c *Pool[H]) MaxItems() int {
 }
 
 // GetExisting returns the handle for key if it is currently cached,
-// without creating one.
+// without creating one. A hit refreshes the idle timeout.
 func (c *Pool[H]) GetExisting(key string) (H, bool) {
 	return c.cache.GetIfPresent(key)
+}
+
+// Idle reports whether key is cached without active streams and whether the
+// pool still tracks it, without refreshing its idle timeout. During eviction
+// the key remains tracked but is not idle until restored. This is a snapshot;
+// invalidation rechecks active use before unloading.
+func (c *Pool[H]) Idle(key string) (idle, tracked bool) {
+	entry, ok := c.cache.GetEntryQuietly(key)
+	if !ok {
+		return false, c.HasTicket(key)
+	}
+
+	return entry.Value.ActiveStreams() == 0, true
 }
 
 // Invalidate removes a single entry from the cache, triggering unload

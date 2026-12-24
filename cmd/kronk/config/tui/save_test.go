@@ -1,7 +1,10 @@
 package tui
 
 import (
+	"bytes"
+	"cmp"
 	"context"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,6 +13,9 @@ import (
 
 	"github.com/ardanlabs/kronk/cmd/kronk/config/configfile"
 	"github.com/ardanlabs/kronk/cmd/kronk/config/source"
+	"github.com/ardanlabs/kronk/sdk/applog"
+	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
+	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/ardanlabs/kronk/sdk/tools/modelconfig"
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
@@ -117,5 +123,115 @@ models:
 	}
 	if string(data) != original {
 		t.Fatalf("unchanged save rewrote existing settings:\n%s", data)
+	}
+}
+
+func TestSaveClassicSpeculationEdit(t *testing.T) {
+	// Metadata-only files exercise the SDK's installed-model resolver without
+	// loading a model or depending on the machine's devices.
+	m, err := models.NewWithPaths(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(m.Path(), "owner", "repo")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var header bytes.Buffer
+	for _, v := range []any{
+		gguf.Header{Magic: gguf.Magic, Version: gguf.Version, MetadataKvCount: 2},
+		uint64(len("general.architecture")), []byte("general.architecture"), gguf.MetadataValueTypeString,
+		uint64(len("qwen4exp")), []byte("qwen4exp"),
+		uint64(len("qwen4exp.block_count")), []byte("qwen4exp.block_count"), gguf.MetadataValueTypeUInt32, uint32(41),
+	} {
+		if err := binary.Write(&header, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, file := range []string{"target.gguf", "draft.gguf", "mtp-target.gguf", "dspark-target.gguf", "dflash2-target.gguf"} {
+		if err := os.WriteFile(filepath.Join(dir, file), header.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := m.BuildIndex(applog.DiscardLogger, false); err != nil {
+		t.Fatal(err)
+	}
+
+	const original = `version: 2
+models:
+  owner/target:
+    ngpu-layers: -1
+    nseq-max: 1
+    speculation: classic
+    draft-model:
+      model-id: owner/draft
+      ndraft: 6
+`
+	for _, tt := range []struct {
+		answer    string
+		mode      model.SpeculationMode
+		wantID    string
+		wantSlots int
+	}{
+		{"mtp", model.SpeculationMTP, "", 2},
+		{"dspark", model.SpeculationDSpark, "", 2},
+		{"dflash2", model.SpeculationDFlash2, "", 2},
+		{"auto", model.SpeculationAuto, "owner/draft", 1},
+		{"", model.SpeculationAuto, "owner/draft", 1}, // Default selection in the form.
+	} {
+		t.Run("classic-to-"+cmp.Or(tt.answer, "default"), func(t *testing.T) {
+			a := newApp(t.Context(), nil, true)
+			a.path = filepath.Join(t.TempDir(), "model_config.yaml")
+			if err := os.WriteFile(a.path, []byte(original), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			doc, err := modelconfig.Load(a.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.doc, a.entryID, a.section = doc, "owner/target", configfile.SectionModels
+			a.choice = source.Choice{ID: a.entryID, Installed: true}
+			a.startQuestions(source.Facts{
+				ID: a.entryID, Endpoint: source.EndpointChat, Drafts: []string{"owner/draft"},
+				Info: models.ModelInfo{HasMTP: tt.mode == model.SpeculationMTP},
+			})
+			*a.ans.Sel["speculation"] = tt.answer
+			*a.ans.Sel["nseq-max"] = "2"
+			if !a.ans.Applies(a.facts, a.ans.ByKey["draft-model.ndraft"]) {
+				t.Error("draft count must remain editable")
+			}
+			a.questionsDone()
+			if len(a.problems) != 0 {
+				t.Fatalf("review: %v", a.problems)
+			}
+			if msg := a.save(a.path)().(savedMsg); msg.err != nil {
+				t.Fatal(msg.err)
+			}
+			saved, err := modelconfig.Load(a.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mc := saved.Models[a.entryID]
+			if d := mc.DraftModel; d == nil || d.ModelID != tt.wantID || d.NDraft != 6 {
+				t.Errorf("saved draft: got %+v, want ID %q and count 6", d, tt.wantID)
+			}
+			if mc.PtrNSeqMax == nil || *mc.PtrNSeqMax != tt.wantSlots {
+				t.Errorf("saved slots: got %d, want %d", mc.ToKronkConfig().NSeqMax(), tt.wantSlots)
+			}
+
+			cfg, err := m.KronkResolvedConfigWithBudget(a.entryID, saved.Models, models.AutoTuneBudget{SystemRAMBytes: 8 << 30})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.SpeculationMode() != tt.mode || cfg.NSeqMax() != tt.wantSlots {
+				t.Errorf("resolved mode/slots: got %s/%d, want %s/%d", cfg.SpeculationMode(), cfg.NSeqMax(), tt.mode, tt.wantSlots)
+			}
+			if d := cfg.PtrDraftModel; d == nil || d.IsSeparate() != (tt.wantID != "") || d.NDraft != 6 {
+				t.Errorf("resolved draft: got %+v, want separate=%t and count 6", d, tt.wantID != "")
+			}
+			if tt.wantID == "" && cfg.DrafterFile != filepath.Join(dir, tt.answer+"-target.gguf") {
+				t.Errorf("resolved companion: got %q, want %s-target.gguf", cfg.DrafterFile, tt.answer)
+			}
+		})
 	}
 }

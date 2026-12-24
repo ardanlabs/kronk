@@ -1713,7 +1713,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>func (cfg Config) GenerationBatchSizes(generationRowsPerSlot int, singlePhysicalBatch bool) (int, int)</code>
               </pre>
-              <p className="doc-description">GenerationBatchSizes derives native batch capacities for both memory planning and runtime configuration. Requests do not change the logical generation reserve. MTP defaults to one physical batch including rollback rows unless a physical capacity is requested. A zero row count selects the configured/default MTP reserve when singlePhysicalBatch is true.</p>
+              <p className="doc-description">GenerationBatchSizes derives native batch capacities for both memory planning and runtime configuration. Requests do not change the logical generation reserve. MTP defaults to one physical batch including rollback rows unless a physical capacity is requested. A zero row count selects the configured/default MTP reserve when singlePhysicalBatch is true. Unrepresentable capacities return zero for both sizes.</p>
             </div>
 
             <div className="doc-section" id="method-config-imcsessioncapacity">

@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
+	"math"
 	"os/exec"
 	"testing"
 	"testing/iotest"
@@ -55,6 +57,73 @@ func TestDecodeWAVLimits(t *testing.T) {
 				t.Errorf("got %v, want downmix", got)
 			}
 		})
+	}
+}
+
+func TestDecodeFloatWAV(t *testing.T) {
+	for _, tt := range []struct {
+		name              string
+		channels          uint16
+		a, b              float32
+		invalid, overflow bool
+	}{
+		{"finite", 1, 0.5, -0.25, false, false},
+		{"NaN", 1, 0, float32(math.NaN()), true, false},
+		{"positive infinity", 1, float32(math.Inf(1)), 0, true, false},
+		{"negative infinity", 2, 0, float32(math.Inf(-1)), true, false},
+		{"downmix overflow", 2, math.MaxFloat32, math.MaxFloat32, false, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := stereoWAV()
+			le := binary.LittleEndian
+			le.PutUint16(in[20:], 3) // IEEE float
+			le.PutUint16(in[22:], tt.channels)
+			le.PutUint32(in[28:], 16000*4*uint32(tt.channels))
+			le.PutUint16(in[32:], 4*tt.channels)
+			le.PutUint16(in[34:], 32)
+			le.PutUint32(in[44:], math.Float32bits(tt.a))
+			le.PutUint32(in[48:], math.Float32bits(tt.b))
+
+			mono, err := Decode(t.Context(), bytes.NewReader(in))
+			if tt.invalid || tt.overflow {
+				if mono != nil || !errors.Is(err, audio.ErrUnsupportedFormat) {
+					t.Errorf("Decode: got %v, %v, want invalid audio without samples", mono, err)
+				}
+			} else if err != nil || len(mono) != 2 || mono[0] != tt.a || mono[1] != tt.b {
+				t.Errorf("Decode: got %v, %v, want original samples", mono, err)
+			}
+			channels, err := DecodeChannels(t.Context(), bytes.NewReader(in))
+			if tt.invalid {
+				if channels != nil || !errors.Is(err, audio.ErrUnsupportedFormat) {
+					t.Errorf("DecodeChannels: got %v, %v, want invalid audio without samples", channels, err)
+				}
+			} else if err != nil || len(channels) != int(tt.channels) || channels[0][0] != tt.a {
+				t.Errorf("DecodeChannels: got %v, %v, want original channels", channels, err)
+			}
+		})
+	}
+}
+
+func TestDecodeFLACFrameCount(t *testing.T) {
+	// Two 1024-sample frames of stereo silence at 44.1 kHz. Each encoded
+	// frame occupies 14 bytes. STREAMINFO reports 2048 source samples.
+	in, err := hex.DecodeString("664c6143000000220400040000000e00000e0ac442f0000008000829f717" +
+		"40aab1ab98b33eae21dee1228400000e0600000066666d70656700000000" +
+		"fff8a91800070000000000007646fff8a9180100000000000000e133")
+	if err != nil {
+		t.Fatal(err)
+	}
+	channels, err := DecodeChannels(t.Context(), bytes.NewReader(in))
+	if err != nil || len(channels) != 2 || len(channels[0]) != 2048*16000/44100 {
+		t.Fatalf("intact: got %d channels, %v, want both resampled channels", len(channels), err)
+	}
+	in = in[:len(in)-14]
+	if got, err := Decode(t.Context(), bytes.NewReader(in)); got != nil || !errors.Is(err, audio.ErrUnsupportedFormat) {
+		t.Errorf("truncated: got %d samples, %v, want invalid audio without samples", len(got), err)
+	}
+	in[24] = 0 // Set the only nonzero byte of the sample count to zero (unknown).
+	if got, err := Decode(t.Context(), bytes.NewReader(in)); err != nil || len(got) != 1024*16000/44100 {
+		t.Errorf("unknown length: got %d samples, %v, want one resampled frame", len(got), err)
 	}
 }
 

@@ -4,12 +4,49 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/ardanlabs/kronk/sdk/pool/engine/loader"
 	"github.com/ardanlabs/kronk/sdk/pool/engine/resman"
 )
 
 const GiB int64 = 1 << 30
+
+func TestIdleDoesNotRefreshTTL(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		abandoned := new(preparedHandle)
+		p, req := newUnloadPool(t, &preparedLoader{firstHandle: abandoned}, 2*time.Minute)
+		chat, err := p.Acquire(t.Context(), loader.LoadRequest{Key: "chat"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for range 3 {
+			synctest.Sleep(30 * time.Second)
+			for _, key := range []string{req.Key, "chat"} {
+				if idle, tracked := p.Idle(key); !idle || !tracked {
+					t.Fatalf("Idle(%q): got %t, %t, want true, true", key, idle, tracked)
+				}
+			}
+		}
+		if h, ok := p.GetExisting("chat"); !ok || h != chat {
+			t.Fatal("chat missed at 90 seconds")
+		}
+
+		synctest.Sleep(time.Minute)
+		if idle, tracked := p.Idle(req.Key); idle || tracked || abandoned.unloadCalls.Load() != 1 {
+			t.Error("abandoned entry was not released after its idle timeout")
+		}
+		if idle, tracked := p.Idle("chat"); !idle || !tracked || chat.unloadCalls.Load() != 0 {
+			t.Error("chat did not extend the idle timeout")
+		}
+		synctest.Sleep(90 * time.Second)
+		if u := p.ResourceManager().Usage(); len(u.Reservations) != 0 || u.RAMUsed != 0 || chat.unloadCalls.Load() != 1 {
+			t.Errorf("after both expirations: got %d chat unloads and %+v, want one unload and no reservations", chat.unloadCalls.Load(), u)
+		}
+	})
+}
 
 func TestSelectEvictionVictim(t *testing.T) {
 	// 114 GiB budget, 100 GiB reserved. The coldest entry is the largest.

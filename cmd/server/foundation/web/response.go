@@ -47,18 +47,14 @@ type httpStatus interface {
 	HTTPStatus() int
 }
 
+// ErrResponseSuppressed means the client canceled before Respond attempted
+// delivery. An encoder or writer can itself return context.Canceled.
+var ErrResponseSuppressed = errors.New("client disconnected, do not send response")
+
 // Respond sends a response to the client.
 func Respond(ctx context.Context, w http.ResponseWriter, resp Encoder) error {
 	if _, ok := resp.(NoResponse); ok {
 		return nil
-	}
-
-	// If the context has been canceled, it means the client is no longer
-	// waiting for a response.
-	if err := ctx.Err(); err != nil {
-		if errors.Is(err, context.Canceled) {
-			return errors.New("client disconnected, do not send response")
-		}
 	}
 
 	statusCode := http.StatusOK
@@ -73,6 +69,15 @@ func Respond(ctx context.Context, w http.ResponseWriter, resp Encoder) error {
 	default:
 		if resp == nil {
 			statusCode = http.StatusNoContent
+		}
+	}
+
+	// A body read timeout cancels the HTTP/1 request context even when
+	// writes are still possible. Returning silently would send an implicit 200.
+	if errors.Is(ctx.Err(), context.Canceled) {
+		s, ok := ctx.Value(responseKey).(*responseState)
+		if !ok || !s.readTimeout || s.committed || statusCode != http.StatusGatewayTimeout {
+			return ErrResponseSuppressed
 		}
 	}
 

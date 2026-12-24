@@ -36,6 +36,22 @@ func TestResolveBatchInputMixing(t *testing.T) {
 	}
 }
 
+func TestResolveQwen2VLBackboneBatchCapabilities(t *testing.T) {
+	profile := arch.Resolve(map[string]string{
+		"general.architecture":         "qwen2vl",
+		"qwen2vl.block_count":          "36",
+		"qwen2vl.embedding_length":     "2048",
+		"qwen2vl.attention.head_count": "16",
+	})
+
+	if profile.Role != modelprofile.RoleLanguage {
+		t.Errorf("role: got %q, want %q", profile.Role, modelprofile.RoleLanguage)
+	}
+	if profile.Batch.InputMixing != modelprofile.BatchInputMixingSupported {
+		t.Errorf("input mixing: got %q, want supported", profile.Batch.InputMixing)
+	}
+}
+
 func TestResolveVisionEncoderDoesNotEnableLanguageBatchCapabilities(t *testing.T) {
 	profile := arch.Resolve(map[string]string{
 		"general.architecture":     "qwen2vl",

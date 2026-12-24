@@ -28,6 +28,7 @@ type ModelInfo struct {
 	Weights        *gguf.WeightBreakdown `json:"-"` // Optional tensor accounting for local analysis.
 	vocabularySize int64                 // Output rows recovered from tensors when GGUF omits vocab_size.
 	lazyTable      vram.LazyTable        // Eligible table and shard isolation recovered from local descriptors.
+	hasDFlash      bool                  // DFlash2 or DSpark candidate; proposal depth is resolved at load time.
 }
 
 // =============================================================================
@@ -42,7 +43,30 @@ func (m *Models) ModelInformation(modelID string) (ModelInfo, error) {
 		return ModelInfo{}, fmt.Errorf("failed to retrieve path modelID[%s] file: %w", modelID, err)
 	}
 
-	return ModelInfoFromPath(modelID, path.ModelFiles, path.ProjFile, path.MTPFile)
+	info, _, err := m.modelInfoForConfig(modelID, path, ModelConfig{})
+	return info, err
+}
+
+func (m *Models) modelInfoForConfig(modelID string, fp Path, cfg ModelConfig) (ModelInfo, Path, error) {
+	draft, err := m.resolveDrafterFile(modelID, fp, cfg)
+	if err != nil {
+		return ModelInfo{}, Path{}, err
+	}
+	fp.DraftFile = draft
+	// Probe only selected MTP metadata. DFlash2 and DSpark have their own
+	// compatibility checks and auto fallback; their selection alone is enough
+	// to keep the conservative logits estimate.
+	if fp.MTPFile != draft {
+		fp.MTPFile = ""
+	}
+	info, err := ModelInfoFromPath(modelID, fp.ModelFiles, fp.ProjFile, fp.MTPFile)
+	if err != nil {
+		return ModelInfo{}, Path{}, err
+	}
+	if draft != "" && fp.MTPFile == "" {
+		info.hasDFlash = true
+	}
+	return info, fp, nil
 }
 
 // ModelInfoFromPath builds ModelInfo directly from on-disk model file paths,
@@ -79,7 +103,7 @@ func ModelInfoFromPath(id string, modelFiles []string, projFile string, drafterF
 		return ModelInfo{}, fmt.Errorf("model-information: %w", err)
 	}
 
-	hasMTP := false
+	var hasMTP, hasDFlash bool
 	if drafterFile != "" {
 		data, err := gguf.ReadHeaderBytes(drafterFile)
 		if err != nil {
@@ -89,10 +113,13 @@ func ModelInfoFromPath(id string, modelFiles []string, projFile string, drafterF
 		if err != nil {
 			return ModelInfo{}, fmt.Errorf("model-information: parse drafter: %w", err)
 		}
-		speculation := arch.Resolve(drafter).Speculation
+		profile := arch.Resolve(drafter)
+		hasDFlash = profile.Architecture == "dflash"
+		speculation := profile.Speculation
 		hasMTP = speculation.SharedKVCompanion || speculation.NextNPredictLayers > 0 && speculation.MTPArchitecture != modelprofile.MTPArchitectureNone
 	}
 	result := ModelInfoFromMetadata(id, metadata, totalSize, projFile != "", hasMTP)
+	result.hasDFlash = hasDFlash
 
 	if projFile != "" {
 		data, err := gguf.ReadHeaderBytes(projFile)

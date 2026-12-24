@@ -2,6 +2,7 @@ package model
 
 import (
 	"maps"
+	"math"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -108,6 +109,7 @@ func TestDSparkSelectionCompatibility(t *testing.T) {
 		{"override below trained limit", "", nil, 2, 2, ""},
 		{"override above default", "", nil, 5, 5, ""},
 		{"override capped at trained limit", "", nil, 12, 7, ""},
+		{"trained bound before row sizing", "", nil, math.MaxInt, 7, ""},
 		{"trained limit is metadata driven", "dflash.block_size", uint32(5), 12, 4, ""},
 		{"not an MTP head", "general.architecture", "qwen35", 0, 0, "unsupported target/DSpark architectures"},
 		{"width mismatch", "dflash.embedding_length", uint32(2048), 0, 0, "does not match target width"},
@@ -140,7 +142,8 @@ func TestDSparkSelectionCompatibility(t *testing.T) {
 			if tt.nDraft > 0 {
 				cfg.PtrDraftModel = &DraftModelConfig{NDraft: tt.nDraft}
 			}
-			plan, err := resolveSpeculationPlan(t.Context(), nil, cfg)
+			prepared, err := ResolveCompanionConfig(t.Context(), nil, cfg)
+			plan := prepared.speculationPlan
 			wantSource := internalspec.SourceDSpark
 			if tt.wantErr != "" {
 				wantSource = internalspec.SourceNone
@@ -151,6 +154,9 @@ func TestDSparkSelectionCompatibility(t *testing.T) {
 			}
 			if err != nil || plan.Source != wantSource || plan.Active() != (tt.wantErr == "") || plan.LoadMTP || plan.RowsPerSequence() != wantRows {
 				t.Fatalf("auto plan = %+v, %v, want %s with %d rows", plan, err, wantSource, wantRows)
+			}
+			if got := RecurrentStateCopies(prepared, false); got != int64(wantRows) {
+				t.Errorf("auto rollback rows: got %d, want %d", got, wantRows)
 			}
 			if tt.wantErr == "" && plan.NDraft != tt.wantNDraft {
 				t.Errorf("NDraft = %d, want %d", plan.NDraft, tt.wantNDraft)
@@ -174,18 +180,36 @@ func TestDSparkSelectionCompatibility(t *testing.T) {
 				}
 			}
 			cfg.Speculation = SpeculationDSpark
-			explicit, err := resolveSpeculationPlan(t.Context(), nil, cfg)
+			prepared, err = ResolveCompanionConfig(t.Context(), nil, cfg)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Errorf("explicit DSpark error = %v, want containing %q", err, tt.wantErr)
 				}
 				return
 			}
+			explicit := prepared.speculationPlan
 			if err != nil || !explicit.Active() || explicit.NDraft != tt.wantNDraft {
 				t.Errorf("explicit DSpark plan = %+v, %v", explicit, err)
 			}
+			memory, err := CompanionMemory(prepared, vram.Config{ContextWindow: 128, Slots: 2, NBatch: 17, NUBatch: 7, BytesPerElement: 2})
+			if err != nil || memory.UnifiedFootprint() <= 0 {
+				t.Errorf("prepared DSpark budget: got %d, %v, want independent companion memory", memory.UnifiedFootprint(), err)
+			}
 			if got := RecurrentStateCopies(cfg, false); got != int64(wantRows) {
 				t.Errorf("target rollback rows: got %d, want %d", got, wantRows)
+			}
+			if tt.nDraft == math.MaxInt {
+				last := (math.MaxInt32 - cfg.BatchBaseSize()) / wantRows
+				for _, slots := range []int{last, last + 1, math.MaxInt/2 + 1} {
+					cfg.PtrNSeqMax = new(slots)
+					m := Model{cfg: cfg}
+					if err := m.prepareModelConfig(t.Context()); (err != nil) != (slots > last) {
+						t.Errorf("direct preparation with %d slots: got %v, wantErr %t", slots, err, slots > last)
+					}
+					if _, err := ResolveCompanionConfig(t.Context(), nil, cfg); (err != nil) != (slots > last) {
+						t.Errorf("pool preparation with %d slots: got %v, wantErr %t", slots, err, slots > last)
+					}
+				}
 			}
 			cfg.Speculation = SpeculationDFlash2
 			if _, err := resolveSpeculationPlan(t.Context(), nil, cfg); err == nil || !strings.Contains(err.Error(), "has_markov_context") {

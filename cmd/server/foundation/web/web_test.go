@@ -3,9 +3,12 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -77,6 +80,60 @@ func TestRawHandlerFuncWritesMiddlewareResponse(t *testing.T) {
 	}
 	if got := rr.Body.String(); got != "{\"error\":\"recovered\"}" {
 		t.Errorf("body: got %q, want recovered error", got)
+	}
+}
+
+type rawWriter struct {
+	*httptest.ResponseRecorder
+}
+
+func (rawWriter) ReadFrom(io.Reader) (int64, error) {
+	return 0, io.ErrUnexpectedEOF
+}
+
+func (rawWriter) FlushError() error {
+	return io.ErrClosedPipe
+}
+
+func TestRawResponseCompletion(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		want error
+	}{
+		{"first final status", StatusError(http.StatusBadRequest)},
+		{"read from", io.ErrUnexpectedEOF},
+		{"flush", io.ErrClosedPipe},
+		{"plain flush", io.ErrClosedPipe},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var completed error
+			app := NewApp(func(context.Context, string, ...any) {})
+			app.RawHandlerFunc(http.MethodGet, "", "/", func(w http.ResponseWriter, r *http.Request) {
+				OnComplete(r.Context(), func(err error) { completed = err })
+				switch tt.name {
+				case "first final status":
+					w.WriteHeader(http.StatusEarlyHints)
+					w.WriteHeader(http.StatusBadRequest)
+					w.WriteHeader(http.StatusOK)
+				case "read from":
+					// Skip the transport's content-sniffing Write prefix.
+					w.WriteHeader(http.StatusOK)
+					if _, err := w.(io.ReaderFrom).ReadFrom(strings.NewReader("body")); !errors.Is(err, tt.want) {
+						t.Errorf("ReadFrom: got %v, want %v", err, tt.want)
+					}
+				case "flush":
+					if err := http.NewResponseController(w).Flush(); !errors.Is(err, tt.want) {
+						t.Errorf("Flush: got %v, want %v", err, tt.want)
+					}
+				case "plain flush":
+					w.(http.Flusher).Flush()
+				}
+			})
+			app.ServeHTTP(rawWriter{httptest.NewRecorder()}, httptest.NewRequest(http.MethodGet, "/", nil))
+			if !errors.Is(completed, tt.want) {
+				t.Errorf("completion: got %v, want %v", completed, tt.want)
+			}
+		})
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
@@ -143,6 +142,10 @@ func (c Content) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON handles both string and array content formats.
 func (c *Content) UnmarshalJSON(data []byte) error {
+	return c.decode(data, decodeContentBlock)
+}
+
+func (c *Content) decode(data []byte, next func(*json.Decoder) (ContentBlock, error)) error {
 	data = bytes.TrimSpace(data)
 	if len(data) == 0 {
 		return errors.New("content must be a string or array of blocks")
@@ -157,9 +160,32 @@ func (c *Content) UnmarshalJSON(data []byte) error {
 	case '[':
 		dec := json.NewDecoder(bytes.NewReader(data))
 		dec.UseNumber()
-		if err := dec.Decode(&decoded.Blocks); err != nil {
+		if _, err := dec.Token(); err != nil {
 			return err
 		}
+
+		// Grow only after validation. Even the shortest block needs this
+		// much wire space including its delimiter. Use the array's byte
+		// budget to limit spare capacity, not to reject or preallocate.
+		maxBlocks := len(data) / len(`{"type":"text","text":""},`)
+		blocks := []ContentBlock{}
+		for dec.More() {
+			block, err := next(dec)
+			if err != nil {
+				return fmt.Errorf("content[%d]: %w", len(blocks), err)
+			}
+			if len(blocks) == cap(blocks) {
+				n := max(len(blocks)+1, min(2*cap(blocks), maxBlocks))
+				grown := make([]ContentBlock, len(blocks), n)
+				copy(grown, blocks)
+				blocks = grown
+			}
+			blocks = append(blocks, block)
+		}
+		if _, err := dec.Token(); err != nil {
+			return err
+		}
+		decoded.Blocks = blocks
 	default:
 		return errors.New("content must be a string or array of blocks")
 	}
@@ -190,58 +216,69 @@ type ContentBlock struct {
 
 // UnmarshalJSON preserves numeric tool inputs and requires text on text blocks.
 func (c *ContentBlock) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	block, err := decodeContentBlock(dec)
+	if err != nil {
+		return err
+	}
+	*c = block
+	return nil
+}
+
+func decodeContentBlock(dec *json.Decoder) (ContentBlock, error) {
 	type block ContentBlock
 	var decoded struct {
 		block
 		Text    *string         `json:"text"`
 		Content json.RawMessage `json:"content"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
 	if err := dec.Decode(&decoded); err != nil {
-		return err
+		return ContentBlock{}, err
 	}
 	if decoded.Type == "text" && decoded.Text == nil {
-		return errors.New("text block requires text")
+		return ContentBlock{}, errors.New("text block requires text")
 	}
 	if decoded.Text != nil {
 		decoded.block.Text = *decoded.Text
 	}
+	if err := validateBlockShape(ContentBlock(decoded.block)); err != nil {
+		return ContentBlock{}, err
+	}
 	if decoded.Type == "tool_result" && len(decoded.Content) != 0 {
-		if err := decoded.block.Content.decodeToolResult(decoded.Content); err != nil {
-			return err
+		if err := decoded.block.Content.decode(decoded.Content, decodeToolResultBlock); err != nil {
+			return ContentBlock{}, fmt.Errorf("tool_result: %w", err)
 		}
 	}
-	*c = ContentBlock(decoded.block)
-	return nil
+	return ContentBlock(decoded.block), nil
 }
 
 // Tool results support one level of text and image blocks. Decode leaves
 // without invoking ContentBlock.UnmarshalJSON recursively on nested content.
-func (c *Content) decodeToolResult(data []byte) error {
-	if data[0] != '[' {
-		return c.UnmarshalJSON(data)
-	}
-	var parts []struct {
+func decodeToolResultBlock(dec *json.Decoder) (ContentBlock, error) {
+	var part struct {
 		Type   string       `json:"type"`
 		Text   *string      `json:"text"`
 		Source *ImageSource `json:"source"`
 	}
-	if err := json.Unmarshal(data, &parts); err != nil {
-		return err
+	if err := dec.Decode(&part); err != nil {
+		return ContentBlock{}, err
 	}
-	c.Blocks = make([]ContentBlock, len(parts))
-	for i, part := range parts {
-		block := ContentBlock{Type: part.Type, Source: part.Source}
-		if part.Type == "text" {
-			if part.Text == nil {
-				return errors.New("text block requires text")
-			}
-			block.Text = *part.Text
+	block := ContentBlock{Type: part.Type, Source: part.Source}
+	switch part.Type {
+	case "text":
+		if part.Text == nil {
+			return ContentBlock{}, errors.New("text block requires text")
 		}
-		c.Blocks[i] = block
+		block.Text = *part.Text
+	case "image":
+		if err := validateBlockShape(block); err != nil {
+			return ContentBlock{}, err
+		}
+	default:
+		return ContentBlock{}, errors.New("tool_result content supports only text and image blocks")
 	}
-	return nil
+	return block, nil
 }
 
 // MarshalJSON emits result content only on tool results and required text on text blocks.
@@ -264,7 +301,7 @@ func (c ContentBlock) MarshalJSON() ([]byte, error) {
 
 // ImageSource represents an image source.
 type ImageSource struct {
-	Type      string `json:"type"` // "base64" or "url"
+	Type      string `json:"type"` // Only "base64" is supported.
 	MediaType string `json:"media_type,omitempty"`
 	Data      string `json:"data,omitempty"`
 	URL       string `json:"url,omitempty"`
@@ -388,17 +425,18 @@ func validateToolSelection(choice *ToolChoice, names map[string]bool) error {
 	}
 }
 
-func validateBlock(block ContentBlock, role string) error {
+// Check required fields before retaining a block. Role, history and media
+// validation still run on the request, including programmatically built ones.
+func validateBlockShape(block ContentBlock) error {
 	switch block.Type {
 	case "text":
 		return nil
 	case "image":
-		if role != "user" {
-			return errors.New("image blocks require a user message")
+		if block.Source == nil {
+			return errors.New("image source is required")
 		}
-		return validateImageSource(block.Source)
 	case "tool_use":
-		if role != "assistant" || strings.TrimSpace(block.ID) == "" || strings.TrimSpace(block.Name) == "" {
+		if strings.TrimSpace(block.ID) == "" || strings.TrimSpace(block.Name) == "" {
 			return errors.New("tool_use requires an assistant message, id and name")
 		}
 		switch input := block.Input.(type) {
@@ -413,12 +451,35 @@ func validateBlock(block ContentBlock, role string) error {
 		default:
 			return errors.New("tool_use input must be an object")
 		}
+	case "tool_result":
+		if strings.TrimSpace(block.ToolUseID) == "" {
+			return errors.New("tool_result requires a user message and tool_use_id")
+		}
+	default:
+		return fmt.Errorf("unsupported content block type %q", block.Type)
+	}
+	return nil
+}
+
+func validateBlock(block ContentBlock, role string) error {
+	if err := validateBlockShape(block); err != nil {
+		return err
+	}
+	switch block.Type {
+	case "image":
+		if role != "user" {
+			return errors.New("image blocks require a user message")
+		}
+		return validateImageSource(block.Source)
+	case "tool_use":
+		if role != "assistant" {
+			return errors.New("tool_use requires an assistant message, id and name")
+		}
 		if _, err := json.Marshal(block.Input); err != nil {
 			return fmt.Errorf("encoding tool_use input: %w", err)
 		}
-		return nil
 	case "tool_result":
-		if role != "user" || strings.TrimSpace(block.ToolUseID) == "" {
+		if role != "user" {
 			return errors.New("tool_result requires a user message and tool_use_id")
 		}
 		for _, part := range block.Content.Blocks {
@@ -429,16 +490,11 @@ func validateBlock(block ContentBlock, role string) error {
 				return err
 			}
 		}
-		return nil
-	default:
-		return fmt.Errorf("unsupported content block type %q", block.Type)
 	}
+	return nil
 }
 
 func validateImageSource(source *ImageSource) error {
-	if source == nil {
-		return errors.New("image source is required")
-	}
 	switch source.Type {
 	case "base64":
 		switch source.MediaType {
@@ -453,10 +509,7 @@ func validateImageSource(source *ImageSource) error {
 			return fmt.Errorf("invalid base64 image data: %w", err)
 		}
 	case "url":
-		u, err := url.Parse(source.URL)
-		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-			return errors.New("image url must be an absolute http or https URL")
-		}
+		return errors.New("image URLs are not supported; provide a base64 image source")
 	default:
 		return fmt.Errorf("unsupported image source type %q", source.Type)
 	}
@@ -722,24 +775,13 @@ func convertContentBlocks(blocks []ContentBlock) []model.D {
 			})
 
 		case "image":
-			switch {
-			case block.Source != nil:
-				switch block.Source.Type {
-				case "base64":
-					result = append(result, model.D{
-						"type": "image_url",
-						"image_url": model.D{
-							"url": fmt.Sprintf("data:%s;base64,%s", block.Source.MediaType, block.Source.Data),
-						},
-					})
-				case "url":
-					result = append(result, model.D{
-						"type": "image_url",
-						"image_url": model.D{
-							"url": block.Source.URL,
-						},
-					})
-				}
+			if block.Source != nil && block.Source.Type == "base64" {
+				result = append(result, model.D{
+					"type": "image_url",
+					"image_url": model.D{
+						"url": fmt.Sprintf("data:%s;base64,%s", block.Source.MediaType, block.Source.Data),
+					},
+				})
 			}
 
 			// Note: tool_use and tool_result are handled at the message level,

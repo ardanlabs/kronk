@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"slices"
 
 	"github.com/ardanlabs/bucky/pkg/audio"
 	"github.com/hajimehoshi/go-mp3"
@@ -19,6 +21,7 @@ type sampleBuffer struct {
 	rate       int
 	frames     int64
 	limit      int
+	floatPCM   bool
 	channels   [][]float32
 	resamplers []*audio.Resampler
 	last       []float32
@@ -54,17 +57,37 @@ func (b *sampleBuffer) add(samples []float32, channels int) error {
 	if b.outputFrames() > int64(b.limit) {
 		return errors.New("decoded audio exceeds sample limit")
 	}
-	if len(b.channels) == 1 {
+	// Float WAV can carry NaN or infinities, even in samples that would
+	// disappear during downsampling. Finite values can overflow in a mix.
+	if b.floatPCM && !finiteSamples(samples) {
+		return errors.New("nonfinite WAV sample")
+	}
+	if len(b.channels) == 1 && channels > 1 {
 		samples = audio.DownmixToMono(samples, channels)
+		if b.floatPCM && !finiteSamples(samples) {
+			return errors.New("nonfinite WAV downmix")
+		}
 		channels = 1
 	}
 	for i, ch := range audio.SplitChannels(samples, channels) {
 		b.last[i] = ch[len(ch)-1]
 		block := b.resamplers[i].Process(ch)
+		if b.floatPCM && b.rate != audio.TargetSampleRate && !finiteSamples(block) {
+			return errors.New("nonfinite resampled WAV sample")
+		}
 		remaining := b.limit - len(b.channels[i])
 		b.channels[i] = append(b.channels[i], block[:min(len(block), remaining)]...)
 	}
 	return nil
+}
+
+func finiteSamples(samples []float32) bool {
+	for _, sample := range samples {
+		if math.IsNaN(float64(sample)) || math.IsInf(float64(sample), 0) {
+			return false
+		}
+	}
+	return true
 }
 
 // The streaming interpolator waits for a following sample. At EOF match
@@ -140,6 +163,7 @@ func decodeWAVData(r io.Reader, header [44]byte, size int64, separate bool, limi
 	if err != nil {
 		return nil, err
 	}
+	b.floatPCM = le.Uint16(header[20:]) == 3 // WAVE_FORMAT_IEEE_FLOAT
 	var data [65536]byte
 	block := int64(len(data)) / frameBytes * frameBytes
 	var samples []float32
@@ -165,52 +189,85 @@ func decodeWAVData(r io.Reader, header [44]byte, size int64, separate bool, limi
 
 // =============================================================================
 
-func decodeMP3(r *bufio.Reader, separate bool, limit int) ([][]float32, error) {
-	// go-mp3 allocates the declared ID3 tag size. Discard tags instead.
+// peekMP3Mono leaves the next frame header for go-mp3. Between frames the
+// decoder scans for sync, including past a padding byte in MPEG-2 streams.
+func peekMP3Mono(r *bufio.Reader, first bool) (bool, error) {
 	for {
-		h, err := r.Peek(10)
+		h, err := r.Peek(4)
 		if err != nil {
-			return nil, fmt.Errorf("MP3 header: %w", err)
+			return false, err
 		}
-		if string(h[:3]) != "ID3" {
-			break
-		}
-		size := 0
-		for _, v := range h[6:] {
-			if v > 127 {
-				return nil, errors.New("invalid ID3 size")
+		version := h[1] >> 3 & 3
+		bitrate := h[2] >> 4
+		rate := h[2] >> 2 & 3
+		emphasis := h[3] & 3
+		if h[0] == 0xff && h[1]&0xe6 == 0xe2 && version != 1 && bitrate != 15 && rate != 3 && emphasis != 2 {
+			if bitrate == 0 {
+				return false, errors.New("unsupported free bitrate MP3")
 			}
-			size = size<<7 | int(v)
+			return h[3]>>6 == 3, nil
 		}
-		if _, err := r.Discard(10 + size); err != nil {
-			return nil, fmt.Errorf("truncated ID3 tag: %w", err)
+		if first {
+			return false, errors.New("invalid MP3 frame header")
+		}
+		if _, err := r.Discard(1); err != nil {
+			return false, err
 		}
 	}
+}
+
+func decodeMP3(r *bufio.Reader, separate bool, limit int) ([][]float32, error) {
+	mono, err := peekMP3Mono(r, true)
+	if err != nil {
+		return nil, fmt.Errorf("MP3 header: %w", err)
+	}
+
 	d, err := mp3.NewDecoder(r)
 	if err != nil {
 		return nil, err
 	}
-	// go-mp3 always emits stereo PCM16.
-	b, err := newSampleBuffer(d.SampleRate(), 2, separate, limit)
+	// go-mp3 duplicates mono into stereo PCM16. Feed both channels to
+	// add, but downmix and budget them as one for a mono source.
+	b, err := newSampleBuffer(d.SampleRate(), 2, separate && !mono, limit)
 	if err != nil {
 		return nil, err
 	}
-	var buf [32768]byte
+	// NewDecoder buffers the first frame. Each Read with room for 1152
+	// stereo samples consumes one frame, leaving the next header at r.
+	var buf [1152 * 4]byte
 	for {
-		n, err := io.ReadFull(d, buf[:])
-		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		n, err := d.Read(buf[:])
+		if errors.Is(err, io.EOF) {
+			return b.finish(), nil
+		}
+		if err != nil {
 			return nil, err
 		}
 		if n%4 != 0 {
 			return nil, errors.New("incomplete MP3 sample frame")
 		}
-		if n > 0 {
-			if err := b.add(pcm16ToFloat32(buf[:n]), 2); err != nil {
+		if separate && !mono && len(b.channels) == 1 {
+			// A later stereo frame needs two complete timelines. Duplicate
+			// the mono prefix and interpolation state only if both fit.
+			b.limit = limit / 2
+			if b.outputFrames() > int64(b.limit) {
+				return nil, errors.New("decoded audio exceeds sample limit")
+			}
+			b.channels = append(b.channels, slices.Clone(b.channels[0]))
+			b.resamplers = append(b.resamplers, new(*b.resamplers[0]))
+			b.last = append(b.last, b.last[0])
+		}
+		if err := b.add(pcm16ToFloat32(buf[:n]), 2); err != nil {
+			return nil, err
+		}
+		if separate && mono {
+			mono, err = peekMP3Mono(r, false)
+			if errors.Is(err, io.EOF) {
+				return b.finish(), nil
+			}
+			if err != nil {
 				return nil, err
 			}
-		}
-		if err != nil {
-			return b.finish(), nil
 		}
 	}
 }
@@ -233,6 +290,9 @@ func decodeFLAC(r io.Reader, separate bool, limit int) ([][]float32, error) {
 	for {
 		frame, err := s.ParseNext()
 		if errors.Is(err, io.EOF) {
+			if want := s.Info.NSamples; want != 0 && uint64(b.frames) != want {
+				return nil, fmt.Errorf("FLAC sample count: got %d, want %d", b.frames, want)
+			}
 			return b.finish(), nil
 		}
 		if err != nil {

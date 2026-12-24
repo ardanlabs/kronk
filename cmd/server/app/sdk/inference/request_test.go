@@ -2,11 +2,24 @@ package inference
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
+
+func TestDocumentReadTimeout(t *testing.T) {
+	for _, prefix := range []string{`{"model":"test`, `{"model":"test"}`} {
+		body := io.MultiReader(strings.NewReader(prefix), iotest.ErrReader(os.ErrDeadlineExceeded))
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", body)
+		if _, _, err := Document(r, TextLimit); !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Errorf("%q: got %v, want read deadline exceeded", prefix, err)
+		}
+	}
+}
 
 func TestDocumentLimit(t *testing.T) {
 	const body = `{"model":"test"}`

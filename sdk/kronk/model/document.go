@@ -245,6 +245,26 @@ func formatLogContent(content any) string {
 	}
 }
 
+// textMessageContent flattens OpenAI parts, leaving already normalized
+// strings and byte slices alone. Keep the canonical part list if it has
+// no text, as for a media-only turn on a text model.
+func textMessageContent(value any) (any, bool) {
+	switch value.(type) {
+	case []D, []map[string]any, []any:
+		parts, err := coerceMessageSlice(value)
+		if err != nil {
+			return nil, false
+		}
+		if text := contentPartsText(parts); text != "" {
+			return text, true
+		}
+		_, typed := value.([]D)
+		return parts, !typed
+	default:
+		return nil, false
+	}
+}
+
 // contentPartsText extracts and concatenates text from OpenAI-style content
 // part arrays ([{"type":"text","text":"..."},...]).
 func contentPartsText(parts []D) string {

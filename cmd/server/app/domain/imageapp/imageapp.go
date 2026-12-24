@@ -156,10 +156,20 @@ func (a *app) edits(ctx context.Context, r *http.Request) web.Encoder {
 		return errs.Errorf(errs.InvalidArgument, "multipart request exceeds 26 MiB limit")
 	}
 	r.Body = http.MaxBytesReader(nil, r.Body, limit)
-	if err := r.ParseMultipartForm(maxImageUploadBytes); err != nil {
+
+	// A query error can be returned after the form has spilled to disk.
+	err := r.ParseMultipartForm(maxImageUploadBytes)
+	if form := r.MultipartForm; form != nil {
+		defer func() {
+			if err := form.RemoveAll(); err != nil && a.log != nil {
+				a.log.Error(ctx, "remove image multipart files", "err", err)
+			}
+		}()
+	}
+	if err != nil {
 		return errs.New(errs.InvalidArgument, fmt.Errorf("parse multipart form: %w", err))
 	}
-	defer r.MultipartForm.RemoveAll()
+
 	// ParseMultipartForm stops at the final boundary, before any epilogue.
 	if _, err := io.Copy(io.Discard, r.Body); err != nil {
 		return errs.New(errs.InvalidArgument, fmt.Errorf("read multipart request: %w", err))

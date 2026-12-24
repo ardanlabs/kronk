@@ -290,6 +290,10 @@ func (m *Model) Transcribe(ctx context.Context, samples []float32, opts ...Trans
 	}
 	defer m.pool.release(ps)
 
+	// Once FullWithState starts, the state must stay owned until it returns.
+	if err := ctx.Err(); err != nil {
+		return Transcription{}, fmt.Errorf("transcribe: %w", err)
+	}
 	if err := whisper.FullWithState(m.handle, ps.state, params, samples); err != nil {
 		return Transcription{}, fmt.Errorf("transcribe: %w", err)
 	}
@@ -333,6 +337,9 @@ func (m *Model) TranscribeChannels(ctx context.Context, channels [][]float32, op
 	for ch, samples := range channels {
 		if len(samples) == 0 {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return Diarization{}, fmt.Errorf("transcribe-channels: channel[%d]: %w", ch, err)
 		}
 
 		tr, err := m.Transcribe(ctx, samples, opts...)

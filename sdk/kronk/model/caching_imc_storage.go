@@ -133,13 +133,30 @@ func (m *Model) imcStorageCompatibility(ctx context.Context) ([sha256.Size]byte,
 			}
 		}
 	}
+	return m.imcStorageFingerprint(llama.Version(), bindings, digests, sequenceIDs)
+}
+
+func (m *Model) imcStorageFingerprint(native, bindings string, digests []string, sequenceIDs []uint64) ([sha256.Size]byte, error) {
+	// Legacy projector snapshots did not record their budget. Even an
+	// unset budget today cannot prove compatibility with those projections.
+	schema := 1
+	if m.cfg.ProjFile != "" {
+		schema = 2
+	}
 	data, err := json.Marshal(struct {
 		Schema, NativeState                          int
 		Native, Bindings, OS, Arch, Config, Template string
 		Artifacts                                    []string
 		Context                                      llama.ContextParams
 		SequenceCompatIDs                            []uint64
-	}{1, llama.StateSeqVersion, llama.Version(), bindings, runtime.GOOS, runtime.GOARCH, m.cfg.String(), m.template.Script, digests, m.ctxParams, sequenceIDs})
+		ImageTokenBudget                             *int `json:",omitempty"`
+	}{
+		Schema: schema, NativeState: llama.StateSeqVersion,
+		Native: native, Bindings: bindings, OS: runtime.GOOS, Arch: runtime.GOARCH,
+		Config: m.cfg.String(), Template: m.template.Script, Artifacts: digests,
+		Context: m.ctxParams, SequenceCompatIDs: sequenceIDs,
+		ImageTokenBudget: m.cfg.PtrImageTokenBudget,
+	})
 	if err != nil {
 		return [sha256.Size]byte{}, fmt.Errorf("encode compatibility: %w", err)
 	}

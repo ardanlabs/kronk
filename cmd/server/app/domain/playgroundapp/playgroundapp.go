@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"path/filepath"
 	"sync"
@@ -23,6 +24,13 @@ import (
 	"github.com/ardanlabs/kronk/sdk/tools/defaults"
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
+
+type sessionPool interface {
+	GetExisting(string) (*kronk.Kronk, bool)
+	Idle(string) (idle, tracked bool)
+	Invalidate(string)
+	InvalidateSync(context.Context, string) error
+}
 
 type sessionEntry struct {
 	cacheKey      string
@@ -48,7 +56,9 @@ func newApp(cfg Config) *app {
 		done:     make(chan struct{}),
 	}
 
-	go a.cleanupLoop()
+	if cfg.Pool != nil {
+		go a.cleanupLoop(cfg.Pool.Kronk)
+	}
 
 	return a
 }
@@ -193,39 +203,35 @@ func (a *app) deleteSession(ctx context.Context, r *http.Request) web.Encoder {
 		return errs.Errorf(errs.InvalidArgument, "missing session id")
 	}
 
+	if !a.closeSession(ctx, a.pool.Kronk, id, false) {
+		return errs.Errorf(errs.NotFound, "session not found: %s", id)
+	}
+
+	return SessionDeleteResponse{Status: "unloaded"}
+}
+
+// closeSession blocks new chats before attempting cleanup. A timeout may
+// detach a shared session, but only an explicit DELETE may unload its model.
+func (a *app) closeSession(ctx context.Context, p sessionPool, id string, timeout bool) bool {
 	a.mu.Lock()
 	entry, exists := a.sessions[id]
 	if !exists {
 		a.mu.Unlock()
-		return errs.Errorf(errs.NotFound, "session not found: %s", id)
+		return false
 	}
 
-	// Defer the unload while streams are still in flight on this model
-	// instance. The cleanup loop performs the unload once they drain.
-	// This protects in-flight requests on both custom and shared
-	// (cacheKey == modelID) instances, including the regular chat path.
-	if krn, found := a.pool.Kronk.GetExisting(entry.cacheKey); found && krn.ActiveStreams() > 0 {
-		entry.pendingDelete = true
-		a.sessions[id] = entry
+	if timeout && !entry.custom {
+		delete(a.sessions, id)
 		a.mu.Unlock()
-		a.log.Info(ctx, "playground-delete-deferred", "session-id", id, "cache-key", entry.cacheKey, "active-streams", krn.ActiveStreams())
-		return SessionDeleteResponse{Status: "unloaded"}
+		return true
 	}
 
-	delete(a.sessions, id)
-
-	// Unload the model unless another live session still shares the same
-	// pooled instance. Custom sessions always have a unique cache key, so
-	// this only protects concurrent shared sessions for the same model.
-	stillShared := a.cacheKeyShared(entry.cacheKey)
+	entry.pendingDelete = true
+	a.sessions[id] = entry
 	a.mu.Unlock()
 
-	if !stillShared {
-		a.pool.Kronk.Invalidate(entry.cacheKey)
-	}
-	a.log.Info(ctx, "playground-delete", "session-id", id, "cache-key", entry.cacheKey, "unloaded", !stillShared)
-
-	return SessionDeleteResponse{Status: "unloaded"}
+	a.cleanupSession(ctx, p, id, entry)
+	return true
 }
 
 // cacheKeyShared reports whether any remaining session still references
@@ -255,6 +261,10 @@ func (a *app) chatCompletions(ctx context.Context, r *http.Request) web.Encoder 
 		return errs.Errorf(errs.InvalidArgument, "session_id must be a string")
 	}
 
+	return a.chatSession(ctx, a.pool.Kronk, sessionID, raw)
+}
+
+func (a *app) chatSession(ctx context.Context, p sessionPool, sessionID string, raw model.D) web.Encoder {
 	a.mu.Lock()
 	entry, exists := a.sessions[sessionID]
 	a.mu.Unlock()
@@ -267,11 +277,10 @@ func (a *app) chatCompletions(ctx context.Context, r *http.Request) web.Encoder 
 		return errs.Errorf(errs.InvalidArgument, "session is being deleted")
 	}
 
-	krn, found := a.pool.Kronk.GetExisting(entry.cacheKey)
+	krn, found := p.GetExisting(entry.cacheKey)
 	if !found {
-		a.mu.Lock()
-		delete(a.sessions, sessionID)
-		a.mu.Unlock()
+		// Eviction can still restore the model. Prune only after release.
+		a.cleanupSession(ctx, p, sessionID, entry)
 		return errs.Errorf(errs.NotFound, "session expired: %s", sessionID)
 	}
 
@@ -283,19 +292,9 @@ func (a *app) chatCompletions(ctx context.Context, r *http.Request) web.Encoder 
 	if _, err := krn.ChatStreamingHTTP(ctx, web.GetWriter(ctx), d); err != nil {
 		appErr := errs.FromSDK(err)
 
-		// Request exceeded the 29-minute deadline. Clean up the session
-		// so the next automated-test trial starts with a clean slate.
-		// Only invalidate the cache entry for custom (session-scoped)
-		// models; shared models (cacheKey == modelID) may be serving
-		// other sessions and must not be unloaded.
-		if ctx.Err() == context.DeadlineExceeded {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			a.log.Info(ctx, "playground-chat-timeout", "session-id", sessionID, "cache-key", entry.cacheKey)
-			if entry.custom {
-				a.pool.Kronk.Invalidate(entry.cacheKey)
-			}
-			a.mu.Lock()
-			delete(a.sessions, sessionID)
-			a.mu.Unlock()
+			a.closeSession(ctx, p, sessionID, true)
 		}
 
 		if errors.Is(err, kronk.ErrResponseCommitted) {
@@ -316,7 +315,7 @@ func generateSessionID() (string, error) {
 	return "pg-" + hex.EncodeToString(b), nil
 }
 
-func (a *app) cleanupLoop() {
+func (a *app) cleanupLoop(p sessionPool) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 
@@ -326,61 +325,47 @@ func (a *app) cleanupLoop() {
 			return
 		case <-ticker.C:
 			a.mu.Lock()
-			var pending []struct {
-				id       string
-				cacheKey string
-			}
-			for id, entry := range a.sessions {
-				if entry.pendingDelete {
-					pending = append(pending, struct {
-						id       string
-						cacheKey string
-					}{id: id, cacheKey: entry.cacheKey})
-				}
-			}
+			sessions := maps.Clone(a.sessions)
 			a.mu.Unlock()
 
-			for _, p := range pending {
-				krn, found := a.pool.Kronk.GetExisting(p.cacheKey)
-				if found && krn.ActiveStreams() > 0 {
-					continue
-				}
-
-				// Drop the pending session, then unload only if no other
-				// live session still shares the same pooled instance.
-				a.mu.Lock()
-				delete(a.sessions, p.id)
-				stillShared := a.cacheKeyShared(p.cacheKey)
-				a.mu.Unlock()
-
-				if found && !stillShared {
-					a.pool.Kronk.Invalidate(p.cacheKey)
-				}
-			}
-
-			// Prune sessions whose cache entry has been evicted.
-			// Collect candidates under lock, then check cache without holding it.
-			type candidate struct {
-				id       string
-				cacheKey string
-			}
-			var stale []candidate
-			a.mu.Lock()
-			for id, entry := range a.sessions {
-				if !entry.pendingDelete {
-					stale = append(stale, candidate{id: id, cacheKey: entry.cacheKey})
-				}
-			}
-			a.mu.Unlock()
-
-			for _, c := range stale {
-				if _, found := a.pool.Kronk.GetExisting(c.cacheKey); !found {
-					a.mu.Lock()
-					delete(a.sessions, c.id)
-					a.mu.Unlock()
-				}
+			for id, entry := range sessions {
+				a.cleanupSession(context.Background(), p, id, entry)
 			}
 		}
+	}
+}
+
+func (a *app) cleanupSession(ctx context.Context, p sessionPool, id string, entry sessionEntry) {
+	idle, tracked := p.Idle(entry.cacheKey)
+	if tracked && (!entry.pendingDelete || !idle) {
+		return
+	}
+
+	// A private key has no other owner. Keep it pending if admission races
+	// the idle check, unloading fails, or the callback outlives our wait.
+	if tracked && entry.custom {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if err := p.InvalidateSync(cleanupCtx, entry.cacheKey); err != nil {
+			a.log.Warn(ctx, "playground-delete-deferred", "session-id", id, "cache-key", entry.cacheKey, "err", err)
+			return
+		}
+	}
+
+	a.mu.Lock()
+	if a.sessions[id] != entry {
+		a.mu.Unlock()
+		return
+	}
+	delete(a.sessions, id)
+	unloadShared := tracked && !entry.custom && !a.cacheKeyShared(entry.cacheKey)
+	a.mu.Unlock()
+
+	if unloadShared {
+		p.Invalidate(entry.cacheKey)
+	}
+	if entry.pendingDelete {
+		a.log.Info(ctx, "playground-delete", "session-id", id, "cache-key", entry.cacheKey, "unloaded", !tracked || entry.custom || unloadShared)
 	}
 }
 

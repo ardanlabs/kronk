@@ -28,20 +28,8 @@ func Logger(log *logger.Logger) web.MidFunc {
 			resp := next(ctx, r)
 
 			web.OnComplete(ctx, func(deliveryErr error) {
-				statusCode := errs.None
-				err := checkIsError(resp)
-				appErr, ok := errors.AsType[*errs.Error](err)
-				switch {
-				case deliveryErr != nil:
-					statusCode = errs.Internal
-				case ok:
-					statusCode = appErr.Code
-				case err != nil:
-					statusCode = errs.Internal
-				}
-
 				log.Info(ctx, "request completed", "method", r.Method, "path", path, "remoteaddr", r.RemoteAddr,
-					"statuscode", statusCode, "since", time.Since(now).String())
+					"statuscode", completionCode(resp, deliveryErr), "since", time.Since(now).String())
 			})
 
 			return resp
@@ -51,4 +39,41 @@ func Logger(log *logger.Logger) web.MidFunc {
 	}
 
 	return m
+}
+
+func completionCode(resp web.Encoder, deliveryErr error) errs.ErrCode {
+	// Only the direct suppression signal preserves the application outcome.
+	// Errors wrapped by Respond during encoding or writing are failures.
+	switch deliveryErr {
+	case nil, web.ErrResponseSuppressed:
+		err := checkIsError(resp)
+		if appErr, ok := errors.AsType[*errs.Error](err); ok {
+			return appErr.Code
+		}
+		if err != nil {
+			return errs.Internal
+		}
+		if deliveryErr != nil {
+			return errs.Canceled
+		}
+		return errs.None
+	case web.StatusError(http.StatusBadRequest):
+		return errs.InvalidArgument
+	case web.StatusError(http.StatusUnauthorized):
+		return errs.Unauthenticated
+	case web.StatusError(http.StatusForbidden):
+		return errs.PermissionDenied
+	case web.StatusError(http.StatusNotFound):
+		return errs.NotFound
+	case web.StatusError(http.StatusPreconditionFailed):
+		return errs.FailedPrecondition
+	case web.StatusError(http.StatusRequestedRangeNotSatisfiable):
+		return errs.OutOfRange
+	case web.StatusError(http.StatusTooManyRequests):
+		return errs.TooManyRequests
+	case web.StatusError(http.StatusServiceUnavailable):
+		return errs.Unavailable
+	default:
+		return errs.Internal
+	}
 }

@@ -333,11 +333,12 @@ type Config struct {
 // Plan is the immutable decision shared by model loading, context sizing, and
 // runtime controller construction.
 type Plan struct {
-	Mode            Mode
-	Source          Source
-	MTPArchitecture MTPArchitecture
-	MTPArtifact     MTPArtifact
-	NDraft          int
-	LoadMTP         bool
-	Available       bool
+	Mode             Mode
+	Source           Source
+	MTPArchitecture  MTPArchitecture
+	MTPArtifact      MTPArtifact
+	CompanionUnknown bool // Failed probe, not a known incompatible companion.
+	NDraft           int
+	LoadMTP          bool
+	Available        bool
 }

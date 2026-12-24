@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -22,6 +23,45 @@ import (
 	"github.com/ardanlabs/kronk/sdk/tools/devices"
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
+
+func TestPrepareClassicBatchLimits(t *testing.T) {
+	rm, err := resman.New(resman.Config{Snapshot: resman.Snapshot{RAMBytes: 1 << 30}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLlama(nil, nil, nil, rm, devices.Devices{}, false)
+	const last = math.MaxInt32 - model.DefaultPrefillBatchSize - 1
+	for _, tt := range []struct {
+		name    string
+		mode    model.SpeculationMode
+		nDraft  int
+		wantErr bool
+	}{
+		{"last logical batch", model.SpeculationAuto, last, false},
+		{"prefill exceeds batch", model.SpeculationClassic, last + 1, true},
+		{"row count exceeds int32", model.SpeculationAuto, math.MaxInt32, true},
+		{"row count wraps", model.SpeculationClassic, math.MaxInt, true},
+		{"disabled ignores count", model.SpeculationDisabled, math.MaxInt, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := model.Config{
+				ModelFiles: []string{"target.gguf"}, Speculation: tt.mode,
+				PtrDraftModel: &model.DraftModelConfig{ModelFiles: []string{"draft.gguf"}, NDraft: tt.nDraft},
+			}
+			prepared, err := l.Prepare(t.Context(), loader.LoadRequest{Custom: cfg})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Prepare: got %v, wantErr %t", err, tt.wantErr)
+			}
+			if err == nil && tt.mode != model.SpeculationDisabled {
+				cfg = prepared.(model.Config)
+				rows := model.RecurrentStateCopies(cfg, false)
+				if batch, _ := cfg.GenerationBatchSizes(int(rows), false); batch != math.MaxInt32 {
+					t.Errorf("logical batch: got %d, want %d", batch, math.MaxInt32)
+				}
+			}
+		})
+	}
+}
 
 func TestPrepareSpeechConfiguration(t *testing.T) {
 	mdls, err := models.NewWithPaths(t.TempDir())
@@ -153,7 +193,8 @@ func TestPrepareSpeechConfiguration(t *testing.T) {
 	for _, file := range []string{"chat.gguf", "missing.gguf"} {
 		chat := model.Config{ModelFiles: []string{filepath.Join(dir, file)}, PtrContextWindow: new(8192), CacheTypeK: model.GGMLTypeQ8_0}
 		prepared, err := l.Prepare(t.Context(), loader.LoadRequest{Custom: chat})
-		if err != nil || !reflect.DeepEqual(prepared, chat) {
+		want, resolveErr := model.ResolveCompanionConfig(t.Context(), log, chat)
+		if resolveErr != nil || err != nil || !reflect.DeepEqual(prepared, want) {
 			t.Fatalf("non-speech settings changed: got %+v, %v", prepared, err)
 		}
 	}
@@ -846,6 +887,7 @@ func TestPlanReservesCalculatorDeviceResults(t *testing.T) {
 		write(value)
 	}
 	path := filepath.Join(dir, "placement.gguf")
+	targetSize := int64(header.Len())
 	if err := os.WriteFile(path, header.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -859,6 +901,70 @@ func TestPlanReservesCalculatorDeviceResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("draft ignores target cache overrides", func(t *testing.T) {
+		rm, err := resman.New(resman.Config{Snapshot: resman.Snapshot{Devices: []resman.Device{{Name: "CUDA0", Type: "gpu_cuda", TotalBytes: 1 << 30}}, RAMBytes: 8 << 30}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := newLlama(log, mdls, nil, rm, devices.Devices{}, false)
+		cfg := base
+		cfg.Devices = []string{"CUDA0"}
+		cfg.PtrDraftModel = &model.DraftModelConfig{ModelFiles: []string{path}, Devices: []string{"CUDA0"}}
+		var want resman.PlanRequest
+		if err := l.additionalMemory(&want, cfg, calcCfg, result); err != nil {
+			t.Fatal(err)
+		}
+		host := calcCfg
+		host.TypeK, host.TypeV = model.GGMLTypeQ8_0.ToVRAMType(), model.GGMLTypeQ8_0.ToVRAMType()
+		host.BytesPerElement, host.KVCacheOnCPU = 1, true
+		var got resman.PlanRequest
+		if err := l.additionalMemory(&got, cfg, host, result); err != nil {
+			t.Fatal(err)
+		}
+		if len(want.DeviceBytes) == 0 || !reflect.DeepEqual(got, want) {
+			t.Fatalf("draft reservation: got %+v, want %+v", got, want)
+		}
+	})
+	t.Run("draft experts follow draft layers", func(t *testing.T) {
+		// Extend the target header with a single routed expert tensor. The
+		// target's CPU expert policy must not move draft weights to RAM.
+		binary.LittleEndian.PutUint64(header.Bytes()[8:], 1)
+		binary.LittleEndian.PutUint64(header.Bytes()[16:], 7)
+		for key, n := range map[string]uint32{"expert_count": 8, "expert_used_count": 2} {
+			writeString("qwen3." + key)
+			write(gguf.MetadataValueTypeUInt32)
+			write(n)
+		}
+		writeString("blk.3.ffn_up_exps.weight")
+		write(uint32(3))
+		write([3]uint64{1024, 1024, 8})
+		write(uint32(0)) // F32
+		write(uint64(0))
+		draft := filepath.Join(dir, "experts.gguf")
+		if err := os.WriteFile(draft, header.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		const expertBytes = 32 << 20
+		if err := os.Truncate(draft, expertBytes+4096); err != nil {
+			t.Fatal(err)
+		}
+		rm, err := resman.New(resman.Config{Snapshot: resman.Snapshot{Devices: []resman.Device{{Name: "CUDA0", Type: "gpu_cuda", TotalBytes: 1 << 30}}, RAMBytes: 8 << 30}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := newLlama(log, mdls, nil, rm, devices.Devices{}, false)
+		cfg := base
+		cfg.Devices = []string{"CUDA0"}
+		cfg.PtrMoE = &model.MoEConfig{Mode: model.MoEModeExpertsCPU}
+		cfg.PtrDraftModel = &model.DraftModelConfig{ModelFiles: []string{draft}, Devices: []string{"CUDA0"}}
+		var plan resman.PlanRequest
+		if err := l.additionalMemory(&plan, cfg, calcCfg, result); err != nil {
+			t.Fatal(err)
+		}
+		if plan.RAMBytes >= expertBytes || plan.VRAMBytes < expertBytes {
+			t.Fatalf("got %+v, want expert weights on CUDA0", plan)
+		}
+	})
 	for _, tt := range []struct {
 		name     string
 		cfg      model.Config
@@ -875,9 +981,9 @@ func TestPlanReservesCalculatorDeviceResults(t *testing.T) {
 		{"single GPU honors main within reordered list", model.Config{Devices: []string{"CUDA1", "CUDA0"}, PtrMainGPU: new(1), PtrSplitMode: new(model.SplitModeNone)}, false, 1 << 30,
 			map[string]int64{"CUDA0": result.TotalVRAM}, result.TotalSystemRAMEst, nil},
 		{"independent draft and projector devices", model.Config{Devices: []string{"CUDA0"}, ProjFile: path, ProjDevice: "CUDA1", PtrDraftModel: &model.DraftModelConfig{ModelFiles: []string{path}, Devices: []string{"CUDA1"}}}, false, 1 << 30,
-			map[string]int64{"CUDA0": result.TotalVRAM, "CUDA1": result.TotalVRAM + int64(header.Len())}, 2 * result.TotalSystemRAMEst, nil},
+			map[string]int64{"CUDA0": result.TotalVRAM, "CUDA1": result.TotalVRAM + targetSize}, 2 * result.TotalSystemRAMEst, nil},
 		{"default projector independent of target", model.Config{Devices: []string{"CUDA1"}, ProjFile: path}, false, 1 << 30,
-			map[string]int64{"CUDA1": result.TotalVRAM, "CUDA0": int64(header.Len())}, result.TotalSystemRAMEst, nil},
+			map[string]int64{"CUDA1": result.TotalVRAM, "CUDA0": targetSize}, result.TotalSystemRAMEst, nil},
 		{"CPU model on discrete system", model.Config{PtrNGpuLayers: new(-1)}, false, 1 << 30,
 			map[string]int64{}, result.TotalVRAM + result.TotalSystemRAMEst, nil},
 		{"compute alone exceeds main GPU", model.Config{Devices: []string{"CUDA1", "CUDA0"}, TensorSplit: []float32{1, 3}, PtrMainGPU: new(1)}, false, result.ComputeBufferEst - 1,

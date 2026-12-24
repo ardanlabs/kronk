@@ -320,13 +320,15 @@ including form fields and multipart headers. The total request timeout is
 `--inference-timeout` / `KRONK_WEB_INFERENCE_TIMEOUT` (default `60m`).
 
 WAV, MP3 and FLAC need no external decoder. Other formats, including WebM/Opus,
-MP4/AAC, OGG and M4A, require `ffmpeg` on the **server's PATH**. This applies
+raw AAC (ADTS), MP4/AAC, OGG and M4A, require `ffmpeg` on the **server's PATH**. This applies
 to browser recordings in those formats, even if the browser plays them locally.
 Audio is converted to 16 kHz mono. The decoded limit is 26,214,400 samples
 (about 27 minutes 18 seconds), even if the compressed file fits the upload
-limit. Split longer recordings before uploading. Malformed audio and audio
-over the decoded limit return HTTP 400. For SDK callers using `DecodeChannels`,
-the same sample limit applies across all returned channels combined.
+limit. Split longer recordings before uploading. Malformed or oversized audio
+returns HTTP 400. This includes nonfinite float WAV samples and FLAC recordings
+whose decoded length disagrees with a declared, nonzero sample count.
+For SDK callers using `DecodeChannels`, the same sample limit applies across
+all returned channels combined. A mono MP3 counts as one channel.
 
 | Field                       | Required | Purpose |
 | --------------------------- | -------- | ------- |

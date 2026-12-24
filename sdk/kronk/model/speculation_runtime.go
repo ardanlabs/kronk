@@ -1,7 +1,9 @@
 package model
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	classicengine "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation/classic"
@@ -54,7 +56,7 @@ func (e *batchEngine) SlotActive(slotID int) bool {
 
 func (e *batchEngine) SlotNeedsDraftPrefill(slotID int) bool {
 	s := e.slots[slotID]
-	return s.prefillDone && s.draftPrefillNeeded
+	return s.prefillDone && s.draftPrefillNeeded && e.classicSamplingSupported(s.job.params)
 }
 
 func (e *batchEngine) PrefillDraft(slotID int) error {
@@ -64,10 +66,20 @@ func (e *batchEngine) PrefillDraft(slotID int) error {
 
 func (e *batchEngine) CanSpeculate(slotID int) bool {
 	s := e.slots[slotID]
-	if e.model.cfg.speculationPlan.Source == speculationSourceClassic && !independentDraftSamplingSupported(s.job.params) {
+	if e.model.cfg.speculationPlan.Source == speculationSourceClassic && !e.classicSamplingSupported(s.job.params) {
 		return false
 	}
 	return e.model.draft != nil && !s.draftPrefillNeeded && s.draftNPast > 0 && (!e.model.cfg.speculationPlan.MTP() || !s.mtp.Disabled)
+}
+
+func (e *batchEngine) classicSamplingSupported(p Params) bool {
+	// llama.cpp probes backend sampler registration with 128K logits. Top-k
+	// must fit both that probe and the matched target/draft vocabulary.
+	const probeWidth = 128 * 1024
+	if p.Temperature != 0 && int(p.TopK) > min(probeWidth, len(e.model.draft.core().targetProbs)) {
+		return false
+	}
+	return independentDraftSamplingSupported(p)
 }
 
 func independentDraftSamplingSupported(p Params) bool {
@@ -92,6 +104,33 @@ func (e *batchEngine) ClassicGenerationInput(slotID int) (classicengine.Generati
 	return classicengine.GenerationInput{
 		State:    &s.classic,
 		MaxDraft: e.maxDraftForSlot(s, draft.nDraft),
+		Replay: func(inputs []llama.Token) error {
+			// No output rows: even a still-registered backend sampler must not
+			// draw from the replayed prefix.
+			batch := draft.batch
+			if batch == nil || batch.capacity <= 0 {
+				return errors.New("invalid draft replay batch")
+			}
+			for chunk := range slices.Chunk(inputs, batch.capacity) {
+				if err := s.job.ctx.Err(); err != nil {
+					return err
+				}
+				batch.clear()
+				for i, token := range chunk {
+					pos := s.draftNPast + llama.Pos(i)
+					if _, err := batch.addToken(token, pos, s.seqIDs, extendedBatchOutputNone); err != nil {
+						return fmt.Errorf("add draft input at pos %d: %w", pos, err)
+					}
+				}
+				ret, err := batch.process(llama.ProcessTypeDecode)
+				if err != nil || ret != 0 {
+					s.draftCachedTokens = s.draftCachedTokens[:0]
+					return fmt.Errorf("decode draft inputs at pos %d: %w", s.draftNPast, decodeError(ret, err))
+				}
+				s.draftNPast += llama.Pos(len(chunk))
+			}
+			return nil
+		},
 		Generate: func(count int) (classicengine.GenerationResult, error) {
 			return e.generateClassicDraft(s, count)
 		},
