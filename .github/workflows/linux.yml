@@ -256,4 +256,8 @@ jobs:
           go test -v -count=1 -timeout 20m -run '^(TestSuite|TestSuiteMultiSlot)$' ./sdk/kronk/tests/mtp
           go test -v -count=1 -timeout 20m -run '^(TestSuite|TestSuiteMultiSlot)$' ./sdk/kronk/tests/gemma4mtp
           go test -v -count=1 -timeout 20m -run '^(TestSuite|TestSuiteMultiSlot)$' ./sdk/kronk/tests/inkling2
-          go test -v -count=1 -timeout 20m ./sdk/kronk/tests/qwen4
+          # Radeon/RADV: since llama.cpp b13628 (ggml-org/llama.cpp#27332), Qwen4
+          # answers ZULU instead of DELTA in the serial isolation baseline with IMC and MTP.
+          qwen4_isolation='^(TestSuite|TestSuiteMultiSlot)$/^Active$/^Isolation$'
+          go test -v -count=1 -timeout 20m -skip "$qwen4_isolation" ./sdk/kronk/tests/qwen4
+          GGML_VK_DISABLE_COOPMAT=1 go test -v -count=1 -timeout 20m -run "$qwen4_isolation" ./sdk/kronk/tests/qwen4
