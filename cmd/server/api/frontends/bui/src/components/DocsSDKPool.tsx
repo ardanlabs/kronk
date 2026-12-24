@@ -278,7 +278,7 @@ export default function DocsSDKPool() {
               <pre className="code-block">
                 <code>func (p *Pool) GetExisting(key string) (*kronk.Kronk, bool)</code>
               </pre>
-              <p className="doc-description">GetExisting returns a pooled model if it exists, without creating one.</p>
+              <p className="doc-description">GetExisting returns a pooled model if it exists, without creating one. A hit refreshes the idle timeout.</p>
             </div>
 
             <div className="doc-section" id="method-pool-imcsessions">
@@ -295,6 +295,14 @@ export default function DocsSDKPool() {
                 <code>func (p *Pool) IMCSystemCaches() []IMCSystemCacheDetail</code>
               </pre>
               <p className="doc-description">IMCSystemCaches returns System cache pool entries for loaded models.</p>
+            </div>
+
+            <div className="doc-section" id="method-pool-idle">
+              <h4>Pool.Idle</h4>
+              <pre className="code-block">
+                <code>func (p *Pool) Idle(key string) (idle, tracked bool)</code>
+              </pre>
+              <p className="doc-description">Idle reports whether key is cached without active streams and whether the pool still tracks it, without refreshing its idle timeout. An evicting model is tracked but not idle until restored or released.</p>
             </div>
 
             <div className="doc-section" id="method-pool-invalidate">
@@ -455,6 +463,7 @@ export default function DocsSDKPool() {
                 <li><a href="#method-pool-getexisting">Pool.GetExisting</a></li>
                 <li><a href="#method-pool-imcsessions">Pool.IMCSessions</a></li>
                 <li><a href="#method-pool-imcsystemcaches">Pool.IMCSystemCaches</a></li>
+                <li><a href="#method-pool-idle">Pool.Idle</a></li>
                 <li><a href="#method-pool-invalidate">Pool.Invalidate</a></li>
                 <li><a href="#method-pool-invalidatesync">Pool.InvalidateSync</a></li>
                 <li><a href="#method-pool-modelconfig">Pool.ModelConfig</a></li>

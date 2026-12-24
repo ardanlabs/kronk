@@ -280,9 +280,16 @@ func (p *Pool) ResolvedKronkConfig(modelID string) (model.Config, error) {
 }
 
 // GetExisting returns a pooled model if it exists, without creating
-// one.
+// one. A hit refreshes the idle timeout.
 func (p *Pool) GetExisting(key string) (*kronk.Kronk, bool) {
 	return p.engine.GetExisting(key)
+}
+
+// Idle reports whether key is cached without active streams and whether the
+// pool still tracks it, without refreshing its idle timeout. An evicting model
+// is tracked but not idle until restored or released.
+func (p *Pool) Idle(key string) (idle, tracked bool) {
+	return p.engine.Idle(key)
 }
 
 // Invalidate removes a single entry from the pool, triggering unload.
