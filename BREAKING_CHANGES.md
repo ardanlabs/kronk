@@ -23,6 +23,7 @@
   - [Malina Model Bundles](#v1335-malina-model-bundles)
   - [Malina Upscaler Unload](#v1335-malina-upscaler-unload)
   - [Tool Choice and Responses Output](#v1335-tool-choice-and-responses-output)
+  - [Prompt and Sampling Controls](#v1335-prompt-and-sampling-controls)
 - [v1.33.4](#v1334)
   - [IMC Rollback Forks](#v1334-imc-rollback-forks)
   - [Dedicated GPU Memory Budget](#v1334-dedicated-gpu-memory-budget)
@@ -323,6 +324,27 @@ object encoded in a string, including `"{}"` for no arguments.
 Read `output` by item type rather than position. Empty output is `[]` instead
 of `null` or a placeholder message. Reasoning and message items follow the
 order in which their text first appears.
+
+### v1.33.5: Prompt and Sampling Controls
+
+Send finite sampling values, a string for an active `grammar`, and exactly
+`1` if supplying `n`. Tokenization requires JSON booleans for `apply_template`
+and, when templating is enabled, `add_generation_prompt`. Requests that relied
+on invalid values being ignored or rounded now receive HTTP 400.
+
+Templated token counts now include Chat's model defaults. Set
+`add_generation_prompt` explicitly to override the configured assistant prefix.
+Custom media templates must render each attachment exactly once.
+
+On Responses, `max_output_tokens` now wins over `max_completion_tokens` as
+well as `max_tokens`. Send only `max_output_tokens` to avoid ambiguity. Put
+`input_text` and `input_image` parts inside message `content` when sending
+conversation history. Mixed top-level input no longer drops items silently.
+
+`repeat_last_n: -1` now applies penalties across the context. Use `0` to
+disable the window. Adaptive-P now makes the final token selection when
+enabled. Set `adaptive_p_target` to `0` to use the ordinary sampler. Regenerate
+seeded baselines that used either setting.
 
 ## v1.33.4
 

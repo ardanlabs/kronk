@@ -27,11 +27,15 @@ func (m *Model) toSampler(ctx context.Context, p Params, seeds samplingSeeds) ll
 
 	// The sampler order below matches llama.cpp's common_sampler_init default
 	// pipeline: model suppress-token bias → Penalties → DRY → top-k → top-p →
-	// min-p → XTC → Temperature → dist. This ordering is critical for tool
-	// calling stability.
+	// min-p → XTC → Temperature → Adaptive-P or dist. Adaptive-P must be the
+	// final selector so its history tracks the token actually accepted.
 
 	if penaltiesEnabled(p) {
 		order++
+		// Native penalties clamp negative windows to zero (disabled).
+		if p.RepeatLastN == -1 {
+			p.RepeatLastN = int32(m.cfg.ContextWindow())
+		}
 		llama.SamplerChainAdd(sampler, llama.SamplerInitPenalties(llama.VocabNTokens(m.vocab), p.RepeatLastN, p.RepeatPenalty, p.FrequencyPenalty, p.PresencePenalty))
 		m.log(ctx, "sampler-chain", "order", order, "sampler", "penalties", "repeat_last_n", p.RepeatLastN, "repeat_penalty", fmt.Sprintf("%.2f", p.RepeatPenalty), "frequency_penalty", fmt.Sprintf("%.2f", p.FrequencyPenalty), "presence_penalty", fmt.Sprintf("%.2f", p.PresencePenalty))
 	}
@@ -64,17 +68,17 @@ func (m *Model) toSampler(ctx context.Context, p Params, seeds samplingSeeds) ll
 		m.log(ctx, "sampler-chain", "order", order, "sampler", "xtc", "probability", fmt.Sprintf("%.2f", p.XtcProbability), "threshold", fmt.Sprintf("%.2f", p.XtcThreshold), "min_keep", p.XtcMinKeep)
 	}
 
-	if p.AdaptivePTarget > 0 {
-		order++
-		llama.SamplerChainAdd(sampler, llama.SamplerInitAdaptiveP(p.AdaptivePTarget, p.AdaptivePDecay, seeds.targetAdaptiveP))
-		m.log(ctx, "sampler-chain", "order", order, "sampler", "adaptive-p", "target", fmt.Sprintf("%.2f", p.AdaptivePTarget), "decay", fmt.Sprintf("%.2f", p.AdaptivePDecay))
-	}
-
 	order++
 	llama.SamplerChainAdd(sampler, llama.SamplerInitTempExt(p.Temperature, 0, 1.0))
 	m.log(ctx, "sampler-chain", "order", order, "sampler", "temperature", "temp", fmt.Sprintf("%.2f", p.Temperature))
 
 	order++
+	if p.AdaptivePTarget > 0 {
+		llama.SamplerChainAdd(sampler, llama.SamplerInitAdaptiveP(p.AdaptivePTarget, p.AdaptivePDecay, seeds.targetAdaptiveP))
+		m.log(ctx, "sampler-chain", "order", order, "sampler", "adaptive-p", "target", fmt.Sprintf("%.2f", p.AdaptivePTarget), "decay", fmt.Sprintf("%.2f", p.AdaptivePDecay))
+		return sampler
+	}
+
 	llama.SamplerChainAdd(sampler, llama.SamplerInitDist(seeds.targetDist))
 	m.log(ctx, "sampler-chain", "order", order, "sampler", "dist")
 
@@ -82,11 +86,11 @@ func (m *Model) toSampler(ctx context.Context, p Params, seeds samplingSeeds) ll
 }
 
 func penaltiesEnabled(p Params) bool {
-	return p.RepeatPenalty != 1.0 || p.FrequencyPenalty != 0 || p.PresencePenalty != 0
+	return (p.RepeatLastN > 0 || p.RepeatLastN == -1) && (p.RepeatPenalty != 1.0 || p.FrequencyPenalty != 0 || p.PresencePenalty != 0)
 }
 
 func dryEnabled(p Params) bool {
-	return p.DryMultiplier > 0
+	return p.DryPenaltyLast != 0 && p.DryMultiplier > 0
 }
 
 func samplerPromptRequired(p Params) bool {

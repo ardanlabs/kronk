@@ -28,6 +28,10 @@ request formats, tool selection, and streaming events.
 
 #### Which value applies?
 
+Sampling values must be finite and fit the parameter's numeric type. Kronk
+rejects `"NaN"`, `"Inf"` and values that overflow a 32-bit float, such as
+`1e100` for `temperature`.
+
 For each sampling parameter, start at the top and use the first applicable
 value. The **baseline** in each table is the fallback, so two models can
 behave differently with the same request.
@@ -181,7 +185,8 @@ exclusion.
 
 Adaptive-P adjusts sampling as generation proceeds to favor tokens near a
 target probability. Use it when you want to control how predictable the
-continuation is over time. Both fields are request-only.
+continuation is over time. When enabled, Adaptive-P selects the token after
+temperature scaling, replacing the usual random draw. Both fields are request-only.
 
 | JSON key            | Type   | Baseline | Behavior                                                       |
 | ------------------- | ------ | -------- | -------------------------------------------------------------- |
@@ -204,7 +209,7 @@ the corresponding penalty strength. MTP has different restrictions. See
 | API              | Preferred integer field | Behavior                                                                                                 |
 | ---------------- | ----------------------- | -------------------------------------------------------------------------------------------------------- |
 | Chat Completions | `max_completion_tokens` | Overrides `max_tokens`. Reaching the limit gives `finish_reason: "length"`.                              |
-| Responses        | `max_output_tokens`     | Overrides `max_tokens`. Reaching the limit gives `status: "incomplete"` with reason `max_output_tokens`. |
+| Responses        | `max_output_tokens`     | Overrides `max_completion_tokens` and `max_tokens`. Reaching the limit gives `status: "incomplete"` with reason `max_output_tokens`. |
 | Messages         | `max_tokens`            | Required and positive. Reaching the limit gives `stop_reason: "max_tokens"`.                             |
 
 On Chat Completions and Responses, an omitted or nonpositive limit uses the
@@ -336,6 +341,9 @@ from highest to lowest priority is:
 3. `response_format`.
 4. `text.format` on Responses.
 
+When `grammar` takes precedence, supply it as a string. If the grammar leaves
+no token available after model suppression, generation fails for that request.
+
 For example, `response_format: {"type":"text"}` alone does not clear an
 inherited grammar. Send `"grammar": ""` to clear it for that request. On
 Responses, `text.format` must still be valid even if another control wins.
@@ -415,8 +423,10 @@ you explicitly set it to `false`.
 }
 ```
 
-Streaming responses attach these entries to individual chunks. Non-streaming
-responses collect them in the final choice. An example entry from
+Streaming responses attach log probabilities to text chunks. If a UTF-8
+character spans several tokens, the chunk reports only the token that
+completed the character. Use a non-streaming request to collect the individual
+token probabilities in the final choice. An example entry from
 `choices[0].logprobs.content` is:
 
 ```json

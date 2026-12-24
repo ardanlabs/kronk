@@ -72,6 +72,9 @@ func Test_API(t *testing.T) {
 		msgsToolRoundTrip(t, test, tokens["messages"])
 	})
 	test.Run(t, tokenize200(tokens), "tokenize-200")
+	t.Run("tokenize-errors", func(t *testing.T) {
+		tokenizeErrors(t, test, tokens["tokenize"])
+	})
 	t.Run("chat-transport-qwen3", func(t *testing.T) {
 		chatTransport(t, test, tokens["chat-completions"], qwen3ModelID, 1)
 	})

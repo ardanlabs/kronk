@@ -90,6 +90,7 @@ func (m *Model) processIMCMediaPlans(ctx context.Context, d D, actual, stable pr
 		case len(extension) == 0 && stable.equal(cache.promptPlan):
 			matchKind = "exact"
 			matchReason = "logical-plan-equal"
+			result.imcNewTotalCached = cache.totalTokensCached
 		case extensionHasMedia:
 			matchKind = "media-append"
 			if cache.hasMedia {

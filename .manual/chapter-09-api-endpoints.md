@@ -287,8 +287,13 @@ you want to allow more calls. To select a specific declared function, set
 }
 ```
 
-It also accepts an array of input messages for conversations. A non-streaming
-response places generated messages or function calls in `output`. Tools use
+For conversations, send an array of messages, reasoning items, function calls
+and call results. For a single user turn, you can instead send a flat array of
+`input_text` and `input_image` parts. To include those parts alongside history,
+put them in a message's `content` array. Mixing parts and history items at the
+top level returns HTTP 400.
+
+A non-streaming response places generated messages or function calls in `output`. Tools use
 Responses-style tool definitions. `tool_choice` accepts `"none"`, `"auto"`,
 or `"required"`. Select a specific function with the Responses form
 `{"type":"function","name":"get_weather"}`. The same selection rules apply as
@@ -370,9 +375,9 @@ The HTTP body must contain exactly one JSON document; trailing whitespace is
 allowed, but additional values or garbage are rejected. Numeric schema values
 retain their JSON precision when decoded by the model server.
 
-Use `max_output_tokens` to set the Responses output limit. `max_tokens` remains
-available as a compatibility alias, but `max_output_tokens` wins when both are
-present. As a Kronk extension, `stop` accepts a string or an array of up to four
+Use `max_output_tokens` to set the Responses output limit. It takes precedence
+over both compatibility aliases, `max_completion_tokens` and `max_tokens`,
+in that order. As a Kronk extension, `stop` accepts a string or an array of up to four
 strings and ends generation when one is encountered; the matched sequence is
 omitted from the output. When the output-token limit is reached, the response
 has `status: "incomplete"`, `completed_at: null`, and:
@@ -832,10 +837,11 @@ LFM3 d1 model run one at a time.
 }
 ```
 
-`apply_template` defaults to `false`. When enabled, Kronk wraps the input as a
-user message and includes chat-template overhead in the count.
-`add_generation_prompt` controls the assistant prefix when the template is
-applied and defaults to `true`.
+`apply_template` defaults to `false` for a raw count. When enabled, Kronk
+counts a single user message with the model's Chat template defaults,
+including thinking and reasoning effort. Set `add_generation_prompt` to
+override the model's assistant prefix setting, which defaults to `true`.
+Use JSON booleans for both flags. Raw counts ignore `add_generation_prompt`.
 
 ```json
 {

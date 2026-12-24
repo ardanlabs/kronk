@@ -1024,7 +1024,7 @@ export default function DocsSDKModel() {
 	// DryMultiplier controls the DRY (Don't Repeat Yourself) sampler which
 	// penalizes n-gram pattern repetition. 0.8 - Light repetition penalty,
 	// 1.0–1.5 - Moderate (typical starting point), 2.0–3.0 - Aggressive.
-	// Default is 1.05.
+	// Default is 0 (disabled). A nonpositive request uses the configured default.
 	DryMultiplier float32 \`json:"dry_multiplier"\`
 
 	// DryPenaltyLast limits how many recent tokens DRY considers. A value of 0
@@ -1080,9 +1080,8 @@ export default function DocsSDKModel() {
 	// chat template determines its default.
 	ReasoningEffort string \`json:"reasoning_effort"\`
 
-	// RepeatLastN specifies how many recent tokens to consider when applying
-	// the repetition penalty. A larger value considers more context but may be
-	// slower. Default is 64.
+	// RepeatLastN limits the history for repeat, frequency and presence penalties.
+	// A request of 0 disables them and -1 uses the full context. Default is 64.
 	RepeatLastN int32 \`json:"repeat_last_n"\`
 
 	// RepeatPenalty applies a penalty to tokens that have already appeared in
@@ -1091,9 +1090,10 @@ export default function DocsSDKModel() {
 	// strong). Default is 1.0 which turns it off.
 	RepeatPenalty float32 \`json:"repeat_penalty"\`
 
-	// Seed initializes sampling randomness. Nil reuses a matched IMC session's
-	// seed or generates one; any non-nil value, including 0, requests repeatable
-	// sampling and becomes the session's retained seed.
+	// Seed initializes sampling randomness. An explicit request seed, including
+	// zero, takes precedence over a matched IMC session's seed, then the configured
+	// seed, then a generated seed. Only an attached session retains the selected
+	// seed. A read-only fork never changes the original session's seed.
 	Seed *uint32 \`json:"seed,omitempty"\`
 
 	// Stop contains sequences that terminate generation.
@@ -1110,15 +1110,13 @@ export default function DocsSDKModel() {
 	// leaves the choice to the chat template unless a grammar disables thinking.
 	Thinking string \`json:"enable_thinking"\`
 
-	// TopK limits the pool of possible next tokens to the K number of most
-	// probable tokens. If a model predicts 10,000 possible next tokens, setting
-	// top_k to 50 means only the 50 tokens with the highest probabilities are
-	// considered for selection (after temperature scaling). Default is 20.
+	// TopK keeps the K most probable tokens before temperature scaling.
+	// Default is 20.
 	TopK int32 \`json:"top_k"\`
 
 	// TopLogprobs specifies how many of the most likely tokens to return at
-	// each position, along with their log probabilities. Must be between 0 and
-	// 5. Setting this to a value > 0 implicitly enables logprobs. Default is 0.
+	// each position, along with their log probabilities. Integer requests are
+	// clamped to 0–5. Positive values implicitly enable logprobs. Default is 0.
 	TopLogprobs int \`json:"top_logprobs"\`
 
 	// TopP, also known as nucleus sampling, works differently than top_k by
@@ -2686,8 +2684,8 @@ export default function DocsSDKModel() {
                 <code>func (m *Model) Tokenize(ctx context.Context, d D) (TokenizeResponse, error)</code>
               </pre>
               <p className="doc-description">Tokenize returns the token count for a text input.</p>
-              <p className="doc-description">Supported options in d: - input (string): the text to tokenize (required) - apply_template (bool): if true, wrap input as a user message and apply the model's chat template before tokenizing (default: false) - add_generation_prompt (bool): when apply_template is true, controls whether the assistant role prefix is appended to the prompt (default: true)</p>
-              <p className="doc-description">When apply_template is true, the returned count includes all template overhead (role markers, separators, generation prompt). This reflects the actual number of tokens that would be fed to the model.</p>
+              <p className="doc-description">Supported options in d: - input (string): the text to tokenize (required) - apply_template (bool): if true, wrap input as a user message and apply the model's chat template before tokenizing (default: false) - add_generation_prompt (bool): when apply_template is true, controls whether the assistant role prefix is appended (model default, otherwise true)</p>
+              <p className="doc-description">Templated counts use Chat's configured template arguments, thinking and reasoning effort for a single user message. Raw counts ignore the prefix flag.</p>
             </div>
 
             <div className="doc-section" id="method-model-unload">
@@ -3075,8 +3073,7 @@ export default function DocsSDKModel() {
 	DefTopK int32 = 20
 
 	// DefTopLogprobs specifies how many of the most likely tokens to return at each
-	// position, along with their log probabilities. Must be between 0 and 5.
-	// Setting this to a value > 0 implicitly enables logprobs.
+	// position, along with their log probabilities. Requests are clamped to 0–5.
 	DefTopLogprobs = 0
 
 	// DefTopP, also known as nucleus sampling, works differently than top_k by

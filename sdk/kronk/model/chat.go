@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -240,12 +241,9 @@ func (m *Model) prepareTextBudget(ctx context.Context, prepared *preparedChat) e
 		return nil
 	}
 
-	if prepared.cache.imcTokenPlan {
-		prepared.textTokens = prepared.cache.imcSamplerPromptTokens
-	} else {
-		prepared.textTokens = llama.Tokenize(m.vocab, prepared.prompt.text, m.addBOSToken, true)
-	}
-
+	// The complete render owns the budget even when the stable render was
+	// not a prefix. Never retry an empty tokenization or budget only the tail.
+	prepared.textTokens = prepared.cache.imcSamplerPromptTokens
 	if len(prepared.textTokens) == 0 {
 		return fmt.Errorf("%w: rendered prompt has no tokens", ErrInvalidRequest)
 	}
@@ -330,12 +328,15 @@ func (m *Model) prepareContext(ctx context.Context, d D) (D, string, error) {
 
 	// If the model supports media but this request has no media content,
 	// treat it as text so caching (IMC) can operate.
-	mediaType, _, _, _ := detectMediaContent(d)
+	mediaType, structured, msgs, err := detectMediaContent(d)
+	if err != nil {
+		return nil, ObjectChatUnknown, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
 	if mediaType == MediaTypeNone {
 		return m.prepareTextContext(d), ObjectChatText, nil
 	}
 
-	d, err := m.prepareMediaContext(ctx, d)
+	d, err = m.prepareMediaContext(d, mediaType, structured, msgs)
 	if err != nil {
 		return nil, ObjectChatUnknown, err
 	}
@@ -359,15 +360,12 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 	cachingEnabled := !params.IMCIgnore && m.cfg.IncrementalCache() &&
 		(object == ObjectChatText || (object == ObjectChatMedia && m.projFile != "" && !params.IMCReadOnly))
 
-	// Each distinct render needs its own top-level map because Jinja injects
-	// request defaults. Nested request data remains read-only.
 	if cachingEnabled {
-		actualD := maps.Clone(d)
-		actualPrompt, actualMedia, err := m.createPrompt(ctx, actualD)
+		actualPrompt, actualMedia, err := m.createPrompt(ctx, d)
 		if err != nil {
 			return renderedPrompt{}, nil, cache, fmt.Errorf("chat-streaming: render complete actual prompt: %w", err)
 		}
-		stableD, stablePrompt, stableMedia := actualD, actualPrompt, actualMedia
+		stableD, stablePrompt, stableMedia := d, actualPrompt, actualMedia
 		if d["add_generation_prompt"] != false {
 			stableD = maps.Clone(d)
 			stableD["add_generation_prompt"] = false
@@ -381,13 +379,14 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 			system := m.imcSystemTokens(ctx, stableD)
 			cache = m.processIMCMediaTokenPlan(ctx, d, actualPrompt, stablePrompt, actualMedia, stableMedia, system, requestStart)
 		} else {
-			actual := llama.Tokenize(m.vocab, actualPrompt.text, m.addBOSToken, true)
+			actual := slices.Clip(llama.Tokenize(m.vocab, actualPrompt.text, m.addBOSToken, true))
 			stable := actual
 			if stablePrompt.text != actualPrompt.text {
 				stable = llama.Tokenize(m.vocab, stablePrompt.text, m.addBOSToken, true)
 			}
 			if params.IMCReadOnly {
 				cache.modifiedD = d
+				cache.imcSamplerPromptTokens = actual
 				if len(actualMedia) != 0 || len(stableMedia) != 0 || len(actual) == 0 || !tokensHavePrefix(actual, stable) {
 					return actualPrompt, actualMedia, cache, nil
 				}
@@ -396,7 +395,6 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 					cache.imcExpectedRenderHash, _ = m.imcRenderFingerprint(d, dMessages(d))
 				}
 				cache.imcTokenPlan = true
-				cache.imcSamplerPromptTokens = actual
 				cache.imcTailTokens = actual
 				return actualPrompt, actualMedia, cache, nil
 			}
@@ -418,6 +416,9 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 	prompt, media, err := m.createPrompt(ctx, d)
 	if err != nil {
 		return renderedPrompt{}, nil, cache, fmt.Errorf("chat-streaming: unable to apply jinja template: %w", err)
+	}
+	if object == ObjectChatText {
+		cache.imcSamplerPromptTokens = slices.Clip(llama.Tokenize(m.vocab, prompt.text, m.addBOSToken, true))
 	}
 
 	return prompt, media, cache, nil
@@ -565,16 +566,7 @@ func (*Model) prepareTextContext(d D) D {
 	return d
 }
 
-func (m *Model) prepareMediaContext(ctx context.Context, d D) (D, error) {
-	mediaType, isOpenAIFormat, msgs, err := detectMediaContent(d)
-	if err != nil {
-		return nil, fmt.Errorf("prepare-media-context: %w", err)
-	}
-
-	if mediaType != MediaTypeNone && m.projFile == "" {
-		return nil, fmt.Errorf("prepare-media-context: media detected in request but model does not support media processing")
-	}
-
+func (m *Model) prepareMediaContext(d D, mediaType MediaType, isOpenAIFormat bool, msgs chatMessages) (D, error) {
 	// Capabilities are captured at load time. Per-request processing contexts
 	// are created and freed by each slot.
 	if m.mtmdMetaCtx == 0 {
@@ -593,15 +585,13 @@ func (m *Model) prepareMediaContext(ctx context.Context, d D) (D, error) {
 		}
 	}
 
-	switch {
-	case isOpenAIFormat:
-		d, err = toMediaMessage(d, msgs)
-		if err != nil {
-			return nil, fmt.Errorf("prepare-media-context: unable to convert document to media message: %w", err)
-		}
+	if !isOpenAIFormat {
+		return convertPlainBase64ToBytes(d, msgs), nil
+	}
 
-	case mediaType != MediaTypeNone:
-		d = convertPlainBase64ToBytes(d)
+	d, err := toMediaMessage(d, msgs)
+	if err != nil {
+		return nil, fmt.Errorf("prepare-media-context: unable to convert document to media message: %w", err)
 	}
 
 	return d, nil

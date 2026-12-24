@@ -1,9 +1,77 @@
 package model
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
+
+func TestVocabEOGAfterPendingStop(t *testing.T) {
+	withCleanRegistry(t)
+	for _, stream := range []bool{false, true} {
+		for _, tc := range []struct {
+			stops       []string
+			input, want string
+		}{
+			{nil, "S", "S"},
+			{[]string{"STOP"}, "S", "S"},
+			{[]string{"STOP"}, "STOP", ""},
+		} {
+			sm := selectParser(Fingerprint{Architecture: "inkling2"}).NewStateMachine()
+			classifyPiece(sm, "<|content_text|>", true)
+			ch := make(chan ChatResponse, 2)
+			s := slot{stateMachine: sm, job: &chatJob{ctx: t.Context(), ch: ch, params: Params{Stream: stream}}}
+			e := batchEngine{model: &Model{log: noopLog}}
+			s.stopGate = newStopGate(tc.stops)
+			piece := stopPiece{content: tc.input}
+			accountStopPiece(&s, piece)
+			pieces := []stopPiece{piece}
+			var matched bool
+			if s.stopGate != nil {
+				pieces, matched = s.stopGate.feed(piece)
+			}
+			if outcome := e.processStopPieces(&s, pieces); outcome.err != nil || outcome.parserEOG {
+				t.Fatalf("processing %q: %+v", tc.input, outcome)
+			}
+			if !matched {
+				if err := e.consumeVocabEOG(&s, sm.(VocabEOGConsumer), "<|content_model_end_sampling|>"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := e.flushSlotOutput(&s, &Usage{}); err != nil {
+				t.Fatal(err)
+			}
+			if s.finalContent.String() != tc.want || s.completionTokens != 1 || s.finalTooling.Len() != 0 {
+				t.Errorf("%q stream=%t: got %q, %d tokens, tooling %q, want %q once", tc.input, stream, s.finalContent.String(), s.completionTokens, s.finalTooling.String(), tc.want)
+			}
+			if stream && tc.want != "" {
+				if len(ch) != 1 || (<-ch).Choices[0].Delta.Content != tc.want {
+					t.Errorf("%q: want one delta with %q", tc.input, tc.want)
+				}
+			} else if len(ch) != 0 {
+				t.Errorf("%q: got unexpected delta", tc.input)
+			}
+		}
+	}
+}
+
+func BenchmarkStopGatePartialPrefix(b *testing.B) {
+	for _, n := range []int{1024, 2048, 4096} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			stops := []string{strings.Repeat("a", n) + "b"}
+			b.ReportAllocs()
+			for b.Loop() {
+				gate := newStopGate(stops)
+				for range n {
+					gate.feed(stopPiece{content: "a"})
+				}
+				if len(gate.flush()) != n {
+					b.Fatal("lost pending prefix")
+				}
+			}
+		})
+	}
+}
 
 func TestStopGate(t *testing.T) {
 	tests := []struct {
@@ -19,6 +87,8 @@ func TestStopGate(t *testing.T) {
 		{name: "match truncates piece", stops: []string{"STOP"}, pieces: []string{"hello STOP later"}, want: []string{"hello "}, wantMatch: true},
 		{name: "causal completion beats earlier start", stops: []string{"abcde", "bc"}, pieces: []string{"abc"}, want: []string{"a"}, wantMatch: true},
 		{name: "request order tie", stops: []string{"abc", "bc"}, pieces: []string{"abc"}, wantMatch: true},
+		{name: "shorter tie first", stops: []string{"bc", "abc"}, pieces: []string{"a", "b", "c"}, want: []string{"a"}, wantMatch: true},
+		{name: "repeated prefix fallback", stops: []string{"ababac"}, pieces: []string{"xaba", "ba", "ba", "c"}, want: []string{"xab"}, wantMatch: true},
 		{name: "ambiguous suffix", stops: []string{"STOP"}, pieces: []string{"hello", " ST"}, want: []string{"hello"}, wantPending: " ST"},
 		{name: "single byte stop", stops: []string{"X"}, pieces: []string{"beforeXafter"}, want: []string{"before"}, wantMatch: true},
 		{name: "multibyte stop", stops: []string{"🌍END"}, pieces: []string{"hello 🌍", "END later"}, want: []string{"hello "}, wantMatch: true},

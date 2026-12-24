@@ -531,8 +531,8 @@ export default function DocsSDKKronk() {
                 <code>func (krn *Kronk) Tokenize(ctx context.Context, d model.D) (model.TokenizeResponse, error)</code>
               </pre>
               <p className="doc-description">Tokenize returns the token count for a text input.</p>
-              <p className="doc-description">Supported options in d: - input (string): the text to tokenize (required) - apply_template (bool): if true, wrap input as a user message and apply the model's chat template before tokenizing (default: false) - add_generation_prompt (bool): when apply_template is true, controls whether the assistant role prefix is appended to the prompt (default: true)</p>
-              <p className="doc-description">When apply_template is true, the returned count includes all template overhead (role markers, separators, generation prompt). This reflects the actual number of tokens that would be fed to the model.</p>
+              <p className="doc-description">Supported options in d: - input (string): the text to tokenize (required) - apply_template (bool): if true, wrap input as a user message and apply the model's chat template before tokenizing (default: false) - add_generation_prompt (bool): when apply_template is true, controls whether the assistant role prefix is appended (model default, otherwise true)</p>
+              <p className="doc-description">Templated counts use Chat's configured template arguments, thinking and reasoning effort for a single user message. Raw counts ignore the prefix flag.</p>
             </div>
 
             <div className="doc-section" id="method-kronk-tokenizehttp">

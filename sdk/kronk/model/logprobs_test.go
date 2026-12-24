@@ -54,13 +54,16 @@ func TestLogSumExp(t *testing.T) {
 func TestGetTopKLogprobs(t *testing.T) {
 	logits := []float32{0, float32(math.Inf(-1)), float32(math.Log(3)), float32(math.Log(2))}
 	for _, k := range []int{2, 5} {
-		got, err := getTopKLogprobs(0, logits, logSumExp(logits), k, nil)
+		got, err := getTopKLogprobs(0, logits, logSumExp(logits), k, nil, 2, "sampled")
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := []float64{3.0 / 6, 2.0 / 6, 1.0 / 6}
 		if len(got) != min(k, len(want)) {
 			t.Fatalf("top %d: got %d alternatives, want %d", k, len(got), min(k, len(want)))
+		}
+		if got[0].Token != "sampled" || string(got[0].Bytes) != "sampled" {
+			t.Errorf("top alternative: got %+v, want sampled piece", got[0])
 		}
 		for i, alt := range got {
 			if math.Abs(float64(alt.Logprob)-math.Log(want[i])) > 1e-6 {

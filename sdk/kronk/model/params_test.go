@@ -169,6 +169,71 @@ func TestParseParamsUsesDefaultStop(t *testing.T) {
 	}
 }
 
+func TestInvalidSamplingDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		field  string
+		params Params
+	}{
+		{"stop", Params{Stop: []string{""}}},
+		{"temperature", Params{Temperature: float32(math.NaN())}},
+		{"presence_penalty", Params{PresencePenalty: float32(math.Inf(-1))}},
+	} {
+		cfg := NewConfig(WithModelFiles([]string{"model.gguf"}), WithDefaultParams(tc.params))
+		if err := validateConfig(t.Context(), cfg, noopLog); err == nil || !strings.Contains(err.Error(), tc.field) {
+			t.Errorf("invalid default %s: got %v, want field-specific error", tc.field, err)
+		}
+	}
+}
+
+func TestChatNonFiniteSampling(t *testing.T) {
+	m := Model{log: noopLog}
+	for _, tt := range []struct {
+		field string
+		value any
+	}{
+		{"temperature", json.Number("1e39")},
+		{"temperature", 1e39},
+		{"temperature", "NaN"},
+		{"temperature", "-Inf"},
+		{"temperature", "+Inf"},
+		{"top_p", float32(math.NaN())},
+		{"presence_penalty", math.Inf(-1)},
+		{"adaptive_p_target", float32(math.Inf(1))},
+	} {
+		d := D{"messages": []D{{"role": "user", "content": "Hello"}}, "stream": true, tt.field: tt.value}
+		_, err := m.validateDocument(t.Context(), d)
+		if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), tt.field) {
+			t.Errorf("%s=%v: got %v, want ErrInvalidRequest naming the field", tt.field, tt.value, err)
+		}
+	}
+}
+
+func TestChatGrammarSelection(t *testing.T) {
+	m := Model{log: noopLog, cfg: Config{DefaultParams: Params{Grammar: `root ::= "default"`}}}
+	for _, value := range []any{D{"root": "rule"}, []any{}, true, nil} {
+		d := D{"messages": []D{{"role": "user", "content": "Hello"}}, "stream": true, "grammar": value}
+		_, err := m.validateDocument(t.Context(), d)
+		if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "grammar") {
+			t.Errorf("grammar=%v: got %v, want ErrInvalidRequest naming grammar", value, err)
+		}
+	}
+
+	p, err := m.parseParams(t.Context(), D{"grammar": ""})
+	if err != nil || p.Grammar != "" {
+		t.Errorf("explicit clearing: got grammar %q, error %v, want empty grammar and no error", p.Grammar, err)
+	}
+
+	schema := D{"type": "string"}
+	want, err := fromJSONSchema(schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err = m.parseParams(t.Context(), D{"grammar": true, "json_schema": schema})
+	if err != nil || p.Grammar != want {
+		t.Errorf("schema precedence: got grammar %q, error %v, want %q and no error", p.Grammar, err, want)
+	}
+}
+
 func TestParseParamsTemperature(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -296,6 +361,39 @@ func TestParseParamsTopP(t *testing.T) {
 				t.Errorf("TopP: got %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestAddParamsIncludeUsage(t *testing.T) {
+	m := Model{log: noopLog}
+	for _, shape := range []string{"absent", "D", "map"} {
+		t.Run(shape, func(t *testing.T) {
+			shared := D{"include_usage": false, "other": 42}
+			d := D{}
+			switch shape {
+			case "D":
+				d["stream_options"] = shared
+			case "map":
+				d["stream_options"] = map[string]any(shared)
+			}
+
+			AddParams(Params{Stream: true, IncludeUsage: true}, d)
+			if _, exists := d["include_usage"]; exists {
+				t.Error("unexpected top-level include_usage")
+			}
+			if shared["include_usage"] != false || (shape != "absent" && streamOptions(d)["other"] != 42) {
+				t.Errorf("stream options: got shared %v, request %v, want unchanged original and preserved sibling", shared, d)
+			}
+			p, err := m.parseParams(t.Context(), d)
+			if err != nil || !p.Stream || !p.IncludeUsage {
+				t.Errorf("round trip: got stream=%t include_usage=%t err=%v, want true, true, nil", p.Stream, p.IncludeUsage, err)
+			}
+		})
+	}
+	d := D{}
+	AddParams(Params{}, d)
+	if _, exists := d["stream_options"]; exists {
+		t.Error("zero-value params added stream_options")
 	}
 }
 

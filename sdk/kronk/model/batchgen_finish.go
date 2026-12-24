@@ -353,20 +353,9 @@ func (e *batchEngine) sendSlotError(s *slot, err error, usage Usage, class strin
 
 func (e *batchEngine) flushSlotOutput(s *slot, usage *Usage) error {
 	if s.stopGate != nil && s.stopSource != "request-stop" && s.stopSource != "parser-eog" {
-		pieces := s.stopGate.flush()
-		for i, piece := range pieces {
-			logprobIndex := appendStopPieceLogprobs(s, piece)
-			outcome := e.processDecodedPiece(s, piece, logprobIndex, true)
-			if outcome.parserEOG {
-				reconcileParserEOGRemainder(s, pieces[i+1:])
-				break
-			}
-			if outcome.err != nil {
-				outputTokens := s.reasonTokens + s.completionTokens
-				usage := Usage{PromptTokens: s.nPrompt, CompletionTokens: outputTokens, TotalTokens: s.nPrompt + outputTokens}
-				e.sendSlotError(s, outcome.err, usage, "stop-gate-flush")
-				return outcome.err
-			}
+		if outcome := e.processStopPieces(s, s.stopGate.flush()); outcome.err != nil {
+			e.sendSlotError(s, outcome.err, *usage, "stop-gate-flush")
+			return outcome.err
 		}
 		// Flushing can reclassify buffered tokens without changing the total.
 		usage.CompletionTokensDetails.ReasoningTokens = s.reasonTokens

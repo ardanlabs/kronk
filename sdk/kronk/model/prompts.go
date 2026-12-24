@@ -53,10 +53,16 @@ func (m *Model) applyRequestJinjaTemplate(ctx context.Context, d D) (renderedPro
 
 		// A fresh placeholder keeps literal marker text in messages, tool
 		// arguments and template output separate from actual attachments.
-		mediaMarker := "<__media_" + rand.Text() + "__>"
-		marker := mediaMarker + "\n"
+		prefix := "<__media_" + rand.Text() + "_"
 
-		var media [][]byte
+		// Bind each payload to a private tag, not its position in the input.
+		// Jinja may visit messages in a different order or omit a turn.
+		tags := make(map[string][]byte)
+		mark := func(payload []byte) string {
+			tag := rand.Text()
+			tags[tag] = payload
+			return prefix + tag + "__>\n"
+		}
 		renderMsgs := make([]D, len(msgs))
 
 		for i, doc := range msgs {
@@ -68,21 +74,13 @@ func (m *Model) applyRequestJinjaTemplate(ctx context.Context, d D) (renderedPro
 
 			switch value := content.(type) {
 			case []byte:
-				// Single media payload — emit one marker, capture bytes.
-				media = append(media, value)
-				renderMsgs[i] = cloneDocWithContent(doc, marker)
+				renderMsgs[i] = cloneDocWithContent(doc, mark(value))
 
 			case []any:
-				// Normalized multipart parts (strings and []byte). Flatten
-				// to a single string for the template, emitting one marker
-				// per []byte part in original order. The number of markers
-				// emitted is provably equal to the number of media buffers
-				// appended.
-				rendered, msgMedia, err := renderNormalizedParts(value, marker, i)
+				rendered, err := renderNormalizedParts(value, mark, i)
 				if err != nil {
 					return renderedPrompt{}, nil, err
 				}
-				media = append(media, msgMedia...)
 				renderMsgs[i] = cloneDocWithContent(doc, rendered)
 
 			default:
@@ -90,23 +88,58 @@ func (m *Model) applyRequestJinjaTemplate(ctx context.Context, d D) (renderedPro
 			}
 		}
 
-		// Shallow-clone the top-level D so add_generation_prompt / bos_token /
-		// eos_token mutations from applyJinjaTemplate do not leak back to the
-		// caller.
-		renderD := make(D, len(d))
-		maps.Copy(renderD, d)
+		renderD := maps.Clone(d)
 		renderD["messages"] = renderMsgs
 
-		prompt, err := m.applyJinjaTemplate(ctx, renderD)
+		prompt, err := m.renderJinjaTemplate(ctx, renderD)
 		if err != nil {
 			return renderedPrompt{}, nil, err
 		}
 
-		return renderedPrompt{text: prompt, mediaMarker: mediaMarker}, media, nil
+		return bindRenderedMedia(prompt, prefix, tags)
 	}
 }
 
+// bindRenderedMedia consumes each tag exactly once. Only the common delimiter
+// survives into native preparation and the cache plan, never the random tag.
+func bindRenderedMedia(prompt, prefix string, tags map[string][]byte) (renderedPrompt, [][]byte, error) {
+	if len(tags) == 0 {
+		return renderedPrompt{text: prompt}, nil, nil
+	}
+
+	marker := prefix + "_>"
+	var text strings.Builder
+	text.Grow(len(prompt))
+	media := make([][]byte, 0, len(tags))
+	for {
+		before, after, found := strings.Cut(prompt, prefix)
+		text.WriteString(before)
+		if !found {
+			break
+		}
+		tag, rest, complete := strings.Cut(after, "__>")
+		payload, ok := tags[tag]
+		if !complete || !ok {
+			return renderedPrompt{}, nil, errors.New("apply-request-jinja-template: duplicate or invalid media tag")
+		}
+		delete(tags, tag)
+		media = append(media, payload)
+		text.WriteString(marker)
+		prompt = rest
+	}
+	if len(tags) != 0 {
+		return renderedPrompt{}, nil, errors.New("apply-request-jinja-template: missing media tag")
+	}
+
+	return renderedPrompt{text: text.String(), mediaMarker: marker}, media, nil
+}
+
 func (m *Model) applyJinjaTemplate(ctx context.Context, d map[string]any) (string, error) {
+	return m.renderJinjaTemplate(ctx, maps.Clone(d))
+}
+
+// renderJinjaTemplate owns the top-level map. Nested request data is read-only.
+func (m *Model) renderJinjaTemplate(ctx context.Context, d map[string]any) (string, error) {
 	messages, _ := d["messages"].([]D)
 
 	addGenerationPrompt, ok := d["add_generation_prompt"].(bool)
@@ -132,9 +165,14 @@ func (m *Model) applyJinjaTemplate(ctx context.Context, d map[string]any) (strin
 
 	// vLLM/SGLang carry model-specific template variables in this object.
 	// Unpack them into the render context without overriding explicit top-level
-	// Kronk fields. This mutates only the request-owned or renderer-local
-	// top-level map; nested request data remains shared and read-only.
+	// Kronk fields. Explicit suppression must not restore nested tools after
+	// applyToolChoice has removed the top-level declarations.
 	if kwargs, ok := d["chat_template_kwargs"].(D); ok {
+		if d["tool_choice"] == "none" {
+			kwargs = maps.Clone(kwargs)
+			delete(kwargs, "tools")
+			d["chat_template_kwargs"] = kwargs
+		}
 		for key, value := range kwargs {
 			if _, exists := d[key]; !exists {
 				d[key] = value
@@ -183,18 +221,9 @@ func cloneDocWithContent(doc D, content any) D {
 	return out
 }
 
-// renderNormalizedParts flattens a normalized multipart content slice (the
-// output of toMediaMessage for messages with interleaved text and media) into
-// a single string suitable for Jinja templating, while collecting all media
-// payloads in original order.
-//
-// Invariant: the returned string contains exactly one marker per []byte part
-// in parts, and the returned media slice has exactly that many entries in the
-// same order. This guarantees the marker count emitted into the prompt equals
-// the bitmap count converted into explicit mtmd input parts.
-func renderNormalizedParts(parts []any, marker string, msgIdx int) (string, [][]byte, error) {
+// renderNormalizedParts flattens text and tagged attachments for Jinja.
+func renderNormalizedParts(parts []any, mark func([]byte) string, msgIdx int) (string, error) {
 	var b strings.Builder
-	var media [][]byte
 
 	for j, part := range parts {
 		switch v := part.(type) {
@@ -202,15 +231,14 @@ func renderNormalizedParts(parts []any, marker string, msgIdx int) (string, [][]
 			b.WriteString(v)
 
 		case []byte:
-			b.WriteString(marker)
-			media = append(media, v)
+			b.WriteString(mark(v))
 
 		default:
-			return "", nil, fmt.Errorf("apply-request-jinja-template: message[%d].content[%d] has unsupported part type %T", msgIdx, j, part)
+			return "", fmt.Errorf("apply-request-jinja-template: message[%d].content[%d] has unsupported part type %T", msgIdx, j, part)
 		}
 	}
 
-	return b.String(), media, nil
+	return b.String(), nil
 }
 
 // tokenText converts a token ID to its string representation.

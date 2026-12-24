@@ -4064,7 +4064,8 @@ data: [DONE]`}</code></pre>
   "model": "unsloth/Qwen3-1.7B-UD-Q8_K_XL",
   "input": "Explain quantum computing in simple terms."
 }`}</code></pre>
-          <p>It also accepts an array of input messages for conversations. A non-streaming response places generated messages or function calls in <code>output</code>. Tools use Responses-style tool definitions. <code>tool_choice</code> accepts <code>"none"</code>, <code>"auto"</code>, or <code>"required"</code>. Select a specific function with the Responses form <code>&#123;"type":"function","name":"get_weather"&#125;</code>. The same selection rules apply as for Chat Completions.</p>
+          <p>For conversations, send an array of messages, reasoning items, function calls and call results. For a single user turn, you can instead send a flat array of <code>input_text</code> and <code>input_image</code> parts. To include those parts alongside history, put them in a message's <code>content</code> array. Mixing parts and history items at the top level returns HTTP 400.</p>
+          <p>A non-streaming response places generated messages or function calls in <code>output</code>. Tools use Responses-style tool definitions. <code>tool_choice</code> accepts <code>"none"</code>, <code>"auto"</code>, or <code>"required"</code>. Select a specific function with the Responses form <code>&#123;"type":"function","name":"get_weather"&#125;</code>. The same selection rules apply as for Chat Completions.</p>
           <p>In both modes, <code>output</code> is <code>[]</code> when the model produces no items. Message and reasoning items appear in the order their text first appears. A reasoning-only response has no empty assistant message. A call without arguments uses the string <code>"&#123;&#125;"</code>.</p>
           <p>This is a compatible inference interface, not a stored-response service. Send the full conversation and function-call results in <code>input</code>; <code>previous_response_id</code> does not retrieve earlier turns, and <code>store</code> does not enable response persistence. File and <code>input_file</code> content parts are rejected.</p>
           <p>For example, after executing a returned <code>function_call</code>, send its <code>arguments</code> and <code>call_id</code> back with the original user message and a <code>function_call_output</code> that references the same <code>call_id</code>. Both items require a nonblank string <code>call_id</code>. A <code>function_call</code> also requires a nonblank string <code>name</code> and an <code>arguments</code> string containing a JSON object. Use the call ID, not the output item's <code>id</code>:</p>
@@ -4100,7 +4101,7 @@ data: [DONE]`}</code></pre>
           <p><code>reasoning.effort</code> accepts the same string values as Kronk's top-level <code>reasoning_effort</code>. Model/template support determines its effect. Existing top-level controls take precedence: <code>json_schema</code>, then a nonempty <code>grammar</code>, then <code>response_format</code>, then <code>text.format</code>; <code>reasoning_effort</code> overrides <code>reasoning.effort</code>. Prefer one format control per request.</p>
           <p>Response metadata retains instructions, user, metadata, tool definitions, reasoning configuration, and the selected text format. Generated reasoning is returned in <code>output</code> items with <code>type: "reasoning"</code> and <code>summary: [&#123;"type":"summary_text","text":"..."&#125;]</code>, not in the top-level <code>reasoning.summary</code> configuration field. That configuration accepts <code>auto</code>, <code>concise</code>, or <code>detailed</code>; it does not request a separate summarization pass or change the model's emitted reasoning. Reasoning items resent in conversation history are ignored; resend assistant messages and function calls as well.</p>
           <p>The HTTP body must contain exactly one JSON document; trailing whitespace is allowed, but additional values or garbage are rejected. Numeric schema values retain their JSON precision when decoded by the model server.</p>
-          <p>Use <code>max_output_tokens</code> to set the Responses output limit. <code>max_tokens</code> remains available as a compatibility alias, but <code>max_output_tokens</code> wins when both are present. As a Kronk extension, <code>stop</code> accepts a string or an array of up to four strings and ends generation when one is encountered; the matched sequence is omitted from the output. When the output-token limit is reached, the response has <code>status: "incomplete"</code>, <code>completed_at: null</code>, and:</p>
+          <p>Use <code>max_output_tokens</code> to set the Responses output limit. It takes precedence over both compatibility aliases, <code>max_completion_tokens</code> and <code>max_tokens</code>, in that order. As a Kronk extension, <code>stop</code> accepts a string or an array of up to four strings and ends generation when one is encountered; the matched sequence is omitted from the output. When the output-token limit is reached, the response has <code>status: "incomplete"</code>, <code>completed_at: null</code>, and:</p>
           <pre className="code-block"><code className="language-json">{`{ "incomplete_details": { "reason": "max_output_tokens" } }`}</code></pre>
           <p>Output items have the same <code>incomplete</code> status. Usage reports all generated output tokens in <code>output_tokens</code>, including reasoning and tool-call syntax; <code>output_tokens_details.reasoning_tokens</code> supplies the reasoning subset, and <code>total_tokens</code> includes both input and output.</p>
           <p>With <code>"stream": true</code>, each SSE record has a named event and matching JSON payload. Read <code>response.usage</code> from <code>response.completed</code> or <code>response.incomplete</code>. Unlike Chat Completions, Responses includes these totals automatically, without <code>stream_options.include_usage</code>. A text response commonly includes:</p>
@@ -4409,7 +4410,7 @@ data: {"type":"response.completed",...}`}</code></pre>
   "apply_template": true,
   "add_generation_prompt": true
 }`}</code></pre>
-          <p><code>apply_template</code> defaults to <code>false</code>. When enabled, Kronk wraps the input as a user message and includes chat-template overhead in the count. <code>add_generation_prompt</code> controls the assistant prefix when the template is applied and defaults to <code>true</code>.</p>
+          <p><code>apply_template</code> defaults to <code>false</code> for a raw count. When enabled, Kronk counts a single user message with the model's Chat template defaults, including thinking and reasoning effort. Set <code>add_generation_prompt</code> to override the model's assistant prefix setting, which defaults to <code>true</code>. Use JSON booleans for both flags. Raw counts ignore <code>add_generation_prompt</code>.</p>
           <pre className="code-block"><code className="language-json">{`{
   "object": "tokenize",
   "created": 1738857600,
@@ -5083,6 +5084,7 @@ afplay speech.wav # macOS; use a WAV player on other systems.`}</code></pre>
           <h3 id="101-scope-and-defaults">10.1 Scope and Defaults</h3>
           <p>The tables use Chat Completions JSON field names unless otherwise indicated. Responses supports many of the same controls, with its own fields for output length, reasoning, and structured output. Messages accepts a smaller subset. See <a href="https://www.kronkai.com/manual#chapter-9-api-endpoints">Chapter 9</a> for request formats, tool selection, and streaming events.</p>
           <h4 id="which-value-applies?">Which value applies?</h4>
+          <p>Sampling values must be finite and fit the parameter's numeric type. Kronk rejects <code>"NaN"</code>, <code>"Inf"</code> and values that overflow a 32-bit float, such as <code>1e100</code> for <code>temperature</code>.</p>
           <p>For each sampling parameter, start at the top and use the first applicable value. The <strong>baseline</strong> in each table is the fallback, so two models can behave differently with the same request.</p>
           <pre className="code-block"><code className="language-diagram">{`Highest   Explicit request value
                     │
@@ -5320,7 +5322,7 @@ Lowest    Kronk baseline`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>Adaptive-P adjusts sampling as generation proceeds to favor tokens near a target probability. Use it when you want to control how predictable the continuation is over time. Both fields are request-only.</p>
+          <p>Adaptive-P adjusts sampling as generation proceeds to favor tokens near a target probability. Use it when you want to control how predictable the continuation is over time. When enabled, Adaptive-P selects the token after temperature scaling, replacing the usual random draw. Both fields are request-only.</p>
           <table className="flags-table">
             <thead>
               <tr>
@@ -5366,7 +5368,7 @@ Lowest    Kronk baseline`}</code></pre>
               <tr>
                 <td>Responses</td>
                 <td><code>max_output_tokens</code></td>
-                <td>Overrides <code>max_tokens</code>. Reaching the limit gives <code>status: "incomplete"</code> with reason <code>max_output_tokens</code>.</td>
+                <td>Overrides <code>max_completion_tokens</code> and <code>max_tokens</code>. Reaching the limit gives <code>status: "incomplete"</code> with reason <code>max_output_tokens</code>.</td>
               </tr>
               <tr>
                 <td>Messages</td>
@@ -5494,6 +5496,7 @@ Lowest    Kronk baseline`}</code></pre>
             <li><code>response_format</code>.</li>
             <li><code>text.format</code> on Responses.</li>
           </ol>
+          <p>When <code>grammar</code> takes precedence, supply it as a string. If the grammar leaves no token available after model suppression, generation fails for that request.</p>
           <p>For example, <code>response_format: &#123;"type":"text"&#125;</code> alone does not clear an inherited grammar. Send <code>"grammar": ""</code> to clear it for that request. On Responses, <code>text.format</code> must still be valid even if another control wins. See <a href="https://www.kronkai.com/manual#94-responses-api">Chapter 9 §9.4</a> for the Responses schema format.</p>
           <p>For <code>response_format.type: "json_schema"</code>, Kronk also accepts the schema directly in <code>response_format.json_schema</code> or, when that field is absent, in <code>response_format.schema</code>. An explicit <code>json_schema</code> takes precedence over its sibling <code>schema</code>, even when the former is an empty object.</p>
           <h4 id="supported-json-schema-subset">Supported JSON Schema subset</h4>
@@ -5520,7 +5523,7 @@ Lowest    Kronk baseline`}</code></pre>
   "top_logprobs": 2,
   "max_completion_tokens": 10
 }`}</code></pre>
-          <p>Streaming responses attach these entries to individual chunks. Non-streaming responses collect them in the final choice. An example entry from <code>choices[0].logprobs.content</code> is:</p>
+          <p>Streaming responses attach log probabilities to text chunks. If a UTF-8 character spans several tokens, the chunk reports only the token that completed the character. Use a non-streaming request to collect the individual token probabilities in the final choice. An example entry from <code>choices[0].logprobs.content</code> is:</p>
           <pre className="code-block"><code className="language-json">{`{
   "token": "4",
   "logprob": -0.02,

@@ -15,11 +15,10 @@ import (
 //   - apply_template (bool): if true, wrap input as a user message and apply
 //     the model's chat template before tokenizing (default: false)
 //   - add_generation_prompt (bool): when apply_template is true, controls whether
-//     the assistant role prefix is appended to the prompt (default: true)
+//     the assistant role prefix is appended (model default, otherwise true)
 //
-// When apply_template is true, the returned count includes all template
-// overhead (role markers, separators, generation prompt). This reflects the
-// actual number of tokens that would be fed to the model.
+// Templated counts use Chat's configured template arguments, thinking and
+// reasoning effort for a single user message. Raw counts ignore the prefix flag.
 func (m *Model) Tokenize(ctx context.Context, d D) (TokenizeResponse, error) {
 	input, ok := d["input"].(string)
 	if !ok || input == "" {
@@ -33,7 +32,11 @@ func (m *Model) Tokenize(ctx context.Context, d D) (TokenizeResponse, error) {
 
 	text := input
 
-	applyTemplate, _ := d["apply_template"].(bool)
+	flag, exists := d["apply_template"]
+	applyTemplate, ok := flag.(bool)
+	if exists && !ok {
+		return TokenizeResponse{}, fmt.Errorf("%w: tokenize: apply_template must be a boolean", ErrInvalidRequest)
+	}
 
 	if applyTemplate {
 		templateCtx := D{
@@ -46,7 +49,14 @@ func (m *Model) Tokenize(ctx context.Context, d D) (TokenizeResponse, error) {
 		}
 
 		if v, exists := d["add_generation_prompt"]; exists {
+			if _, ok := v.(bool); !ok {
+				return TokenizeResponse{}, fmt.Errorf("%w: tokenize: add_generation_prompt must be a boolean", ErrInvalidRequest)
+			}
 			templateCtx["add_generation_prompt"] = v
+		}
+
+		if _, err := m.prepareChatDocument(ctx, templateCtx); err != nil {
+			return TokenizeResponse{}, fmt.Errorf("tokenize: %w", err)
 		}
 
 		prompt, err := m.applyJinjaTemplate(ctx, templateCtx)

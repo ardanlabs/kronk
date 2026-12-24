@@ -3,6 +3,7 @@ package kronk
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,6 +55,9 @@ func extractInputParams(d model.D) inputParams {
 	}
 
 	maxTokens := d["max_output_tokens"]
+	if maxTokens == nil {
+		maxTokens = d["max_completion_tokens"]
+	}
 	if maxTokens == nil {
 		maxTokens = d["max_tokens"]
 	}
@@ -125,6 +129,18 @@ func responseObject(value any) (model.D, bool) {
 	default:
 		return nil, false
 	}
+}
+
+// responseEcho accounts for inherited grammar only in metadata. An explicit
+// empty string clears the default, and json_schema still wins over either.
+func (krn *Kronk) responseEcho(d model.D) model.D {
+	grammar := krn.cfg.DefaultParams.Grammar
+	if _, explicit := d["grammar"].(string); explicit || grammar == "" {
+		return d
+	}
+	echo := maps.Clone(d)
+	echo["grammar"] = grammar
+	return echo
 }
 
 func responseTextFormat(d model.D) ResponseTextFormat {
@@ -257,6 +273,7 @@ func convertInputToMessages(d model.D) (model.D, error) {
 
 	if maxTokens, exists := d["max_output_tokens"]; exists {
 		d["max_tokens"] = maxTokens
+		delete(d, "max_completion_tokens")
 	}
 
 	if _, hasMessages := d["messages"]; !hasMessages {
@@ -695,82 +712,48 @@ func injectInstructions(d model.D) {
 }
 
 func inputToMessages(input any) ([]model.D, error) {
-	inputItems, ok := input.([]any)
-	if !ok {
-		if str, ok := input.(string); ok {
-			return []model.D{
-				{"role": "user", "content": str},
-			}, nil
+	var items []model.D
+	switch v := input.(type) {
+	case string:
+		return []model.D{{"role": "user", "content": v}}, nil
+	case []model.D:
+		// Content normalization replaces entries in the working slice.
+		items = slices.Clone(v)
+	case []any:
+		items = make([]model.D, len(v))
+		for i, item := range v {
+			obj, ok := responseObject(item)
+			if !ok {
+				return nil, fmt.Errorf("%w: input[%d] must be an object", model.ErrInvalidRequest, i)
+			}
+			items[i] = model.MapToModelD(obj)
 		}
-		if docs, ok := input.([]model.D); ok {
-			// Content normalization replaces entries in the working slice.
-			return slices.Clone(docs), nil
-		}
+	default:
 		return nil, model.ErrMessagesInvalid
 	}
 
-	if len(inputItems) == 0 {
-		return nil, nil
-	}
-
-	firstItem, ok := inputItems[0].(map[string]any)
-	if !ok {
-		firstDoc, ok := inputItems[0].(model.D)
-		switch ok {
-		case true:
-			firstItem = firstDoc
-		case false:
-			return nil, model.ErrMessagesInvalid
-		}
-	}
-
-	_, hasRole := firstItem["role"]
-	typ, _ := firstItem["type"].(string)
-	if hasRole || typ == "message" || typ == "reasoning" || typ == "function_call" || typ == "function_call_output" {
-		var messages []model.D
-		for _, item := range inputItems {
-			switch v := item.(type) {
-			case map[string]any:
-				messages = append(messages, model.MapToModelD(v))
-			case model.D:
-				messages = append(messages, model.MapToModelD(v))
-			default:
-				return nil, model.ErrMessagesInvalid
+	var flat bool
+	for i, item := range items {
+		var part bool
+		switch item["type"] {
+		case "input_text", "input_image":
+			part = true
+		case "message", "reasoning", "function_call", "function_call_output":
+		default:
+			_, hasRole := item["role"]
+			if !hasRole || item["type"] != nil {
+				return nil, fmt.Errorf("%w: input[%d] has unsupported type", model.ErrInvalidRequest, i)
 			}
 		}
-		return messages, nil
+		if i > 0 && flat != part {
+			return nil, fmt.Errorf("%w: input[%d] cannot mix content parts and history items", model.ErrInvalidRequest, i)
+		}
+		flat = part
 	}
 
-	var content []model.D
-	for _, item := range inputItems {
-		var itemMap map[string]any
-
-		switch v := item.(type) {
-		case map[string]any:
-			itemMap = v
-		case model.D:
-			itemMap = v
-		default:
-			continue
-		}
-
-		switch itemMap["type"] {
-		case "input_text":
-			content = append(content, model.D{
-				"type": "text",
-				"text": itemMap["text"],
-			})
-		case "input_image":
-			content = append(content, model.D{
-				"type": "image_url",
-				"image_url": model.D{
-					"url": itemMap["image_url"],
-				},
-			})
-		}
+	if flat {
+		// Let normalizeResponsesContent convert the parts in their original order.
+		return []model.D{{"role": "user", "content": items}}, nil
 	}
-
-	return []model.D{
-		{"role": "user", "content": content},
-	}, nil
+	return items, nil
 }

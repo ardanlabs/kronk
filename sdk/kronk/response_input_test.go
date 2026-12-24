@@ -56,6 +56,98 @@ func TestResponseDecodedTools(t *testing.T) {
 	}
 }
 
+func TestResponseEffectiveControls(t *testing.T) {
+	var krn Kronk
+	krn.cfg.DefaultParams.Grammar = `root ::= "custom"`
+	for _, tt := range []struct {
+		name   string
+		fields model.D
+		format string
+		limit  int
+	}{
+		{"inherited", model.D{"max_output_tokens": 2}, "text", 2},
+		{"explicit", model.D{"grammar": krn.cfg.DefaultParams.Grammar}, "text", 80},
+		{"cleared", model.D{"grammar": ""}, "json_object", 80},
+		{"schema", model.D{"json_schema": model.D{"type": "integer"}}, "json_schema", 80},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			d := tt.fields.ShallowClone()
+			d["input"] = "hello"
+			d["text"] = model.D{"format": model.D{"type": "json_object"}}
+			d["max_tokens"], d["max_completion_tokens"] = 7, 80
+			original := d.Clone()
+			for _, stream := range []bool{false, true} {
+				got, err := prepareResponseRequest(d, stream)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, preferred := d["max_output_tokens"]; preferred {
+					if _, competing := got["max_completion_tokens"]; competing || got["max_tokens"] != tt.limit {
+						t.Errorf("stream=%t: got %v, want only max_tokens=%d for Chat", stream, got, tt.limit)
+					}
+				} else if got["max_completion_tokens"] != tt.limit || got["max_tokens"] != 7 {
+					t.Errorf("stream=%t: got %v, want unchanged Chat aliases", stream, got)
+				}
+			}
+			echo := krn.responseEcho(d)
+			complete := toChatResponseToResponses(model.ChatResponse{}, echo)
+			ss := streamState{d: responseStreamRequest(echo)}
+			start := ss.start()
+			for _, resp := range []*ResponseResponse{&complete, start[0].Response, start[1].Response, &ss.terminal} {
+				if resp.Text.Format.Type != tt.format || resp.MaxOutputTokens == nil || *resp.MaxOutputTokens != tt.limit {
+					t.Errorf("got %+v, want format %q and limit %d", resp, tt.format, tt.limit)
+				}
+			}
+			if diff := cmp.Diff(original, d); diff != "" {
+				t.Errorf("caller changed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestResponseFlatInput(t *testing.T) {
+	text := model.D{"type": "input_text", "text": "describe"}
+	image := model.D{"type": "input_image", "image_url": "https://example.com/image.png"}
+	output := model.D{"type": "function_call_output", "output": "ok"}
+	unknown := model.D{"type": "input_audio"}
+	want := []model.D{{"role": "user", "content": []model.D{
+		{"type": "text", "text": "describe"},
+		{"type": "image_url", "image_url": model.D{"url": image["image_url"]}},
+	}}}
+	for _, stream := range []bool{false, true} {
+		for _, input := range []any{[]model.D{text, image}, []any{map[string]any(text), map[string]any(image)}} {
+			d := model.D{"input": input}
+			original, err := json.Marshal(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := prepareResponseRequest(d, stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(want, got["messages"]); diff != "" {
+				t.Errorf("stream=%t %T messages (-want +got):\n%s", stream, input, diff)
+			}
+			after, err := json.Marshal(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(string(original), string(after)); diff != "" {
+				t.Errorf("caller changed (-want +got):\n%s", diff)
+			}
+		}
+		for _, input := range []any{
+			[]model.D{text, output}, []model.D{output, text}, []model.D{text, unknown},
+			[]any{text, output}, []any{output, text}, []any{text, unknown}, []any{text, 42},
+		} {
+			_, err := prepareResponseRequest(model.D{"input": input}, stream)
+			if !errors.Is(err, model.ErrInvalidRequest) || !strings.Contains(err.Error(), "input[1]") {
+				t.Errorf("stream=%t %#v: got %v, want indexed invalid request", stream, input, err)
+			}
+		}
+	}
+}
+
 func TestResponseToolHistory(t *testing.T) {
 	first := model.D{"type": "function_call", "call_id": "a", "name": "lookup", "arguments": `{"n":9007199254740993}`}
 	second := model.D{"type": "function_call", "call_id": "b", "name": "list", "arguments": "{}"}
@@ -99,12 +191,14 @@ func TestResponseToolHistory(t *testing.T) {
 		{"role": "tool", "tool_call_id": "a", "content": "ok"},
 	}
 	for _, stream := range []bool{false, true} {
-		got, err := prepareResponseRequest(model.D{"input": []model.D{first, second, output}}, stream)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if diff := cmp.Diff(want, got["messages"]); diff != "" {
-			t.Errorf("stream=%t messages (-want +got):\n%s", stream, diff)
+		for _, input := range []any{[]model.D{first, second, output}, []any{first, second, output}} {
+			got, err := prepareResponseRequest(model.D{"input": input}, stream)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(want, got["messages"]); diff != "" {
+				t.Errorf("stream=%t %T messages (-want +got):\n%s", stream, input, diff)
+			}
 		}
 	}
 }

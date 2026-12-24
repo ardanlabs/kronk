@@ -26,11 +26,7 @@ var ErrInvalidRequest = errors.New("validate-document: invalid request")
 // the chat pipeline. Downstream functions use copy-on-write when they need to
 // modify individual message maps.
 func (m *Model) validateOwnedDocument(ctx context.Context, d D) (Params, D, error) {
-	if err := normalizeChatTemplateKwargs(d, m.cfg.ChatTemplateKwargs); err != nil {
-		return Params{}, nil, err
-	}
-
-	params, err := m.validateDocument(ctx, d)
+	params, err := m.prepareChatDocument(ctx, d)
 	if err != nil {
 		return Params{}, nil, err
 	}
@@ -40,6 +36,16 @@ func (m *Model) validateOwnedDocument(ctx context.Context, d D) (Params, D, erro
 	m.log(ctx, "chat-streaming", "FINAL-PARAMS", finalParams)
 
 	return params, d, nil
+}
+
+// prepareChatDocument applies the same template and parameter defaults to
+// owned documents for generation and token counting.
+func (m *Model) prepareChatDocument(ctx context.Context, d D) (Params, error) {
+	if err := normalizeChatTemplateKwargs(d, m.cfg.ChatTemplateKwargs); err != nil {
+		return Params{}, err
+	}
+
+	return m.validateDocument(ctx, d)
 }
 
 // normalizeChatTemplateKwargs merges model defaults with vLLM/SGLang-style
@@ -149,8 +155,8 @@ func validateChoiceCount(d D) error {
 	var supported bool
 	switch value := val.(type) {
 	case json.Number:
-		n, err := value.Float64()
-		supported = err == nil && n == 1
+		n, ok := wholeNumber(value)
+		supported = ok && n == 1
 	case float32:
 		supported = value == 1
 	case float64:
@@ -351,38 +357,32 @@ func ValidateMessages(d D) error {
 
 func validateMessageContentParts(messages []D) error {
 	for i, msg := range messages {
-		content, exists := msg["content"]
-		if !exists {
-			continue
-		}
-
-		var parts []any
-		switch value := content.(type) {
+		var err error
+		switch parts := msg["content"].(type) {
 		case []D:
-			parts = make([]any, len(value))
-			for j, part := range value {
-				parts[j] = part
-			}
+			err = validateContentParts(i, parts)
 		case []map[string]any:
-			parts = make([]any, len(value))
-			for j, part := range value {
-				parts[j] = part
-			}
+			err = validateContentParts(i, parts)
 		case []any:
-			parts = value
-		default:
+			err = validateContentParts(i, parts)
+		}
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func validateContentParts[T any](i int, parts []T) error {
+	for j, part := range parts {
+		partMap, ok := mapFromPart(part)
+		if !ok {
 			continue
 		}
-
-		for j, part := range parts {
-			partMap, ok := mapFromPart(part)
-			if !ok {
-				continue
-			}
-			switch partMap["type"] {
-			case "file", "input_file":
-				return fmt.Errorf("validate-document: messages[%d].content[%d]: %w", i, j, ErrFileInputsUnsupported)
-			}
+		switch partMap["type"] {
+		case "file", "input_file":
+			return fmt.Errorf("validate-document: messages[%d].content[%d]: %w", i, j, ErrFileInputsUnsupported)
 		}
 	}
 

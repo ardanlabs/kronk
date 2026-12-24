@@ -167,7 +167,7 @@ func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, er
 		return ResponseResponse{}, err
 	}
 
-	return toChatResponseToResponses(chatResp, request), nil
+	return toChatResponseToResponses(chatResp, krn.responseEcho(request)), nil
 }
 
 // ResponseStreaming streams Responses API events using the same NSeqMax
@@ -187,7 +187,7 @@ func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (<-chan Resp
 		responseID: "resp_" + uuid.New().String(),
 		createdAt:  time.Now().Unix(),
 		modelID:    krn.ModelID(),
-		d:          responseStreamRequest(request),
+		d:          responseStreamRequest(krn.responseEcho(request)),
 	}
 
 	p := streamProcessor[model.ChatResponse, ResponseStreamEvent]{

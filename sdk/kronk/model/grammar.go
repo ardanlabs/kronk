@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"slices"
 	"sort"
@@ -14,7 +15,7 @@ import (
 
 var commonRules = map[string]string{
 	"ws":      `[ \t\n\r]*`,
-	"string":  `"\"" ( [^"\\] | "\\" ( ["\\bfnrt] | "u" [0-9a-fA-F]{4} ) )* "\""`,
+	"string":  `"\"" ( [^"\\\x00-\x1F] | "\\" ( ["\\/bfnrt] | "u" [0-9a-fA-F]{4} ) )* "\""`,
 	"number":  `"-"? ( "0" | [1-9][0-9]* ) ( "." [0-9]+ )? ( [eE] [+-]? [0-9]+ )?`,
 	"integer": `"-"? ( "0" | [1-9][0-9]* )`,
 	"boolean": `"true" | "false"`,
@@ -529,17 +530,32 @@ func newGrammarSampler(vocab llama.Vocab, grammar string) (*grammarSampler, erro
 // 5. Uses normal SamplerSample which reads from context
 //
 // SamplerSample accepts the token on the main sampler. The caller must still
-// call Accept on the separate grammar sampler after selecting the token.
+// call Accept on the separate grammar sampler unless the result is TokenNull,
+// which indicates a missing row or an unsatisfiable grammar.
 func (gs *grammarSampler) SampleWithGrammar(ctx llama.Context, chainSampler llama.Sampler, idx int32) llama.Token {
+	token, err := gs.sampleWithGrammar(ctx, chainSampler, idx, nil)
+	if err != nil {
+		return llama.TokenNull
+	}
+	return token
+}
+
+func (gs *grammarSampler) sampleWithGrammar(ctx llama.Context, chainSampler llama.Sampler, idx int32, suppress []llama.Token) (llama.Token, error) {
 	if gs == nil || gs.sampler == 0 {
-		return llama.SamplerSample(chainSampler, ctx, idx)
+		return llama.SamplerSample(chainSampler, ctx, idx), nil
 	}
 
 	// Get logits from context.
 	logits, err := llama.GetLogitsIth(ctx, idx, gs.nVocab)
-	if err != nil || logits == nil {
-		return llama.SamplerSample(chainSampler, ctx, idx)
+	if err != nil {
+		return llama.TokenNull, fmt.Errorf("grammar logits row %d: %w", idx, err)
 	}
+	if len(logits) == 0 {
+		return llama.TokenNull, fmt.Errorf("grammar logits row %d unavailable", idx)
+	}
+
+	// Account for the chain's suppression before testing grammar viability.
+	maskSuppressTokenLogits(logits, suppress)
 
 	// Build token_data_array from logits.
 	for i := range gs.nVocab {
@@ -562,17 +578,28 @@ func (gs *grammarSampler) SampleWithGrammar(ctx llama.Context, chainSampler llam
 
 	// Copy modified logits back to context's logits array.
 	// This allows the normal SamplerSample to work with grammar-constrained logits.
-	for i := range gs.nVocab {
-		logits[i] = gs.tokenData[i].Logit
+	var viable bool
+	for i, candidate := range gs.tokenData {
+		logits[i] = candidate.Logit
+		if math.IsInf(float64(candidate.Logit), -1) {
+			continue
+		}
+		if math.IsNaN(float64(candidate.Logit)) || math.IsInf(float64(candidate.Logit), 1) {
+			return llama.TokenNull, fmt.Errorf("grammar logits row %d: invalid logit for token %d", idx, i)
+		}
+		viable = true
+	}
+	if !viable {
+		return llama.TokenNull, fmt.Errorf("%w: grammar leaves no available tokens", ErrInvalidRequest)
 	}
 
 	// Now use normal sampling - it will read the modified logits from context.
-	return llama.SamplerSample(chainSampler, ctx, idx)
+	return llama.SamplerSample(chainSampler, ctx, idx), nil
 }
 
 // Accept advances the grammar state machine after a token is selected.
 func (gs *grammarSampler) Accept(token llama.Token) {
-	if gs == nil || gs.sampler == 0 {
+	if gs == nil || gs.sampler == 0 || token == llama.TokenNull {
 		return
 	}
 

@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -15,29 +16,38 @@ func detectMediaContent(d D) (mediaType MediaType, isOpenAIFormat bool, msgs cha
 		return MediaTypeNone, false, chatMessages{}, fmt.Errorf("detect-media-content: chat message conversion: %w", err)
 	}
 
+	// Structured parts take precedence. In that format even a string that
+	// happens to look like base64 remains text, regardless of turn order.
 	for _, msg := range msgs.Messages {
-		switch content := msg.Content.(type) {
-		case []chatMessageContent:
-			for _, cm := range content {
-				switch cm.Type {
-				case "image_url", "video_url":
-					return MediaTypeVision, true, msgs, nil
-				case "input_audio":
-					return MediaTypeAudio, true, msgs, nil
-				}
+		parts, _ := msg.Content.([]chatMessageContent)
+		for _, cm := range parts {
+			switch cm.Type {
+			case "image_url", "video_url":
+				return MediaTypeVision, true, msgs, nil
+			case "input_audio":
+				return MediaTypeAudio, true, msgs, nil
 			}
+		}
+	}
 
+	// Keep decoded bytes on the private message at the original index.
+	for i, msg := range msgs.Messages {
+		switch content := msg.Content.(type) {
 		case []byte:
-			// Raw bytes from SDK callers (Form1). Identify
-			// directly from the magic bytes — there's no base64 round-trip
-			// in the new toChatMessages walker, so we don't have a string
-			// to feed detectMediaType.
 			if mt := mediaTypeFromMagicBytes(content); mt != MediaTypeNone {
 				mediaType = mt
 			}
 
 		case string:
-			if mt := detectMediaType(content); mt != MediaTypeNone {
+			if len(content) < 100 {
+				continue
+			}
+			decoded, err := decodeBase64Media(content)
+			if err != nil {
+				continue
+			}
+			if mt := mediaTypeFromMagicBytes(decoded); mt != MediaTypeNone {
+				msgs.Messages[i].Content = decoded
 				mediaType = mt
 			}
 		}
@@ -49,7 +59,7 @@ func detectMediaContent(d D) (mediaType MediaType, isOpenAIFormat bool, msgs cha
 // convertPlainBase64ToBytes converts Form1 plain base64 string content to raw
 // bytes. It uses copy-on-write so only messages containing decodable media are
 // copied.
-func convertPlainBase64ToBytes(d D) D {
+func convertPlainBase64ToBytes(d D, detected chatMessages) D {
 	msgs, ok := d["messages"].([]D)
 	if !ok {
 		return d
@@ -57,146 +67,22 @@ func convertPlainBase64ToBytes(d D) D {
 
 	var copied bool
 	for i, msg := range msgs {
-		content, exists := msg["content"]
-		if !exists {
+		if _, ok := msg["content"].(string); !ok {
 			continue
 		}
-
-		if s, ok := content.(string); ok {
-			if decoded := tryDecodeMedia(s); decoded != nil {
-				if !copied {
-					clonedMsgs := make([]D, len(msgs))
-					copy(clonedMsgs, msgs)
-					msgs = clonedMsgs
-					d["messages"] = msgs
-					copied = true
-				}
-
-				clonedMsg := msg.ShallowClone()
-				clonedMsg["content"] = decoded
-				msgs[i] = clonedMsg
-			}
+		decoded, ok := detected.Messages[i].Content.([]byte)
+		if !ok {
+			continue
 		}
+		if !copied {
+			msgs = slices.Clone(msgs)
+			d["messages"] = msgs
+			copied = true
+		}
+		msgs[i] = cloneDocWithContent(msg, decoded)
 	}
 
 	return d
-}
-
-func tryDecodeMedia(s string) []byte {
-	if len(s) < 100 {
-		return nil
-	}
-
-	data := s
-	if _, after, ok := strings.Cut(s, ";base64,"); ok && strings.HasPrefix(s, "data:") {
-		data = after
-	}
-
-	decoded, err := base64.StdEncoding.DecodeString(data)
-	if err != nil {
-		return nil
-	}
-
-	if len(decoded) < 4 {
-		return nil
-	}
-
-	if decoded[0] == 0xFF && decoded[1] == 0xD8 && decoded[2] == 0xFF {
-		return decoded
-	}
-
-	if decoded[0] == 0x89 && decoded[1] == 'P' && decoded[2] == 'N' && decoded[3] == 'G' {
-		return decoded
-	}
-
-	if string(decoded[:3]) == "GIF" {
-		return decoded
-	}
-
-	if len(decoded) >= 12 && string(decoded[:4]) == "RIFF" && string(decoded[8:12]) == "WEBP" {
-		return decoded
-	}
-
-	if len(decoded) >= 12 && string(decoded[:4]) == "RIFF" && string(decoded[8:12]) == "WAVE" {
-		return decoded
-	}
-
-	if decoded[0] == 0xFF && (decoded[1] == 0xFB || decoded[1] == 0xFA || decoded[1] == 0xF3 || decoded[1] == 0xF2) {
-		return decoded
-	}
-
-	if string(decoded[:3]) == "ID3" {
-		return decoded
-	}
-
-	if len(decoded) >= 4 && string(decoded[:4]) == "OggS" {
-		return decoded
-	}
-
-	if len(decoded) >= 4 && string(decoded[:4]) == "fLaC" {
-		return decoded
-	}
-
-	return nil
-}
-func detectMediaType(s string) MediaType {
-	if len(s) < 100 {
-		return MediaTypeNone
-	}
-
-	data := s
-	if _, after, ok := strings.Cut(s, ";base64,"); ok && strings.HasPrefix(s, "data:") {
-		data = after
-	}
-
-	decoded, err := base64.StdEncoding.DecodeString(data)
-	if err != nil {
-		return MediaTypeNone
-	}
-
-	if len(decoded) < 4 {
-		return MediaTypeNone
-	}
-
-	// Vision formats: JPEG, PNG, GIF, WEBP
-	if decoded[0] == 0xFF && decoded[1] == 0xD8 && decoded[2] == 0xFF {
-		return MediaTypeVision
-	}
-
-	if decoded[0] == 0x89 && decoded[1] == 'P' && decoded[2] == 'N' && decoded[3] == 'G' {
-		return MediaTypeVision
-	}
-
-	if string(decoded[:3]) == "GIF" {
-		return MediaTypeVision
-	}
-
-	if len(decoded) >= 12 && string(decoded[:4]) == "RIFF" && string(decoded[8:12]) == "WEBP" {
-		return MediaTypeVision
-	}
-
-	// Audio formats: WAV, MP3, ID3, OGG, FLAC
-	if len(decoded) >= 12 && string(decoded[:4]) == "RIFF" && string(decoded[8:12]) == "WAVE" {
-		return MediaTypeAudio
-	}
-
-	if decoded[0] == 0xFF && (decoded[1] == 0xFB || decoded[1] == 0xFA || decoded[1] == 0xF3 || decoded[1] == 0xF2) {
-		return MediaTypeAudio
-	}
-
-	if string(decoded[:3]) == "ID3" {
-		return MediaTypeAudio
-	}
-
-	if len(decoded) >= 4 && string(decoded[:4]) == "OggS" {
-		return MediaTypeAudio
-	}
-
-	if len(decoded) >= 4 && string(decoded[:4]) == "fLaC" {
-		return MediaTypeAudio
-	}
-
-	return MediaTypeNone
 }
 
 // toMediaMessage normalizes OpenAI structured multipart messages into Kronk's
@@ -356,13 +242,15 @@ func compactNormalizedParts(parts []any) any {
 	return parts
 }
 
-func decodeMediaData(data string) ([]byte, error) {
+func decodeBase64Media(data string) ([]byte, error) {
 	if strings.HasPrefix(data, "http://") || strings.HasPrefix(data, "https://") {
 		return nil, fmt.Errorf("decode-media-message: URLs are not supported, provide base64 encoded data")
 	}
 
-	if idx := strings.Index(data, ";base64,"); idx != -1 && strings.HasPrefix(data, "data:") {
-		data = data[idx+8:]
+	if strings.HasPrefix(data, "data:") {
+		if _, after, ok := strings.Cut(data, ";base64,"); ok {
+			data = after
+		}
 	}
 
 	if data == "" {
@@ -376,6 +264,15 @@ func decodeMediaData(data string) ([]byte, error) {
 
 	if len(decoded) == 0 {
 		return nil, fmt.Errorf("decode-media-message: decoded media payload is empty")
+	}
+
+	return decoded, nil
+}
+
+func decodeMediaData(data string) ([]byte, error) {
+	decoded, err := decodeBase64Media(data)
+	if err != nil {
+		return nil, err
 	}
 
 	if mt := mediaTypeFromMagicBytes(decoded); mt == MediaTypeNone {

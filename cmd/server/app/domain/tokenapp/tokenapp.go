@@ -4,11 +4,13 @@ package tokenapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/errs"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/logger"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/web"
+	"github.com/ardanlabs/kronk/sdk/kronk"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/ardanlabs/kronk/sdk/pool"
 )
@@ -51,6 +53,9 @@ func (a *app) tokenize(ctx context.Context, r *http.Request) web.Encoder {
 	d := model.MapToModelD(req)
 
 	if _, err := krn.TokenizeHTTP(ctx, a.log.Info, web.GetWriter(ctx), d); err != nil {
+		if errors.Is(err, kronk.ErrResponseCommitted) {
+			return web.NewNoResponseError(errs.FromSDK(err))
+		}
 		return errs.FromSDK(err)
 	}
 
