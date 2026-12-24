@@ -298,12 +298,17 @@ Use `fp8` or `f8_e4m3` to request FP8 for either or both caches. The aliases
 FP8 does not itself require Flash Attention; it supports ordinary attention
 when the selected backend supports the required operations.
 
+Vulkan supports FP8 cache writes and Flash Attention. On compatible GPUs,
+using FP8 for both K and V can enable native FP8 acceleration at some cost
+to accuracy. Set `GGML_VK_DISABLE_FA_FP8=1` before startup to compare results
+without native FP8 acceleration while keeping FP8 storage.
+
 The current native libraries do not support FP8 cache writes on Metal. To
 experiment on a Mac, keep the cache and attention on the CPU with
 `offload-kqv: false` and `flash-attention: disabled`; expect a performance
 trade-off. GPU support is backend-dependent, not implied by accepting the
 configuration. Upstream rejects FP8 for MLA models and architectures including
-DeepSeek 3.2/4/4.1, GLM DSA/GLM5 Next, Dots3Note, Mistral Large 4, HY V4,
+DeepSeek 3.2/4/4.1, GLM DSA/GLM Loop/GLM5 Next, Dots3Note, Mistral Large 4, HY V4,
 MiniMax M3, Qwen4 (`qwen4exp`), and DFlash. Do not select FP8 for those models.
 Model-provided cache scales, when present, must be finite and nonzero.
 

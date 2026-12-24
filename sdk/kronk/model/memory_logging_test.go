@@ -13,7 +13,7 @@ func TestNativeMemoryAtLoad(t *testing.T) {
 	loadYzmaBindings(t)
 	file := installedTestModel(t, "KRONK_TEST_MODEL", "Qwen3-0.6B-Q8_0.gguf")
 	var summary, target map[string]any
-	var devices int
+	var devices int32
 	log := func(_ context.Context, msg string, args ...any) {
 		switch msg {
 		case "model-memory", "context-memory", "device-memory":
@@ -49,6 +49,13 @@ func TestNativeMemoryAtLoad(t *testing.T) {
 	}()
 	if summary["tensor_bytes"] != m.modelInfo.Size || summary["estimated_slot_bytes"] != m.modelInfo.SlotMemory || summary["lazy_bytes"] == nil {
 		t.Fatalf("missing model observations: %v", summary)
+	}
+	blocks := m.modelInfo.profile.Dimensions.BlockCount
+	if got := summary["placement_layers"]; got != uint32(blocks) {
+		t.Errorf("placement layers: got %v, want %d", got, blocks)
+	}
+	if got := summary["estimated_block_count"]; got != blocks {
+		t.Errorf("estimated block count: got %v, want %d", got, blocks)
 	}
 	if target["context"] != "target" || target["paired"] != false || target["compute_shareable"] == nil || target["uses_kv_rows"] == nil || target["device_count"] == nil {
 		t.Fatalf("missing context observations: %v", target)

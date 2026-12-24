@@ -14,11 +14,10 @@ func (m *Model) recordNativeMemory(ctx context.Context, estimate *vram.Result) {
 	if available, err := llama.GetMemoryAvailable(); err == nil && available != 0 {
 		args = append(args, "available_ram_bytes", available)
 	}
-	if lazy, err := llama.ModelLazySize(m.model); err == nil {
-		args = append(args, "lazy_bytes", lazy)
-	}
+	args = appendWeightObservations(args, m.model)
 	if estimate != nil {
-		args = append(args, "estimated_vram_bytes", estimate.TotalVRAM, "estimated_slot_bytes", estimate.SlotMemory,
+		args = append(args, "estimated_block_count", estimate.Input.BlockCount,
+			"estimated_vram_bytes", estimate.TotalVRAM, "estimated_slot_bytes", estimate.SlotMemory,
 			"estimated_lazy_table_bytes", estimate.LazyTableBytes, "estimated_lazy_resident_bytes", estimate.LazyResidentBytes,
 			"estimated_moe_cache_bytes", estimate.MoECacheBytes)
 	}
@@ -29,6 +28,16 @@ func (m *Model) recordNativeMemory(ctx context.Context, estimate *vram.Result) {
 		draft := m.draft.core().lctx
 		m.recordContextMemory(ctx, "draft", draft, llama.GetModel(draft) == m.model)
 	}
+}
+
+func appendWeightObservations(args []any, mdl llama.Model) []any {
+	if lazy, err := llama.ModelLazySize(mdl); err == nil {
+		args = append(args, "lazy_bytes", lazy)
+	}
+	if layers, ok := modelNLayerOffload(mdl); ok {
+		args = append(args, "placement_layers", layers)
+	}
+	return args
 }
 
 func (m *Model) recordContextMemory(ctx context.Context, role string, lctx llama.Context, sharedModel bool) {
@@ -50,9 +59,7 @@ func (m *Model) recordContextMemory(ctx context.Context, role string, lctx llama
 	}
 	if mdl != m.model {
 		args = append(args, "tensor_bytes", llama.ModelSize(mdl))
-		if lazy, err := llama.ModelLazySize(mdl); err == nil {
-			args = append(args, "lazy_bytes", lazy)
-		}
+		args = appendWeightObservations(args, mdl)
 	}
 	m.log(ctx, "context-memory", args...)
 	for i := range count {
