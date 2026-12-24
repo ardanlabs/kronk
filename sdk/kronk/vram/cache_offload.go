@@ -5,9 +5,9 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 )
 
-// SupportsKVCacheOffload reports whether llama.cpp b13623 passes a mapping
-// directory to this GGUF architecture's target cache. A checkpoint still
-// needs eligible layers and the host must run Linux or macOS.
+// SupportsKVCacheOffload reports whether Kronk supports file-backed target
+// cache placement for this architecture. A checkpoint still needs eligible
+// layers and the host must run Linux or macOS.
 func SupportsKVCacheOffload(arch string) bool {
 	switch arch {
 	case "qwen4exp", "nemochonk", "kimi-k31":
@@ -70,9 +70,9 @@ func targetAttentionLayer(input Input, layer int) bool {
 	}
 }
 
-// offloadDSACache separates the K-only latent cache from the indexers.
+// dsaCache separates the K-only latent cache from the indexers.
 // A layer may share its K with another layer and own an independent indexer.
-func offloadDSACache(input Input) gguf.KVCache {
+func dsaCache(input Input) gguf.KVCache {
 	main := input
 	main.ValueLength, main.SWAValueLength, main.IndexerKeyLength = 0, 0, 0
 	kv := genericCache(main)

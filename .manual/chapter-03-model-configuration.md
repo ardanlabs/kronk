@@ -820,6 +820,19 @@ to inspect the GGUF metadata and estimate a specific configuration. Treat the
 result as planning guidance and retain headroom for the backend and other
 processes.
 
+#### GLM-5.4 memory planning
+
+GLM-5.4 (`glm-loop`) runs part of the model twice. Kronk counts the weights
+once. The first pass keeps full-context keys and stores indexer keys only on
+layers that own an indexer. The second pass keeps a separate sliding window
+on the same device as each repeated block. `swa-full: true` expands these
+windows to the full context. Leave headroom for compute buffers, which use
+a generic estimate for this architecture.
+
+Use `split-mode: layer` for multiple GPUs and the same cache type for K and V,
+such as `f16`. Tensor parallelism, FP8 KV cache, embedded MTP and disk-backed
+KV offload are unavailable for `glm-loop` in Kronk.
+
 #### Independent dimensions of model design
 
 Dense, MoE, and hybrid are not three mutually exclusive model types. Describe

@@ -8,7 +8,7 @@ func TestSupportsKVCacheOffload(t *testing.T) {
 			t.Errorf("%s: got unsupported, want supported", arch)
 		}
 	}
-	for _, arch := range []string{"", "llama", "kimi-k3", "glm5-next", "hy_v4_flash", "deepseek41"} {
+	for _, arch := range []string{"", "llama", "kimi-k3", "glm5-next", "glm-loop", "hy_v4_flash", "deepseek41"} {
 		if SupportsKVCacheOffload(arch) {
 			t.Errorf("%s: got supported, want unsupported", arch)
 		}

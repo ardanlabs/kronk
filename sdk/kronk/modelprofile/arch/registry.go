@@ -20,6 +20,7 @@ var architectureAdapters = []architectureAdapter{
 	LFM2{},
 	LFM3{},
 	Inkling{},
+	GLMLoop{},
 	GLM5Next{},
 	KimiK3{},
 	NemoChonk{},

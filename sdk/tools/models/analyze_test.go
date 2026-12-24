@@ -320,6 +320,42 @@ func TestAnalyzeKimiK31MatchesCalculator(t *testing.T) {
 	}
 }
 
+func TestAnalyzeGLMLoop(t *testing.T) {
+	info := ModelInfo{
+		ID: "GLM-5.4", Size: 1 << 30,
+		Metadata: map[string]string{
+			"general.architecture": "glm-loop", "glm-loop.block_count": "3",
+			"glm-loop.context_length": "8192", "glm-loop.embedding_length": "256",
+			"glm-loop.loop.start": "1", "glm-loop.loop.end": "2", "glm-loop.loop.count": "2",
+			"glm-loop.attention.head_count": "8", "glm-loop.attention.head_count_kv": "1",
+			"glm-loop.attention.key_length": "64", "glm-loop.attention.value_length": "32",
+			"glm-loop.attention.indexer.key_length": "32", "glm-loop.attention.indexer.types": "[true false false]",
+			"glm-loop.attention.sliding_window": "256",
+		},
+	}
+	analysis, err := Analyze(info, devices.Devices{
+		GPUCount: 2, SystemRAMBytes: 64 << 30, SupportsGPUOffload: true,
+		Devices: []devices.DeviceInfo{
+			{Name: "ROCm0", Type: "gpu_rocm", FreeBytes: 32 << 30},
+			{Name: "ROCm1", Type: "gpu_rocm", FreeBytes: 32 << 30},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if analysis.Memory.KVBytesPerTokenF16 != 128 || analysis.Model.Attention.FullAttentionLayers != 3 || analysis.Model.Attention.SlidingWindowLayers != 1 {
+		t.Errorf("expected three K-only blocks and one extra window, got %+v, %+v", analysis.Memory, analysis.Model.Attention)
+	}
+	for _, rec := range analysis.Profiles {
+		// Three full keys, one indexer and one window at a 512-token microbatch.
+		cache := 2 * rec.NSeqMax * (rec.ContextWindow*(3*64+32) + (256+512)*64)
+		compute := vram.EstimateComputeBuffer(vram.Input{ModelSizeBytes: 1 << 30, EmbeddingLength: 256, NUBatch: 512, Slots: rec.NSeqMax})
+		if want := 1<<30 + cache + compute; rec.SplitMode != "layer" || rec.EstimatedVRAMBytes != want {
+			t.Errorf("%s: got %s split and %d bytes, want layer split and %d bytes", rec.Name, rec.SplitMode, rec.EstimatedVRAMBytes, want)
+		}
+	}
+}
+
 func TestAnalyzeModelMoE(t *testing.T) {
 
 	// Simulate a Qwen3-30B-A3B MoE model.

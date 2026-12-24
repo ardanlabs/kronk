@@ -89,7 +89,10 @@ func selectMemoryPolicy(input Input) memoryPolicy {
 	case input.ComputeKind == modelprofile.ComputeDeepSeek41:
 		policy.compute = deepseek41ComputeMemory
 		policy.cache = deepseek41Cache
-		policy.deviceCache = deepseek41DeviceCache
+		policy.deviceCache = layerDeviceCache
+	case len(input.LayerReuse) > 0:
+		policy.cache = glmLoopCache
+		policy.deviceCache = layerDeviceCache
 	case input.ComputeKind == modelprofile.ComputeGemma4:
 		policy.compute = gemma4ComputeMemory
 	case input.ComputeKind == modelprofile.ComputeQwen35:
@@ -120,7 +123,7 @@ func selectMemoryPolicy(input Input) memoryPolicy {
 	case input.ComputeKind == modelprofile.ComputeKimiK3:
 		policy.cache = kimiCache
 	case input.KVCacheOffload && !input.MTPContext && (input.Architecture == "kimi-k31" || isDSA(input.Architecture)):
-		policy.cache = offloadDSACache
+		policy.cache = dsaCache
 	case input.ComputeKind == modelprofile.ComputeInkling:
 		policy.compute = inklingComputeMemory
 		policy.cache = inklingCache

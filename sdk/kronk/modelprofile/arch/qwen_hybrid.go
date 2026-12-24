@@ -147,10 +147,12 @@ func parseBoolPattern(value string, count int64) ([]bool, bool) {
 	pattern := make([]bool, 0, len(fields))
 	for _, field := range fields {
 		switch field {
-		case "true":
+		case "true", "1":
 			pattern = append(pattern, true)
-		case "false":
+		case "false", "0":
 			pattern = append(pattern, false)
+		default:
+			return nil, false
 		}
 	}
 	return pattern, int64(len(pattern)) == count

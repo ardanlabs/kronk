@@ -1071,6 +1071,9 @@ malina-models:
             <li>backend allocations and safety margins.</li>
           </ul>
           <p>Context length, <code>nseq-max</code>, cache precision, layer placement, SWA, and model architecture all affect the result. Use <strong>Apps → VRAM Calculator</strong> in the BUI to inspect the GGUF metadata and estimate a specific configuration. Treat the result as planning guidance and retain headroom for the backend and other processes.</p>
+          <h4 id="glm-54-memory-planning">GLM-5.4 memory planning</h4>
+          <p>GLM-5.4 (<code>glm-loop</code>) runs part of the model twice. Kronk counts the weights once. The first pass keeps full-context keys and stores indexer keys only on layers that own an indexer. The second pass keeps a separate sliding window on the same device as each repeated block. <code>swa-full: true</code> expands these windows to the full context. Leave headroom for compute buffers, which use a generic estimate for this architecture.</p>
+          <p>Use <code>split-mode: layer</code> for multiple GPUs and the same cache type for K and V, such as <code>f16</code>. Tensor parallelism, FP8 KV cache, embedded MTP and disk-backed KV offload are unavailable for <code>glm-loop</code> in Kronk.</p>
           <h4 id="independent-dimensions-of-model-design">Independent dimensions of model design</h4>
           <p>Dense, MoE, and hybrid are not three mutually exclusive model types. Describe a model using independent dimensions:</p>
           <table className="flags-table">
