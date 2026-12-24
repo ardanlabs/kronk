@@ -131,6 +131,59 @@ func TestWriteResponseStreamCancellation(t *testing.T) {
 	})
 }
 
+func TestResponseSnapshotsAfterAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		krn := newStreamTestKronk()
+		if _, err := krn.acquireAdmission(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		metadata := model.D{"tag": "original"}
+		ss := streamState{d: model.D{"metadata": metadata}}
+		start := func(*model.Model) (<-chan model.ChatResponse, error) {
+			metadata["tag"] = "changed at startup"
+			source := make(chan model.ChatResponse, 1)
+			source <- model.ChatResponse{Choices: []model.Choice{{FinishReasonPtr: new(model.FinishReasonStop)}}}
+			close(source)
+			return source, nil
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := ss.stream(ctx, krn, start)
+			done <- err
+		}()
+		synctest.Wait()
+		if krn.ActiveStreams() != 2 {
+			t.Fatal("second stream did not wait for admission")
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want cancellation", err)
+		}
+		if ss.seq != 0 || ss.terminal.Metadata != nil || metadata["tag"] != "original" {
+			t.Fatal("canceled waiter built snapshots or started the model")
+		}
+		krn.releaseAdmission()
+
+		ch, err := ss.stream(t.Context(), krn, start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		for event := range ch {
+			if event.Response == nil || event.Response.Metadata["tag"] != "original" {
+				t.Fatalf("%s: missing or shared metadata", event.Type)
+			}
+			event.Response.Metadata["tag"] = "changed by reader"
+			count++
+		}
+		if count != 3 || krn.ActiveStreams() != 0 {
+			t.Errorf("got %d snapshots, %d active, want 3 snapshots, 0 active", count, krn.ActiveStreams())
+		}
+	})
+}
+
 func TestResponseCancellationSequence(t *testing.T) {
 	for _, beforeStart := range []bool{true, false} {
 		synctest.Test(t, func(t *testing.T) {

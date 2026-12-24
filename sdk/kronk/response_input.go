@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/ardanlabs/kronk/sdk/kronk/internal/param"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 )
 
@@ -61,7 +63,7 @@ func extractInputParams(d model.D) inputParams {
 	if maxTokens == nil {
 		maxTokens = d["max_tokens"]
 	}
-	if v, ok := responseNumber(maxTokens); ok {
+	if v, ok := param.WholeNumber(maxTokens); ok && v >= math.MinInt && v <= math.MaxInt {
 		params.MaxOutputTokens = new(int(v))
 	}
 

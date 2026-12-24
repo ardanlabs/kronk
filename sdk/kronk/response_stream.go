@@ -34,9 +34,13 @@ type streamState struct {
 }
 
 func (ss *streamState) stream(ctx context.Context, krn *Kronk, f streamingFunc[model.ChatResponse]) (<-chan ResponseStreamEvent, error) {
-	// Snapshot all three responses before returning control to the caller.
-	initial := ss.start()
-	return startStream(ctx, krn, f, ss.errorEvent, func(source <-chan model.ChatResponse, out chan<- ResponseStreamEvent) error {
+	var initial []ResponseStreamEvent
+	start := func(m *model.Model) (<-chan model.ChatResponse, error) {
+		// Snapshot only admitted requests, before model startup or caller reuse.
+		initial = ss.start()
+		return f(m)
+	}
+	return startStream(ctx, krn, start, ss.errorEvent, func(source <-chan model.ChatResponse, out chan<- ResponseStreamEvent) error {
 		send := func(events []ResponseStreamEvent) error {
 			for _, event := range events {
 				if err := sendMessage(ctx, out, event); err != nil {

@@ -371,9 +371,13 @@ func (ep streamEndpoint) failFlush(t *testing.T, test *apitest.Test, modelID str
 	// on return would mask a producer abandoned by the failed write.
 	t.Cleanup(cancel)
 	w := failedFlushWriter{ResponseRecorder: httptest.NewRecorder()}
+	before := httpErrorCount(t)
 	test.ServeHTTP(&w, ep.request(ctx, t, "", modelID))
 	if ctx.Err() != nil || w.Code != http.StatusOK || w.headers != 1 || w.failures != 1 || w.failedAt != w.Body.Len() || w.Header().Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("expected one committed SSE response stopping at flush failure: context=%v status=%d headers=%d failures=%d bytes=%d/%d", ctx.Err(), w.Code, w.headers, w.failures, w.failedAt, w.Body.Len())
+	}
+	if got := httpErrorCount(t) - before; got != 1 {
+		t.Errorf("%s: HTTP errors after failed flush: got %v, want 1", ep.path, got)
 	}
 }
 

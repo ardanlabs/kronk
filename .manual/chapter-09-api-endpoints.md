@@ -942,19 +942,21 @@ curl http://localhost:11435/v1/images/edits \
   -F steps=20
 ```
 
-`GET /v1/images/events` streams server-wide Malina model-loading and
-image-generation progress. Events report `scope: "global"`, `status`, `step`,
-`steps`, `percent`, and `seconds_per_step`. They do not identify the request
-or client that caused the activity.
+`GET /v1/images/events` opens a server-wide SSE stream. The first event reports
+`scope: "global"` and `status: "connected"`. Subsequent `status: "progress"`
+events report Malina sampling only, with `step`, `steps`, `percent`, and
+`seconds_per_step`. This feed does not report model loading or identify the
+request or client.
 
-For request-local progress instead, set `stream: true` in the generation JSON
-body or `stream=true` in the edit multipart fields. Failures before the first
-event return a JSON error with an HTTP error status, including HTTP 429 for
-an admission timeout. Once streaming begins, the POST returns SSE with
+For loading and generation progress on one request, set `stream: true` in the
+generation JSON body or `stream=true` in the edit multipart fields. Failures
+before the first event return a JSON error with an HTTP error status, including
+HTTP 429 for an admission timeout. Once streaming begins, the POST returns SSE with
 named `progress` events with `scope: "request"`, `step`, `steps`, and `percent`.
 Events may also include `stage`, `detail`, `unit`, and `sample_pass`.
-The stream ends with a `result` event containing
-the normal image response or an `error` event containing `code` and `message`.
+The stream ends with a `result` event containing the normal image response
+or an `error` event with `error.code`, `error.type`, and `error.message` in
+its JSON data.
 A zero `steps` means unknown total work. Disconnecting requests cancellation,
 which may take time. Requests without streaming return JSON.
 

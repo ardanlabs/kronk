@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+
+	"github.com/ardanlabs/kronk/sdk/kronk/internal/param"
 )
 
 // ErrFileInputsUnsupported indicates file content parts are not supported.
@@ -171,7 +173,7 @@ func validateChoiceCount(d D) error {
 	var supported bool
 	switch value := val.(type) {
 	case json.Number:
-		n, ok := wholeNumber(value)
+		n, ok := param.WholeNumber(value)
 		supported = ok && n == 1
 	case float32:
 		supported = value == 1

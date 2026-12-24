@@ -177,10 +177,19 @@ func (a *App) handle(handlerFunc HandlerFunc, mw ...MidFunc) http.HandlerFunc {
 
 		resp := handlerFunc(ctx, r)
 		err := Respond(ctx, w, resp)
-		if err != nil {
+		if err != nil && err != ErrResponseSuppressed {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, "response delivery failed")
 			a.log(ctx, "web-respond", "ERROR", err)
+		}
+
+		// Direct writers own the wire. Only infer a failure for observers
+		// when the handler didn't already supply a committed error.
+		if nr, ok := resp.(NoResponse); ok && nr.err == nil {
+			err = state.writeErr
+			if err == nil && state.status >= http.StatusBadRequest {
+				err = StatusError(state.status)
+			}
 		}
 
 		for _, complete := range state.complete {

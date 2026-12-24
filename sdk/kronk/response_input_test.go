@@ -3,6 +3,7 @@ package kronk
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -100,6 +101,35 @@ func TestResponseEffectiveControls(t *testing.T) {
 			}
 			if diff := cmp.Diff(original, d); diff != "" {
 				t.Errorf("caller changed (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestResponseExactTokenLimit(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		d    model.D
+		want int64
+	}{
+		{"output", model.D{"max_output_tokens": json.Number("9007199254740993"), "max_completion_tokens": 5}, 9007199254740993},
+		{"completion", model.D{"max_completion_tokens": uint32(32), "max_tokens": 7}, 32},
+		{"legacy", model.D{"max_tokens": "9.007199254740993e15"}, 9007199254740993},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if strconv.IntSize == 32 && tt.want > 1<<31-1 {
+				t.Skip("limit exceeds a 32-bit int")
+			}
+			complete := toChatResponseToResponses(model.ChatResponse{}, tt.d)
+			ss := streamState{d: tt.d}
+			start := ss.start()
+			ss.process(model.ChatResponse{Choices: []model.Choice{{FinishReasonPtr: new(model.FinishReasonStop)}}})
+			for _, r := range []*ResponseResponse{&complete, start[0].Response, start[1].Response, ss.complete()[0].Response} {
+				if r.MaxOutputTokens == nil {
+					t.Errorf("%s: missing max_output_tokens, want %d", r.Status, tt.want)
+				} else if got := *r.MaxOutputTokens; int64(got) != tt.want {
+					t.Errorf("%s: got %d, want %d", r.Status, got, tt.want)
+				}
 			}
 		})
 	}

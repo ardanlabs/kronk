@@ -205,7 +205,7 @@ func (at *Test) RunStreaming(t *testing.T, table []Table, testName string, optio
 				var events []json.RawMessage
 				var namedEvents []SSEEvent
 				doneCount := 0
-				parsed, err := readSSE(w.Body)
+				parsed, err := ReadSSE(w.Body)
 				if err != nil {
 					t.Fatalf("Should be able to parse the streaming response: %s", err)
 				}
@@ -270,8 +270,8 @@ func (at *Test) RunStreaming(t *testing.T, table []Table, testName string, optio
 
 // =============================================================================
 
-// readSSE follows SSE field framing, retaining named and multiline data events.
-func readSSE(r io.Reader) ([]SSEEvent, error) {
+// ReadSSE follows SSE field framing, retaining named and multiline data events.
+func ReadSSE(r io.Reader) ([]SSEEvent, error) {
 	var events []SSEEvent
 	var name string
 	var data []string
