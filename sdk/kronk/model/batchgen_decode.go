@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -8,6 +9,9 @@ import (
 )
 
 func (b *extendedBatch) outputFreeText() bool {
+	if b.mediaRows != 0 {
+		return false
+	}
 	for i := range b.entries {
 		row := &b.entries[i]
 		if !row.hasToken || len(row.embedding) != 0 || row.positionCount != 1 || row.output != extendedBatchOutputNone ||
@@ -96,99 +100,71 @@ func (e *batchEngine) decodeTextIsolated(s *slot, tokens []llama.Token) error {
 	}
 
 	e.model.decodeMu.Lock()
-	ret, err := batch.process(llama.ProcessTypeDecode)
-	if err == nil && ret == 0 {
-		llama.Synchronize(e.model.lctx)
-		err = e.afterDraftPrefill(s, batch, 0, s.nPast+llama.Pos(len(tokens)))
-	}
+	err := e.processPrefillBatch(s, s.nPast+llama.Pos(len(tokens)), false)
 	e.model.decodeMu.Unlock()
-
-	if err != nil || ret != 0 {
-		return decodeError(ret, err)
+	if err != nil {
+		return err
 	}
 
 	s.nPast += llama.Pos(len(tokens))
 	return nil
 }
 
-// decodeEmbeddingsNormal decodes image embeddings with standard linear positioning.
-// Used for non-M-RoPE models where positions are simply sequential integers.
-func (e *batchEngine) decodeEmbeddingsNormal(s *slot, embd []float32, nEmbd, nTokens int32) error {
-	if nTokens == 0 {
+// decodeMediaEmbeddings keeps a chunk indivisible to the scheduler. Causal
+// chunks can span native batches; only the final range may request logits.
+func (e *batchEngine) decodeMediaEmbeddings(s *slot, media *encodedMedia, nonCausal bool, finalOutput extendedBatchOutput) error {
+	if media.nTokens == 0 {
 		return nil
 	}
-	positions := linearPositions(nTokens, s.nPast)
-	return e.decodeMediaEmbeddings(s, embd, nEmbd, nTokens, positions, llama.Pos(nTokens))
-}
-
-// decodeEmbeddingsMRoPE decodes embeddings with M-RoPE positioning. Positions
-// are laid out as 4 contiguous arrays:
-//
-//	[dim0: n_tokens] [dim1: n_tokens] [dim2: n_tokens] [dim3: n_tokens]
-func (e *batchEngine) decodeEmbeddingsMRoPE(s *slot, embd []float32, nEmbd, nTokens int32, positions []llama.Pos, nPos llama.Pos) error {
-	if len(positions) != int(nTokens*4) {
-		return fmt.Errorf("mrope embedding positions: got %d, want %d", len(positions), nTokens*4)
-	}
-	return e.decodeMediaEmbeddings(s, embd, nEmbd, nTokens, positions, nPos)
-}
-
-// decodeMediaEmbeddings splits causal chunks to fit the native batch while
-// keeping non-causal chunks intact and advancing the slot only after success.
-func (e *batchEngine) decodeMediaEmbeddings(s *slot, embd []float32, nEmbd, nTokens int32, positions []llama.Pos, nPos llama.Pos) error {
-	if nTokens == 0 {
-		return nil
-	}
-	if err := e.model.validateMediaBatchCapacity(nTokens, s.useNonCausal); err != nil {
+	if err := e.model.validateMediaBatchCapacity(media.nTokens, nonCausal); err != nil {
 		return err
-	}
-	if nEmbd <= 0 || nTokens < 0 || len(embd) != int(nEmbd*nTokens) {
-		return fmt.Errorf("embedding values: got %d, want %d rows of %d", len(embd), nTokens, nEmbd)
 	}
 
 	batch := e.mropeBatch
-	nBatch := batch.capacity
-	n := int(nTokens)
-	positionCount := len(positions) / n
+	defer batch.clear()
+	n := int(media.nTokens)
 
 	e.model.decodeMu.Lock()
 	defer e.model.decodeMu.Unlock()
 
-	for start := 0; start < n; start += nBatch {
-		end := min(start+nBatch, n)
+	for start := 0; start < n; start += batch.capacity {
+		end := min(start+batch.capacity, n)
 		output := extendedBatchOutputNone
 		if end == n {
-			output = extendedBatchOutputLogits
+			output = finalOutput
 		}
 		batch.clear()
-		if err := appendEmbeddingRange(batch, embd, nEmbd, nTokens, positions, start, end, s.seqIDs, output); err != nil {
+		if err := media.stage(batch, start, end, s.seqIDs, output); err != nil {
 			return fmt.Errorf("stage media embeddings at row %d: %w", start, err)
 		}
 
-		wasCausal := false
-		if s.useNonCausal {
-			wasCausal = llama.GetCausalAttn(e.model.lctx)
-			llama.SetCausalAttn(e.model.lctx, false)
+		nextPosition := media.base + llama.Pos(end)
+		if media.mrope {
+			nextPosition = media.base + media.nPos
 		}
-		ret, err := batch.process(llama.ProcessTypeDecode)
-		if s.useNonCausal {
-			llama.SetCausalAttn(e.model.lctx, wasCausal)
-		}
-		if err != nil || ret != 0 {
-			return decodeError(ret, err)
-		}
-		llama.Synchronize(e.model.lctx)
-		nextPosition := s.nPast + nPos
-		if positionCount == 1 {
-			nextPosition = s.nPast + llama.Pos(end)
-		}
-		// M-RoPE's logical end is authoritative, as in the IMC decoder.
-		if err := e.afterDraftPrefill(s, batch, 0, nextPosition); err != nil {
+		if err := e.processPrefillBatch(s, nextPosition, nonCausal); err != nil {
 			return err
 		}
 	}
 
-	s.nPast += nPos
 	return nil
+}
+
+// The caller holds decodeMu through the draft handoff. Another decode can
+// invalidate the target's borrowed hidden rows even when logits are disabled.
+func (e *batchEngine) processPrefillBatch(s *slot, nextPosition llama.Pos, nonCausal bool) error {
+	if nonCausal {
+		wasCausal := llama.GetCausalAttn(e.model.lctx)
+		llama.SetCausalAttn(e.model.lctx, false)
+		defer llama.SetCausalAttn(e.model.lctx, wasCausal)
+	}
+	e.model.pendingDecode = true
+	ret, err := e.mropeBatch.process(llama.ProcessTypeDecode)
+	err = errors.Join(err, e.model.synchronizeDecode())
+	if err != nil || ret != 0 {
+		return decodeError(ret, err)
+	}
+	return e.afterDraftPrefill(s, e.mropeBatch, 0, nextPosition)
 }
 
 func stageMRoPEText(batch *extendedBatch, tokens []llama.Token, start llama.Pos, sequenceIDs []llama.SeqId, finalOutput extendedBatchOutput) error {
@@ -207,10 +183,6 @@ func stageMRoPEText(batch *extendedBatch, tokens []llama.Token, start llama.Pos,
 	}
 
 	return nil
-}
-
-func appendEmbeddingRows(batch *extendedBatch, embd []float32, nEmbd, nTokens int32, positions []llama.Pos, sequenceIDs []llama.SeqId, finalOutput extendedBatchOutput) error {
-	return appendEmbeddingRange(batch, embd, nEmbd, nTokens, positions, 0, int(nTokens), sequenceIDs, finalOutput)
 }
 
 func appendEmbeddingRange(batch *extendedBatch, embd []float32, nEmbd, nTokens int32, positions []llama.Pos, first, end int, sequenceIDs []llama.SeqId, finalOutput extendedBatchOutput) error {

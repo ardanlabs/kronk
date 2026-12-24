@@ -459,17 +459,5 @@ func (e *batchEngine) decodeIMCExtendedText(s *slot, tokens []llama.Token, start
 	}
 	e.model.decodeMu.Lock()
 	defer e.model.decodeMu.Unlock()
-	return e.processIMCReplay(s, llama.Pos(start+len(tokens)))
-}
-
-// The caller holds decodeMu through the draft handoff. Another decode can
-// invalidate the target's borrowed hidden rows even when logits are disabled.
-func (e *batchEngine) processIMCReplay(s *slot, nextPosition llama.Pos) error {
-	e.model.pendingDecode = true
-	ret, err := e.mropeBatch.process(llama.ProcessTypeDecode)
-	err = errors.Join(err, e.model.synchronizeDecode())
-	if err != nil || ret != 0 {
-		return decodeError(ret, err)
-	}
-	return e.afterDraftPrefill(s, e.mropeBatch, 0, nextPosition)
+	return e.processPrefillBatch(s, llama.Pos(start+len(tokens)), false)
 }

@@ -31,6 +31,10 @@ type extendedBatch struct {
 	native   llama.BatchExt
 	capacity int
 	entries  []extendedBatchEntry
+
+	// Direct media is always last. The native batch owns these rows and
+	// the rendered prefix, so processing must not clear and rebuild it.
+	mediaRows int
 }
 
 func newExtendedBatch(ctx llama.Context) (*extendedBatch, error) {
@@ -66,6 +70,7 @@ func (b *extendedBatch) free() error {
 	b.native = 0
 	b.ctx = 0
 	b.entries = nil
+	b.mediaRows = 0
 
 	return err
 }
@@ -76,6 +81,7 @@ func (b *extendedBatch) clear() {
 	}
 	clear(b.entries)
 	b.entries = b.entries[:0]
+	b.mediaRows = 0
 }
 
 func (b *extendedBatch) len() int {
@@ -83,7 +89,7 @@ func (b *extendedBatch) len() int {
 		return 0
 	}
 
-	return len(b.entries)
+	return len(b.entries) + b.mediaRows
 }
 
 func (b *extendedBatch) truncate(length int) error {
@@ -94,6 +100,8 @@ func (b *extendedBatch) truncate(length int) error {
 		return fmt.Errorf("truncate extended batch: length %d outside [0, %d]", length, len(b.entries))
 	}
 
+	// A staged media contribution rolls back as a whole.
+	b.mediaRows = 0
 	clear(b.entries[length:])
 	b.entries = b.entries[:length]
 
@@ -166,6 +174,9 @@ func (b *extendedBatch) addOwnedEntry(entry extendedBatchEntry, sequenceIDs []ll
 	if b == nil {
 		return -1, fmt.Errorf("add extended batch entry: invalid batch")
 	}
+	if b.mediaRows != 0 {
+		return -1, fmt.Errorf("add extended batch entry: media already transferred")
+	}
 	if b.capacity <= 0 || len(b.entries) >= b.capacity {
 		return -1, fmt.Errorf("add extended batch entry: batch is full (%d entries)", len(b.entries))
 	}
@@ -222,6 +233,9 @@ func (b *extendedBatch) process(typ llama.ProcessType) (int32, error) {
 func (b *extendedBatch) render() (retErr error) {
 	if b == nil || b.ctx == 0 || b.native == 0 {
 		return fmt.Errorf("render extended batch: invalid batch")
+	}
+	if b.mediaRows != 0 {
+		return nil
 	}
 	if err := llama.BatchExtClear(b.native); err != nil {
 		return fmt.Errorf("render extended batch: clear: %w", err)

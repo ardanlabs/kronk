@@ -208,10 +208,6 @@ func (e *batchEngine) advanceIMCMediaChunk(p *imcMediaPreparation, s *slot) (boo
 	}
 	chunk := mtmd.InputChunksGet(p.inputChunks, p.chunkIdx)
 	chunkType := mtmd.InputChunkGetType(chunk)
-	nTokens := int32(mtmd.InputChunkGetNTokens(chunk))
-	nPos := int(mtmd.InputChunkGetNPos(chunk))
-	useMRoPE := mtmd.DecodeUseMRope(mtmdCtx)
-	useNonCausal := mtmd.DecodeUseNonCausal(mtmdCtx, 0)
 
 	switch chunkType {
 	case mtmd.InputChunkTypeText:
@@ -248,7 +244,8 @@ func (e *batchEngine) advanceIMCMediaChunk(p *imcMediaPreparation, s *slot) (boo
 		if chunkType == mtmd.InputChunkTypeAudio {
 			kind = imcMediaChunkAudio
 		}
-		nativeChunk := imcMediaChunk{kind: kind, nTokens: int(nTokens), nPos: nPos}
+		nTokens := int(mtmd.InputChunkGetNTokens(chunk))
+		nativeChunk := imcMediaChunk{kind: kind, nTokens: nTokens, nPos: int(mtmd.InputChunkGetNPos(chunk))}
 		cached, err := p.prefixCursor.consumeMedia(nativeChunk)
 		if err != nil {
 			return false, err
@@ -257,42 +254,26 @@ func (e *batchEngine) advanceIMCMediaChunk(p *imcMediaPreparation, s *slot) (boo
 			m.log(p.ctx, "imc-media-cache", "status", "encoding-media-chunk", "seq", seqID,
 				"chunk", p.chunkIdx, "kind", kind, "tokens", nTokens, "pos", p.position)
 			encodeStarted := time.Now()
-			if err := mtmd.EncodeChunk(mtmdCtx, chunk); err != nil {
+			media, err := m.encodeMedia(mtmdCtx, chunk, llama.Pos(p.position))
+			if err != nil {
 				return false, fmt.Errorf("imc-media-cache: encode media chunk %d: %w", p.chunkIdx, err)
 			}
+			defer media.close()
 			m.log(p.ctx, "imc-media-cache", "status", "encoded-media-chunk", "seq", seqID,
 				"chunk", p.chunkIdx, "tokens", nTokens, "elapsed", fmtDur(time.Since(encodeStarted)))
-			nEmbd := llama.ModelNEmbdInp(m.model)
-			embd, err := mtmd.GetOutputEmbd(mtmdCtx, nEmbd*nTokens)
-			if err != nil {
-				return false, fmt.Errorf("imc-media-cache: get media embeddings chunk %d: %w", p.chunkIdx, err)
-			}
+			useNonCausal := mtmd.DecodeUseNonCausal(mtmdCtx, 0)
 			m.log(p.ctx, "imc-media-cache", "status", "decoding-media-chunk", "seq", seqID,
 				"chunk", p.chunkIdx, "tokens", nTokens, "pos", p.position,
-				"use_mrope", useMRoPE, "use_noncausal", useNonCausal)
+				"use_mrope", media.mrope, "use_noncausal", useNonCausal)
 			decodeStarted := time.Now()
-			var positions []llama.Pos
-			switch {
-			case !useMRoPE:
-				positions = linearPositions(nTokens, llama.Pos(p.position))
-				nPos = int(nTokens)
-			case chunkType == mtmd.InputChunkTypeImage:
-				positions, err = imageTokensDecoderPositions(mtmd.InputChunkGetTokensImage(chunk), llama.Pos(p.position), nTokens)
-				if err != nil {
-					return false, err
-				}
-			default:
-				positions = linearMRoPEPositions(nTokens, llama.Pos(p.position))
-			}
-			if err := e.decodeEmbeddingsIntoCache(s, embd, nEmbd, nTokens, positions, useMRoPE, useNonCausal, llama.Pos(p.position+nPos)); err != nil {
+			if err := e.decodeMediaEmbeddings(s, media, useNonCausal, extendedBatchOutputNone); err != nil {
 				return false, fmt.Errorf("imc-media-cache: decode media chunk %d: %w", p.chunkIdx, err)
 			}
-			decoded := int(nTokens)
-			p.position += nPos
-			p.physicalKVCells += decoded
-			p.mediaKVCounts = append(p.mediaKVCounts, decoded)
+			p.position += int(media.nPos)
+			p.physicalKVCells += nTokens
+			p.mediaKVCounts = append(p.mediaKVCounts, nTokens)
 			m.log(p.ctx, "imc-media-cache", "status", "decoded-media-chunk", "seq", seqID,
-				"chunk", p.chunkIdx, "decoded_tokens", decoded,
+				"chunk", p.chunkIdx, "decoded_tokens", nTokens,
 				"next_logical_position", p.position, "elapsed", fmtDur(time.Since(decodeStarted)))
 		}
 		p.nativeChunks = append(p.nativeChunks, nativeChunk)
@@ -304,47 +285,4 @@ func (e *batchEngine) advanceIMCMediaChunk(p *imcMediaPreparation, s *slot) (boo
 	// Completion is a separate turn: generation can advance after the last
 	// chunk before snapshotting and suffix setup occupy the engine again.
 	return false, nil
-}
-
-// Keep a media chunk indivisible across native batches. M-RoPE uses the
-// logical end reported by mtmd even when it differs from the row count.
-func (e *batchEngine) decodeEmbeddingsIntoCache(s *slot, embd []float32, nEmbd, nTokens int32, positions []llama.Pos, useMRoPE, useNonCausal bool, nextPosition llama.Pos) error {
-	if useMRoPE && len(positions) != int(nTokens*4) {
-		return fmt.Errorf("mrope embedding positions: got %d, want %d", len(positions), nTokens*4)
-	}
-	if nTokens == 0 {
-		return nil
-	}
-	m := e.model
-	if err := m.validateMediaBatchCapacity(nTokens, useNonCausal); err != nil {
-		return err
-	}
-
-	batch := e.mropeBatch
-	defer batch.clear() // Release the last projector copy even on failure.
-
-	m.decodeMu.Lock()
-	defer m.decodeMu.Unlock()
-
-	if useNonCausal {
-		wasCausal := llama.GetCausalAttn(m.lctx)
-		llama.SetCausalAttn(m.lctx, false)
-		defer llama.SetCausalAttn(m.lctx, wasCausal)
-	}
-
-	for start := 0; start < int(nTokens); start += batch.capacity {
-		end := min(start+batch.capacity, int(nTokens))
-		batch.clear()
-		if err := appendEmbeddingRange(batch, embd, nEmbd, nTokens, positions, start, end, s.seqIDs, extendedBatchOutputNone); err != nil {
-			return fmt.Errorf("imc media cache: stage embedding rows at row %d: %w", start, err)
-		}
-		if !useMRoPE {
-			nextPosition = positions[end-1] + 1
-		}
-		if err := e.processIMCReplay(s, nextPosition); err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
