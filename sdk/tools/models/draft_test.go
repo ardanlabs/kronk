@@ -85,6 +85,28 @@ func TestCompanionDiscoveryAndDownload(t *testing.T) {
 			name: "DFlash2 different directory", companions: []string{"nested/dflash2-Inkling-2-Mini-BF16.gguf"},
 		},
 		{
+			name: "Muse Glimmer 1.5 prefers nested DFlash2 Q8", modelID: "Muse-Glimmer-1.5-30B-Q8_0",
+			companions: []string{
+				"dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+				"dflash/dflash-Muse-Glimmer-1.5-30B-BF16.gguf",
+				"dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+			},
+			method: DraftMethodDFlash2, original: "dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+		},
+		{
+			name: "Muse Glimmer 1.5 tag excludes draft", modelID: "Muse-Glimmer-1.5-30B-Q8_0", source: "target/repo:Q8_0",
+			companions: []string{"dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf"},
+			method:     DraftMethodDFlash2, original: "dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+		},
+		{
+			name: "Muse excludes unrelated directories and earlier DFlash", modelID: "Muse-Glimmer-1.5-30B-Q8_0",
+			companions: []string{"other/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf", "dflash/dflash-Muse-Glimmer-30B-Q8_0.gguf"},
+		},
+		{
+			name: "original Muse DFlash is not DFlash2", modelID: "Muse-Glimmer-30B-Q8_0",
+			companions: []string{"dflash-Muse-Glimmer-30B-Q4_K_M.gguf"},
+		},
+		{
 			name:       "DFlash2 before DSpark even when DSpark has Q8",
 			companions: []string{"dspark-Inkling-2-Mini-Q8_0.gguf", "dflash2-Inkling-2-Mini-BF16.gguf"},
 			method:     DraftMethodDFlash2, original: "dflash2-Inkling-2-Mini-BF16.gguf",
@@ -125,7 +147,7 @@ func TestCompanionDiscoveryAndDownload(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := NewResolverWithClient(m, filepath.Join(m.BasePath(), "catalog", "catalog.yaml"), &fakeHF{
-				search: map[string][]string{"target|Inkling-2-Mini": {"target/repo"}, "target|dspark-Inkling-2-Mini": {"target/repo"}, "target|dflash2-Inkling-2-Mini": {"target/repo"}},
+				search: map[string][]string{"target|" + stripQuantSuffix(modelID): {"target/repo"}},
 				metas:  map[string][]string{"target/repo": siblings},
 			})
 			res, err := r.Resolve(t.Context(), source)

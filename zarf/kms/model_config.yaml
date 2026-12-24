@@ -239,9 +239,9 @@ models:
       max_tokens: 16384
       reasoning_effort: low
 
-  # nseq-max: 1  ~42GB VRAM
+  # nseq-max: 1  ~46GB VRAM
   # nseq-max: 2  ~48GB VRAM
-  unsloth/Muse-Glimmer-30B-UD-Q8_K_XL/AGENT:
+  unsloth/Muse-Glimmer-1.5-30B-Q8_0/AGENT:
     nseq-max: 1
     context-window: 131072
     chat-template-kwargs:

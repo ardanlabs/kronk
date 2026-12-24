@@ -6,16 +6,18 @@ import (
 	"strings"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
+	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
 )
 
-// ProposalLimit validates the Inkling2 selector-companion contract and caps the
+// ProposalLimit validates the DFlash2 selector-companion contract and caps the
 // default of 3 or a positive override at the trained proposal limit. Native
 // loading must still validate the variant, vocabulary, and remaining tensors.
 func ProposalLimit(target, draft map[string]string, tensors []gguf.TensorInfo, requested int) (int, error) {
 	profile := arch.Resolve(target)
 	draftProfile := arch.Resolve(draft)
-	if profile.Architecture != "inkling2_loop" || draftProfile.Architecture != "dflash" {
+	if profile.Role != modelprofile.RoleLanguage || profile.Purpose != modelprofile.PurposeGeneration ||
+		profile.Architecture == "dflash" || draftProfile.Architecture != "dflash" {
 		return 0, fmt.Errorf("unsupported target/DFlash2 architectures %q/%q", profile.Architecture, draftProfile.Architecture)
 	}
 	if err := gguf.ValidateDFlashFeatureTap(draft); err != nil {
@@ -29,8 +31,14 @@ func ProposalLimit(target, draft map[string]string, tensors []gguf.TensorInfo, r
 			return 0, fmt.Errorf("unsupported DFlash2 %s=%q", key, value)
 		}
 	}
-	if draft["dflash.selector_softcap_after_correction"] != "true" {
-		return 0, fmt.Errorf("Inkling2 DFlash2 requires selector_softcap_after_correction=true")
+	lastInput := profile.Dimensions.BlockCount - 1
+	inklingLoop := profile.Architecture == "inkling2_loop"
+	if inklingLoop {
+		// Inkling exposes expanded logical visits and the terminal norm.
+		lastInput = profile.Attention.RecurrentLayers
+		if draft["dflash.selector_softcap_after_correction"] != "true" {
+			return 0, fmt.Errorf("Inkling2 DFlash2 requires selector_softcap_after_correction=true")
+		}
 	}
 	width, err := gguf.ParseInt64(draft, "dflash.embedding_length")
 	if err != nil || width <= 0 || width != profile.Dimensions.EmbeddingLength {
@@ -42,8 +50,7 @@ func ProposalLimit(target, draft map[string]string, tensors []gguf.TensorInfo, r
 	}
 	seen := make(map[int64]bool, len(layers))
 	for _, layer := range layers {
-		// Loop models expose logical visits, including the terminal norm.
-		if layer < 0 || layer > profile.Attention.RecurrentLayers || seen[layer] {
+		if layer < 0 || layer > lastInput || seen[layer] {
 			return 0, fmt.Errorf("invalid or duplicate DFlash2 target layer %d", layer)
 		}
 		seen[layer] = true
@@ -84,13 +91,11 @@ func ProposalLimit(target, draft map[string]string, tensors []gguf.TensorInfo, r
 		byName[tensor.Name] = tensor
 	}
 	rank := values["dflash.selector_rank"]
-	for name, dims := range map[string][]int64{
-		"token_embd_norm.weight": {width},
-		"selector_hidden.weight": {width, rank},
-	} {
-		if !byName[name].MatchesShape(dims...) {
-			return 0, fmt.Errorf("DFlash2 tensor %q has dimensions %v, require %v", name, byName[name].Dims, dims)
-		}
+	if norm, ok := byName["token_embd_norm.weight"]; (ok || inklingLoop) && !norm.MatchesShape(width) {
+		return 0, fmt.Errorf("DFlash2 token_embd_norm.weight has dimensions %v, require [%d]", norm.Dims, width)
+	}
+	if hidden := byName["selector_hidden.weight"]; !hidden.MatchesShape(width, rank) {
+		return 0, fmt.Errorf("DFlash2 selector_hidden.weight has dimensions %v, require [%d %d]", hidden.Dims, width, rank)
 	}
 	prev, next := byName["selector_predecessor.weight"], byName["selector_successor.weight"]
 	if !prev.FitsRank(2) || prev.Dims[0] != rank || prev.Dims[1] < topK || !next.MatchesShape(rank, prev.Dims[1]) {

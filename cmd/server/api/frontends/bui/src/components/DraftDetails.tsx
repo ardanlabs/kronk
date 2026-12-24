@@ -24,9 +24,10 @@ export function draftLabel(info: DraftInfo): string {
 interface DraftDetailsProps extends DraftInfo {
   url?: string;
   size?: number;
+  pullPreview?: boolean;
 }
 
-export default function DraftDetails({ url, size, ...info }: DraftDetailsProps) {
+export default function DraftDetails({ url, size, pullPreview, ...info }: DraftDetailsProps) {
   const draft = info.draft;
   const sourceURL = url || draft?.url;
   const bytes = size ?? draft?.size;
@@ -39,12 +40,12 @@ export default function DraftDetails({ url, size, ...info }: DraftDetailsProps) 
         { label: labelWithTip('Draft source', 'catalogDraftSource'), value: draft?.original || 'Not specified' },
         { label: labelWithTip('Draft file', 'catalogDraftFile'), value: draft?.file || 'Not specified' },
         { label: labelWithTip('Draft URL', 'catalogDraftURL'), value: sourceURL ? <code style={{ overflowWrap: 'anywhere' }}>{sourceURL}</code> : 'Not specified' },
-        { label: labelWithTip('Draft size', 'catalogDraftSize'), value: bytes != null && bytes > 0 ? formatBytes(bytes) : 'Unknown' },
+        ...pullPreview ? [] : [{ label: labelWithTip('Draft size', 'catalogDraftSize'), value: bytes != null && bytes > 0 ? formatBytes(bytes) : 'Unknown' }],
       ]} />
-      {(draft?.method === 'dspark' || draft?.method === 'dflash2') && (
+      {!pullPreview && (draft?.method === 'dspark' || draft?.method === 'dflash2') && (
         <p>Compatible {draft.method === 'dflash2' ? 'DFlash2' : 'DSpark'} companions are used automatically with speculation set to auto (the default). Set speculation to disabled to turn drafting off.</p>
       )}
-      {draft?.method === 'dflash2' && (
+      {!pullPreview && draft?.method === 'dflash2' && (
         <p>DFlash2 defaults to 3 draft tokens per round, capped by the companion's trained limit. It supports text-only requests with greedy or supported positive-temperature sampling; unsupported sampling or media requests fall back to target-only generation.</p>
       )}
     </div>

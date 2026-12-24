@@ -38,6 +38,35 @@ func TestRecipientSplits(t *testing.T) {
 	}
 }
 
+func TestCommentaryBeforeTool(t *testing.T) {
+	const body = `<atem:function_calls>
+<atem:invoke name="skill">
+<atem:parameter name="id">use-modern-go</atem:parameter>
+</atem:invoke>
+</atem:function_calls>`
+	var sm stateMachine
+	got := make(map[parsers.Channel]string)
+	for _, piece := range []string{
+		" to=self", message, "Plan", eom,
+		start, "assistant to=", "commentary", message, "Loading the skill.", eom,
+		start, "assistant to=skill", message, body,
+	} {
+		r, _ := sm.ClassifyToken(piece, piece == message || piece == eom || piece == start)
+		got[r.Channel] += r.Content
+	}
+	sm.ConsumeVocabEOG(eot)
+	for r := sm.Flush(); r != (parsers.Result{}); r = sm.Flush() {
+		got[r.Channel] += r.Content
+	}
+	if got[parsers.ChannelReasoning] != "Plan" || got[parsers.ChannelAnswer] != "Loading the skill." {
+		t.Fatalf("unexpected recipient channels: %q", got)
+	}
+	calls := (parser{}).ToolCall(t.Context(), nil, got[parsers.ChannelTool])
+	if len(calls) != 1 || calls[0].Status != 0 || calls[0].Function.Name != "skill" || calls[0].Function.Arguments["id"] != "use-modern-go" {
+		t.Fatalf("got %+v, want one skill call for use-modern-go", calls)
+	}
+}
+
 func TestNativeTokens(t *testing.T) {
 	var sm stateMachine
 	sm.ClassifyToken(" to=self", false)

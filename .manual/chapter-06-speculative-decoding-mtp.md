@@ -126,6 +126,18 @@ selection or pull override still requests the companion. This does not
 remove existing downloads. When both are available at load time, `auto`
 prefers the selected compatible companion over the embedded head.
 
+#### DFlash2 compatibility
+
+Use a DFlash2 companion trained for the exact target model and version.
+Kronk accepts text generation models that expose the layer inputs the
+companion needs. The embedding widths and token IDs must match. A file
+named `dflash-` can also be an older DFlash variant, which is incompatible.
+
+For example, `unsloth/Muse-Glimmer-1.5-30B-Q8_0` pairs with
+`dflash/dflash-Muse-Glimmer-1.5-30B-Q8_0.gguf` in the same repository.
+Use `speculation: dflash2` to require the companion at load time. With
+`auto`, Kronk can skip an incompatible companion and run the target alone.
+
 #### Inkling-2-Mini companions
 
 The shipped catalog selects the BF16 DFlash2 companion from

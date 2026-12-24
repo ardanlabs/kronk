@@ -77,7 +77,7 @@ func extractQuantTag(modelID string) string {
 //   - mmproj: pick a sibling matching mmproj*F16*.gguf for the chosen
 //     model; preferred in this order: same directory + matching base id,
 //     same directory, any matching F16 mmproj, any F16 mmproj.
-//   - draft: pick a matching MTP companion, or a same-directory DFlash2/DSpark
+//   - draft: pick a matching MTP companion, or a matching DFlash2/DSpark
 //     companion when no MTP companion matches (see pickDraftCompanion).
 //
 // repo is the HuggingFace repo segment; it is used to decide whether a
@@ -232,7 +232,7 @@ func classifySiblings(siblings []string, repo, modelID string) (gguf, proj, draf
 }
 
 // pickDraftCompanion preserves MTP selection, then looks for a DFlash2/DSpark
-// companion in the target's directory with the same family. Directory matching
+// companion with the same family. Directory matching
 // prevents mixing mainline and vendor-specific drafter formats. Q8_0 is
 // preferred within each method; remaining ties use upstream path order.
 func pickDraftCompanion(drafts []string, repo string, files []string) CatalogDraft {
@@ -247,6 +247,11 @@ func pickDraftCompanion(drafts []string, repo string, files []string) CatalogDra
 // artifacts require catalog metadata; filenames do not qualify native execution.
 func prefixedDraftMethod(file string) DraftMethod {
 	name := strings.ToLower(path.Base(file))
+	// Muse 1.5 publishes its selector-lattice DFlash2 drafter as dflash-.
+	// Earlier Muse and other DFlash families need not be DFlash2.
+	if strings.HasPrefix(name, "dflash-muse-glimmer-1.5-30b-") {
+		return DraftMethodDFlash2
+	}
 	for _, method := range []DraftMethod{DraftMethodDFlash2, DraftMethodDSpark} {
 		if strings.HasPrefix(name, method.String()+"-") {
 			return method
@@ -255,19 +260,23 @@ func prefixedDraftMethod(file string) DraftMethod {
 	return DraftMethod{}
 }
 
-// pickPrefixedCompanion selects a same-directory, same-family companion,
+// pickPrefixedCompanion selects a same-family companion beside the target,
 // preferring DFlash2 over DSpark. The catalog overrides discovery.
 func pickPrefixedCompanion(drafts []string, repo string, files []string) CatalogDraft {
 	target := files[0]
 	family := stripQuantSuffix(siblingModelID(target))
+	dir := dirSlash(target)
 	var matches []string
 	for _, file := range drafts {
-		id := siblingModelID(file)
-		method := prefixedDraftMethod(file)
-		if method.IsZero() || dirSlash(file) != dirSlash(target) {
+		if prefixedDraftMethod(file).IsZero() {
 			continue
 		}
-		if strings.EqualFold(stripQuantSuffix(id[len(method.String())+1:]), family) {
+		prefix, id, _ := strings.Cut(siblingModelID(file), "-")
+		// Muse keeps alternate quantizations in a dedicated dflash/ child.
+		if folder := dirSlash(file); folder != dir && !(strings.EqualFold(prefix, "dflash") && folder == path.Join(dir, "dflash")) {
+			continue
+		}
+		if strings.EqualFold(stripQuantSuffix(id), family) {
 			matches = append(matches, file)
 		}
 	}

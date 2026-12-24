@@ -303,8 +303,8 @@ func (c *Pool[H]) Shutdown(ctx context.Context) error {
 	}
 
 	for c.itemsInPool.Load() > 0 {
-		if key, err := c.firstEvictionError(); err != nil {
-			return fmt.Errorf("shutdown: unload key[%s]: %w", key, err)
+		if err := c.retryIdleEvictions(); err != nil {
+			return err
 		}
 		select {
 		case <-ctx.Done():
@@ -465,13 +465,21 @@ func (c *Pool[H]) clearEvictionErrors() {
 	clear(c.evictionErrs)
 }
 
-func (c *Pool[H]) firstEvictionError() (string, error) {
+// A canceled request can return before its native work finishes. Retry only
+// entries restored because they were busy. The callback rechecks active use.
+func (c *Pool[H]) retryIdleEvictions() error {
 	c.ticketsMu.Lock()
 	defer c.ticketsMu.Unlock()
 	for key, err := range c.evictionErrs {
-		return key, err
+		if !errors.Is(err, ErrModelInUse) {
+			return fmt.Errorf("shutdown: unload key[%s]: %w", key, err)
+		}
+		if h, ok := c.cache.GetIfPresent(key); ok && h.ActiveStreams() == 0 {
+			delete(c.evictionErrs, key)
+			c.cache.Invalidate(key)
+		}
 	}
-	return "", nil
+	return nil
 }
 
 // HasTicket reports whether key has a published or evicting handle.

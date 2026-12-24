@@ -113,7 +113,7 @@ func (sm *stateMachine) control(token string) {
 		switch h {
 		case "to=self":
 			sm.channel = parsers.ChannelReasoning
-		case "", "to=user":
+		case "", "to=user", "to=commentary":
 			sm.channel = parsers.ChannelAnswer
 		default:
 			sm.channel = parsers.ChannelTool
