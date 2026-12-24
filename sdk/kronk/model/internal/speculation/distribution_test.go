@@ -69,6 +69,42 @@ func TestDenseResidualOrder(t *testing.T) {
 	}
 }
 
+func TestVerifyDistributionMaskedResidual(t *testing.T) {
+	// A is always rejected. B and C each own half the residual, even
+	// when the backend retains B's ID with a zero probability.
+	for _, tt := range []struct {
+		name      string
+		q         []llama.DraftCandidate
+		survivors []int
+	}{
+		{"compact", []llama.DraftCandidate{{Tok: 0, Prob: 1}}, []int{1, 2}},
+		{"masked survivors", []llama.DraftCandidate{{Tok: 0, Prob: 1}, {Tok: 1}}, []int{1, 2}},
+		{"masked unsorted dense", []llama.DraftCandidate{{Tok: 1}, {Tok: 0, Prob: 1}}, nil},
+		{"masked sorted dense", []llama.DraftCandidate{{Tok: 0, Prob: 1}, {Tok: 2}}, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, draw := range []float64{0.4, 0.6} {
+				got := VerifyDistribution(DistributionInput{
+					Candidates:    []llama.Token{0},
+					Distributions: [][]llama.DraftCandidate{tt.q},
+					Target: func(int) DistributionTarget {
+						return DistributionTarget{Probabilities: []float32{0, 0.5, 0.5, 0, 0, 0}, Survivors: tt.survivors}
+					},
+					Accept: func(int, llama.Token, bool) bool { t.Fatal("unexpected acceptance"); return false },
+					Random: func() float64 { return draw },
+				})
+				want := llama.Token(1)
+				if draw >= 0.5 {
+					want = 2
+				}
+				if !got.Complete || got.Bonus != want {
+					t.Errorf("draw %.1f: got %+v, want replacement %d", draw, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestVerifyDistributionTargetPrecision(t *testing.T) {
 	// Each middle token has less than half a float32 ULP at 0.5.
 	p := make([]float32, 65538)

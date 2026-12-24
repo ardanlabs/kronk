@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/applog"
 	internalspec "github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
@@ -21,9 +22,20 @@ func ResolveCompanionConfig(ctx context.Context, log applog.Logger, cfg Config) 
 	cfg.speculationPlan = internalspec.Plan{}
 	cfg.companionPrepared = false
 	mode := cfg.SpeculationMode()
-	if mode != SpeculationDFlash2 && (mode != SpeculationAuto || cfg.DrafterFile == "") {
+	if mode == SpeculationDisabled {
 		return cfg, nil
 	}
+
+	// Keep MTP discovery lazy when even its full reserve fits. Without
+	// draft files, auto can only select embedded MTP or plain generation.
+	classic := cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate()
+	if mode == SpeculationMTP || mode == SpeculationAuto && cfg.DrafterFile == "" && !classic {
+		rows := internalspec.ProposalRows(mtpNDraft(cfg))
+		if generationBatchSize(cfg.BatchBaseSize(), cfg.NSeqMax(), rows) != 0 {
+			return cfg, nil
+		}
+	}
+
 	if log == nil {
 		log = func(context.Context, string, ...any) {}
 	}
@@ -36,9 +48,23 @@ func ResolveCompanionConfig(ctx context.Context, log applog.Logger, cfg Config) 
 	return cfg, nil
 }
 
-// resolveSpeculationPlan coordinates source selection. Algorithm adapters own
-// capability discovery and config translation; internal packages own policy.
+// Check the selected count after trained limits, before either pool memory
+// planning or direct native loading can consume the generation reserve.
 func resolveSpeculationPlan(ctx context.Context, log applog.Logger, cfg Config) (internalspec.Plan, error) {
+	plan, err := selectSpeculationPlan(ctx, log, cfg)
+	if err != nil {
+		return internalspec.Plan{}, err
+	}
+	base, slots, rows := cfg.BatchBaseSize(), max(cfg.NSeqMax(), 1), plan.RowsPerSequence()
+	if generationBatchSize(base, slots, rows) == 0 {
+		return internalspec.Plan{}, fmt.Errorf("native batch capacity exceeded: base=%d NSeqMax=%d rows per sequence=%d", base, slots, rows)
+	}
+	return plan, nil
+}
+
+// selectSpeculationPlan coordinates source selection. Algorithm adapters own
+// capability discovery and config translation; internal packages own policy.
+func selectSpeculationPlan(ctx context.Context, log applog.Logger, cfg Config) (internalspec.Plan, error) {
 	mode := cfg.SpeculationMode()
 	classic := cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate()
 	if mode == SpeculationDisabled || classic && mode == SpeculationAuto || mode == SpeculationClassic {

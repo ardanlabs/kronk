@@ -92,6 +92,10 @@ func (e *batchEngine) prefillDraft(ctx context.Context, s *slot) error {
 		seqIDs := []llama.SeqId{s.seqID}
 
 		for i := 0; i < len(newTokens); i += nBatch {
+			if err := ctx.Err(); err != nil {
+				s.draftCachedTokens = s.draftCachedTokens[:0]
+				return err
+			}
 			batch.clear()
 			end := min(i+nBatch, len(newTokens))
 
@@ -212,6 +216,7 @@ func (e *batchEngine) generateClassicDraft(s *slot, nDraft int) (classicengine.G
 	s.classic.DraftStartPosition = s.draftNPast
 
 	drafted, finalPast, err := generateExtendedDraft(
+		s.job.ctx,
 		draft.lctx,
 		draft.batch,
 		e.model.vocab,
@@ -225,6 +230,7 @@ func (e *batchEngine) generateClassicDraft(s *slot, nDraft int) (classicengine.G
 		outDists,
 	)
 	if err != nil {
+		s.draftCachedTokens = s.draftCachedTokens[:0]
 		return classicengine.GenerationResult{}, fmt.Errorf("draft generate: %w", err)
 	}
 
@@ -245,6 +251,7 @@ func (e *batchEngine) generateClassicDraft(s *slot, nDraft int) (classicengine.G
 }
 
 func generateExtendedDraft(
+	ctx context.Context,
 	lctx llama.Context,
 	batch *extendedBatch,
 	vocab llama.Vocab,
@@ -263,17 +270,17 @@ func generateExtendedDraft(
 
 	drafted := 0
 	for range nDraft {
+		if err := ctx.Err(); err != nil {
+			return 0, nPast, err
+		}
 		batch.clear()
 		if _, err := batch.addToken(lastToken, nPast, seqIDs, extendedBatchOutputLogits); err != nil {
 			return drafted, nPast, fmt.Errorf("draft batch: %w", err)
 		}
 
 		ret, err := batch.process(llama.ProcessTypeDecode)
-		if err != nil {
-			return drafted, nPast, fmt.Errorf("draft decode: %w", err)
-		}
-		if ret != 0 {
-			break
+		if err != nil || ret != 0 {
+			return 0, nPast, fmt.Errorf("draft decode: %w", decodeError(ret, err))
 		}
 		nPast++
 
@@ -283,36 +290,71 @@ func generateExtendedDraft(
 			if err != nil {
 				return drafted, nPast, fmt.Errorf("draft candidate count: %w", err)
 			}
+			probCount, err := llama.GetSampledProbsCountIth(lctx, 0)
+			if err != nil {
+				return drafted, nPast, fmt.Errorf("draft probability count: %w", err)
+			}
 
+			// yzma builds borrowed slices of the requested length. Check both
+			// native counts first; an empty row forces a target draw.
 			outDists[drafted] = outDists[drafted][:0]
-			if count > 0 {
+			if count > 0 && count == probCount {
 				candidates, err := llama.GetSampledCandidatesIth(lctx, 0, int(count))
 				if err != nil {
 					return drafted, nPast, fmt.Errorf("draft candidates: %w", err)
 				}
-				probabilities, err := llama.GetSampledProbsIth(lctx, 0, int(count))
+				probabilities, err := llama.GetSampledProbsIth(lctx, 0, int(probCount))
 				if err != nil {
 					return drafted, nPast, fmt.Errorf("draft probabilities: %w", err)
 				}
-				for i := range min(len(candidates), len(probabilities)) {
-					outDists[drafted] = append(outDists[drafted], llama.DraftCandidate{
-						Tok:  candidates[i],
-						Prob: probabilities[i],
-					})
-				}
+				outDists[drafted] = captureDraftLaw(outDists[drafted], candidates, probabilities)
 			}
 		}
 
-		if llama.VocabIsEOG(vocab, token) {
+		var stop bool
+		drafted, stop = captureDraftToken(outTokens, drafted, token, greedy, llama.VocabIsEOG(vocab, token))
+		if stop {
 			break
 		}
 
-		outTokens[drafted] = token
-		drafted++
 		lastToken = token
 	}
 
 	return drafted, nPast, nil
+}
+
+func captureDraftLaw(dst []llama.DraftCandidate, candidates []llama.Token, probabilities []float32) []llama.DraftCandidate {
+	dst = dst[:0]
+	if len(candidates) != len(probabilities) {
+		return dst
+	}
+	var sum float64
+	for i, p := range probabilities {
+		if p == 0 {
+			continue
+		}
+		if !(p > 0 && p <= 1) {
+			return dst[:0]
+		}
+		sum += float64(p)
+		dst = append(dst, llama.DraftCandidate{Tok: candidates[i], Prob: p})
+	}
+	// Allow float32 rounding, but never normalize a partial proposal law.
+	const tolerance = 0.0001
+	if sum < 1-tolerance || sum > 1+tolerance {
+		return dst[:0]
+	}
+	return dst
+}
+
+func captureDraftToken(tokens []llama.Token, drafted int, token llama.Token, greedy, eog bool) (int, bool) {
+	// A sampled EOG must face the same acceptance test as any other draw.
+	// Dropping it would redraw only the EOG branch from the target.
+	if greedy && eog {
+		return drafted, true
+	}
+	tokens[drafted] = token
+	return drafted + 1, eog
 }
 
 func specAcceptedNPast(basePast llama.Pos, accepted int) llama.Pos {
@@ -440,30 +482,7 @@ func (e *batchEngine) rollbackDraft(ctx context.Context, s *slot, accepted, nDra
 	}
 	draft := dr.core()
 
-	// During generateDraftTokens, the draft model decoded tokens at positions:
-	//   draftBasePast+0: s.sampled
-	//   draftBasePast+1: draft[0]
-	//   ...
-	//   draftBasePast+nDraft-1: draft[nDraft-2]
-	//
-	// Note: draft[nDraft-1] was sampled but NOT decoded (not in KV cache).
-	// The actual KV end is draftBasePast + nDraft, but position nDraft-1
-	// holds draft[nDraft-2], not draft[nDraft-1].
-	//
-	// After drafting: s.draftNPast = draftBasePast + nDraft
-	//
-	// We want to keep: s.sampled + accepted drafts decoded into KV.
-	// The draft decoded s.sampled + draft[0..nDraft-2], so the KV contains
-	// nDraft entries at positions draftBasePast through draftBasePast+nDraft-1.
-	//
-	// For accepted < nDraft:
-	//   Keep positions draftBasePast..draftBasePast+accepted (accepted+1 entries).
-	//   Remove positions draftBasePast+accepted+1 through draftBasePast+nDraft-1.
-	//
-	// For accepted == nDraft (all accepted):
-	//   Keep all decoded positions. But draft[nDraft-1] was sampled, not decoded,
-	//   so the KV only extends to draftBasePast+nDraft-1. Set draftNPast to the
-	//   actual KV end (draftBasePast + nDraft), not beyond it.
+	// Keep the base input and as many accepted candidates as were decoded.
 	draftBasePast := s.classic.DraftStartPosition
 	draftKVEnd := s.draftNPast
 	draftKeep := classicengine.DraftKeepPosition(draftBasePast, draftKVEnd, accepted)
@@ -478,8 +497,13 @@ func (e *batchEngine) rollbackDraft(ctx context.Context, s *slot, accepted, nDra
 		}
 	}
 
-	// Update draft nPast to the next write position after kept tokens.
+	// The last accepted token may have been sampled but not decoded. An
+	// extra draw (e.g. greedy EOG) can already have consumed it. Keep the
+	// actual private end and copy only the missing token before buffer reuse.
 	s.draftNPast = draftKeep
+	if accepted > 0 && draftKeep < specAcceptedNPast(draftBasePast, accepted) {
+		s.classic.QueueInput(s.specDraftTokens[accepted-1])
+	}
 
 	e.model.log(ctx, "speculative", "status", "draft-rollback",
 		"slot", s.id, "accepted", accepted, "nDraft", nDraft,

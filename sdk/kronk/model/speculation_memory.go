@@ -1,6 +1,9 @@
 package model
 
 import (
+	"fmt"
+	"math"
+
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	"github.com/ardanlabs/kronk/sdk/kronk/vram"
 	yzmaspec "github.com/hybridgroup/yzma/exp/speculative"
@@ -23,7 +26,12 @@ func CompanionMemory(cfg Config, target vram.Config) (vram.Result, error) {
 		if !cfg.speculationPlan.Active() {
 			return vram.Result{}, nil
 		}
-		target.OutputRows = int64(cfg.speculationPlan.RowsPerSequence()) * max(target.Slots, 1)
+		rows := int64(cfg.speculationPlan.RowsPerSequence())
+		slots := max(target.Slots, 1)
+		if rows == 0 || slots > math.MaxInt32/rows {
+			return vram.Result{}, fmt.Errorf("DFlash2 output capacity exceeded: slots=%d rows per sequence=%d", slots, rows)
+		}
+		target.OutputRows = rows * slots
 	default:
 		if _, err := dsparkProposalLimit(cfg); err != nil {
 			return vram.Result{}, nil
@@ -54,7 +62,7 @@ func RecurrentStateCopies(cfg Config, embeddedMTP bool) int64 {
 
 	if cfg.speculationPlan.Source == speculation.SourceDFlash2 || mode == SpeculationDFlash2 {
 		if !embeddedMTP && cfg.speculationPlan.Active() {
-			return int64(1 + cfg.speculationPlan.NDraft)
+			return int64(cfg.speculationPlan.RowsPerSequence())
 		}
 		return 1
 	}
@@ -62,27 +70,23 @@ func RecurrentStateCopies(cfg Config, embeddedMTP bool) int64 {
 	if !embeddedMTP && (mode == SpeculationAuto || mode == SpeculationDSpark) && cfg.DrafterFile != "" &&
 		(cfg.PtrDraftModel == nil || !cfg.PtrDraftModel.IsSeparate()) {
 		if count, err := dsparkProposalLimit(cfg); err == nil {
-			return int64(1 + count)
+			return int64(speculation.ProposalRows(count))
 		}
 	}
 
 	if embeddedMTP {
 		if mode != SpeculationClassic && yzmaspec.Available() && mtpFilesEnabled(cfg.ModelFiles, mtpArtifactEmbedded) {
-			return int64(1 + mtpNDraft(cfg))
+			return int64(speculation.ProposalRows(mtpNDraft(cfg)))
 		}
 		return 1
 	}
 
 	if mode != SpeculationMTP && cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate() {
-		nDraft := cfg.PtrDraftModel.NDraft
-		if nDraft <= 0 {
-			nDraft = defNDraft
-		}
-		return int64(1 + nDraft)
+		return int64(speculation.ProposalRows(configuredClassicNDraft(cfg)))
 	}
 
 	if mode != SpeculationClassic && cfg.DrafterFile != "" && yzmaspec.Available() && mtpFilesEnabled([]string{cfg.DrafterFile}, mtpArtifactCompanion) {
-		return int64(1 + mtpNDraft(cfg))
+		return int64(speculation.ProposalRows(mtpNDraft(cfg)))
 	}
 
 	return 1

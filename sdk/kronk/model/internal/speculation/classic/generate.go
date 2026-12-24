@@ -1,6 +1,7 @@
 package classic
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -12,6 +13,7 @@ const probeInterval = 32
 type GenerationInput struct {
 	State    *SlotState
 	MaxDraft int
+	Replay   func(inputs []llama.Token) error
 	Generate func(count int) (GenerationResult, error)
 }
 
@@ -33,6 +35,17 @@ func Generate(input GenerationInput) (GenerationResult, error) {
 	}
 	if input.Generate == nil {
 		return GenerationResult{}, fmt.Errorf("generate callback is nil")
+	}
+	// Skipped rounds accumulate inputs until the next actual proposal. Replay
+	// before its first draw so the proposal sees the entire committed prefix.
+	if pending := input.State.pendingInputs; len(pending) > 0 {
+		if input.Replay == nil {
+			return GenerationResult{}, errors.New("replay callback is nil")
+		}
+		if err := input.Replay(pending); err != nil {
+			return GenerationResult{}, fmt.Errorf("replaying classic draft inputs: %w", err)
+		}
+		input.State.pendingInputs = pending[:0]
 	}
 	result, err := input.Generate(count)
 	if err != nil {

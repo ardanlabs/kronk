@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"maps"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -50,6 +51,7 @@ func TestDFlash2SelectionCompatibility(t *testing.T) {
 		{name: "override below default", requested: 2, want: 2},
 		{name: "override above default", requested: 5, want: 5},
 		{name: "trained bound", requested: 12, want: 7},
+		{name: "trained bound before row sizing", requested: math.MaxInt, want: 7},
 		{name: "metadata driven bound", key: "dflash.block_size", value: uint32(3), requested: 12, want: 2},
 		{name: "DSpark metadata", key: "dflash.has_markov_context", value: "true", wantErr: "has_markov_context"},
 		{name: "DSpark tensors despite selector metadata", tensor: "markov_w1.weight", dims: []int64{1}, wantErr: "unqualified"},
@@ -123,6 +125,9 @@ func TestDFlash2SelectionCompatibility(t *testing.T) {
 				active, err := CompanionMemory(cfg, vram.Config{ContextWindow: 128, Slots: 2, OutputRows: 2})
 				if err != nil || active.Input.OutputRows != int64(2*wantRows) {
 					t.Errorf("companion output rows: got %d, %v, want %d", active.Input.OutputRows, err, 2*wantRows)
+				}
+				if _, err := CompanionMemory(cfg, vram.Config{ContextWindow: 128, Slots: math.MaxInt64}); err == nil {
+					t.Error("companion memory accepted an overflowing output row count")
 				}
 				inactive := plan
 				inactive.Available = false

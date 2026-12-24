@@ -12,6 +12,7 @@ import (
 
 	"github.com/ardanlabs/kronk/sdk/kronk/applog"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/decision"
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -389,17 +390,21 @@ func adjustGenerationBatch(cfg Config, generationRowsPerSlot int, singlePhysical
 // and runtime configuration. Requests do not change the logical generation reserve.
 // MTP defaults to one physical batch including rollback rows unless a physical
 // capacity is requested. A zero row count selects the configured/default MTP
-// reserve when singlePhysicalBatch is true.
+// reserve when singlePhysicalBatch is true. Unrepresentable capacities return
+// zero for both sizes.
 func (cfg Config) GenerationBatchSizes(generationRowsPerSlot int, singlePhysicalBatch bool) (int, int) {
+	base := cfg.BatchBaseSize()
 	if isEmbedOrRerankConfig(cfg) || !cfg.DecisionProtocol.IsZero() {
-		base := cfg.BatchBaseSize()
 		return base, base
 	}
+	rows := max(generationRowsPerSlot, 1)
 	if singlePhysicalBatch && generationRowsPerSlot <= 0 {
-		generationRowsPerSlot = 1 + mtpNDraft(cfg)
+		rows = speculation.ProposalRows(mtpNDraft(cfg))
 	}
-	base := cfg.BatchBaseSize()
-	nBatch := base + max(cfg.NSeqMax(), 1)*max(generationRowsPerSlot, 1)
+	nBatch := generationBatchSize(base, cfg.NSeqMax(), rows)
+	if nBatch == 0 {
+		return 0, 0
+	}
 	nUBatch := base
 	if cfg.PtrPhysicalBatchSize != nil {
 		nUBatch = min(nBatch, max(cfg.PhysicalBatchSize(), cfg.ImageBatchTokenCapacity(), cfg.ImageTokenBudget()))
@@ -408,6 +413,16 @@ func (cfg Config) GenerationBatchSizes(generationRowsPerSlot int, singlePhysical
 		nUBatch = nBatch
 	}
 	return nBatch, nUBatch
+}
+
+// Native batch token counts and row indices are signed 32-bit even though
+// context capacities are uint32. Check before multiplying or adding in Go.
+func generationBatchSize(base, slots, rows int) int {
+	slots = max(slots, 1)
+	if rows <= 0 || rows > (math.MaxInt32-base)/slots {
+		return 0
+	}
+	return base + slots*rows
 }
 
 func isEmbedOrRerankConfig(cfg Config) bool {

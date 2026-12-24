@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -22,6 +23,45 @@ import (
 	"github.com/ardanlabs/kronk/sdk/tools/devices"
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
+
+func TestPrepareClassicBatchLimits(t *testing.T) {
+	rm, err := resman.New(resman.Config{Snapshot: resman.Snapshot{RAMBytes: 1 << 30}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLlama(nil, nil, nil, rm, devices.Devices{}, false)
+	const last = math.MaxInt32 - model.DefaultPrefillBatchSize - 1
+	for _, tt := range []struct {
+		name    string
+		mode    model.SpeculationMode
+		nDraft  int
+		wantErr bool
+	}{
+		{"last logical batch", model.SpeculationAuto, last, false},
+		{"prefill exceeds batch", model.SpeculationClassic, last + 1, true},
+		{"row count exceeds int32", model.SpeculationAuto, math.MaxInt32, true},
+		{"row count wraps", model.SpeculationClassic, math.MaxInt, true},
+		{"disabled ignores count", model.SpeculationDisabled, math.MaxInt, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := model.Config{
+				ModelFiles: []string{"target.gguf"}, Speculation: tt.mode,
+				PtrDraftModel: &model.DraftModelConfig{ModelFiles: []string{"draft.gguf"}, NDraft: tt.nDraft},
+			}
+			prepared, err := l.Prepare(t.Context(), loader.LoadRequest{Custom: cfg})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Prepare: got %v, wantErr %t", err, tt.wantErr)
+			}
+			if err == nil && tt.mode != model.SpeculationDisabled {
+				cfg = prepared.(model.Config)
+				rows := model.RecurrentStateCopies(cfg, false)
+				if batch, _ := cfg.GenerationBatchSizes(int(rows), false); batch != math.MaxInt32 {
+					t.Errorf("logical batch: got %d, want %d", batch, math.MaxInt32)
+				}
+			}
+		})
+	}
+}
 
 func TestPrepareSpeechConfiguration(t *testing.T) {
 	mdls, err := models.NewWithPaths(t.TempDir())
