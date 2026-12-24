@@ -177,45 +177,21 @@ func (e *batchEngine) stageMediaSlot(s *slot, plan batchContributionPlan) (*stag
 	case mtmd.InputChunkTypeImage, mtmd.InputChunkTypeAudio:
 		e.model.log(s.job.ctx, "prefill-media", "status", "encoding-shared",
 			"slot", s.id, "chunk", s.chunkIdx, "tokens", plan.rows)
-		if err := mtmd.EncodeChunk(s.mtmdCtx, chunk); err != nil {
+		media, err := e.model.encodeMedia(s.mtmdCtx, chunk, s.nPast)
+		if err != nil {
 			return nil, fmt.Errorf("encode shared media chunk: %w", err)
 		}
-
-		nTokens := int32(plan.rows)
-		nEmbd := llama.ModelNEmbdInp(e.model.model)
-		embd, err := mtmd.GetOutputEmbd(s.mtmdCtx, nEmbd*nTokens)
-		if err != nil {
-			return nil, fmt.Errorf("get shared media embeddings: %w", err)
-		}
-
-		var (
-			positions []llama.Pos
-			nPos      llama.Pos
-		)
-		switch {
-		case s.useMRoPE && chunkType == mtmd.InputChunkTypeImage:
-			positions, err = imageTokensDecoderPositions(mtmd.InputChunkGetTokensImage(chunk), s.nPast, nTokens)
-			nPos = llama.Pos(mtmd.InputChunkGetNPos(chunk))
-		case s.useMRoPE:
-			positions = linearMRoPEPositions(nTokens, s.nPast)
-			nPos = llama.Pos(mtmd.InputChunkGetNPos(chunk))
-		default:
-			positions = linearPositions(nTokens, s.nPast)
-			nPos = llama.Pos(nTokens)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("get shared media positions: %w", err)
-		}
+		defer media.close()
 
 		output := extendedBatchOutputNone
 		if s.chunkIdx == numChunks-1 {
 			output = extendedBatchOutputLogits
 		}
-		if err := appendEmbeddingRows(e.batch, embd, nEmbd, nTokens, positions, s.seqIDs, output); err != nil {
+		if err := media.stage(e.batch, 0, plan.rows, s.seqIDs, output); err != nil {
 			return nil, fmt.Errorf("stage shared media embeddings: %w", errors.Join(err, e.batch.truncate(batchStart)))
 		}
 
-		contribution.nextPast += nPos
+		contribution.nextPast += media.nPos
 		contribution.nextChunkIdx++
 		contribution.nextChunkTokIdx = 0
 		contribution.media = true
@@ -312,115 +288,35 @@ func (e *batchEngine) processIsolatedMediaChunk(s *slot, buf []byte) bool {
 			s.iBatch = -1
 		}
 
-	case mtmd.InputChunkTypeImage:
-		e.model.log(s.job.ctx, "prefill-media", "status", "encoding-image",
+	case mtmd.InputChunkTypeImage, mtmd.InputChunkTypeAudio:
+		status := "encoding-image"
+		if chunkType == mtmd.InputChunkTypeAudio {
+			status = "encoding-audio"
+		}
+		e.model.log(s.job.ctx, "prefill-media", "status", status,
 			"slot", s.id, "chunk", s.chunkIdx, "tokens", nTokens)
 
-		// Step 1: Encode the image chunk (runs through vision encoder).
-		if err := mtmd.EncodeChunk(s.mtmdCtx, chunk); err != nil {
-			e.finishSlot(s, fmt.Errorf("encode image chunk failed: %w", err))
-			return false
-		}
-
-		// Step 2: Retrieve the computed embeddings.
-		nEmbd := llama.ModelNEmbdInp(e.model.model)
-		embedSize := nEmbd * int32(nTokens)
-		embd, err := mtmd.GetOutputEmbd(s.mtmdCtx, embedSize)
+		media, err := e.model.encodeMedia(s.mtmdCtx, chunk, s.nPast)
 		if err != nil {
-			e.finishSlot(s, fmt.Errorf("get image embeddings failed: %w", err))
+			e.finishSlot(s, fmt.Errorf("encode isolated media chunk: %w", err))
 			return false
 		}
-
-		// Step 3: Decode embeddings into the LLM's KV cache using the isolated
-		// plan selected for non-causal, unsupported, or capacity-constrained work.
-		switch s.useMRoPE {
-		case true:
-			imageTokens := mtmd.InputChunkGetTokensImage(chunk)
-			positions, err := imageTokensDecoderPositions(imageTokens, s.nPast, int32(nTokens))
-			if err != nil {
-				e.finishSlot(s, fmt.Errorf("get image decoder positions: %w", err))
-				return false
-			}
-			nPos := llama.Pos(mtmd.InputChunkGetNPos(chunk))
-
+		if media.mrope && chunkType == mtmd.InputChunkTypeImage {
 			e.model.log(s.job.ctx, "prefill-media", "status", "decoding-image-mrope",
-				"slot", s.id, "tokens", nTokens, "positions", nPos)
-
-			if err := e.decodeEmbeddingsMRoPE(s, embd, nEmbd, int32(nTokens), positions, nPos); err != nil {
-				e.finishSlot(s, fmt.Errorf("decode image embeddings (M-RoPE) failed: %w", err))
-				return false
-			}
-
-		case false:
-			if err := e.decodeEmbeddingsNormal(s, embd, nEmbd, int32(nTokens)); err != nil {
-				e.finishSlot(s, fmt.Errorf("decode image embeddings failed: %w", err))
-				return false
-			}
+				"slot", s.id, "tokens", nTokens, "positions", media.nPos)
 		}
-
-		s.chunkIdx++
-
-		// Check if this was the last chunk.
-		switch s.chunkIdx >= numChunks {
-		case true:
-			// Image chunks use separate decode, so we must sample the first
-			// token immediately since nothing was added to the shared batch.
-			if !e.sampleFirstToken(s, buf) {
-				return false
-			}
-			s.mediaPrefillDone = true
-			if s.span.IsRecording() {
-				s.span.SetAttributes(attribute.String("prefill-media", time.Since(prefillStart).String()))
-			}
-		case false:
-			s.iBatch = -1
-		}
-
-		metrics.AddPrefillTime(e.model.modelInfo.ID, "media", time.Since(prefillStart))
-
-	case mtmd.InputChunkTypeAudio:
-		e.model.log(s.job.ctx, "prefill-media", "status", "encoding-audio",
-			"slot", s.id, "chunk", s.chunkIdx, "tokens", nTokens)
-
-		// Step 1: Encode the audio chunk (runs through audio encoder).
-		if err := mtmd.EncodeChunk(s.mtmdCtx, chunk); err != nil {
-			e.finishSlot(s, fmt.Errorf("encode audio chunk failed: %w", err))
-			return false
-		}
-
-		// Step 2: Retrieve the computed embeddings.
-		nEmbd := llama.ModelNEmbdInp(e.model.model)
-		embedSize := nEmbd * int32(nTokens)
-		embd, err := mtmd.GetOutputEmbd(s.mtmdCtx, embedSize)
+		err = e.decodeMediaEmbeddings(s, media, s.useNonCausal, extendedBatchOutputLogits)
+		media.close()
 		if err != nil {
-			e.finishSlot(s, fmt.Errorf("get audio embeddings failed: %w", err))
+			e.finishSlot(s, fmt.Errorf("decode isolated media embeddings: %w", err))
 			return false
 		}
-
-		// Step 3: Decode embeddings into the LLM's KV cache.
-		switch s.useMRoPE {
-		case true:
-			positions := linearMRoPEPositions(int32(nTokens), s.nPast)
-			nPos := llama.Pos(mtmd.InputChunkGetNPos(chunk))
-
-			if err := e.decodeEmbeddingsMRoPE(s, embd, nEmbd, int32(nTokens), positions, nPos); err != nil {
-				e.finishSlot(s, fmt.Errorf("decode audio embeddings (M-RoPE) failed: %w", err))
-				return false
-			}
-
-		case false:
-			if err := e.decodeEmbeddingsNormal(s, embd, nEmbd, int32(nTokens)); err != nil {
-				e.finishSlot(s, fmt.Errorf("decode audio embeddings failed: %w", err))
-				return false
-			}
-		}
-
+		s.nPast += media.nPos
 		s.chunkIdx++
 
-		// Check if this was the last chunk.
 		switch s.chunkIdx >= numChunks {
 		case true:
-			// Audio uses separate decode, so sample first token immediately.
+			// No shared batch will sample this chunk's final row.
 			if !e.sampleFirstToken(s, buf) {
 				return false
 			}

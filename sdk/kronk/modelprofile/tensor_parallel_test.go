@@ -22,6 +22,8 @@ func TestSupportsTensorParallel(t *testing.T) {
 		{"mixed-case GLM5 Next architecture", "GLM5-NEXT", true},
 		{"supported GLM4 MoE architecture", "glm4moe", true},
 		{"unsupported GLM DSA architecture", "glm-dsa", false},
+		{"unsupported GLM Loop architecture", "glm-loop", false},
+		{"mixed-case GLM Loop architecture", "GLM-LOOP", false},
 		{"unsupported experimental architecture", "qwen4exp", false},
 		{"unsupported Kimi K3.1 architecture", "kimi-k31", false},
 		{"mixed-case Kimi K3.1 architecture", "KIMI-K31", false},

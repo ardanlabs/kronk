@@ -191,6 +191,73 @@ func TestYzmaBatchBindings(t *testing.T) {
 	if mtmd.BatchAddChunk(batch, image) != mtmd.BatchAddSuccess {
 		t.Fatal("could not reuse the cleared batch")
 	}
+
+	t.Run("mixed media transfer", func(t *testing.T) {
+		m := Model{model: mdl, lctx: ctx}
+		mem, err := llama.GetMemory(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stage := func(projection *encodedMedia, direct bool) *extendedBatch {
+			t.Helper()
+			b, err := newExtendedBatch(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := b.free(); err != nil {
+					t.Error(err)
+				}
+			})
+			seq := []llama.SeqId{0}
+			if _, err := b.addToken(42, 0, seq, extendedBatchOutputNone); err != nil {
+				t.Fatal(err)
+			}
+			// Use a short suffix so treating the offset as the base position
+			// changes the logits.
+			end := int(projection.nTokens)
+			if err := projection.stage(b, end-2, end, seq, extendedBatchOutputLogits); err != nil {
+				t.Fatal(err)
+			}
+			if b.len() != 3 || b.outputFreeText() || (b.mediaRows == 2) != direct {
+				t.Fatalf("direct=%t: got %d rows, %d transferred, text-only=%t", direct, b.len(), b.mediaRows, b.outputFreeText())
+			}
+			return b
+		}
+		decode := func(b *extendedBatch) []float32 {
+			t.Helper()
+			if err := llama.MemoryClear(mem, true); err != nil {
+				t.Fatal(err)
+			}
+			if rc, err := b.process(llama.ProcessTypeDecode); err != nil || rc != 0 {
+				t.Fatalf("decode mixed batch: status %d, error %v", rc, err)
+			}
+			logits, err := llama.GetLogitsIth(ctx, 2, int(llama.VocabNTokens(llama.ModelGetVocab(mdl))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return slices.Clone(logits)
+		}
+		// Both paths consume the same projection. Neither may borrow its
+		// memory across the return from staging to the scheduler.
+		direct, copied := func() (*extendedBatch, *extendedBatch) {
+			projection, err := m.encodeMedia(media, image, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer projection.close()
+			direct := stage(projection, true)
+			projection.direct = false
+			return direct, stage(projection, false)
+		}()
+		want := decode(copied)
+		if got := decode(direct); len(got) == 0 || !slices.Equal(got, want) {
+			t.Fatal("direct media logits differ from copied rows")
+		}
+		if err := direct.truncate(1); err != nil || !direct.outputFreeText() || direct.len() != 1 {
+			t.Fatalf("rollback: got %d rows, text-only=%t, error %v", direct.len(), direct.outputFreeText(), err)
+		}
+	})
 }
 
 func TestYzmaTokenizeNUL(t *testing.T) {

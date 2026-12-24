@@ -70,6 +70,19 @@ func genericCache(input Input) gguf.KVCache {
 	return kv
 }
 
+// glmLoopCache sizes both passes in native slot order, then charges each
+// independent window to the block whose weights determine its device.
+func glmLoopCache(input Input) gguf.KVCache {
+	blocks := input.BlockCount
+	input.BlockCount += int64(len(input.LayerReuse))
+	kv := dsaCache(input)
+	for slot, block := range input.LayerReuse {
+		kv.LayerMemory[block] += kv.LayerMemory[int(blocks)+slot]
+	}
+	kv.LayerMemory = kv.LayerMemory[:blocks]
+	return kv
+}
+
 // placeCache assigns state to its transformer block's device, except for
 // file-backed tensors and cache explicitly kept on the CPU.
 func placeCache(input Input, kv gguf.KVCache, gpuLayers int64) (gpu, cpu, mapped int64) {

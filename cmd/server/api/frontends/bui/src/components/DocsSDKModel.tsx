@@ -62,7 +62,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>func InitYzmaWorkarounds(path string) error</code>
               </pre>
-              <p className="doc-description">InitYzmaWorkarounds initializes temporary bindings missing from yzma.</p>
+              <p className="doc-description">InitYzmaWorkarounds borrows the library held open by llama.Load and closes only the temporary lookup handle.</p>
             </div>
 
             <div className="doc-section" id="func-recurrentstatecopies">

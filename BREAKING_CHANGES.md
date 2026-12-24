@@ -253,11 +253,16 @@ does not enable DeepSeek V4.1 DSpark support in Kronk.
 
 ### v1.33.5: OpenVINO Defaults and Compiled Cache
 
-The b13331 OpenVINO backend uses compiled-model cache revision 18. Caches from
-1.33.4 (revision 14) and b13171 (revision 17) cannot be reused. Rebuild
-compiled variants in a new `GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR`. On NPU, set
-`GGML_OPENVINO_SELF_CONTAINED_MMAP=0` for the rebuild. Keep the old directory
-for rollback.
+Before starting OpenVINO, unset `GGML_OPENVINO_REQUANT_KQUANT` if its value
+is `q4_sym128` or `q4_sym128_all`. Both now abort startup. Remove
+`GGML_OPENVINO_DISABLE_FUSED_RECURRENCE` because OpenVINO ignores it.
+
+The b13695 OpenVINO backend uses compiled-model cache revision 29. Rebuild
+caches from 1.33.4 and earlier 1.33.5 release candidates in a new
+`GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR`. Set
+`GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY=0` on CPU or GPU, or
+`GGML_OPENVINO_SELF_CONTAINED_MMAP=0` on NPU, for the rebuild. Keep the old
+directory for rollback.
 
 On Windows, compile-memory spilling is no longer ignored. Eligible CPU/GPU
 paths with `GGML_OPENVINO_MEMORY_OPTIMIZE=1` can now write spill files by
@@ -275,8 +280,8 @@ for migration steps.
 
 ### v1.33.5: Remote GPU RPC Protocol
 
-llama.cpp b13331 uses RPC protocol 12.0.0 and cannot connect to protocol 11
-servers. Upgrade every remote RPC server to b13331 alongside the local runtime.
+llama.cpp b13695 uses RPC protocol 12.0.0 and cannot connect to protocol 11
+servers. Upgrade every remote RPC server to b13695 alongside the local runtime.
 This change does not affect Kronk's HTTP API or local inference.
 
 ### v1.33.5: Intel Mac Library Downloads

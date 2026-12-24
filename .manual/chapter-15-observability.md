@@ -510,6 +510,13 @@ track peak usage during inference.
 | `context-memory` | Use `context` to distinguish the target, drafter or individual pool contexts. `shared_model` indicates shared weights. `compute_shareable` indicates whether compute buffers can be shared, without confirming actual savings. |
 | `device-memory` | For each device and context, `moe_borrow_bytes` and `moe_borrow_max_tokens` describe the MoE cache borrowing allowance. They do not measure cache hits. |
 
+In `model-memory`, compare `estimated_block_count` from the VRAM estimate
+with `placement_layers`, the number of weight layers llama.cpp considers for
+placement. This count includes NextN layers and excludes the output layer
+and extra passes that reuse weights. It does not tell you how many layers
+reside on the GPU. A drafter with separate weights reports its own
+`placement_layers` in `context-memory`.
+
 Available fields vary by model and backend. A missing value does not mean
 zero. Do not subtract potential savings from the [pool reservation](#1525-model-pool-and-memory-budgets).
 Use OS and GPU monitoring tools to measure actual usage under load.

@@ -96,6 +96,41 @@ func (r Result) CalculatePerDevice(deviceCount int64, tensorSplit []float64, dev
 	return devices
 }
 
+// layerDeviceCache follows native layer-split boundaries, including the output
+// in the offload count. Resolve devices before sizing: DeepSeek mirrors shared
+// caches per device, while GLM charges both passes to the same physical block.
+func layerDeviceCache(input Input, fractions []float64) []int64 {
+	bytes := make([]int64, len(fractions))
+	if input.KVCacheOnCPU {
+		return bytes
+	}
+	offload := clampGPULayers(input.GPULayers, input.BlockCount)
+	start := input.BlockCount - max(offload-1, 0)
+	input.cacheLayerDevices = make([]int, input.BlockCount)
+	for layer := range input.BlockCount {
+		if layer < start {
+			input.cacheLayerDevices[layer] = -1
+			continue
+		}
+		position := float64(layer-start) / float64(offload)
+		var cumulative float64
+		for device, fraction := range fractions {
+			cumulative += fraction
+			if position < cumulative || device == len(fractions)-1 {
+				input.cacheLayerDevices[layer] = device
+				break
+			}
+		}
+	}
+	kv := calculateSlotState(input)
+	for layer, device := range input.cacheLayerDevices {
+		if device >= 0 {
+			bytes[device] += kv.LayerMemory[layer]
+		}
+	}
+	return bytes
+}
+
 func deviceFractions(deviceCount int64, tensorSplit []float64) []float64 {
 	fractions := make([]float64, deviceCount)
 	if int64(len(tensorSplit)) == deviceCount {

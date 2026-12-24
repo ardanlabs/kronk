@@ -105,6 +105,7 @@ type Input struct {
 	SlidingWindow               int64                    // Sliding-window size in tokens (0 = no SWA layers).
 	SlidingWindowLayers         int64                    // Layer count using SWA (0 = treat all BlockCount as full attention).
 	SharedKVLayers              int64                    // Trailing layers that reuse another layer's KV tensors.
+	LayerReuse                  []int64                  `json:"-"` // Physical block for each appended cache slot with independent state.
 	SWAPattern                  []bool                   // Per-layer SWA classification when available.
 	RecurrentPattern            []bool                   // Per-layer recurrent classification when available.
 	NextNPredictLayers          int64                    // Appended MTP layers excluded from target context memory.

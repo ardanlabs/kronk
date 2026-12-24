@@ -275,8 +275,12 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 	// -------------------------------------------------------------------------
 	// Memory estimates.
 
-	kvBytesF16 := headCountKV * (keyLength + valueLength) * vram.BytesPerElementF16
-	kvBytesQ8 := headCountKV * (keyLength + valueLength) * vram.BytesPerElementQ8_0
+	kvWidth := headCountKV * (keyLength + valueLength)
+	if len(profile.Attention.LayerReuse) > 0 {
+		// GLM Loop views V inside K. Indexers and second-pass windows are
+		// separate allocations included in each profile's total below.
+		kvWidth = headCountKV * keyLength
+	}
 
 	// Use 85% of free GPU as the budget.
 	gpuBudget := int64(float64(sf.GPUFreeBytes) * AutoTuneBudgetPercent / 100)
@@ -299,8 +303,8 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 	fullGPUFit := sf.SupportsGPUOffload && (modelSize+computeBuf) < gpuBudget
 
 	mem := MemoryEstimate{
-		KVBytesPerTokenF16: kvBytesF16,
-		KVBytesPerTokenQ8:  kvBytesQ8,
+		KVBytesPerTokenF16: kvWidth * vram.BytesPerElementF16,
+		KVBytesPerTokenQ8:  kvWidth * vram.BytesPerElementQ8_0,
 		FullGPUFit:         fullGPUFit,
 	}
 
@@ -772,6 +776,7 @@ func calculateProfile(p profileInput, contextWindow, slots int64) vram.Result {
 		SlidingWindow:               p.attn.SlidingWindow,
 		SlidingWindowLayers:         p.attn.SlidingWindowLayers,
 		SharedKVLayers:              p.attn.SharedKVLayers,
+		LayerReuse:                  p.attention.LayerReuse,
 		SWAPattern:                  p.attn.SWAPattern,
 		RecurrentPattern:            p.attn.RecurrentPattern,
 		NextNPredictLayers:          p.attn.NextNPredictLayers,

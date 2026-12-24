@@ -11,6 +11,7 @@ type AttentionFacts struct {
 	RecurrentLayers             int64
 	NextNPredictLayers          int64
 	SharedKVLayers              int64
+	LayerReuse                  []int64 `json:"-"` // Physical block for each appended cache slot with independent state.
 	SWAPattern                  []bool
 	RecurrentPattern            []bool
 	HeadCountKV                 []int64

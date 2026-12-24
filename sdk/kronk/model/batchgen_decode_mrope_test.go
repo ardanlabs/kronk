@@ -107,7 +107,7 @@ func TestStageEmbeddingRows(t *testing.T) {
 		40, 41, 42,
 	}
 
-	if err := appendEmbeddingRows(&batch, embeddings, 2, 3, positions, []llama.SeqId{5}, extendedBatchOutputLogits); err != nil {
+	if err := appendEmbeddingRange(&batch, embeddings, 2, 3, positions, 0, 3, []llama.SeqId{5}, extendedBatchOutputLogits); err != nil {
 		t.Fatalf("stage embedding rows: %v", err)
 	}
 
@@ -142,7 +142,7 @@ func TestStageEmbeddingRows(t *testing.T) {
 
 func TestStageEmbeddingRowsWithoutOutput(t *testing.T) {
 	batch := extendedBatch{capacity: 2}
-	if err := appendEmbeddingRows(&batch, []float32{1, 2}, 1, 2, []llama.Pos{7, 8}, []llama.SeqId{0}, extendedBatchOutputNone); err != nil {
+	if err := appendEmbeddingRange(&batch, []float32{1, 2}, 1, 2, []llama.Pos{7, 8}, 0, 2, []llama.SeqId{0}, extendedBatchOutputNone); err != nil {
 		t.Fatalf("stage embedding rows: %v", err)
 	}
 
@@ -158,7 +158,7 @@ func TestAppendEmbeddingRowsPreservesExistingTokens(t *testing.T) {
 	if _, err := batch.addToken(7, 3, []llama.SeqId{0}, extendedBatchOutputLogits); err != nil {
 		t.Fatalf("add token: %v", err)
 	}
-	if err := appendEmbeddingRows(&batch, []float32{1, 2, 3, 4}, 2, 2, []llama.Pos{4, 5}, []llama.SeqId{1}, extendedBatchOutputLogits); err != nil {
+	if err := appendEmbeddingRange(&batch, []float32{1, 2, 3, 4}, 2, 2, []llama.Pos{4, 5}, 0, 2, []llama.SeqId{1}, extendedBatchOutputLogits); err != nil {
 		t.Fatalf("append embedding rows: %v", err)
 	}
 
@@ -192,7 +192,7 @@ func TestStageEmbeddingRowsRejectsInvalidDimensions(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			batch := extendedBatch{capacity: 2}
-			if err := appendEmbeddingRows(&batch, tt.embeddings, tt.nEmbd, tt.nTokens, tt.positions, []llama.SeqId{0}, extendedBatchOutputNone); err == nil {
+			if err := appendEmbeddingRange(&batch, tt.embeddings, tt.nEmbd, tt.nTokens, tt.positions, 0, int(tt.nTokens), []llama.SeqId{0}, extendedBatchOutputNone); err == nil {
 				t.Fatal("error = nil, want invalid dimensions error")
 			}
 		})
@@ -223,22 +223,19 @@ func TestNonCausalMediaRejectsOversizedChunk(t *testing.T) {
 	e := batchEngine{model: &m}
 	s := slot{useNonCausal: true}
 	for _, nTokens := range []int32{1025, 1080} {
-		positions := make([]llama.Pos, nTokens*4)
 		for _, tt := range []struct {
-			name string
-			run  func() error
+			name   string
+			mrope  bool
+			output extendedBatchOutput
 		}{
-			{"uncached linear", func() error { return e.decodeEmbeddingsNormal(&s, nil, 1, nTokens) }},
-			{"uncached M-RoPE", func() error { return e.decodeEmbeddingsMRoPE(&s, nil, 1, nTokens, positions, 0) }},
-			{"cached linear", func() error {
-				return e.decodeEmbeddingsIntoCache(&s, nil, 1, nTokens, positions[:nTokens], false, true, 0)
-			}},
-			{"cached M-RoPE", func() error {
-				return e.decodeEmbeddingsIntoCache(&s, nil, 1, nTokens, positions, true, true, 0)
-			}},
+			{"uncached linear", false, extendedBatchOutputLogits},
+			{"uncached M-RoPE", true, extendedBatchOutputLogits},
+			{"cached linear", false, extendedBatchOutputNone},
+			{"cached M-RoPE", true, extendedBatchOutputNone},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				if err := tt.run(); err == nil || !strings.Contains(err.Error(), "ImageBatchTokenCapacity") {
+				media := encodedMedia{nTokens: nTokens, mrope: tt.mrope, direct: true}
+				if err := e.decodeMediaEmbeddings(&s, &media, true, tt.output); err == nil || !strings.Contains(err.Error(), "ImageBatchTokenCapacity") {
 					t.Fatalf("decode error: got %v, want actionable capacity error", err)
 				}
 			})
@@ -247,12 +244,9 @@ func TestNonCausalMediaRejectsOversizedChunk(t *testing.T) {
 }
 
 func TestMRoPERejectsWrongPositionCount(t *testing.T) {
-	engine := batchEngine{}
-	if err := engine.decodeEmbeddingsMRoPE(&slot{}, nil, 0, 5, make([]llama.Pos, 19), 0); err == nil {
-		t.Fatal("decodeEmbeddingsMRoPE() error = nil, want position count error")
-	}
-
-	if err := engine.decodeEmbeddingsIntoCache(&slot{}, nil, 0, 5, make([]llama.Pos, 19), true, false, 0); err == nil {
-		t.Fatal("decodeEmbeddingsIntoCache() error = nil, want position count error")
+	batch := extendedBatch{capacity: 5}
+	media := encodedMedia{nTokens: 5, mrope: true, width: 1, embd: make([]float32, 5), positions: make([]llama.Pos, 19)}
+	if err := media.stage(&batch, 0, 5, []llama.SeqId{0}, extendedBatchOutputNone); err == nil {
+		t.Fatal("staging M-RoPE embeddings without four complete planes succeeded")
 	}
 }
