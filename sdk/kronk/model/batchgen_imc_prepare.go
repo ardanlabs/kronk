@@ -237,11 +237,11 @@ func (e *batchEngine) advanceIMCPreparationSlot(s *slot, selectorStart, selected
 	case job.imcMediaAnchorAdvance:
 		job.imcNewLogicalPosition = prep.position
 	case imcDeferredTokens > 0 && prep.resident && len(e.slots) == 1 &&
-		job.imcRestorePosition > 0 && job.imcSystemCache == nil &&
+		job.imcExpectedTokens > 0 &&
 		len(job.imcNewCacheTokens) <= imcDeferredTokens && e.canRewindResident() &&
 		!e.model.imcRollbackEligible() && !e.model.imcStorageEnabled():
-		// Release without committing metadata or bytes. If the live sequence
-		// disappears, the next request restores the last complete checkpoint.
+		// Only defer when the working session already has a checkpoint. A
+		// System fallback has a restore position but no working tokens.
 		job.releaseIMCReservation(e.model)
 		e.model.log(job.ctx, "start-slot", "status", "imc-snapshot-deferred",
 			"checkpoint", job.imcRestorePosition, "resident", prep.cacheIdx, "stable", prep.position)
