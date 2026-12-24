@@ -2,7 +2,6 @@ package mid
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"time"
 
@@ -17,33 +16,36 @@ func Timeout(duration time.Duration) web.MidFunc {
 
 	return func(next web.HandlerFunc) web.HandlerFunc {
 		return func(ctx context.Context, r *http.Request) web.Encoder {
-			start := time.Now()
 			timeoutCtx, cancel := context.WithTimeout(ctx, duration)
 			defer cancel()
+			r = r.WithContext(timeoutCtx)
 
-			// Install deadlines synchronously so even a blocked progress flush
-			// can return without a goroutine racing the writer or outliving it.
-			// net/http owns resetting the deadlines between requests.
-			if w := web.GetWriter(ctx); w != nil {
-				rc := http.NewResponseController(w)
-				srv, _ := ctx.Value(http.ServerContextKey).(*http.Server)
-				deadline, _ := timeoutCtx.Deadline()
-				if r.Body != http.NoBody && (srv == nil || srv.ReadTimeout <= 0 || srv.ReadTimeout > deadline.Sub(start)) {
-					if err := rc.SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
-						return errs.New(errs.Internal, err)
-					}
-				}
-
-				writeDeadline := deadline.Add(writeGrace)
-				if srv == nil || srv.WriteTimeout <= 0 || srv.WriteTimeout > writeDeadline.Sub(start) {
-					if err := rc.SetWriteDeadline(writeDeadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
-						return errs.New(errs.Internal, err)
-					}
-				}
+			// Capture the transport error before JSON or multipart validation
+			// translates it to an application error and loses its identity.
+			deadline, _ := timeoutCtx.Deadline()
+			var read time.Time
+			var bodyTimedOut func() bool
+			if r.Body != nil && r.Body != http.NoBody {
+				read = deadline
+				bodyTimedOut = web.TrackBodyTimeout(ctx, r)
+			}
+			if err := web.LimitDeadlines(ctx, read, deadline.Add(writeGrace)); err != nil {
+				return errs.New(errs.Internal, err)
 			}
 
-			r = r.WithContext(timeoutCtx)
-			return next(timeoutCtx, r)
+			resp := next(timeoutCtx, r)
+			if bodyTimedOut == nil || !bodyTimedOut() {
+				return resp
+			}
+
+			err := errs.Errorf(errs.DeadlineExceeded, "request body read timeout")
+			if web.Committed(ctx) {
+				return web.NewNoResponseError(err)
+			}
+			if r.ProtoMajor == 1 {
+				web.MarkReadTimeout(ctx)
+			}
+			return err
 		}
 	}
 }

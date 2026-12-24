@@ -55,10 +55,19 @@ func (a *app) transcribe(ctx context.Context, r *http.Request, forceTranslate bo
 		return errs.Errorf(errs.InvalidArgument, "multipart request exceeds 26 MiB limit")
 	}
 	r.Body = http.MaxBytesReader(nil, r.Body, limit)
-	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
+
+	// A query error can be returned after the form has spilled to disk.
+	err := r.ParseMultipartForm(maxUploadBytes)
+	if form := r.MultipartForm; form != nil {
+		defer func() {
+			if err := form.RemoveAll(); err != nil && a.log != nil {
+				a.log.Error(ctx, "remove audio multipart files", "err", err)
+			}
+		}()
+	}
+	if err != nil {
 		return errs.New(errs.InvalidArgument, fmt.Errorf("parse multipart form: %w", err))
 	}
-	defer r.MultipartForm.RemoveAll()
 
 	// Multipart parsing stops at the final boundary, before any epilogue.
 	if _, err := io.Copy(io.Discard, r.Body); err != nil {

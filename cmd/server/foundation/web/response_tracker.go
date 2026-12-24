@@ -11,14 +11,26 @@ import (
 )
 
 type responseState struct {
-	committed bool
-	complete  []func(error)
+	committed   bool
+	readTimeout bool
+	complete    []func(error)
 }
 
 // Committed reports whether the handler can no longer send an error response.
 func Committed(ctx context.Context) bool {
 	s, ok := ctx.Value(responseKey).(*responseState)
 	return ok && s.committed
+}
+
+// MarkReadTimeout allows one timeout response on a stalled HTTP/1 upload.
+// The unread request bytes make the connection unsafe to reuse.
+func MarkReadTimeout(ctx context.Context) {
+	s, ok := ctx.Value(responseKey).(*responseState)
+	if !ok || s.committed {
+		return
+	}
+	s.readTimeout = true
+	GetWriter(ctx).Header().Set("Connection", "close")
 }
 
 // OnComplete runs f with the delivery error after Respond, or immediately

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
@@ -44,6 +45,9 @@ func Decode(dec *json.Decoder, dst any) error {
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			return err
+		}
+		if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
 			return err
 		}
 		return errors.New("request body must contain a single JSON object")

@@ -105,6 +105,41 @@ func TestResponseEffectiveControls(t *testing.T) {
 	}
 }
 
+func TestResponseFormatPrecedence(t *testing.T) {
+	schema := model.D{"name": "answer", "schema": model.D{"type": "integer"}}
+	for _, tt := range []struct {
+		format model.D
+		chat   model.D
+	}{
+		{model.D{"type": "json_object"}, model.D{"type": "json_object"}},
+		{model.D{"type": "json_schema", "name": "answer", "schema": schema["schema"]}, model.D{"type": "json_schema", "json_schema": schema}},
+	} {
+		for _, d := range []model.D{{}, {"response_format": nil}, {"response_format": model.D{"type": "text"}}} {
+			d["input"] = "hello"
+			d["text"] = model.D{"format": tt.format}
+			want := tt.chat
+			if legacy, ok := d["response_format"].(model.D); ok {
+				want = legacy
+			}
+			chat, err := prepareResponseRequest(d, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(want, chat["response_format"]); diff != "" {
+				t.Errorf("%#v: Chat format (-want +got):\n%s", d, diff)
+			}
+			complete := toChatResponseToResponses(model.ChatResponse{}, d)
+			ss := streamState{d: d}
+			start := ss.start()
+			for _, resp := range []*ResponseResponse{&complete, start[0].Response, start[1].Response, &ss.terminal} {
+				if resp.Text.Format.Type != want["type"] {
+					t.Errorf("%#v: got %q, want %q", d, resp.Text.Format.Type, want["type"])
+				}
+			}
+		}
+	}
+}
+
 func TestResponseFlatInput(t *testing.T) {
 	text := model.D{"type": "input_text", "text": "describe"}
 	image := model.D{"type": "input_image", "image_url": "https://example.com/image.png"}

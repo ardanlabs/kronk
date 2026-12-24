@@ -339,7 +339,7 @@ func normalizeResponsesControls(d model.D) error {
 			default:
 				return fmt.Errorf("%w: unsupported text.format.type %q", model.ErrInvalidRequest, typ)
 			}
-			if _, exists := d["response_format"]; !exists {
+			if d["response_format"] == nil {
 				rf := format.ShallowClone()
 				if typ == "json_schema" {
 					delete(rf, "type")

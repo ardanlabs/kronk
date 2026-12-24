@@ -53,14 +53,6 @@ func Respond(ctx context.Context, w http.ResponseWriter, resp Encoder) error {
 		return nil
 	}
 
-	// If the context has been canceled, it means the client is no longer
-	// waiting for a response.
-	if err := ctx.Err(); err != nil {
-		if errors.Is(err, context.Canceled) {
-			return errors.New("client disconnected, do not send response")
-		}
-	}
-
 	statusCode := http.StatusOK
 
 	switch v := resp.(type) {
@@ -73,6 +65,15 @@ func Respond(ctx context.Context, w http.ResponseWriter, resp Encoder) error {
 	default:
 		if resp == nil {
 			statusCode = http.StatusNoContent
+		}
+	}
+
+	// A body read timeout cancels the HTTP/1 request context even when
+	// writes are still possible. Returning silently would send an implicit 200.
+	if errors.Is(ctx.Err(), context.Canceled) {
+		s, ok := ctx.Value(responseKey).(*responseState)
+		if !ok || !s.readTimeout || s.committed || statusCode != http.StatusGatewayTimeout {
+			return errors.New("client disconnected, do not send response")
 		}
 	}
 

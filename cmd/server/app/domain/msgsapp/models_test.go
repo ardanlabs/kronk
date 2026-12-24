@@ -3,12 +3,37 @@ package msgsapp
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 )
+
+func BenchmarkMessagesInvalidFirstBlock(b *testing.B) {
+	for _, tt := range []struct {
+		name     string
+		messages string
+	}{
+		{"content", `[{"role":"user","content":[{}%s]}]`},
+		{"tool_result", `[{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"f","input":{}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":[{}%s]}]}]`},
+	} {
+		for _, n := range []int{0, 256, 4096} {
+			b.Run(fmt.Sprintf("%s/tail=%d", tt.name, n), func(b *testing.B) {
+				messages := fmt.Sprintf(tt.messages, strings.Repeat(`,{}`, n))
+				data := []byte(`{"model":"test","max_tokens":1,"messages":` + messages + `}`)
+				for b.Loop() {
+					var req MessagesRequest
+					if err := json.Unmarshal(data, &req); err == nil && req.Validate() == nil {
+						b.Fatal("accepted invalid first block")
+					}
+				}
+			})
+		}
+	}
+}
 
 func BenchmarkIgnoredContent(b *testing.B) {
 	data := []byte(strings.Repeat(`[{"type":"text","text":"ok","content":`, 32) + `"` + strings.Repeat("x", 4096) + `"` + strings.Repeat(`}]`, 32))
@@ -73,11 +98,51 @@ func TestContentRoundTrip(t *testing.T) {
 }
 
 func TestContentRejectsInvalidShapes(t *testing.T) {
-	for _, input := range []string{`null`, `{}`, `12`, `true`, `[1]`, `["text"]`} {
+	for _, input := range []string{`null`, `{}`, `12`, `true`, `[1]`, `["text"]`, `[{}]`, `[null]`} {
 		t.Run(input, func(t *testing.T) {
 			for _, value := range []any{&Content{}, &SystemContent{}} {
 				if err := json.Unmarshal([]byte(input), value); err == nil {
 					t.Errorf("Unmarshal(%s, %T): got nil error, want invalid shape", input, value)
+				}
+			}
+		})
+	}
+}
+
+func TestContentBlockWidth(t *testing.T) {
+	const text = `{"type":"text","text":""}`
+	for _, tt := range []struct {
+		name  string
+		input string
+	}{
+		{"content", `[%s]`},
+		{"tool_result", `[{"type":"tool_result","tool_use_id":"c","content":[%s]}]`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, n := range []int{64, 65} {
+				data := fmt.Sprintf(tt.input, strings.Repeat(text+",", n-1)+text)
+				var content Content
+				if err := json.Unmarshal([]byte(data), &content); err != nil {
+					t.Fatal(err)
+				}
+				blocks := content.Blocks
+				if tt.name == "tool_result" {
+					blocks = blocks[0].Content.Blocks
+				}
+				if len(blocks) != n || cap(blocks) != n {
+					t.Errorf("shortest blocks: got len %d cap %d, want %d each", len(blocks), cap(blocks), n)
+				}
+			}
+
+			// A later type error must not mask the first invalid block.
+			for _, invalid := range []string{`{}`, `null`, `{"type":"image"}`, `{"type":"text"}`, `{"type":"unknown"}`} {
+				data := fmt.Sprintf(tt.input, text+","+invalid+strings.Repeat(`,{}`, 256)+`,42`)
+				content := Content{Text: "old"}
+				if err := json.Unmarshal([]byte(data), &content); err == nil || !strings.Contains(err.Error(), "content[1]") {
+					t.Errorf("%s: got %v, want error at content[1]", invalid, err)
+				}
+				if content.Text != "old" || content.Blocks != nil {
+					t.Errorf("failed decode replaced content: %+v", content)
 				}
 			}
 		})
@@ -91,6 +156,15 @@ func TestMessagesRejectsInvalidShapes(t *testing.T) {
 		`{"messages":[{"role":"user","content":{}}]}`,
 		`{"messages":[{"role":"user","content":[{"type":"text"}]}]}`,
 		`{"system":[{"type":"text","text":null}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"document"}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"image"}]}]}`,
+		`{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"f","input":{}}]}]}`,
+		`{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"c","input":{}}]}]}`,
+		`{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"f"}]}]}`,
+		`{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"f","input":[]}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"tool_result","content":"ok"}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":[{"type":"tool_result","tool_use_id":"d"}]}]}]}`,
+		`{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":[{"type":"tool_use","id":"d","name":"f","input":{}}]}]}]}`,
 		`{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":{}}]}]}`,
 		`{"tools":[{"name":"f","input_schema":[]}]}`,
 		`{"tool_choice":"auto"}`,
@@ -249,22 +323,14 @@ func TestMessagesValidation(t *testing.T) {
 		{name: "base64", input: `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}}]}]}`},
 		{name: "negative tokens", input: `{"max_tokens":-1,"messages":[{"role":"user","content":"hi"}]}`, wantErr: true},
 		{name: "role", input: `{"messages":[{"role":"system","content":"hi"}]}`, wantErr: true},
-		{name: "system block", input: `{"system":[{"type":"image"}],"messages":[{"role":"user","content":"hi"}]}`, wantErr: true},
-		{name: "unknown block", input: `{"messages":[{"role":"user","content":[{"type":"document"}]}]}`, wantErr: true},
-		{name: "missing image source", input: `{"messages":[{"role":"user","content":[{"type":"image"}]}]}`, wantErr: true},
+		{name: "system block", input: `{"system":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}],"messages":[{"role":"user","content":"hi"}]}`, wantErr: true},
 		{name: "unknown source", input: `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"file"}}]}]}`, wantErr: true},
 		{name: "bad media", input: `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"text/plain","data":"aGk="}}]}]}`, wantErr: true},
 		{name: "bad data", input: `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"!"}}]}]}`, wantErr: true},
 		{name: "bad url", input: `{"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"file:///tmp/a"}}]}]}`, wantErr: true},
 		{name: "assistant image", input: `{"messages":[{"role":"assistant","content":[{"type":"image","source":{"type":"url","url":"https://example.com/a"}}]}]}`, wantErr: true},
-		{name: "tool identity", input: `{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"f","input":{}}]}]}`, wantErr: true},
-		{name: "tool name", input: `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"c","input":{}}]}]}`, wantErr: true},
-		{name: "tool input missing", input: `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"f"}]}]}`, wantErr: true},
-		{name: "tool input array", input: `{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"c","name":"f","input":[]}]}]}`, wantErr: true},
 		{name: "user tool use", input: `{"messages":[{"role":"user","content":[{"type":"tool_use","id":"c","name":"f","input":{}}]}]}`, wantErr: true},
-		{name: "result identity", input: `{"messages":[{"role":"user","content":[{"type":"tool_result","content":"ok"}]}]}`, wantErr: true},
 		{name: "assistant result", input: `{"messages":[{"role":"assistant","content":[{"type":"tool_result","tool_use_id":"c","content":"ok"}]}]}`, wantErr: true},
-		{name: "result nested block", input: `{"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":[{"type":"tool_result","tool_use_id":"d"}]}]}]}`, wantErr: true},
 		{name: "reverse order", input: `{"messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"tool_result","tool_use_id":"c","content":"ok"}]}]}`, wantErr: true},
 		{name: "schema missing", input: `{"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"f"}]}`, wantErr: true},
 		{name: "schema type", input: `{"messages":[{"role":"user","content":"hi"}],"tools":[{"name":"f","input_schema":{"type":"array"}}]}`, wantErr: true},

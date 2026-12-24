@@ -255,7 +255,6 @@ func writeResponseStream(ctx context.Context, w http.ResponseWriter, ch <-chan R
 
 	var lr ResponseResponse
 	var frame sseFrame
-	var terminal bool
 
 	for {
 		var event ResponseStreamEvent
@@ -268,10 +267,6 @@ func writeResponseStream(ctx context.Context, w http.ResponseWriter, ch <-chan R
 			return lr, fmt.Errorf("responses-streaming-http: %w: %w", ErrResponseCommitted, err)
 		}
 		if !ok {
-			// Normal EOF confirms the forwarder has released admission.
-			if terminal {
-				return lr, nil
-			}
 			return lr, fmt.Errorf("responses-streaming-http: %w: missing terminal event: %w", ErrResponseCommitted, io.ErrUnexpectedEOF)
 		}
 
@@ -289,7 +284,13 @@ func writeResponseStream(ctx context.Context, w http.ResponseWriter, ch <-chan R
 		}
 		switch event.Type {
 		case "response.completed", "response.incomplete", "response.failed":
-			terminal = event.Response != nil
+			if event.Response != nil {
+				// The forwarder emits the terminal last, after model EOF. Wait
+				// for permit release without undoing a successful delivery.
+				for range ch {
+				}
+				return lr, nil
+			}
 		case "error":
 			return lr, fmt.Errorf("responses-streaming-http: %w: forwarding: %s", ErrResponseCommitted, event.Message)
 		}
