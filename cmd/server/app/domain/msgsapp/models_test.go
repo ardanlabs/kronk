@@ -185,7 +185,7 @@ func TestToolResultTranslation(t *testing.T) {
 	}{
 		{name: "text", content: `"ok"`, want: "ok"},
 		{name: "error text", content: `"denied"`, isError: true, want: "Tool execution failed: denied"},
-		{name: "blocks", content: `[{"type":"text","text":"ok"},{"type":"image","source":{"type":"url","url":"https://example.com/image.png"}}]`, want: []model.D{{"type": "text", "text": "ok"}, {"type": "image_url", "image_url": model.D{"url": "https://example.com/image.png"}}}},
+		{name: "blocks", content: `[{"type":"text","text":"ok"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]`, want: []model.D{{"type": "text", "text": "ok"}, {"type": "image_url", "image_url": model.D{"url": "data:image/png;base64,iVBORw0KGgo="}}}},
 		{name: "error blocks", content: `[{"type":"text","text":"denied"}]`, isError: true, want: []model.D{{"type": "text", "text": "Tool execution failed: "}, {"type": "text", "text": "denied"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
@@ -264,7 +263,7 @@ func (c ContentBlock) MarshalJSON() ([]byte, error) {
 
 // ImageSource represents an image source.
 type ImageSource struct {
-	Type      string `json:"type"` // "base64" or "url"
+	Type      string `json:"type"` // Only "base64" is supported.
 	MediaType string `json:"media_type,omitempty"`
 	Data      string `json:"data,omitempty"`
 	URL       string `json:"url,omitempty"`
@@ -453,10 +452,7 @@ func validateImageSource(source *ImageSource) error {
 			return fmt.Errorf("invalid base64 image data: %w", err)
 		}
 	case "url":
-		u, err := url.Parse(source.URL)
-		if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-			return errors.New("image url must be an absolute http or https URL")
-		}
+		return errors.New("image URLs are not supported; provide a base64 image source")
 	default:
 		return fmt.Errorf("unsupported image source type %q", source.Type)
 	}
@@ -722,24 +718,13 @@ func convertContentBlocks(blocks []ContentBlock) []model.D {
 			})
 
 		case "image":
-			switch {
-			case block.Source != nil:
-				switch block.Source.Type {
-				case "base64":
-					result = append(result, model.D{
-						"type": "image_url",
-						"image_url": model.D{
-							"url": fmt.Sprintf("data:%s;base64,%s", block.Source.MediaType, block.Source.Data),
-						},
-					})
-				case "url":
-					result = append(result, model.D{
-						"type": "image_url",
-						"image_url": model.D{
-							"url": block.Source.URL,
-						},
-					})
-				}
+			if block.Source != nil && block.Source.Type == "base64" {
+				result = append(result, model.D{
+					"type": "image_url",
+					"image_url": model.D{
+						"url": fmt.Sprintf("data:%s;base64,%s", block.Source.MediaType, block.Source.Data),
+					},
+				})
 			}
 
 			// Note: tool_use and tool_result are handled at the message level,

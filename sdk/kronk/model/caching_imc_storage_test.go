@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -361,6 +362,43 @@ func TestIMCStorageSearchWindowAndLongestPrefix(t *testing.T) {
 		if result.err != nil || int(result.cacheIdx) != limit || store.query.Limit != 100 || store.query.MaxPrefixLength != 3 {
 			t.Fatalf("limit %d: prefix/query/error = %d/%+v/%v", limit, result.cacheIdx, store.query, result.err)
 		}
+	}
+}
+
+func TestIMCStorageImageBudget(t *testing.T) {
+	m := storageTestModel(&imcTestStorage{})
+	m.cfg.ProjFile = "projector.gguf"
+	m.cfg.PtrPrefillBatchSize = new(4096)
+	key := func(budget *int) [sha256.Size]byte {
+		t.Helper()
+		m.cfg.PtrImageTokenBudget = budget
+		id, err := m.imcStorageFingerprint("native", "bindings", []string{"target", "projector"}, []uint64{5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	original := key(new(512))
+	if key(new(512)) != original {
+		t.Fatal("equal image budgets must allow reuse across loads")
+	}
+	// A checkpoint written with a 512-token budget before the budget was
+	// recorded must not be restored when the override is removed.
+	legacy, err := json.Marshal(struct {
+		Schema, NativeState                          int
+		Native, Bindings, OS, Arch, Config, Template string
+		Artifacts                                    []string
+		Context                                      llama.ContextParams
+		SequenceCompatIDs                            []uint64
+	}{1, llama.StateSeqVersion, "native", "bindings", runtime.GOOS, runtime.GOARCH, m.cfg.String(), m.template.Script, []string{"target", "projector"}, m.ctxParams, []uint64{5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key(nil) == sha256.Sum256(legacy) {
+		t.Fatal("unset image budget matched a legacy checkpoint")
+	}
+	if key(new(1024)) == original || key(nil) == original || key(nil) == key(new(0)) {
+		t.Fatal("different image budgets must not reuse the same projection")
 	}
 }
 

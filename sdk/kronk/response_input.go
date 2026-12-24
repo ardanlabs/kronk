@@ -490,8 +490,8 @@ func normalizeResponsesItems(d model.D) error {
 			if strings.TrimSpace(callID) == "" {
 				return fmt.Errorf("%w: function_call_output[%d].call_id must be a nonempty string", model.ErrInvalidRequest, i)
 			}
-			output, err := functionCallOutput(msg["output"])
-			if err != nil {
+			output := msg["output"]
+			if err := validateFunctionCallOutput(output); err != nil {
 				return fmt.Errorf("function_call_output[%d]: %w", i, err)
 			}
 
@@ -513,30 +513,46 @@ func normalizeResponsesItems(d model.D) error {
 	return nil
 }
 
-// functionCallOutput puts native Go content lists in the same form as
-// decoded JSON before normalizeResponsesContent converts the parts.
-func functionCallOutput(output any) (any, error) {
+func validateFunctionCallOutput(output any) error {
 	switch v := output.(type) {
-	case string, []model.D:
-		return v, nil
+	case string, []model.D, []map[string]any:
+		return nil
+	case []any:
+		for i, part := range v {
+			if _, ok := responseObject(part); !ok {
+				return fmt.Errorf("%w: output[%d] must be an object", model.ErrInvalidRequest, i)
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: output must be a string or a list of content parts", model.ErrInvalidRequest)
+	}
+}
+
+// responseContentParts borrows typed parts and owns converted slices. Leave
+// normalized lists of strings and media bytes alone.
+func responseContentParts(value any) (parts []model.D, owned bool) {
+	switch v := value.(type) {
+	case []model.D:
+		return v, false
 	case []map[string]any:
-		parts := make([]model.D, len(v))
+		parts = make([]model.D, len(v))
 		for i, part := range v {
 			parts[i] = part
 		}
-		return parts, nil
+		return parts, true
 	case []any:
-		parts := make([]model.D, len(v))
+		parts = make([]model.D, len(v))
 		for i, part := range v {
 			obj, ok := responseObject(part)
 			if !ok {
-				return nil, fmt.Errorf("%w: output[%d] must be an object", model.ErrInvalidRequest, i)
+				return nil, false
 			}
 			parts[i] = obj
 		}
-		return parts, nil
+		return parts, true
 	default:
-		return nil, fmt.Errorf("%w: output must be a string or a list of content parts", model.ErrInvalidRequest)
+		return nil, false
 	}
 }
 
@@ -551,45 +567,37 @@ func normalizeResponsesContent(d model.D) {
 	}
 
 	for i, msg := range messages {
-		content, ok := msg["content"].([]model.D)
-		if !ok {
-			continue
-		}
-
-		var modified bool
+		content, owned := responseContentParts(msg["content"])
 		for j, part := range content {
 			typ, _ := part["type"].(string)
 
+			var replacement model.D
 			switch typ {
 			case "input_text", "output_text":
-				if !modified {
-					newContent := make([]model.D, len(content))
-					copy(newContent, content)
-					content = newContent
-					modified = true
-				}
-				content[j] = model.D{
+				replacement = model.D{
 					"type": "text",
 					"text": part["text"],
 				}
 
 			case "input_image":
-				if !modified {
-					newContent := make([]model.D, len(content))
-					copy(newContent, content)
-					content = newContent
-					modified = true
-				}
-				content[j] = model.D{
+				replacement = model.D{
 					"type": "image_url",
 					"image_url": model.D{
 						"url": part["image_url"],
 					},
 				}
+			default:
+				continue
 			}
+
+			if !owned {
+				content = slices.Clone(content)
+				owned = true
+			}
+			content[j] = replacement
 		}
 
-		if modified {
+		if owned {
 			newMsg := msg.ShallowClone()
 			newMsg["content"] = content
 			messages[i] = newMsg

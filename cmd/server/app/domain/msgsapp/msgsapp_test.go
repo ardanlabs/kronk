@@ -12,11 +12,37 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/ardanlabs/kronk/cmd/server/app/sdk/errs"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/mid"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/web"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/ardanlabs/kronk/sdk/kronk/observ/metrics"
 )
+
+func TestMessagesRejectRemoteImageBeforeStreaming(t *testing.T) {
+	const image = `{"type":"image","source":{"type":"url","url":"https://example.org/image.png"}}`
+	for _, tt := range []struct {
+		name     string
+		messages string
+	}{
+		{"user", `[{"role":"user","content":[` + image + `]}]`},
+		{"tool result", `[{"role":"assistant","content":[{"type":"tool_use","id":"call","name":"lookup","input":{}}]},
+			{"role":"user","content":[{"type":"tool_result","tool_use_id":"call","content":[{"type":"text","text":"ok"},` + image + `]}]}]`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `{"model":"test","max_tokens":10,"stream":true,"messages":` + tt.messages + `}`
+			if err := decodeMessagesRequest(t, body).Validate(); err == nil {
+				t.Fatal("Validate accepted a remote image")
+			}
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/messages", strings.NewReader(body))
+			var a app // Validation must finish before pool acquisition or SSE setup.
+			resp := a.messages(r.Context(), r)
+			if e, ok := resp.(*errs.Error); !ok || e.HTTPStatus() != http.StatusBadRequest {
+				t.Errorf("messages: got %v, want HTTP 400", resp)
+			}
+		})
+	}
+}
 
 func TestStreamStateSendEventReportsTransportErrors(t *testing.T) {
 	errWrite := errors.New("write failed")

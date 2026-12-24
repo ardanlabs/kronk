@@ -148,6 +148,65 @@ func TestResponseFlatInput(t *testing.T) {
 	}
 }
 
+func TestResponseHistoryContentParts(t *testing.T) {
+	text := model.D{"type": "input_text", "text": "first"}
+	image := model.ImageMessage("second", []byte{0xff, 0xd8, 0xff, 0xe1}, "jpeg")[0]
+	for _, tt := range []struct {
+		name   string
+		part   map[string]any
+		second model.D
+	}{
+		{"text", map[string]any{"type": "input_text", "text": " second"}, model.TextMessage("assistant", "ok")},
+		{"images", map[string]any{"type": "input_image", "image_url": "data:image/jpeg;base64,/9j/4A=="}, image},
+	} {
+		for _, key := range []string{"input", "messages"} {
+			t.Run(tt.name+"/"+key, func(t *testing.T) {
+				for _, content := range []any{[]model.D{text, tt.part}, []any{text, tt.part}, []map[string]any{text, tt.part}} {
+					d := model.D{key: []model.D{{"role": "user", "content": content}, tt.second}}
+					body, err := json.Marshal(d)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var wire model.D
+					if err := json.Unmarshal(body, &wire); err != nil {
+						t.Fatal(err)
+					}
+					for _, stream := range []bool{false, true} {
+						want, err := prepareResponseRequest(model.MapToModelD(wire), stream)
+						if err != nil {
+							t.Fatal(err)
+						}
+						got, err := prepareResponseRequest(d, stream)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if diff := cmp.Diff(want, got); diff != "" {
+							t.Errorf("stream=%t %T request (-want +got):\n%s", stream, content, diff)
+						}
+					}
+					after, err := json.Marshal(d)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if diff := cmp.Diff(string(body), string(after)); diff != "" {
+						t.Errorf("%T caller changed (-want +got):\n%s", content, diff)
+					}
+				}
+			})
+		}
+	}
+
+	parts := []any{"before", []byte{1, 2}, "after"}
+	d := model.D{"input": []model.D{{"role": "user", "content": parts}}}
+	got, err := prepareResponseRequest(d, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(d["input"], got["messages"]); diff != "" {
+		t.Errorf("normalized parts changed (-want +got):\n%s", diff)
+	}
+}
+
 func TestResponseToolHistory(t *testing.T) {
 	first := model.D{"type": "function_call", "call_id": "a", "name": "lookup", "arguments": `{"n":9007199254740993}`}
 	second := model.D{"type": "function_call", "call_id": "b", "name": "list", "arguments": "{}"}

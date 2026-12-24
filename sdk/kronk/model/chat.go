@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"uuid"
@@ -332,15 +331,15 @@ func (m *Model) prepareContext(ctx context.Context, d D) (D, string, error) {
 
 	// If the model supports media but this request has no media content,
 	// treat it as text so caching (IMC) can operate.
-	mediaType, structured, msgs, err := detectMediaContent(d)
+	required, structured, msgs, err := detectMediaContent(d)
 	if err != nil {
 		return nil, ObjectChatUnknown, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
-	if mediaType == MediaTypeNone {
+	if !required.vision && !required.audio {
 		return m.prepareTextContext(d), ObjectChatText, nil
 	}
 
-	d, err = m.prepareMediaContext(d, mediaType, structured, msgs)
+	d, err = m.prepareMediaContext(d, required, structured, msgs)
 	if err != nil {
 		return nil, ObjectChatUnknown, err
 	}
@@ -526,10 +525,8 @@ func (m *Model) submitToBatchEngine(ctx context.Context, ch chan ChatResponse, i
 	return nil
 }
 
-// prepareTextContext converts messages using the OpenAI array format
-// for content ([]D with type:"text") to simple string content. This is used
-// for text-only inference paths. Uses copy-on-write: only allocates a new
-// messages slice and message maps when array-format content is found.
+// prepareTextContext flattens OpenAI text parts for text-only inference.
+// Copy the message slice and affected maps only when content changes.
 func (*Model) prepareTextContext(d D) D {
 	messages, ok := d["messages"].([]D)
 	if !ok {
@@ -538,55 +535,33 @@ func (*Model) prepareTextContext(d D) D {
 
 	var copied bool
 	for i, msg := range messages {
-		content, ok := msg["content"].([]D)
-		if !ok {
+		content, changed := textMessageContent(msg["content"])
+		if !changed {
 			continue
 		}
 
-		var text strings.Builder
-		for _, part := range content {
-			if part["type"] == "text" {
-				if s, ok := part["text"].(string); ok {
-					text.WriteString(s)
-				}
-			}
+		if !copied {
+			messages = slices.Clone(messages)
+			d["messages"] = messages
+			copied = true
 		}
 
-		if text.Len() > 0 {
-			if !copied {
-				newMsgs := make([]D, len(messages))
-				copy(newMsgs, messages)
-				messages = newMsgs
-				d["messages"] = messages
-				copied = true
-			}
-
-			newMsg := msg.ShallowClone()
-			newMsg["content"] = text.String()
-			messages[i] = newMsg
-		}
+		messages[i] = cloneDocWithContent(msg, content)
 	}
 
 	return d
 }
 
-func (m *Model) prepareMediaContext(d D, mediaType MediaType, isOpenAIFormat bool, msgs chatMessages) (D, error) {
+func (m *Model) prepareMediaContext(d D, required mediaRequirements, isOpenAIFormat bool, msgs chatMessages) (D, error) {
 	// Capabilities are captured at load time. Per-request processing contexts
 	// are created and freed by each slot.
-	if m.mtmdMetaCtx == 0 {
-		return nil, fmt.Errorf("prepare-media-context: model has no mtmd context loaded")
-	}
-
-	switch mediaType {
-	case MediaTypeVision:
-		if !m.mtmdCapabilities.Vision {
-			return nil, fmt.Errorf("prepare-media-context: image/video detected but model does not support vision")
-		}
-
-	case MediaTypeAudio:
-		if !m.mtmdCapabilities.Audio {
-			return nil, fmt.Errorf("prepare-media-context: audio detected but model does not support audio")
-		}
+	switch {
+	case m.mtmdMetaCtx == 0:
+		return nil, errors.New("prepare-media-context: model has no mtmd context loaded")
+	case required.vision && !m.mtmdCapabilities.Vision:
+		return nil, fmt.Errorf("%w: image/video detected but model does not support vision", ErrInvalidRequest)
+	case required.audio && !m.mtmdCapabilities.Audio:
+		return nil, fmt.Errorf("%w: audio detected but model does not support audio", ErrInvalidRequest)
 	}
 
 	if !isOpenAIFormat {
