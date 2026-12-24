@@ -265,17 +265,20 @@ func TestSpeculation(t *testing.T, cfg model.Config, backend, loadEvent, strateg
 					check(t, resp.Usage)
 				})
 				if !disabled {
+					// A focused run such as Active/Isolation skips the Evidence subtest.
+					mu.Lock()
+					reason := disableReason
+					mu.Unlock()
+					if backend != "classic-own-kv" && reason != "" {
+						t.Errorf("speculation disabled during IMC/isolation/workload: backend=%s reason=%s", backend, reason)
+					}
+
 					t.Run("Evidence", func(t *testing.T) {
 						if backend == "classic-own-kv" {
 							SkipOnBackends(t, "llama_decode does not populate sampled candidates", "rocm")
 						}
 						if accepted == 0 {
 							t.Error("loaded workload accepted no draft tokens")
-						}
-						mu.Lock()
-						defer mu.Unlock()
-						if backend != "classic-own-kv" && disableReason != "" {
-							t.Errorf("speculation disabled during IMC/isolation/workload: backend=%s reason=%s", backend, disableReason)
 						}
 						snapshot, ok := krn.BatchEngineSnapshot()
 						if !ok || snapshot.SpeculativeRollbacks[strategy] == 0 {
