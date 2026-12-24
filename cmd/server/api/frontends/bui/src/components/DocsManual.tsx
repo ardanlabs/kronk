@@ -5464,6 +5464,7 @@ Lowest    Kronk baseline`}</code></pre>
             <li>Strict Mistral templates that support only <code>none</code> and <code>high</code> treat other nonempty efforts as <code>high</code>.</li>
             <li>NemoChonk Nano accepts <code>low</code>, <code>high</code> (default), and <code>max</code>. Its template cannot disable thinking. Kronk maps <code>none</code> and <code>minimal</code> to <code>low</code>, <code>xhigh</code> to <code>max</code>, and other unsupported efforts such as <code>medium</code> to <code>high</code>.</li>
             <li>Beam treats <code>none</code> as <code>minimal</code>.</li>
+            <li>Muse Glimmer defaults to <code>high</code>. To request a lower reasoning strength, send <code>"chat_template_kwargs": &#123;"reasoning_strength": "low"&#125;</code>. The embedded template does not read <code>reasoning_effort</code> or <code>enable_thinking</code>.</li>
             <li>Kimi K3/K3.1 uses <code>thinking</code> and <code>thinking_effort</code> in <code>chat_template_kwargs</code>. It defaults to thinking enabled and effort <code>max</code>. Supported efforts are <code>low</code>, <code>high</code>, and <code>max</code>. Kronk does not translate <code>enable_thinking</code> or <code>reasoning_effort</code> into these variables. To disable thinking, even for structured output, send <code>"chat_template_kwargs": &#123;"thinking": false&#125;</code>.</li>
           </ul>
           <h3 id="106-structured-output">10.6 Structured Output</h3>

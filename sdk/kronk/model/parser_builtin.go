@@ -16,6 +16,7 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/lfm"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/llama"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/mistral"
+	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/muse"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/nemochonk"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/nemotron"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers/qwen"
@@ -30,6 +31,7 @@ import (
 func selectDefaultParser(fp Fingerprint) Parser {
 	factories := [...]func(parsers.Fingerprint) (parsers.Parser, bool){
 		inkling.New,
+		muse.New,
 		beam.New,
 		gpt.New,
 		lfm.New,

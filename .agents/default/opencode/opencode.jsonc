@@ -59,6 +59,23 @@
                         "output": 16384
                     }
                 },
+                "unsloth/Muse-Glimmer-30B-UD-Q8_K_XL/AGENT": {
+                    "name": "Muse Glimmer 30B UD-Q8_K_XL",
+                    "capabilities": {
+                        "tools": true,
+                        "input": [
+                            "text",
+                            "image"
+                        ],
+                        "output": [
+                            "text"
+                        ]
+                    },
+                    "limit": {
+                        "context": 131072,
+                        "output": 16384
+                    }
+                },
                 "unsloth/Qwen3.8-Flash-Next-UD-Q2_K_XL/AGENT": {
                     "name": "Qwen3.8 Flash Next UD-Q2_K_XL",
                     "capabilities": {

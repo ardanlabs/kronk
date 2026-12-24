@@ -597,6 +597,28 @@ models:
       reasoning: true
       tooling: true
     resolved_at: 2026-04-28T00:03:50Z
+  unsloth/Muse-Glimmer-30B-UD-Q8_K_XL:
+    provider: unsloth
+    family: Muse-Glimmer-30B-GGUF
+    revision: main
+    files:
+      - Muse-Glimmer-30B-UD-Q8_K_XL.gguf
+    file_sizes:
+      - 32300651040
+    mmproj: mmproj-Muse-Glimmer-30B-UD-Q8_K_XL.gguf
+    mmproj_orig: mmproj-Muse-Glimmer-30B-BF16.gguf
+    mmproj_size: 3849173728
+    draft_checked: true
+    model_type: Dense
+    architecture: muse-glimmer
+    sequence_processing: Attention-only
+    capabilities:
+      endpoint: chat_completion
+      images: true
+      streaming: true
+      reasoning: true
+      tooling: true
+    resolved_at: 2026-12-24T04:14:04.890125Z
   unsloth/Ornith-1.0-35B-UD-Q8_K_XL:
     provider: unsloth
     family: Ornith-1.0-35B-GGUF
