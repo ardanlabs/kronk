@@ -92,14 +92,16 @@ func operationIntegrity(t *testing.T, test *apitest.Test, token, id, path string
 			test.ServeHTTP(w, r)
 		}
 
-		d[field] = 1.5
-		bad := httptest.NewRecorder()
-		serve(bad)
-		if bad.Code != http.StatusBadRequest {
-			t.Errorf("fractional %s: got %d, want 400: %s", field, bad.Code, bad.Body)
+		for _, value := range []any{1.5, json.Number("1.0000000000000001"), "1"} {
+			d[field] = value
+			bad := httptest.NewRecorder()
+			serve(bad)
+			if bad.Code != http.StatusBadRequest {
+				t.Errorf("%s=%v: got %d, want 400: %s", field, value, bad.Code, bad.Body)
+			}
 		}
 
-		delete(d, field)
+		d[field] = json.Number("1e0")
 		w := disconnectedWriter{ResponseRecorder: httptest.NewRecorder()}
 		serve(&w)
 		if w.Code != http.StatusOK || w.writes != 1 {
@@ -187,6 +189,12 @@ func operationIntegrity(t *testing.T, test *apitest.Test, token, id, path string
 	}
 
 	t.Run("cancel-with-surviving-peer", func(t *testing.T) {
+		type result struct {
+			data []byte
+			err  error
+		}
+		victimResult := make(chan error, 1)
+		peer := make(chan result, 1)
 		wait := func(label string, predicate func() bool) {
 			t.Helper()
 			deadline, stop := context.WithTimeout(ctx, 10*time.Second)
@@ -195,6 +203,10 @@ func operationIntegrity(t *testing.T, test *apitest.Test, token, id, path string
 			defer ticker.Stop()
 			for !predicate() {
 				select {
+				case err := <-victimResult:
+					t.Fatalf("%s: victim finished early: %v", label, err)
+				case res := <-peer:
+					t.Fatalf("%s: peer finished early: %v", label, res.err)
 				case <-deadline.Done():
 					t.Fatalf("%s: %v; active=%d handlers=%d", label, deadline.Err(), krn.ActiveStreams(), handlers.Load())
 				case <-ticker.C:
@@ -263,17 +275,11 @@ func operationIntegrity(t *testing.T, test *apitest.Test, token, id, path string
 
 		victimCtx, stopVictim := context.WithCancel(ctx)
 		defer stopVictim()
-		victimResult := make(chan error, 1)
 		go func() {
-			_, err := post(victimCtx, request("Berlin is the capital of Germany.", 4096), true)
+			_, err := post(victimCtx, request("Berlin is the capital of Germany.", 2048), true)
 			victimResult <- err
 		}()
 		wait("victim admitted", func() bool { return krn.ActiveStreams() == 1 })
-		type result struct {
-			data []byte
-			err  error
-		}
-		peer := make(chan result, 1)
 		go func() {
 			data, err := post(ctx, request(peerText, 128), false)
 			peer <- result{data, err}

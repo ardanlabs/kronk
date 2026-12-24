@@ -423,21 +423,29 @@ func normalizeResponsesItems(d model.D) error {
 	}
 
 	var result []model.D
-	var modified bool
 
 	for i := 0; i < len(messages); i++ {
 		msg := messages[i]
 		typ, _ := msg["type"].(string)
 
+		// Ordinary histories keep the original slice. Copy the unchanged
+		// prefix just once, at the first item that needs rewriting.
+		if result == nil {
+			switch typ {
+			case "reasoning", "function_call", "function_call_output":
+				result = make([]model.D, i, len(messages))
+				copy(result, messages[:i])
+			default:
+				continue
+			}
+		}
+
 		switch typ {
 		case "reasoning":
 			// Generated reasoning is output metadata, not a chat message.
-			modified = true
 			continue
 
 		case "function_call":
-			modified = true
-
 			// Group consecutive function_call items into one assistant
 			// message with multiple tool_calls.
 			var toolCalls []model.D
@@ -478,8 +486,6 @@ func normalizeResponsesItems(d model.D) error {
 			})
 
 		case "function_call_output":
-			modified = true
-
 			callID, _ := msg["call_id"].(string)
 			if strings.TrimSpace(callID) == "" {
 				return fmt.Errorf("%w: function_call_output[%d].call_id must be a nonempty string", model.ErrInvalidRequest, i)
@@ -500,7 +506,7 @@ func normalizeResponsesItems(d model.D) error {
 		}
 	}
 
-	if modified {
+	if result != nil {
 		d["messages"] = result
 	}
 

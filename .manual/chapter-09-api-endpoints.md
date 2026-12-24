@@ -31,6 +31,19 @@ The examples use the default server address, `http://localhost:11435`. JSON
 endpoints accept `Content-Type: application/json`. Streaming endpoints use
 Server-Sent Events (SSE).
 
+Send a single JSON object per inference request. Trailing whitespace is fine;
+another value or other trailing data returns HTTP 400. The following limits
+include all fields, base64 data and whitespace, even for chunked uploads:
+
+| JSON request | Maximum body size |
+| --- | ---: |
+| Chat Completions, Responses, Messages and Decisions | 64 MiB |
+| Embeddings, reranking, tokenization and image generation | 8 MiB |
+| Speech | 1 MiB |
+
+Decisions accept up to 128 nested objects and arrays, counting the root object.
+Split oversized batches, shorten histories or resize inline media before retrying.
+
 #### Authorization
 
 | Mode             | Model discovery | Inference                     | Management  |
@@ -92,7 +105,7 @@ records rather than treating HTTP 200 as successful completion.
 | API                                | Normal end                                          | What else to check                                                                                     |
 | ---------------------------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | Chat Completions                   | A final choice, optional usage chunk, then `[DONE]` | An `error` record can also precede `[DONE]`. Inspect `finish_reason` for an output limit or tool call. |
-| Responses                          | `response.completed`                                | `response.incomplete` reports an output limit; `error` reports a failure.                              |
+| Responses                          | `response.completed`                                | `response.incomplete` reports an output limit. `response.failed` and `error` report failures. |
 | Messages                           | `message_stop`                                      | Check `stop_reason` in `message_delta` and watch for an `error` event.                                 |
 | Streaming image generation or edit | `result`                                            | `error` reports a failure. The separate global progress feed has no per-request result.                |
 | Speech                             | Complete audio body                                 | Errors return JSON. Speech does not support SSE.                                                       |
@@ -418,6 +431,11 @@ stream ends with `response.incomplete` instead of `response.completed` and its
 embedded response carries the same incomplete details as a non-streaming
 response.
 
+On `response.failed`, read `response.error.code` and `response.error.message`
+from the embedded response. On a standalone `error` event, read the top-level
+`message` instead. Both end the stream. If the connection closes before any
+terminal event, discard the in-progress snapshot as an incomplete result.
+
 ### 9.5 Anthropic Messages API
 
 `POST /v1/messages` provides an Anthropic-style interface. `model` and a
@@ -503,10 +521,15 @@ set it to a positive integer no larger than the model's output width. Kronk
 selects the first `dimensions` values before L2 normalization. Invalid inputs
 and dimensions return HTTP 400.
 
+Each request accepts up to 2,048 inputs and 4,194,304 returned vector values
+in total. For example, at 4,096 dimensions, send up to 1,024 inputs per request.
+Split larger batches or reduce `dimensions` where the model supports it.
+
 ### 9.7 Reranking
 
 `POST /v1/rerank` and `POST /v1/reranking` are equivalent. Supply a reranker
-model, a query, and a nonempty string array:
+model, a query, and a nonempty array of at most 2,048 documents. `top_n`
+limits the results, not the number of documents scored:
 
 ```json
 {
@@ -903,7 +926,10 @@ how far the result may depart from the source and defaults to `0.75`; its range
 is greater than zero through `1`. When `size` is omitted, Kronk scales the
 source proportionally to fit within 1024 pixels per side, then rounds down
 to the model's required multiple (normally eight). The file must be at most
-25 MiB and the decoded image must contain at most 33,554,432 pixels. Both image
+25 MiB, the entire multipart request at most 26 MiB, and the decoded image
+at most 33,554,432 pixels. Resizing that needs more than 256 MiB of temporary
+storage is rejected. For very tall or wide inputs, resize locally before
+uploading. Both image
 routes support `negative_prompt`, `steps`, `cfg_scale`, and `seed` and require
 the `image-generations` inference permission in `full-protected` mode.
 
@@ -922,7 +948,9 @@ image-generation progress. Events report `scope: "global"`, `status`, `step`,
 or client that caused the activity.
 
 For request-local progress instead, set `stream: true` in the generation JSON
-body or `stream=true` in the edit multipart fields. The POST returns SSE with
+body or `stream=true` in the edit multipart fields. Failures before the first
+event return a JSON error with an HTTP error status, including HTTP 429 for
+an admission timeout. Once streaming begins, the POST returns SSE with
 named `progress` events with `scope: "request"`, `step`, `steps`, and `percent`.
 Events may also include `stage`, `detail`, `unit`, and `sample_pass`.
 The stream ends with a `result` event containing

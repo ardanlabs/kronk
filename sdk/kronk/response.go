@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"time"
 
@@ -171,7 +172,14 @@ func (krn *Kronk) Response(ctx context.Context, d model.D) (ResponseResponse, er
 }
 
 // ResponseStreaming streams Responses API events using the same NSeqMax
-// sequence slots as Chat.
+// sequence slots as Chat. Drain the channel to close or cancel ctx if you
+// stop reading early. For immediate slot reuse, wait for the channel to close
+// after cancellation; admission is held until model cleanup finishes.
+//
+// A response ends with response.completed, response.incomplete, or
+// response.failed (generation failed or no finish reason; see Response.Error).
+// Forwarding failures may instead emit an error event with a top-level Message.
+// Closure without a terminal event means the stream was interrupted.
 func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (<-chan ResponseStreamEvent, error) {
 	request := responseRequest(d)
 	d, err := prepareResponseRequest(request, true)
@@ -187,29 +195,20 @@ func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (<-chan Resp
 		responseID: "resp_" + uuid.New().String(),
 		createdAt:  time.Now().Unix(),
 		modelID:    krn.ModelID(),
-		d:          responseStreamRequest(krn.responseEcho(request)),
+		d:          krn.responseEcho(request),
 	}
 
-	p := streamProcessor[model.ChatResponse, ResponseStreamEvent]{
-		Start:    ss.start,
-		Process:  ss.process,
-		Complete: ss.complete,
-	}
-
-	return streamingWith(ctx, krn, f, p, ss.errorEvent)
+	return ss.stream(ctx, krn, f)
 }
 
 // ResponseStreamingHTTP writes a Responses API result as JSON or server-sent
 // events. It shares the model's NSeqMax sequence slots with Chat.
+// A response.failed event carries a generation failure in response.error and
+// is a valid result, not an HTTP error. A forwarding failure may send an error
+// event with a top-level message. That event or EOF before a terminal event
+// returns an error wrapping ErrResponseCommitted; the stream was interrupted.
 func (krn *Kronk) ResponseStreamingHTTP(ctx context.Context, w http.ResponseWriter, d model.D) (ResponseResponse, error) {
-	var stream bool
-	if streamReq, ok := d["stream"].(bool); ok {
-		stream = streamReq
-	}
-
-	// -------------------------------------------------------------------------
-
-	if !stream {
+	if !streamRequested(d) {
 		resp, err := krn.Response(ctx, d)
 		if err != nil {
 			return ResponseResponse{}, fmt.Errorf("responses-streaming-http: response: %w", err)
@@ -243,6 +242,10 @@ func (krn *Kronk) ResponseStreamingHTTP(ctx context.Context, w http.ResponseWrit
 		return ResponseResponse{}, fmt.Errorf("responses-streaming-http: stream-response: %w", err)
 	}
 
+	return writeResponseStream(ctx, w, ch)
+}
+
+func writeResponseStream(ctx context.Context, w http.ResponseWriter, ch <-chan ResponseStreamEvent) (ResponseResponse, error) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Transfer-Encoding", "chunked")
 	w.WriteHeader(http.StatusOK)
@@ -252,10 +255,24 @@ func (krn *Kronk) ResponseStreamingHTTP(ctx context.Context, w http.ResponseWrit
 
 	var lr ResponseResponse
 	var frame sseFrame
+	var terminal bool
 
-	for event := range ch {
+	for {
+		var event ResponseStreamEvent
+		var ok bool
+		select {
+		case <-ctx.Done():
+		case event, ok = <-ch:
+		}
 		if err := ctx.Err(); err != nil {
 			return lr, fmt.Errorf("responses-streaming-http: %w: %w", ErrResponseCommitted, err)
+		}
+		if !ok {
+			// Normal EOF confirms the forwarder has released admission.
+			if terminal {
+				return lr, nil
+			}
+			return lr, fmt.Errorf("responses-streaming-http: %w: missing terminal event: %w", ErrResponseCommitted, io.ErrUnexpectedEOF)
 		}
 
 		data, err := json.Marshal(event)
@@ -270,9 +287,13 @@ func (krn *Kronk) ResponseStreamingHTTP(ctx context.Context, w http.ResponseWrit
 		if event.Response != nil {
 			lr = *event.Response
 		}
+		switch event.Type {
+		case "response.completed", "response.incomplete", "response.failed":
+			terminal = event.Response != nil
+		case "error":
+			return lr, fmt.Errorf("responses-streaming-http: %w: forwarding: %s", ErrResponseCommitted, event.Message)
+		}
 	}
-
-	return lr, nil
 }
 
 // =============================================================================

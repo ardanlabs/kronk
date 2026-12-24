@@ -134,7 +134,7 @@ func (f *FFmpeg) run(ctx context.Context, dst io.Writer, src io.Reader, args []s
 	cmd.Stdout = dst
 	cmd.WaitDelay = waitDelay
 
-	var stderr bytes.Buffer
+	var stderr stderrTail
 	cmd.Stderr = &stderr
 
 	if err := cmd.Run(); err != nil {
@@ -142,11 +142,10 @@ func (f *FFmpeg) run(ctx context.Context, dst io.Writer, src io.Reader, args []s
 			return fmt.Errorf("ffmpeg: %w: process: %w", ctxErr, err)
 		}
 
-		tail := tailBytes(stderr.Bytes(), stderrTailBytes)
-		if len(tail) == 0 {
+		if len(stderr) == 0 {
 			return fmt.Errorf("ffmpeg: %w", err)
 		}
-		return fmt.Errorf("ffmpeg: %w: %s", err, tail)
+		return fmt.Errorf("ffmpeg: %w: %s", err, stderr)
 	}
 
 	return nil
@@ -164,10 +163,14 @@ func (f *FFmpeg) ToPCM16Bytes(ctx context.Context, src io.Reader) ([]byte, error
 
 // =============================================================================
 
-// tailBytes returns the last n bytes of b, or b itself when shorter.
-func tailBytes(b []byte, n int) []byte {
-	if len(b) <= n {
-		return b
-	}
-	return b[len(b)-n:]
+// Keep only the diagnostic tail while the process runs, even on noisy inputs.
+type stderrTail []byte
+
+func (s *stderrTail) Write(p []byte) (int, error) {
+	n := len(p)
+	p = p[max(0, n-stderrTailBytes):]
+	start := max(0, len(*s)+len(p)-stderrTailBytes)
+	*s = append((*s)[:0], (*s)[start:]...)
+	*s = append(*s, p...)
+	return n, nil
 }

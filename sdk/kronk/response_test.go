@@ -15,7 +15,7 @@ import (
 
 func TestStreamStateErrorEvent(t *testing.T) {
 	ss := streamState{}
-	ss.start()
+	ss.published = len(ss.start())
 
 	event := ss.errorEvent(errors.New("inference failed"))
 
@@ -40,7 +40,7 @@ func TestStreamStateErrorEvent(t *testing.T) {
 
 func TestStreamStateOutputIndexesRemainStable(t *testing.T) {
 	ss := streamState{}
-	messageEvents := ss.handleTextDelta("hello")
+	messageEvents := ss.handleTextDelta(nil, "hello")
 
 	firstToolEvents := ss.handleToolCalls([]model.ResponseToolCall{{
 		ID:       "tool-1",
@@ -65,7 +65,7 @@ func TestStreamStateIndexesMessageAfterTool(t *testing.T) {
 		ID:       "tool-1",
 		Function: model.ResponseToolCallFunction{Name: "first"},
 	}})
-	messageEvents := ss.handleTextDelta("hello")
+	messageEvents := ss.handleTextDelta(nil, "hello")
 
 	assertEventIndexes(t, toolEvents, 0)
 	assertEventIndexes(t, messageEvents, 1)
@@ -80,7 +80,7 @@ func TestStreamStateAccumulatesDeltas(t *testing.T) {
 	}{
 		{
 			name:     "text",
-			delta:    (*streamState).handleTextDelta,
+			delta:    func(ss *streamState, s string) []ResponseStreamEvent { return ss.handleTextDelta(nil, s) },
 			finalize: (*streamState).finalizeMessageItem,
 			itemText: func(item *ResponseOutputItem) string { return item.Content[0].Text },
 		},
@@ -223,8 +223,7 @@ func TestResponseStreamTermination(t *testing.T) {
 			source := make(chan model.ChatResponse)
 			start := func(*model.Model) (<-chan model.ChatResponse, error) { return source, nil }
 			ss := streamState{modelID: "test"}
-			p := streamProcessor[model.ChatResponse, ResponseStreamEvent]{Start: ss.start, Process: ss.process, Complete: ss.complete}
-			out, err := streamingWith(ctx, krn, start, p, ss.errorEvent)
+			out, err := ss.stream(ctx, krn, start)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -826,7 +825,7 @@ func TestResponsesMetadata(t *testing.T) {
 	if _, exists := d["instructions"]; exists {
 		t.Fatal("normalization no longer consumes instructions")
 	}
-	ss := streamState{d: responseStreamRequest(request)}
+	ss := streamState{d: request}
 	responses := []ResponseResponse{
 		*ss.start()[0].Response,
 		toChatResponseToResponses(model.ChatResponse{}, request),
@@ -857,7 +856,7 @@ func TestResponsesReasoningWireLifecycle(t *testing.T) {
 		events = append(events, ss.handleToolCalls([]model.ResponseToolCall{{ID: "call-1", Function: model.ResponseToolCallFunction{Name: "lookup", Arguments: model.ToolCallArguments{"id": 7}}}})...)
 		events = append(events, ss.handleReasoningDelta("first ")...)
 		events = append(events, ss.handleReasoningDelta("second")...)
-		events = append(events, ss.handleTextDelta("answer")...)
+		events = ss.handleTextDelta(events, "answer")
 		ss.process(model.ChatResponse{Choices: []model.Choice{{FinishReasonPtr: &finish}}})
 		events = append(events, ss.complete()...)
 		var reasoningID string

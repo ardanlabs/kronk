@@ -27,17 +27,22 @@ func Logger(log *logger.Logger) web.MidFunc {
 
 			resp := next(ctx, r)
 
-			var statusCode = errs.None
-			if err := checkIsError(resp); err != nil {
-				statusCode = errs.Internal
-
-				if appErr, ok := errors.AsType[*errs.Error](err); ok {
+			web.OnComplete(ctx, func(deliveryErr error) {
+				statusCode := errs.None
+				err := checkIsError(resp)
+				appErr, ok := errors.AsType[*errs.Error](err)
+				switch {
+				case deliveryErr != nil:
+					statusCode = errs.Internal
+				case ok:
 					statusCode = appErr.Code
+				case err != nil:
+					statusCode = errs.Internal
 				}
-			}
 
-			log.Info(ctx, "request completed", "method", r.Method, "path", path, "remoteaddr", r.RemoteAddr,
-				"statuscode", statusCode, "since", time.Since(now).String())
+				log.Info(ctx, "request completed", "method", r.Method, "path", path, "remoteaddr", r.RemoteAddr,
+					"statuscode", statusCode, "since", time.Since(now).String())
+			})
 
 			return resp
 		}

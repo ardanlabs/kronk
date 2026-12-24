@@ -10,6 +10,41 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 )
 
+func BenchmarkIgnoredContent(b *testing.B) {
+	data := []byte(strings.Repeat(`[{"type":"text","text":"ok","content":`, 32) + `"` + strings.Repeat("x", 4096) + `"` + strings.Repeat(`}]`, 32))
+	for b.Loop() {
+		var content Content
+		if err := json.Unmarshal(data, &content); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkToolHistory(b *testing.B) {
+	var req MessagesRequest
+	if err := json.Unmarshal([]byte(`{"model":"test","max_tokens":32,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call","name":"lookup","input":{"nested":[{"id":9007199254740993}]}}]}]}`), &req); err != nil {
+		b.Fatal(err)
+	}
+	for b.Loop() {
+		if err := req.Validate(); err != nil {
+			b.Fatal(err)
+		}
+		toOpenAI(req)
+	}
+}
+
+func TestContentDecodingStopsAtLeaves(t *testing.T) {
+	var content Content
+	if err := json.Unmarshal([]byte(`[{"type":"text","text":"hi","content":[{"type":"text"}]},{"type":"tool_result","tool_use_id":"c","content":[{"type":"text","text":"ok","content":[{"type":"text"}]},{"type":"image","source":{"type":"url","url":"https://example.org/i"}}]}]`), &content); err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertJSONEqual(t, string(got), `[{"type":"text","text":"hi"},{"type":"tool_result","tool_use_id":"c","content":[{"type":"text","text":"ok"},{"type":"image","source":{"type":"url","url":"https://example.org/i"}}]}]`)
+}
+
 func TestContentRoundTrip(t *testing.T) {
 	for _, input := range []string{`""`, `"instructions"`, `[]`, `[{"type":"text","text":""}]`, `[{"type":"text","text":"first"},{"type":"text","text":"second"}]`} {
 		t.Run(input, func(t *testing.T) {
@@ -97,7 +132,7 @@ func TestMessagesSchemaAndHistory(t *testing.T) {
 	req := decodeMessagesRequest(t, `{
 		"model":"test", "max_tokens":32,
 		"system":[{"type":"text","text":"first"},{"type":"text","text":"second"}],
-		"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call","name":"lookup","input":{"id":9007199254740993}}]}],
+		"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"call","name":"lookup","input":{"nested":[{"id":9007199254740993}]}}]}],
 		"tools":[{"name":"lookup","input_schema":{
 			"type":"object", "properties":{"id":{"type":"integer","minimum":9007199254740993},"enabled":{"type":"boolean"}},
 			"required":["id"],"additionalProperties":false,"$defs":{"choice":{"enum":[9007199254740993]}},
@@ -113,8 +148,13 @@ func TestMessagesSchemaAndHistory(t *testing.T) {
 		t.Errorf("system: got %v, want firstsecond", got)
 	}
 	call := messages[1]["tool_calls"].([]model.D)[0]["function"].(model.D)
-	if got := call["arguments"]; got != `{"id":9007199254740993}` {
-		t.Errorf("arguments: got %v, want exact large integer", got)
+	wantArgs := map[string]any{"nested": []any{map[string]any{"id": json.Number("9007199254740993")}}}
+	if got := call["arguments"]; !reflect.DeepEqual(got, wantArgs) {
+		t.Errorf("arguments: got %#v, want %#v", got, wantArgs)
+	}
+	req.Messages[0].Content.Blocks[0].Input = model.D{"bad": make(chan int)}
+	if err := req.Validate(); err == nil {
+		t.Error("Validate: got nil, want unencodable tool input error")
 	}
 	tools := d["tools"].([]model.D)
 	parameters := tools[0]["function"].(model.D)["parameters"].(model.D)

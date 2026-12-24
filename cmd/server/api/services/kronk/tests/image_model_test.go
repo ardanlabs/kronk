@@ -67,89 +67,90 @@ func TestImageGenerationModel(t *testing.T) {
 		t.Fatalf("decode PNG: %v", err)
 	}
 
-	var body bytes.Buffer
-	form := multipart.NewWriter(&body)
-	if err := form.WriteField("model", "sd-1.5"); err != nil {
-		t.Fatal(err)
-	}
-	if err := form.WriteField("prompt", "a blue square"); err != nil {
-		t.Fatal(err)
-	}
-	if err := form.WriteField("steps", "2"); err != nil {
-		t.Fatal(err)
-	}
-	if err := form.WriteField("seed", "43"); err != nil {
-		t.Fatal(err)
-	}
-	if err := form.WriteField("strength", "0.6"); err != nil {
-		t.Fatal(err)
-	}
-	for field, value := range map[string]string{"negative_prompt": "blurry", "cfg_scale": "4.5", "size": "128x128", "n": "1", "response_format": "b64_json"} {
-		if err := form.WriteField(field, value); err != nil {
+	edit := func(stream bool) ([]byte, string) {
+		t.Helper()
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		if stream {
+			if err := form.WriteField("stream", "true"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := form.WriteField("model", "sd-1.5"); err != nil {
 			t.Fatal(err)
 		}
-	}
-	file, err := form.CreateFormFile("image", "source.png")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := png.Encode(file, image); err != nil {
-		t.Fatal(err)
-	}
-	if err := form.Close(); err != nil {
-		t.Fatal(err)
+		if err := form.WriteField("prompt", "a blue square"); err != nil {
+			t.Fatal(err)
+		}
+		if err := form.WriteField("steps", "2"); err != nil {
+			t.Fatal(err)
+		}
+		if err := form.WriteField("seed", "43"); err != nil {
+			t.Fatal(err)
+		}
+		if err := form.WriteField("strength", "0.6"); err != nil {
+			t.Fatal(err)
+		}
+		for field, value := range map[string]string{"negative_prompt": "blurry", "cfg_scale": "4.5", "size": "128x128", "n": "1", "response_format": "b64_json"} {
+			if err := form.WriteField(field, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		file, err := form.CreateFormFile("image", "source.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := png.Encode(file, image); err != nil {
+			t.Fatal(err)
+		}
+		if err := form.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return body.Bytes(), form.FormDataContentType()
 	}
 
+	body, contentType := edit(false)
 	api.Run(t, []apitest.Table{{
 		Name: "edit", Method: http.MethodPost, URL: "/v1/images/edits",
-		Token: token, RawBody: body.Bytes(),
-		Headers:    map[string]string{"Content-Type": form.FormDataContentType()},
+		Token: token, RawBody: body,
+		Headers:    map[string]string{"Content-Type": contentType},
 		StatusCode: http.StatusOK, ResponseCmpFunc: jsonContentType,
 		GotResp: &imageGenerationResponse{}, ExpResp: int64(43), CmpFunc: compareImageGenerationResponse,
 	}}, "image")
 
-	t.Run("request progress and result", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"sd-1.5","prompt":"a green square","size":"128x128","steps":2,"seed":44,"stream":true}`))
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Content-Type", "application/json")
-		w := httptest.NewRecorder()
-		api.ServeHTTP(w, req)
-		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/event-stream" {
-			t.Fatalf("stream: got %d, %v, %s", w.Code, w.Header(), w.Body.String())
-		}
-		var completed, result bool
-		for frame := range strings.SplitSeq(w.Body.String(), "\n\n") {
-			name, data, ok := strings.Cut(frame, "\ndata: ")
-			if !ok {
-				continue
+	body, contentType = edit(true)
+	for _, tc := range []struct {
+		path, contentType string
+		body              []byte
+		seed              int64
+		steps             int
+	}{
+		{"generations", "application/json", []byte(`{"model":"sd-1.5","prompt":"a green square","size":"128x128","steps":2,"seed":44,"stream":true}`), 44, 2},
+		// Edit sampling can use fewer steps depending on strength.
+		{"edits", contentType, body, 43, 0},
+	} {
+		t.Run("stream-"+tc.path, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/images/"+tc.path, bytes.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", tc.contentType)
+			w := httptest.NewRecorder()
+			api.ServeHTTP(w, req)
+			if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "text/event-stream" {
+				t.Fatalf("stream: got %d, %v, %s", w.Code, w.Header(), w.Body.String())
 			}
-			switch name {
-			case "event: progress":
-				var event struct {
-					Scope, Stage string
-					Step, Steps  int
-				}
-				if err := json.Unmarshal([]byte(data), &event); err != nil {
-					t.Fatal(err)
-				}
-				completed = completed || (event.Scope == "request" && event.Stage == "sampling" && event.Step == 2 && event.Steps == 2)
-			case "event: result":
-				var image imageGenerationResponse
-				if err := json.Unmarshal([]byte(data), &image); err != nil {
-					t.Fatal(err)
-				}
-				if diff := compareImageGenerationResponse(&image, int64(44)); diff != "" {
-					t.Fatal(diff)
-				}
-				result = true
-			case "event: error":
-				t.Fatalf("stream error: %s", data)
+			data, err := imageStream(w.Body.String(), "result", tc.steps)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
-		if !completed || !result {
-			t.Fatalf("stream: got completed=%t result=%t, want both", completed, result)
-		}
-	})
+			var result imageGenerationResponse
+			if err := json.Unmarshal([]byte(data), &result); err != nil {
+				t.Fatal(err)
+			}
+			if diff := compareImageGenerationResponse(&result, tc.seed); diff != "" {
+				t.Fatal(diff)
+			}
+		})
+	}
 
 	t.Run("disconnect cancels generation", func(t *testing.T) {
 		done := make(chan struct{})

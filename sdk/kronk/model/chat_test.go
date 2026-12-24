@@ -11,6 +11,27 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
+func BenchmarkChatRequestPreparation(b *testing.B) {
+	m := Model{cfg: NewConfig(), log: noopLog, batch: &batchEngine{}}
+	messages := make([]D, 256)
+	for i := range messages {
+		messages[i] = D{"role": "user", "content": []D{{"type": "text", "text": "hello"}, {"type": "text", "text": "world"}}}
+	}
+	d := D{
+		"messages": messages, "stop": []string{"end"}, "tool_choice": "required",
+		"tools":       []D{{"type": "function", "function": D{"name": "lookup"}}},
+		"temperature": "invalid", // Stop after document preparation, before native inference.
+	}
+	for b.Loop() {
+		if err := ValidateChatRequest(d); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := m.Chat(b.Context(), d); !errors.Is(err, ErrInvalidRequest) {
+			b.Fatalf("Chat: got %v, want invalid request", err)
+		}
+	}
+}
+
 func TestChatChannelsLogToolSnapshot(t *testing.T) {
 	var logs strings.Builder
 	m := Model{cfg: NewConfig(WithInsecureLogging(true)), log: func(_ context.Context, msg string, args ...any) {
@@ -148,6 +169,21 @@ func TestPrepareTextBudget(t *testing.T) {
 				t.Errorf("text tokens: got %d, want %d", got, tt.wantTokens)
 			}
 		})
+	}
+}
+
+func TestChatValidationPrecedence(t *testing.T) {
+	d := D{
+		"messages":    []D{{"role": "user", "content": []D{{"type": "input_file"}}}},
+		"tool_choice": "required",
+	}
+	var unavailable Model
+	if _, err := unavailable.Chat(t.Context(), d); !errors.Is(err, ErrFileInputsUnsupported) {
+		t.Errorf("Chat: got %v, want file input error before availability and tool checks", err)
+	}
+	m := Model{log: noopLog, batch: &batchEngine{}}
+	if ch, err := m.ChatStreaming(t.Context(), d); ch != nil || !errors.Is(err, ErrFileInputsUnsupported) {
+		t.Errorf("ChatStreaming: got %v, %v, want nil channel and file input error", ch, err)
 	}
 }
 

@@ -119,6 +119,30 @@ func msgsStreamQwen3(_ *testing.T, tokens map[string]string) []apitest.Table {
 // and final text through the production routes with both response transports.
 func msgsToolRoundTrip(t *testing.T, api *apitest.Test, token string) {
 	t.Helper()
+	t.Run("missing-required-tool", func(t *testing.T) {
+		input := msgsapp.MessagesRequest{
+			Model: qwen3ModelID, MaxTokens: 512, Stream: true, Temperature: new(0.0),
+			Messages:   []msgsapp.Message{{Role: "user", Content: msgsapp.Content{Text: "Reply with only the word hello. Do not use tools. /no_think"}}},
+			Tools:      []msgsapp.Tool{{Name: "weather", Description: "Get weather for a city", InputSchema: model.D{"type": "object", "properties": model.D{"city": model.D{"type": "string"}}, "required": []string{"city"}}}},
+			ToolChoice: &msgsapp.ToolChoice{Type: "any"},
+		}
+		data, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(data))
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		before := httpErrorCount(t)
+		api.ServeHTTP(w, r)
+		body := w.Body.String()
+		if w.Code != http.StatusOK || strings.Count(body, "event: error") != 1 || !strings.Contains(body, "Internal Server Error") || strings.Contains(body, "event: message_stop") || strings.Contains(body, "required tool call") {
+			t.Fatalf("expected one masked generation failure, got %d %s", w.Code, body)
+		}
+		if got := httpErrorCount(t) - before; got != 1 {
+			t.Errorf("HTTP errors: got %v, want 1", got)
+		}
+	})
 	for _, stream := range []bool{false, true} {
 		name := "nonstream"
 		if stream {
@@ -138,8 +162,10 @@ func msgsToolRoundTrip(t *testing.T, api *apitest.Test, token string) {
 				if w.Code != http.StatusOK {
 					t.Fatalf("messages: got %d %s", w.Code, w.Body)
 				}
-				if id := w.Header().Get("request-id"); id == "" || id != w.Header().Get("anthropic-request-id") {
-					t.Fatalf("request IDs: got %v", w.Header())
+				header := w.Result().Header
+				id := header.Get("request-id")
+				if id == "" || id != header.Get("anthropic-request-id") {
+					t.Fatalf("request IDs: got %v", header)
 				}
 				if input.Stream {
 					var events []apitest.SSEEvent
@@ -157,15 +183,19 @@ func msgsToolRoundTrip(t *testing.T, api *apitest.Test, token string) {
 					if got.Usage.InputTokens <= 0 || got.Usage.OutputTokens <= 0 {
 						t.Fatalf("final usage: got %+v", got.Usage)
 					}
-					content := got.Tools
-					if got.Text != "" {
-						content = append([]msgsapp.ResponseContentBlock{{Type: "text", Text: got.Text}}, content...)
+					if got.ID != id {
+						t.Fatalf("message_start ID: got %q, want %q", got.ID, id)
 					}
-					return content, got.StopReason
+					return got.Content, got.StopReason
 				}
 				var got msgsapp.MessagesResponse
-				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				dec := json.NewDecoder(w.Body)
+				dec.UseNumber()
+				if err := dec.Decode(&got); err != nil {
 					t.Fatal(err)
+				}
+				if got.ID != id {
+					t.Fatalf("message ID: got %q, want %q", got.ID, id)
 				}
 				if got.Usage.InputTokens <= 0 || got.Usage.OutputTokens <= 0 {
 					t.Fatalf("final usage: got %+v", got.Usage)
@@ -183,26 +213,26 @@ func msgsToolRoundTrip(t *testing.T, api *apitest.Test, token string) {
 			}
 			content, stop := request(input)
 			var assistant []msgsapp.ContentBlock
-			var callID string
+			var results []msgsapp.ContentBlock
+			ids := make(map[string]bool)
 			for _, block := range content {
 				assistant = append(assistant, msgsapp.ContentBlock{Type: block.Type, Text: block.Text, ID: block.ID, Name: block.Name, Input: block.Input})
 				if block.Type == "tool_use" {
 					args, ok := block.Input.(map[string]any)
-					if !ok || args["code"] != float64(42) || block.Name != "lookup" || block.ID == "" || callID != "" {
-						t.Fatalf("tool call: got %+v, want one lookup with integer code 42", block)
+					if !ok || args["code"] != json.Number("42") || block.Name != "lookup" || block.ID == "" || ids[block.ID] {
+						t.Fatalf("tool call: got %+v, want unique lookup with integer code 42", block)
 					}
-					callID = block.ID
+					ids[block.ID] = true
+					results = append(results, msgsapp.ContentBlock{Type: "tool_result", ToolUseID: block.ID, Content: msgsapp.Content{Blocks: []msgsapp.ContentBlock{{Type: "text", Text: "ZEBRA-417"}}}})
 				}
 			}
-			if stop != "tool_use" || callID == "" {
+			if stop != "tool_use" || len(results) == 0 {
 				t.Fatalf("tool completion: got %s %+v", stop, content)
 			}
+			results = append(results, msgsapp.ContentBlock{Type: "text", Text: "Repeat the tool result text exactly."})
 			input.Messages = append(input.Messages,
 				msgsapp.Message{Role: "assistant", Content: msgsapp.Content{Blocks: assistant}},
-				msgsapp.Message{Role: "user", Content: msgsapp.Content{Blocks: []msgsapp.ContentBlock{
-					{Type: "tool_result", ToolUseID: callID, Content: msgsapp.Content{Blocks: []msgsapp.ContentBlock{{Type: "text", Text: "ZEBRA-417"}}}},
-					{Type: "text", Text: "Repeat the tool result text exactly."},
-				}}},
+				msgsapp.Message{Role: "user", Content: msgsapp.Content{Blocks: results}},
 			)
 			input.ToolChoice = &msgsapp.ToolChoice{Type: "none"}
 			content, stop = request(input)

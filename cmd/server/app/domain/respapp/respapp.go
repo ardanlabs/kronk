@@ -3,12 +3,11 @@ package respapp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/errs"
+	"github.com/ardanlabs/kronk/cmd/server/app/sdk/inference"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/logger"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/web"
 	"github.com/ardanlabs/kronk/sdk/kronk"
@@ -29,24 +28,9 @@ func newApp(cfg Config) *app {
 }
 
 func (a *app) responses(ctx context.Context, r *http.Request) web.Encoder {
-	var req model.D
-	dec := json.NewDecoder(r.Body)
-	dec.UseNumber()
-	if err := dec.Decode(&req); err != nil {
+	req, modelID, err := inference.Document(r, inference.MediaLimit)
+	if err != nil {
 		return errs.New(errs.InvalidArgument, err)
-	}
-	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return errs.Errorf(errs.InvalidArgument, "request body must contain a single JSON object")
-	}
-
-	modelIDReq, exists := req["model"]
-	if !exists {
-		return errs.Errorf(errs.InvalidArgument, "missing model field")
-	}
-
-	modelID, ok := modelIDReq.(string)
-	if !ok {
-		return errs.Errorf(errs.InvalidArgument, "model name must be a string")
 	}
 
 	krn, err := a.pool.Kronk.AquireModel(ctx, modelID)
@@ -58,11 +42,15 @@ func (a *app) responses(ctx context.Context, r *http.Request) web.Encoder {
 
 	d := model.MapToModelD(req)
 
-	if _, err := krn.ResponseStreamingHTTP(ctx, web.GetWriter(ctx), d); err != nil {
+	resp, err := krn.ResponseStreamingHTTP(ctx, web.GetWriter(ctx), d)
+	if err != nil {
 		if errors.Is(err, kronk.ErrResponseCommitted) {
 			return web.NewNoResponseError(errs.FromSDK(err))
 		}
 		return errs.FromSDK(err)
+	}
+	if resp.Status == "failed" {
+		return web.NewNoResponseError(errs.Errorf(errs.InternalOnlyLog, "response generation failed"))
 	}
 
 	return web.NewNoResponse()

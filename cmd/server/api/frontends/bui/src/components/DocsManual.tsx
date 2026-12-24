@@ -3748,6 +3748,30 @@ kronk service uninstall`}</code></pre>
           <p>Kronk exposes several familiar inference API formats. This chapter describes their wire contracts and the Kronk-specific details needed to use them. See <a href="https://www.kronkai.com/manual#chapter-10-request-parameters">Chapter 10</a> for generation and sampling parameters.</p>
           <h3 id="91-api-conventions">9.1 API Conventions</h3>
           <p>The examples use the default server address, <code>http://localhost:11435</code>. JSON endpoints accept <code>Content-Type: application/json</code>. Streaming endpoints use Server-Sent Events (SSE).</p>
+          <p>Send a single JSON object per inference request. Trailing whitespace is fine; another value or other trailing data returns HTTP 400. The following limits include all fields, base64 data and whitespace, even for chunked uploads:</p>
+          <table className="flags-table">
+            <thead>
+              <tr>
+                <th>JSON request</th>
+                <th>Maximum body size</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Chat Completions, Responses, Messages and Decisions</td>
+                <td>64 MiB</td>
+              </tr>
+              <tr>
+                <td>Embeddings, reranking, tokenization and image generation</td>
+                <td>8 MiB</td>
+              </tr>
+              <tr>
+                <td>Speech</td>
+                <td>1 MiB</td>
+              </tr>
+            </tbody>
+          </table>
+          <p>Decisions accept up to 128 nested objects and arrays, counting the root object. Split oversized batches, shorten histories or resize inline media before retrying.</p>
           <h4 id="authorization">Authorization</h4>
           <table className="flags-table">
             <thead>
@@ -3860,7 +3884,7 @@ kronk service uninstall`}</code></pre>
               <tr>
                 <td>Responses</td>
                 <td><code>response.completed</code></td>
-                <td><code>response.incomplete</code> reports an output limit; <code>error</code> reports a failure.</td>
+                <td><code>response.incomplete</code> reports an output limit. <code>response.failed</code> and <code>error</code> report failures.</td>
               </tr>
               <tr>
                 <td>Messages</td>
@@ -4117,6 +4141,7 @@ data: {"type":"response.output_text.delta","delta":"...",...}
 event: response.completed
 data: {"type":"response.completed",...}`}</code></pre>
           <p>Function calls produce corresponding <code>response.function_call_arguments.delta</code> and <code>.done</code> events. Reasoning has an output-item lifecycle and <code>response.reasoning_summary_part.added</code>, <code>response.reasoning_summary_text.delta</code>, <code>.done</code>, and <code>response.reasoning_summary_part.done</code> events, with <code>item_id</code>, <code>output_index</code>, and <code>summary_index</code> identifying each summary part. A token-limited stream ends with <code>response.incomplete</code> instead of <code>response.completed</code> and its embedded response carries the same incomplete details as a non-streaming response.</p>
+          <p>On <code>response.failed</code>, read <code>response.error.code</code> and <code>response.error.message</code> from the embedded response. On a standalone <code>error</code> event, read the top-level <code>message</code> instead. Both end the stream. If the connection closes before any terminal event, discard the in-progress snapshot as an incomplete result.</p>
           <h3 id="95-anthropic-messages-api">9.5 Anthropic Messages API</h3>
           <p><code>POST /v1/messages</code> provides an Anthropic-style interface. <code>model</code> and a positive <code>max_tokens</code> are required:</p>
           <pre className="code-block"><code className="language-json">{`{
@@ -4140,8 +4165,9 @@ data: {"type":"response.completed",...}`}</code></pre>
           <p>The response contains <code>object</code>, <code>created</code>, <code>model</code>, a <code>data</code> array, and <code>usage</code>. Each data item has an <code>index</code> and an <code>embedding</code> vector. Use an embedding model with sequence pooling. A filename containing <code>embedding</code> does not make a generation model compatible. Models without sequence pooling fail to load for embedding.</p>
           <p>Inputs exceeding the model's effective token limit are rejected by default. Set <code>truncate: true</code> to truncate them; the default <code>truncate_direction: "right"</code> drops the end, while <code>"left"</code> drops the beginning. The effective limit can include batch limits as well as the context window. Kronk includes the vocabulary's special tokens in the limit and in <code>usage</code>. Do not manually append an end token. Truncation preserves required beginning and end tokens, including a final separator for WordPiece models.</p>
           <p>Omit <code>dimensions</code> for the full vector. For models that support shorter vectors, set it to a positive integer no larger than the model's output width. Kronk selects the first <code>dimensions</code> values before L2 normalization. Invalid inputs and dimensions return HTTP 400.</p>
+          <p>Each request accepts up to 2,048 inputs and 4,194,304 returned vector values in total. For example, at 4,096 dimensions, send up to 1,024 inputs per request. Split larger batches or reduce <code>dimensions</code> where the model supports it.</p>
           <h3 id="97-reranking">9.7 Reranking</h3>
-          <p><code>POST /v1/rerank</code> and <code>POST /v1/reranking</code> are equivalent. Supply a reranker model, a query, and a nonempty string array:</p>
+          <p><code>POST /v1/rerank</code> and <code>POST /v1/reranking</code> are equivalent. Supply a reranker model, a query, and a nonempty array of at most 2,048 documents. <code>top_n</code> limits the results, not the number of documents scored:</p>
           <pre className="code-block"><code className="language-json">{`{
   "model": "gpustack/bge-reranker-v2-m3-Q8_0",
   "query": "What is machine learning?",
@@ -4438,7 +4464,7 @@ data: {"type":"response.completed",...}`}</code></pre>
   "seed": -1
 }`}</code></pre>
           <p><code>size</code> defaults to <code>512x512</code>. The response contains <code>created</code> and a <code>data</code> array whose single item contains <code>b64_json</code>, <code>seed</code>, <code>width</code>, and <code>height</code>. Only <code>n: 1</code>, <code>response_format: "b64_json"</code>, and PNG output are supported.</p>
-          <p><code>POST /v1/images/edits</code> accepts the same controls as multipart form fields and requires an <code>image</code> PNG or JPEG file. The optional <code>strength</code> field controls how far the result may depart from the source and defaults to <code>0.75</code>; its range is greater than zero through <code>1</code>. When <code>size</code> is omitted, Kronk scales the source proportionally to fit within 1024 pixels per side, then rounds down to the model's required multiple (normally eight). The file must be at most 25 MiB and the decoded image must contain at most 33,554,432 pixels. Both image routes support <code>negative_prompt</code>, <code>steps</code>, <code>cfg_scale</code>, and <code>seed</code> and require the <code>image-generations</code> inference permission in <code>full-protected</code> mode.</p>
+          <p><code>POST /v1/images/edits</code> accepts the same controls as multipart form fields and requires an <code>image</code> PNG or JPEG file. The optional <code>strength</code> field controls how far the result may depart from the source and defaults to <code>0.75</code>; its range is greater than zero through <code>1</code>. When <code>size</code> is omitted, Kronk scales the source proportionally to fit within 1024 pixels per side, then rounds down to the model's required multiple (normally eight). The file must be at most 25 MiB, the entire multipart request at most 26 MiB, and the decoded image at most 33,554,432 pixels. Resizing that needs more than 256 MiB of temporary storage is rejected. For very tall or wide inputs, resize locally before uploading. Both image routes support <code>negative_prompt</code>, <code>steps</code>, <code>cfg_scale</code>, and <code>seed</code> and require the <code>image-generations</code> inference permission in <code>full-protected</code> mode.</p>
           <pre className="code-block"><code className="language-shell">{`curl http://localhost:11435/v1/images/edits \\
   -F model=sd-1.5 \\
   -F prompt='A watercolor illustration at sunset' \\
@@ -4446,7 +4472,7 @@ data: {"type":"response.completed",...}`}</code></pre>
   -F strength=0.6 \\
   -F steps=20`}</code></pre>
           <p><code>GET /v1/images/events</code> streams server-wide Malina model-loading and image-generation progress. Events report <code>scope: "global"</code>, <code>status</code>, <code>step</code>, <code>steps</code>, <code>percent</code>, and <code>seconds_per_step</code>. They do not identify the request or client that caused the activity.</p>
-          <p>For request-local progress instead, set <code>stream: true</code> in the generation JSON body or <code>stream=true</code> in the edit multipart fields. The POST returns SSE with named <code>progress</code> events with <code>scope: "request"</code>, <code>step</code>, <code>steps</code>, and <code>percent</code>. Events may also include <code>stage</code>, <code>detail</code>, <code>unit</code>, and <code>sample_pass</code>. The stream ends with a <code>result</code> event containing the normal image response or an <code>error</code> event containing <code>code</code> and <code>message</code>. A zero <code>steps</code> means unknown total work. Disconnecting requests cancellation, which may take time. Requests without streaming return JSON.</p>
+          <p>For request-local progress instead, set <code>stream: true</code> in the generation JSON body or <code>stream=true</code> in the edit multipart fields. Failures before the first event return a JSON error with an HTTP error status, including HTTP 429 for an admission timeout. Once streaming begins, the POST returns SSE with named <code>progress</code> events with <code>scope: "request"</code>, <code>step</code>, <code>steps</code>, and <code>percent</code>. Events may also include <code>stage</code>, <code>detail</code>, <code>unit</code>, and <code>sample_pass</code>. The stream ends with a <code>result</code> event containing the normal image response or an <code>error</code> event containing <code>code</code> and <code>message</code>. A zero <code>steps</code> means unknown total work. Disconnecting requests cancellation, which may take time. Requests without streaming return JSON.</p>
           <p>Mage-Flow Turbo and MiniT2I B/16 accept text generation only. MiniT2I requires 512×512 and defaults to 100 steps and CFG 6. Both Mage-Flow bundles default to 4 steps and CFG 1 and require dimensions divisible by 16.</p>
           <p>Mage-Flow Edit Turbo and MOSS Image Edit HQ require <code>/v1/images/edits</code>. Automatic sizing rounds both down to multiples of 16. Mage-Flow Edit Turbo and Klein Base use the upload as a reference. Omit <code>strength</code> for reference edits and MOSS Image Edit HQ. Klein Base defaults to 20 steps and CFG 4.</p>
           <p>The HTTP API does not offer ControlNet, ADetailer, video generation, or upscaling. See <a href="https://www.kronkai.com/manual#chapter-19-malina-image-generation">Chapter 19</a> for Malina model requirements and capabilities.</p>
@@ -8935,7 +8961,7 @@ bucky-models:
             </tbody>
           </table>
           <p>Both routes limit the <strong>file to 25 MiB</strong> and the <strong>entire request to 26 MiB</strong>, including form fields and multipart headers. The total request timeout is <code>--inference-timeout</code> / <code>KRONK_WEB_INFERENCE_TIMEOUT</code> (default <code>60m</code>).</p>
-          <p>WAV, MP3 and FLAC need no external decoder. Other formats, including WebM/Opus, MP4/AAC, OGG and M4A, require <code>ffmpeg</code> on the <strong>server's PATH</strong>. This applies to browser recordings in those formats, even if the browser plays them locally. Audio is converted to 16 kHz mono.</p>
+          <p>WAV, MP3 and FLAC need no external decoder. Other formats, including WebM/Opus, MP4/AAC, OGG and M4A, require <code>ffmpeg</code> on the <strong>server's PATH</strong>. This applies to browser recordings in those formats, even if the browser plays them locally. Audio is converted to 16 kHz mono. The decoded limit is 26,214,400 samples (about 27 minutes 18 seconds), even if the compressed file fits the upload limit. Split longer recordings before uploading. Malformed audio and audio over the decoded limit return HTTP 400. For SDK callers using <code>DecodeChannels</code>, the same sample limit applies across all returned channels combined.</p>
           <table className="flags-table">
             <thead>
               <tr>

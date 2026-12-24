@@ -50,14 +50,16 @@ func TestResponseEventOwnership(t *testing.T) {
 		},
 	}
 	want := d.Clone()
-	ss := streamState{d: responseStreamRequest(d)}
-	if _, ok := ss.d["input"]; ok {
-		t.Error("stream snapshot retained input history")
-	}
-	d["metadata"].(model.D)["tags"].([]any)[0] = "updated"
+	ss := streamState{d: d}
 	start := ss.start()
 	if ss.d != nil {
 		t.Error("stream retained request snapshot after start")
+	}
+	d["metadata"].(model.D)["tags"].([]any)[0] = "updated"
+	for _, r := range []*ResponseResponse{start[0].Response, start[1].Response, &ss.terminal} {
+		if got := r.Metadata["tags"].([]any)[0]; got != "one" {
+			t.Errorf("metadata tag after caller mutation: got %v, want one", got)
+		}
 	}
 	d["metadata"].(model.D)["tags"].([]any)[0] = "one"
 	mutate := func(r *ResponseResponse) {
@@ -99,7 +101,7 @@ func TestResponseEventOwnership(t *testing.T) {
 
 func TestResponseOutputEventOwnership(t *testing.T) {
 	var ss streamState
-	events := ss.handleTextDelta("answer")
+	events := ss.handleTextDelta(nil, "answer")
 	events = append(events, ss.handleToolCalls([]model.ResponseToolCall{{ID: "call"}})...)
 	ss.process(model.ChatResponse{Choices: []model.Choice{{FinishReasonPtr: new(model.FinishReasonStop)}}})
 	events = append(events, ss.complete()...)

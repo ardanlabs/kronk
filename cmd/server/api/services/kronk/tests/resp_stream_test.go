@@ -14,7 +14,7 @@ import (
 )
 
 // validateRespStream checks the wire contract, not the model's choice of words.
-// Tool argument deltas are complete snapshots, rather than arbitrary fragments.
+// A replaying client concatenates argument fragments for each output item.
 func validateRespStream(events []apitest.SSEEvent) string {
 	type itemState struct {
 		item     kronk.ResponseOutputItem
@@ -201,9 +201,10 @@ func validateRespStream(events []apitest.SSEEvent) string {
 			}
 			switch e.Type {
 			case "response.function_call_arguments.delta":
-				s.args = e.Delta
+				s.args += e.Delta
 			case "response.function_call_arguments.done":
-				if e.Name != s.item.Name || e.Arguments != s.args || !json.Valid([]byte(e.Arguments)) {
+				var args map[string]json.RawMessage
+				if e.Name != s.item.Name || e.Arguments != s.args || json.Unmarshal([]byte(s.args), &args) != nil || args == nil {
 					return "tool arguments not reconstructed"
 				}
 				s.argsDone = true
@@ -248,10 +249,10 @@ func validateRespStream(events []apitest.SSEEvent) string {
 
 // TestResponsesStreamValidation runs without loading a model or native libraries.
 func TestResponsesStreamValidation(t *testing.T) {
-	for _, kind := range []string{"text", "tool", "partial-error"} {
+	for _, kind := range []string{"text", "tool", "partial-error", "duplicate-tool", "quoted-tool"} {
 		t.Run(kind+"-multiple-deltas", func(t *testing.T) {
 			fixtureKind, deltaIndex := "text", 4
-			if kind == "tool" {
+			if strings.HasSuffix(kind, "tool") {
 				fixtureKind, deltaIndex = "tool", 3
 			}
 			wire := respStreamFixture(t, fixtureKind)
@@ -263,15 +264,18 @@ func TestResponsesStreamValidation(t *testing.T) {
 				}
 				events = append(events, e)
 			}
-			if kind == "partial-error" {
+			switch kind {
+			case "quoted-tool":
+				// Keep all snapshots consistent; the value itself isn't replayable.
+				quoted := fmt.Sprintf("%q", events[3].Delta)
+				events[3].Delta, events[4].Arguments = quoted, quoted
+				events[5].Item.Arguments, events[6].Response.Output[0].Arguments = &quoted, &quoted
+			case "partial-error":
 				events = append(events[:deltaIndex+1], kronk.ResponseStreamEvent{Type: "error", Message: "cancelled"})
-			} else {
+			default:
 				delta := events[deltaIndex]
-				if kind == "text" {
-					events[deltaIndex].Delta = "H"
-					delta.Delta = "i"
-				} else {
-					events[deltaIndex].Delta = `{}`
+				if kind != "duplicate-tool" {
+					events[deltaIndex].Delta, delta.Delta = delta.Delta[:1], delta.Delta[1:]
 				}
 				tail := append([]kronk.ResponseStreamEvent{delta}, events[deltaIndex+1:]...)
 				events = append(events[:deltaIndex+1], tail...)
@@ -285,8 +289,9 @@ func TestResponsesStreamValidation(t *testing.T) {
 				}
 				wire = append(wire, apitest.SSEEvent{Event: e.Type, Data: data})
 			}
-			if diff := validateRespStream(wire); diff != "" {
-				t.Fatal(diff)
+			wantErr := kind == "duplicate-tool" || kind == "quoted-tool"
+			if diff := validateRespStream(wire); (diff != "") != wantErr {
+				t.Fatalf("validation: got %q, want error %t", diff, wantErr)
 			}
 		})
 	}

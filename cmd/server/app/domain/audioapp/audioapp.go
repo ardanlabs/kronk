@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -49,11 +50,20 @@ func (a *app) translations(ctx context.Context, r *http.Request) web.Encoder {
 }
 
 func (a *app) transcribe(ctx context.Context, r *http.Request, forceTranslate bool) web.Encoder {
-	r.Body = http.MaxBytesReader(nil, r.Body, maxUploadBytes+maxMultipartOverhead)
+	const limit = maxUploadBytes + maxMultipartOverhead
+	if r.ContentLength > limit {
+		return errs.Errorf(errs.InvalidArgument, "multipart request exceeds 26 MiB limit")
+	}
+	r.Body = http.MaxBytesReader(nil, r.Body, limit)
 	if err := r.ParseMultipartForm(maxUploadBytes); err != nil {
 		return errs.New(errs.InvalidArgument, fmt.Errorf("parse multipart form: %w", err))
 	}
 	defer r.MultipartForm.RemoveAll()
+
+	// Multipart parsing stops at the final boundary, before any epilogue.
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		return errs.New(errs.InvalidArgument, fmt.Errorf("read multipart request: %w", err))
+	}
 
 	modelID := r.FormValue("model")
 	if modelID == "" {

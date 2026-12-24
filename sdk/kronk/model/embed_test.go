@@ -15,6 +15,30 @@ import (
 	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
 
+func TestSequenceBatchLimits(t *testing.T) {
+	for _, value := range []any{make([]string, 2049), make([]any, 2049)} {
+		if _, err := sequenceStrings("input", value); !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "2048") {
+			t.Errorf("%T: got %v, want item limit error", value, err)
+		}
+	}
+	if _, err := sequenceStrings("documents", make([]string, 2048)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		count, dim int
+		wantErr    bool
+	}{
+		{1024, 0, false}, {1025, 0, true},
+		{2048, 2048, false}, {2048, 2049, true},
+		{1, 4097, true},
+	} {
+		err := validateEmbeddingSize(tc.count, tc.dim, 4096)
+		if errors.Is(err, ErrInvalidRequest) != tc.wantErr {
+			t.Errorf("count %d, dimensions %d: got %v, want invalid request %t", tc.count, tc.dim, err, tc.wantErr)
+		}
+	}
+}
+
 // Supply an embedding GGUF with different hidden/output widths to exercise
 // projected embeddings. The same test also covers ordinary equal-width models.
 func TestEmbeddingsOutputWidth(t *testing.T) {

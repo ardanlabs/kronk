@@ -1,13 +1,23 @@
 package chatapi_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"testing"
+	"time"
 
+	"github.com/ardanlabs/kronk/cmd/server/api/services/kronk/build"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/apitest"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/errs"
+	"github.com/ardanlabs/kronk/cmd/server/app/sdk/mux"
+	"github.com/ardanlabs/kronk/cmd/server/app/sdk/security/auth"
+	"github.com/ardanlabs/kronk/cmd/server/foundation/logger"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/ardanlabs/kronk/sdk/kronk/tests/testlib"
 	"github.com/google/go-cmp/cmp"
@@ -43,6 +53,53 @@ func decisionRequest() model.D {
 				"instructions": "Should a human review this request?",
 			},
 		},
+	}
+}
+
+type partialDecisionWriter struct {
+	*httptest.ResponseRecorder
+	headers, writes int
+}
+
+func (w *partialDecisionWriter) WriteHeader(status int) {
+	w.headers++
+	w.ResponseRecorder.WriteHeader(status)
+}
+
+func (w *partialDecisionWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.writes > 1 {
+		return w.ResponseRecorder.Write(p)
+	}
+	n, err := w.ResponseRecorder.Write(p[:min(4, len(p))])
+	if err != nil {
+		return n, err
+	}
+	return n, io.ErrClosedPipe
+}
+
+func TestDecisionCommittedWriteError(t *testing.T) {
+	test := apitest.NewWithModelConfig(t, t.Name(), "testdata/model_config.yaml")
+	var logs bytes.Buffer
+	handler := mux.WebAPI(mux.Config{
+		Log:               logger.New(&logs, logger.LevelInfo, "TEST", nil),
+		Pool:              test.Pool,
+		AuthorizationMode: auth.Open,
+		InferenceTimeout:  time.Minute,
+	}, build.Routes())
+
+	body, err := json.Marshal(decisionRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/decide", bytes.NewReader(body))
+	w := partialDecisionWriter{ResponseRecorder: httptest.NewRecorder()}
+	handler.ServeHTTP(&w, r)
+	if w.Code != http.StatusOK || w.headers != 1 || w.writes != 1 || w.Body.Len() != 4 {
+		t.Errorf("got status %d, %d headers, %d writes, %d bytes; want 200, 1, 1, 4", w.Code, w.headers, w.writes, w.Body.Len())
+	}
+	if got := strings.Count(logs.String(), "handled error during request"); got != 1 {
+		t.Errorf("logged errors: got %d, want 1: %s", got, &logs)
 	}
 }
 

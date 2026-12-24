@@ -3,6 +3,7 @@ package chatapi_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -59,20 +60,32 @@ func Test_API_MessagesValidation(t *testing.T) {
 	}
 }
 
-func Test_API_ResponsesValidation(t *testing.T) {
+func Test_API_InferenceValidation(t *testing.T) {
 	api := newTransportAPI(t, mux.Config{})
+	for _, path := range []string{"/v1/chat/completions", "/v1/responses", "/v1/embeddings", "/v1/rerank", "/v1/tokenize", "/v1/images/generations"} {
+		t.Run(path, func(t *testing.T) {
+			testInferenceValidation(t, api, path)
+		})
+	}
+}
+
+func testInferenceValidation(t *testing.T, api *apitest.Test, path string) {
+	t.Helper()
 	var table []apitest.Table
 	for _, stream := range []string{"false", "true"} {
 		for i, suffix := range []string{`{"second":true}`, `42`, ` trailing-garbage`} {
-			body := `{"model":"unavailable","input":"hello","stream":` + stream + `}` + suffix
+			body := `{"model":"unavailable","stream":` + stream + `}` + suffix
+			if path == "/v1/images/generations" {
+				body = `{"model":"unavailable","prompt":"hello","stream":` + stream + `}` + suffix
+			}
 			table = append(table, apitest.Table{
 				Name: fmt.Sprintf("stream-%s-suffix-%d", stream, i),
-				URL:  "/v1/responses", Method: http.MethodPost, RawBody: []byte(body),
+				URL:  path, Method: http.MethodPost, RawBody: []byte(body),
 				StatusCode: http.StatusBadRequest, GotResp: &errs.Error{},
 				ResponseCmpFunc: jsonContentType,
 				CmpFunc: func(got, _ any) string {
 					g := got.(*errs.Error)
-					if !g.Code.Equal(errs.InvalidArgument) || g.Message == "" {
+					if !g.Code.Equal(errs.InvalidArgument) || !strings.Contains(g.Message, "single JSON object") {
 						return fmt.Sprintf("got %+v, want invalid request error", g)
 					}
 					return ""
@@ -82,18 +95,45 @@ func Test_API_ResponsesValidation(t *testing.T) {
 	}
 	// Whitespace after a valid object reaches model-field validation.
 	table = append(table, apitest.Table{
-		Name: "trailing-whitespace", URL: "/v1/responses", Method: http.MethodPost,
+		Name: "trailing-whitespace", URL: path, Method: http.MethodPost,
 		RawBody: []byte("{} \n\t"), StatusCode: http.StatusBadRequest,
 		GotResp: &errs.Error{}, ResponseCmpFunc: jsonContentType,
 		CmpFunc: func(got, _ any) string {
 			g := got.(*errs.Error)
-			if !g.Code.Equal(errs.InvalidArgument) || g.Message != "missing model field" {
+			if !g.Code.Equal(errs.InvalidArgument) || !strings.Contains(g.Message, "model") {
 				return fmt.Sprintf("got %+v, want missing model field", g)
 			}
 			return ""
 		},
 	})
-	api.Run(t, table, "responses-validation")
+	api.Run(t, table, "inference-validation")
+}
+
+// A grammar naming a token outside the vocabulary fails after admission.
+// The same request with a valid token finishes at the one-token limit.
+func generationOutcomes(t *testing.T, api *apitest.Test, tokens map[string]string) {
+	for _, tc := range []struct {
+		path, token, input, failure, limited string
+	}{
+		{"/v1/chat/completions", "chat-completions", `"messages":[{"role":"user","content":"Hello"}]`, `"type":"server_error"`, `"finish_reason":"length"`},
+		{"/v1/responses", "responses", `"input":"Hello"`, "event: response.failed", "event: response.incomplete"},
+	} {
+		for _, id := range []int{999999, 42} {
+			body := fmt.Sprintf(`{"model":%q,%s,"stream":true,"max_tokens":1,"enable_thinking":false,"grammar":"root ::= <[%d]>"}`, qwen3ModelID, tc.input, id)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, tc.path, strings.NewReader(body))
+			r.Header.Set("Authorization", "Bearer "+tokens[tc.token])
+			w := httptest.NewRecorder()
+			before := httpErrorCount(t)
+			api.ServeHTTP(w, r)
+			want, count := tc.limited, 0.0
+			if id == 999999 {
+				want, count = tc.failure, 1
+			}
+			if got := httpErrorCount(t) - before; w.Code != http.StatusOK || strings.Count(w.Body.String(), want) != 1 || got != count {
+				t.Errorf("%s: got HTTP %d, %v errors and %s, want 200, %v errors and one %q", tc.path, w.Code, got, w.Body, count, want)
+			}
+		}
+	}
 }
 
 func Test_API_DecisionRoutes(t *testing.T) {

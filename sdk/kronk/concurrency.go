@@ -94,35 +94,3 @@ func streaming[T any](ctx context.Context, krn *Kronk, f streamingFunc[T], ef er
 		return nil
 	})
 }
-
-type streamProcessor[T, U any] struct {
-	Start    func() []U
-	Process  func(T) []U
-	Complete func() []U
-}
-
-func streamingWith[T, U any](ctx context.Context, krn *Kronk, f streamingFunc[T], p streamProcessor[T, U], ef errorFunc[U]) (<-chan U, error) {
-	return startStream(ctx, krn, f, ef, func(source <-chan T, out chan<- U) error {
-		send := func(events []U) error {
-			for _, event := range events {
-				if err := sendMessage(ctx, out, event); err != nil {
-					return err
-				}
-			}
-			return nil
-		}
-
-		if err := send(p.Start()); err != nil {
-			return err
-		}
-		for chunk := range source {
-			if err := send(p.Process(chunk)); err != nil {
-				return err
-			}
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return send(p.Complete())
-	})
-}

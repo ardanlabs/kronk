@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -44,8 +45,8 @@ func (m *Model) Embeddings(ctx context.Context, d D) (response EmbedReponse, err
 		return EmbedReponse{}, fmt.Errorf("embeddings: %w", err)
 	}
 	nativeDim := int(llama.ModelNEmbdOut(m.model))
-	if dim > nativeDim {
-		return EmbedReponse{}, fmt.Errorf("%w: embeddings: requested %d dimensions but model only has %d", ErrInvalidRequest, dim, nativeDim)
+	if err := validateEmbeddingSize(len(inputs), dim, nativeDim); err != nil {
+		return EmbedReponse{}, err
 	}
 
 	truncate, _ := d["truncate"].(bool)
@@ -96,6 +97,20 @@ func (m *Model) Embeddings(ctx context.Context, d D) (response EmbedReponse, err
 		Data:    data,
 		Usage:   EmbedUsage{PromptTokens: totalTokens, TotalTokens: totalTokens},
 	}, nil
+}
+
+func validateEmbeddingSize(count, dim, nativeDim int) error {
+	if dim > nativeDim {
+		return fmt.Errorf("%w: embeddings: requested %d dimensions but model only has %d", ErrInvalidRequest, dim, nativeDim)
+	}
+
+	// Limit retained vectors to 16 MiB before JSON encoding. The sequence
+	// engine copies only the requested prefix of each native vector.
+	const maxValues = 4 << 20
+	if cmp.Or(dim, nativeDim) > maxValues/count {
+		return fmt.Errorf("%w: embeddings: batch exceeds %d output values; reduce input count or dimensions", ErrInvalidRequest, maxValues)
+	}
+	return nil
 }
 
 // Keep vocabulary boundaries even when truncating from the pooling end.

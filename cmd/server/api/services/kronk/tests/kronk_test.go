@@ -56,6 +56,9 @@ func Test_API(t *testing.T) {
 	test.Run(t, chatArrayFormatQwen3(t, tokens), "chat-array-format-qwen3")
 	test.RunStreaming(t, chatArrayFormatStreamQwen3(t, tokens), "chat-array-format-stream-qwen3")
 	test.RunStreaming(t, chatStreamOptionsQwen3(tokens), "chat-stream-options-qwen3")
+	t.Run("generation-outcomes-qwen3", func(t *testing.T) {
+		generationOutcomes(t, test, tokens)
+	})
 	t.Run("chat-stream-imc-qwen3", func(t *testing.T) {
 		chatStreamState(t, test, tokens["chat-completions"], qwen3ModelID, true)
 	})
@@ -82,7 +85,9 @@ func Test_API(t *testing.T) {
 		chatStreamState(t, test, tokens["chat-completions"], qwen3ModelID+"/IMCOff", false)
 	})
 	t.Run("chat-transport-peer-qwen3", func(t *testing.T) {
-		chatTransport(t, test, tokens["chat-completions"], qwen3ModelID+"/Transport2", 2)
+		chatTransport(t, test, tokens["chat-completions"], qwen3ModelID+"/Transport2", 2,
+			streamEndpoint{"/v1/responses", tokens["responses"]},
+			streamEndpoint{"/v1/messages", tokens["messages"]})
 	})
 
 	// -------------------------------------------------------------------------
@@ -586,6 +591,9 @@ func validateChatUsageStreamReasoning(events []json.RawMessage, reasoning bool) 
 	if len(events) < 2 {
 		return fmt.Sprintf("expected terminal choice and usage events, got %d events", len(events))
 	}
+	if diff := validateChatChoices(events[:len(events)-1]); diff != "" {
+		return diff
+	}
 
 	for i, data := range events[:len(events)-1] {
 		var event map[string]json.RawMessage
@@ -653,14 +661,14 @@ func validateChatUsageStreamReasoning(events []json.RawMessage, reasoning bool) 
 	return ""
 }
 
-func validateToolCallStream(events []json.RawMessage, funcName string, argName string, find string) string {
+func validateToolCallStream(events []json.RawMessage, funcName string, argName string, find ...string) string {
 	type functionDelta struct {
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"`
 	}
 	type toolCallDelta struct {
 		ID       string        `json:"id"`
-		Index    int           `json:"index"`
+		Index    *int          `json:"index"`
 		Type     string        `json:"type"`
 		Function functionDelta `json:"function"`
 	}
@@ -679,11 +687,12 @@ func validateToolCallStream(events []json.RawMessage, funcName string, argName s
 	}
 
 	var completionID string
-	var toolCallID string
-	var arguments strings.Builder
-	var finalFinishReason string
-	seenToolCall := false
-	seenFunctionName := false
+	calls := make([]struct {
+		id        string
+		arguments strings.Builder
+		named     bool
+	}, len(find))
+	ids := make(map[string]int)
 
 	for i, data := range events {
 		var event streamEvent
@@ -698,25 +707,25 @@ func validateToolCallStream(events []json.RawMessage, funcName string, argName s
 		} else if event.ID != completionID {
 			return fmt.Sprintf("stream event %d: completion id changed from %q to %q", i, completionID, event.ID)
 		}
-		if len(event.Choices) == 0 {
-			return fmt.Sprintf("stream event %d: expected at least one choice", i)
+		if len(event.Choices) != 1 {
+			return fmt.Sprintf("stream event %d: expected one choice", i)
 		}
 
 		choice := event.Choices[0]
-		if choice.FinishReason != nil {
-			finalFinishReason = *choice.FinishReason
+		if (choice.FinishReason != nil) != (i == len(events)-1) || (choice.FinishReason != nil && *choice.FinishReason != model.FinishReasonTool) {
+			return "expected tool_calls finish only on final choice"
 		}
 		for _, toolCall := range choice.Delta.ToolCalls {
-			if toolCall.Index != 0 {
-				return fmt.Sprintf("stream event %d: tool call index: got %d, want 0", i, toolCall.Index)
+			if toolCall.Index == nil || *toolCall.Index < 0 || *toolCall.Index >= len(calls) {
+				return fmt.Sprintf("stream event %d: missing or invalid tool call index", i)
 			}
-			seenToolCall = true
+			idx := *toolCall.Index
+			call := &calls[idx]
 			if toolCall.ID != "" {
-				if toolCallID == "" {
-					toolCallID = toolCall.ID
-				} else if toolCall.ID != toolCallID {
-					return fmt.Sprintf("stream event %d: tool call id changed from %q to %q", i, toolCallID, toolCall.ID)
+				if prev, ok := ids[toolCall.ID]; ok && prev != idx || call.id != "" && call.id != toolCall.ID {
+					return fmt.Sprintf("stream event %d: tool call identity changed", i)
 				}
+				call.id, ids[toolCall.ID] = toolCall.ID, idx
 			}
 			if toolCall.Type != "" && toolCall.Type != "function" {
 				return fmt.Sprintf("stream event %d: tool call type: got %q, want %q", i, toolCall.Type, "function")
@@ -725,32 +734,25 @@ func validateToolCallStream(events []json.RawMessage, funcName string, argName s
 				if toolCall.Function.Name != funcName {
 					return fmt.Sprintf("stream event %d: function name: got %q, want %q", i, toolCall.Function.Name, funcName)
 				}
-				seenFunctionName = true
+				call.named = true
 			}
-			arguments.WriteString(toolCall.Function.Arguments)
+			call.arguments.WriteString(toolCall.Function.Arguments)
 		}
 	}
 
-	if !seenToolCall {
-		return "expected streamed tool call deltas"
-	}
-	if toolCallID == "" {
-		return "expected streamed tool call id"
-	}
-	if !seenFunctionName {
-		return fmt.Sprintf("expected streamed function name %q", funcName)
-	}
-	if finalFinishReason != "tool_calls" {
-		return fmt.Sprintf("final finish reason: got %q, want %q", finalFinishReason, "tool_calls")
-	}
-
-	var args map[string]any
-	if err := json.Unmarshal([]byte(arguments.String()), &args); err != nil {
-		return fmt.Sprintf("streamed tool call arguments: expected valid JSON, got %q: %v", arguments.String(), err)
-	}
-	value, ok := args[argName].(string)
-	if !ok || !strings.Contains(strings.ToLower(value), strings.ToLower(find)) {
-		return fmt.Sprintf("streamed tool call arguments: expected string argument %q containing %q, got %v", argName, find, args)
+	for i, want := range find {
+		call := &calls[i]
+		if call.id == "" || !call.named {
+			return fmt.Sprintf("tool call %d: missing id or function name", i)
+		}
+		var args map[string]any
+		if err := json.Unmarshal([]byte(call.arguments.String()), &args); err != nil {
+			return fmt.Sprintf("tool call %d: invalid arguments: %v", i, err)
+		}
+		value, ok := args[argName].(string)
+		if !ok || !containsIgnoreCase(value, want) {
+			return fmt.Sprintf("tool call %d: expected %q containing %q, got %v", i, argName, want, args)
+		}
 	}
 
 	return ""

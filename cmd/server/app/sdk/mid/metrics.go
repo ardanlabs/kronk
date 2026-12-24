@@ -14,15 +14,15 @@ func Metrics() web.MidFunc {
 		h := func(ctx context.Context, r *http.Request) web.Encoder {
 			resp := next(ctx, r)
 
-			n := metrics.AddRequests()
+			web.OnComplete(ctx, func(deliveryErr error) {
+				if n := metrics.AddRequests(); n%10 == 0 {
+					metrics.UpdateGoroutines()
+				}
 
-			if n%10 == 0 {
-				metrics.UpdateGoroutines()
-			}
-
-			if checkIsError(resp) != nil {
-				metrics.AddErrors()
-			}
+				if deliveryErr != nil || checkIsError(resp) != nil {
+					metrics.AddErrors()
+				}
+			})
 
 			return resp
 		}

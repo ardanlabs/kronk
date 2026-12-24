@@ -2,7 +2,9 @@ package chatapi_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 
@@ -12,8 +14,9 @@ import (
 
 // msgsStreamResult is the content a client reconstructs, not just the last event.
 type msgsStreamResult struct {
+	ID         string
 	Text       string
-	Tools      []msgsapp.ResponseContentBlock
+	Content    []msgsapp.ResponseContentBlock
 	StopReason string
 	Usage      msgsapp.DeltaUsage
 	Failed     bool
@@ -70,6 +73,7 @@ func validateMsgsStream(events []apitest.SSEEvent, model string, allowError bool
 			if started || i != 0 || m.ID == "" || m.Model != model || m.Type != "message" || m.Role != "assistant" || len(m.Content) != 0 || m.StopReason != nil || m.StopSequence != nil || m.Usage.InputTokens < 0 || m.Usage.OutputTokens != 0 {
 				return result, "invalid message_start"
 			}
+			result.ID = m.ID
 			started = true
 			continue
 		}
@@ -124,12 +128,15 @@ func validateMsgsStream(events []apitest.SSEEvent, model string, allowError bool
 			}
 			if block.Type == "text" {
 				result.Text += text.String()
+				result.Content = append(result.Content, msgsapp.ResponseContentBlock{Type: "text", Text: text.String()})
 			} else {
 				var input map[string]any
-				if err := json.Unmarshal([]byte(args.String()), &input); err != nil || input == nil {
+				dec := json.NewDecoder(strings.NewReader(args.String()))
+				dec.UseNumber()
+				if err := dec.Decode(&input); err != nil || input == nil || !errors.Is(dec.Decode(new(any)), io.EOF) {
 					return result, "tool arguments are not a JSON object"
 				}
-				result.Tools = append(result.Tools, msgsapp.ResponseContentBlock{Type: "tool_use", ID: block.ID, Name: block.Name, Input: input})
+				result.Content = append(result.Content, msgsapp.ResponseContentBlock{Type: "tool_use", ID: block.ID, Name: block.Name, Input: input})
 			}
 			open = false
 			index++
@@ -140,7 +147,7 @@ func validateMsgsStream(events []apitest.SSEEvent, model string, allowError bool
 			switch e.Delta.StopReason {
 			case "end_turn", "max_tokens":
 			case "tool_use":
-				if len(result.Tools) == 0 {
+				if len(ids) == 0 {
 					return result, "tool_use stop without tool content"
 				}
 			default:
@@ -191,6 +198,17 @@ func TestMsgsStreamValidation(t *testing.T) {
 	atOne := func(e apitest.SSEEvent) apitest.SSEEvent {
 		return replace(e, `"index":0`, `"index":1`)
 	}
+	atTwo := func(e apitest.SSEEvent) apitest.SSEEvent {
+		return replace(e, `"index":0`, `"index":2`)
+	}
+	t.Run("interleaved tools", func(t *testing.T) {
+		got, diff := validateMsgsStream([]apitest.SSEEvent{start, tool, arg1, arg2, closeBlock,
+			atOne(block), atOne(delta), atOne(closeBlock),
+			atTwo(replace(tool, "call_1", "call_2")), atTwo(replace(arg1, "city", "id")), atTwo(replace(arg2, `\"Paris\"`, "9007199254740993")), atTwo(closeBlock), toolFinal, stop}, "test", false)
+		if diff != "" || len(got.Content) != 3 || got.Content[0].ID != "call_1" || got.Content[1].Text != "hello" || got.Content[2].ID != "call_2" || got.Content[2].Input.(map[string]any)["id"] != json.Number("9007199254740993") {
+			t.Fatalf("ordered reconstruction: got %+v, diff %s", got, diff)
+		}
+	})
 	for _, tt := range []struct {
 		name       string
 		events     []apitest.SSEEvent
@@ -250,10 +268,14 @@ func TestMsgsStreamValidation(t *testing.T) {
 				t.Errorf("text: got %q, want hello", got.Text)
 			}
 			if tt.name == "tools" || tt.name == "text-and-tools" {
-				if len(got.Tools) != 1 {
-					t.Fatalf("tools: got %d, want 1", len(got.Tools))
+				wantBlocks := 1
+				if tt.name == "text-and-tools" {
+					wantBlocks++
 				}
-				tool := got.Tools[0]
+				if len(got.Content) != wantBlocks {
+					t.Fatalf("blocks: got %d, want %d", len(got.Content), wantBlocks)
+				}
+				tool := got.Content[len(got.Content)-1]
 				input, ok := tool.Input.(map[string]any)
 				if !ok || input["city"] != "Paris" || tool.ID != "call_1" || tool.Name != "weather" || got.StopReason != "tool_use" {
 					t.Errorf("tool reconstruction: got %+v, want weather(call_1, Paris)/tool_use", got)

@@ -3,11 +3,14 @@ package decisionapp
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/errs"
+	"github.com/ardanlabs/kronk/cmd/server/app/sdk/inference"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/logger"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/web"
+	"github.com/ardanlabs/kronk/sdk/kronk"
 	"github.com/ardanlabs/kronk/sdk/pool"
 )
 
@@ -24,7 +27,7 @@ func newApp(cfg Config) *app {
 }
 
 func (a *app) decide(ctx context.Context, r *http.Request) web.Encoder {
-	req, err := decodeDecisionRequest(r.Body)
+	req, err := decodeDecisionRequest(http.MaxBytesReader(nil, r.Body, inference.MediaLimit))
 	if err != nil {
 		return errs.New(errs.InvalidArgument, err)
 	}
@@ -41,6 +44,9 @@ func (a *app) decide(ctx context.Context, r *http.Request) web.Encoder {
 	a.log.Info(ctx, "decision", "MODEL", req.Model, "QUESTIONS", len(req.Questions))
 
 	if _, err := krn.DecisionHTTP(ctx, a.log.Info, web.GetWriter(ctx), req.toSDK()); err != nil {
+		if errors.Is(err, kronk.ErrResponseCommitted) {
+			return web.NewNoResponseError(errs.FromSDK(err))
+		}
 		return errs.FromSDK(err)
 	}
 
