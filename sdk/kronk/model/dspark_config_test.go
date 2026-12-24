@@ -142,7 +142,8 @@ func TestDSparkSelectionCompatibility(t *testing.T) {
 			if tt.nDraft > 0 {
 				cfg.PtrDraftModel = &DraftModelConfig{NDraft: tt.nDraft}
 			}
-			plan, err := resolveSpeculationPlan(t.Context(), nil, cfg)
+			prepared, err := ResolveCompanionConfig(t.Context(), nil, cfg)
+			plan := prepared.speculationPlan
 			wantSource := internalspec.SourceDSpark
 			if tt.wantErr != "" {
 				wantSource = internalspec.SourceNone
@@ -153,6 +154,9 @@ func TestDSparkSelectionCompatibility(t *testing.T) {
 			}
 			if err != nil || plan.Source != wantSource || plan.Active() != (tt.wantErr == "") || plan.LoadMTP || plan.RowsPerSequence() != wantRows {
 				t.Fatalf("auto plan = %+v, %v, want %s with %d rows", plan, err, wantSource, wantRows)
+			}
+			if got := RecurrentStateCopies(prepared, false); got != int64(wantRows) {
+				t.Errorf("auto rollback rows: got %d, want %d", got, wantRows)
 			}
 			if tt.wantErr == "" && plan.NDraft != tt.wantNDraft {
 				t.Errorf("NDraft = %d, want %d", plan.NDraft, tt.wantNDraft)
@@ -176,15 +180,20 @@ func TestDSparkSelectionCompatibility(t *testing.T) {
 				}
 			}
 			cfg.Speculation = SpeculationDSpark
-			explicit, err := resolveSpeculationPlan(t.Context(), nil, cfg)
+			prepared, err = ResolveCompanionConfig(t.Context(), nil, cfg)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Errorf("explicit DSpark error = %v, want containing %q", err, tt.wantErr)
 				}
 				return
 			}
+			explicit := prepared.speculationPlan
 			if err != nil || !explicit.Active() || explicit.NDraft != tt.wantNDraft {
 				t.Errorf("explicit DSpark plan = %+v, %v", explicit, err)
+			}
+			memory, err := CompanionMemory(prepared, vram.Config{ContextWindow: 128, Slots: 2, NBatch: 17, NUBatch: 7, BytesPerElement: 2})
+			if err != nil || memory.UnifiedFootprint() <= 0 {
+				t.Errorf("prepared DSpark budget: got %d, %v, want independent companion memory", memory.UnifiedFootprint(), err)
 			}
 			if got := RecurrentStateCopies(cfg, false); got != int64(wantRows) {
 				t.Errorf("target rollback rows: got %d, want %d", got, wantRows)

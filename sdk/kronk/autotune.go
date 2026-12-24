@@ -41,7 +41,13 @@ func previewAutoTuneConfig(ctx context.Context, cfg model.Config, budget *models
 // when analysis fails or the requested placement does not fit. A nil budget
 // uses the current device snapshot.
 func ResolveAutoTuneConfig(ctx context.Context, cfg model.Config, budget *models.AutoTuneBudget) (model.Config, error) {
-	info, err := models.ModelInfoFromPath("", cfg.ModelFiles, cfg.ProjFile, cfg.DrafterFile)
+	// Analyze only the selected artifacts. Preserve the caller's settings on
+	// the returned config so loading can revalidate the final tuned shape.
+	selectedCfg, err := model.ResolveCompanionConfig(ctx, cfg.Log, cfg)
+	if err != nil {
+		return model.Config{}, fmt.Errorf("auto-tune: speculation: %w", err)
+	}
+	info, err := models.ModelInfoFromPath("", cfg.ModelFiles, cfg.ProjFile, selectedCfg.DrafterFile)
 	if err != nil {
 		return model.Config{}, fmt.Errorf("auto-tune: model-info: %w", err)
 	}
@@ -84,10 +90,10 @@ func ResolveAutoTuneConfig(ctx context.Context, cfg model.Config, budget *models
 		Speculation:                cfg.Speculation,
 		TensorBuftOverrides:        cfg.TensorBuftOverrides,
 	}
-	if cfg.PtrDraftModel != nil {
-		constraints.DraftModel = &models.DraftModelConfig{NDraft: cfg.PtrDraftModel.NDraft}
-		if cfg.PtrDraftModel.IsSeparate() {
-			constraints.DraftModel.ModelID = cfg.PtrDraftModel.ModelFiles[0]
+	if draft := selectedCfg.PtrDraftModel; draft != nil {
+		constraints.DraftModel = &models.DraftModelConfig{NDraft: draft.NDraft}
+		if draft.IsSeparate() {
+			constraints.DraftModel.ModelID = draft.ModelFiles[0]
 		}
 	}
 	var base models.ModelConfig

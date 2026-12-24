@@ -38,6 +38,10 @@ func (m *Models) KronkResolvedConfigWithBudget(modelID string, mc map[string]Mod
 // The legacy nativeSWAFull argument is ignored; model settings control SWA.
 func (m *Models) ResolvedModelConfigWithBudget(modelID string, mc map[string]ModelConfig, budget AutoTuneBudget, nativeSWAFull ...bool) (ModelConfig, error) {
 	cfg, _, err := m.resolvedModelConfig(modelID, mc, &budget)
+	if cfg.Speculation == model.SpeculationDisabled {
+		// The settings view still shows the user's inactive draft settings.
+		cfg.DraftModel = mc[modelID].DraftModel
+	}
 	return cfg, err
 }
 
@@ -47,18 +51,20 @@ func (m *Models) resolvedModelConfig(modelID string, mc map[string]ModelConfig, 
 	if err != nil {
 		return ModelConfig{}, Path{}, fmt.Errorf("kronk-resolved-config: unable to get model[%s] path: %w", modelID, err)
 	}
-	fp.DraftFile, err = m.resolveDrafterFile(modelID, fp, mc[modelID].ToKronkConfig().SpeculationMode())
-	if err != nil {
-		return ModelConfig{}, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
-	}
 
-	info, err := m.ModelInformation(modelID)
+	// Only the runtime copy loses disabled dependencies. Don't reopen an
+	// unused indexed MTP file during analysis or artifact verification.
+	override := mc[modelID]
+	if override.Speculation == model.SpeculationDisabled {
+		override.DraftModel = nil
+	}
+	info, fp, err := m.modelInfoForConfig(modelID, fp, override)
 	if err != nil {
 		return ModelConfig{}, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
 	}
 
 	if info.IsSpeechModel {
-		cfg, err := resolveSpeechModelConfig(mc[modelID])
+		cfg, err := resolveSpeechModelConfig(override)
 		if err != nil {
 			return ModelConfig{}, Path{}, fmt.Errorf("kronk-resolved-config: %w", err)
 		}
@@ -71,7 +77,6 @@ func (m *Models) resolvedModelConfig(modelID string, mc map[string]ModelConfig, 
 	// Layer 1: hardware-aware defaults derived from the GGUF file metadata.
 	// Memory-affecting user settings participate in the analysis so the
 	// recommendation is sized for the final overlaid configuration.
-	override := mc[modelID]
 	var devs devices.Devices
 	if budget != nil {
 		devs = budget.Devices
@@ -142,20 +147,22 @@ func (m *Models) kronkResolvedConfig(modelID string, mc map[string]ModelConfig, 
 		return model.Config{}, fmt.Errorf("kronk-resolved-config: %w", err)
 	}
 
-	if info, err := m.ModelInformation(modelID); err == nil && info.IsSpeechModel {
+	if info, err := ModelInfoFromPath(modelID, fp.ModelFiles, fp.ProjFile, ""); err == nil && info.IsSpeechModel {
 		return model.ResolveSpeechConfig(out)
 	}
 
 	return out, nil
 }
 
-// resolveDrafterFile prefers an indexed MTP companion in auto mode. An
-// explicit method can select another installed, co-located companion.
-func (m *Models) resolveDrafterFile(modelID string, fp Path, mode model.SpeculationMode) (string, error) {
-	if mode == model.SpeculationAuto && fp.MTPFile != "" {
-		return fp.MTPFile, nil
+// resolveDrafterFile prefers a separate draft in auto mode, then indexed MTP.
+// An explicit method can select another installed, co-located companion.
+func (m *Models) resolveDrafterFile(modelID string, fp Path, cfg ModelConfig) (string, error) {
+	mode := cfg.ToKronkConfig().SpeculationMode()
+	separate := cfg.DraftModel != nil && cfg.DraftModel.ModelID != ""
+	if mode == model.SpeculationDisabled || mode == model.SpeculationClassic || mode == model.SpeculationAuto && separate {
+		return "", nil
 	}
-	if mode != model.SpeculationAuto && mode != model.SpeculationDSpark && mode != model.SpeculationDFlash2 {
+	if mode == model.SpeculationMTP || mode == model.SpeculationAuto && (fp.MTPFile != "" || fp.DraftFile == "") {
 		return fp.MTPFile, nil
 	}
 	id, err := ParseModelID(modelID)

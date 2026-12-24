@@ -15,27 +15,32 @@ import (
 // feature storage for DFlash2 and DSpark. Disabled or unselected companions
 // contribute nothing.
 func CompanionMemory(cfg Config, target vram.Config) (vram.Result, error) {
-	if (cfg.SpeculationMode() != SpeculationAuto && cfg.SpeculationMode() != SpeculationDSpark && cfg.SpeculationMode() != SpeculationDFlash2) || cfg.DrafterFile == "" ||
-		cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate() {
+	mode := cfg.SpeculationMode()
+	if mode == SpeculationDisabled || cfg.DrafterFile == "" {
 		return vram.Result{}, nil
 	}
 
-	switch {
-	case cfg.speculationPlan.Source == speculation.SourceDFlash2, cfg.SpeculationMode() == SpeculationDFlash2:
-		// Detection alone must not charge resources that are never loaded.
-		if !cfg.speculationPlan.Active() {
+	plan := cfg.speculationPlan
+	if plan == (speculation.Plan{}) {
+		// Standalone estimates without a prepared or loaded plan retain
+		// the metadata-only DSpark probe.
+		if mode != SpeculationAuto && mode != SpeculationDSpark || cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate() {
 			return vram.Result{}, nil
 		}
-		rows := int64(cfg.speculationPlan.RowsPerSequence())
+		if _, err := dsparkProposalLimit(cfg); err != nil {
+			return vram.Result{}, nil
+		}
+	} else if !plan.Active() || plan.Source != speculation.SourceDFlash2 && plan.Source != speculation.SourceDSpark {
+		return vram.Result{}, nil
+	}
+
+	if plan.Source == speculation.SourceDFlash2 {
+		rows := int64(plan.RowsPerSequence())
 		slots := max(target.Slots, 1)
 		if rows == 0 || slots > math.MaxInt32/rows {
 			return vram.Result{}, fmt.Errorf("DFlash2 output capacity exceeded: slots=%d rows per sequence=%d", slots, rows)
 		}
 		target.OutputRows = rows * slots
-	default:
-		if _, err := dsparkProposalLimit(cfg); err != nil {
-			return vram.Result{}, nil
-		}
 	}
 
 	target.ComputeContexts = 1
@@ -60,32 +65,44 @@ func RecurrentStateCopies(cfg Config, embeddedMTP bool) int64 {
 		return 1
 	}
 
-	if cfg.speculationPlan.Source == speculation.SourceDFlash2 || mode == SpeculationDFlash2 {
-		if !embeddedMTP && cfg.speculationPlan.Active() {
-			return int64(cfg.speculationPlan.RowsPerSequence())
+	if plan := cfg.speculationPlan; plan != (speculation.Plan{}) {
+		if !embeddedMTP && plan.CompanionUnknown && plan.Available {
+			return int64(speculation.ProposalRows(plan.NDraft))
+		}
+		if embeddedMTP == (plan.MTPArtifact == mtpArtifactEmbedded) {
+			return int64(plan.RowsPerSequence())
 		}
 		return 1
 	}
 
-	if !embeddedMTP && (mode == SpeculationAuto || mode == SpeculationDSpark) && cfg.DrafterFile != "" &&
-		(cfg.PtrDraftModel == nil || !cfg.PtrDraftModel.IsSeparate()) {
+	// Raw configurations have not passed through source selection yet.
+	if mode == SpeculationDFlash2 {
+		return 1
+	}
+	if mode != SpeculationMTP && cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate() {
+		if !embeddedMTP {
+			return int64(speculation.ProposalRows(configuredClassicNDraft(cfg)))
+		}
+		return 1
+	}
+
+	if !embeddedMTP && (mode == SpeculationAuto || mode == SpeculationDSpark) && cfg.DrafterFile != "" {
 		if count, err := dsparkProposalLimit(cfg); err == nil {
 			return int64(speculation.ProposalRows(count))
 		}
 	}
 
+	if mode != SpeculationAuto && mode != SpeculationMTP {
+		return 1
+	}
 	if embeddedMTP {
-		if mode != SpeculationClassic && yzmaspec.Available() && mtpFilesEnabled(cfg.ModelFiles, mtpArtifactEmbedded) {
+		if yzmaspec.Available() && mtpFilesEnabled(cfg.ModelFiles, mtpArtifactEmbedded) {
 			return int64(speculation.ProposalRows(mtpNDraft(cfg)))
 		}
 		return 1
 	}
 
-	if mode != SpeculationMTP && cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate() {
-		return int64(speculation.ProposalRows(configuredClassicNDraft(cfg)))
-	}
-
-	if mode != SpeculationClassic && cfg.DrafterFile != "" && yzmaspec.Available() && mtpFilesEnabled([]string{cfg.DrafterFile}, mtpArtifactCompanion) {
+	if cfg.DrafterFile != "" && yzmaspec.Available() && mtpFilesEnabled([]string{cfg.DrafterFile}, mtpArtifactCompanion) {
 		return int64(speculation.ProposalRows(mtpNDraft(cfg)))
 	}
 
@@ -97,7 +114,17 @@ func RecurrentStateCopies(cfg Config, embeddedMTP bool) int64 {
 // a second target-shaped context. A separate classic drafter is estimated from
 // its own GGUF, while embedded MTP is detected from the target's NextN metadata.
 func SpeculativeContextCount(cfg Config) int64 {
-	if cfg.SpeculationMode() == SpeculationDisabled || cfg.SpeculationMode() == SpeculationClassic || cfg.SpeculationMode() == SpeculationDSpark || cfg.SpeculationMode() == SpeculationDFlash2 {
+	mode := cfg.SpeculationMode()
+	if mode != SpeculationAuto && mode != SpeculationMTP {
+		return 1
+	}
+	if plan := cfg.speculationPlan; plan != (speculation.Plan{}) {
+		if plan.CompanionUnknown || plan.Active() && plan.MTPArtifact == mtpArtifactCompanion {
+			return 2
+		}
+		return 1
+	}
+	if cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate() {
 		return 1
 	}
 	if cfg.DrafterFile != "" && mtpFilesEnabled([]string{cfg.DrafterFile}, mtpArtifactCompanion) {

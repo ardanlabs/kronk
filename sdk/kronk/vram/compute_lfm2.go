@@ -48,8 +48,13 @@ func lfm2Workspace(input Input) (gpu, cpu int64) {
 	if rows <= 0 {
 		rows = batch
 	}
-	logits := 4 * input.VocabularySize * min(rows, batch)
-	gpu = lfm2ActivationWorkspace(input, batch) + max(mask+scratch, logits)
+	width := input.VocabularySize
+	if input.lfm2Omni {
+		// The Omni protocol requires exactly three scores per embedding.
+		width = 3
+	}
+	outputs := 4 * width * min(rows, batch)
+	gpu = lfm2ActivationWorkspace(input, batch) + max(mask+scratch, outputs)
 	if input.VTransposed {
 		gpu += 8 * cells * batch * max(input.HeadCount, 1)
 	}

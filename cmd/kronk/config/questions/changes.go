@@ -11,8 +11,8 @@ import (
 	"github.com/ardanlabs/kronk/sdk/tools/models"
 )
 
-// Diff compares the answers of the questions that were asked with the
-// existing entry. Questions that were not asked leave their keys untouched.
+// Diff compares the answers with the existing entry. Hidden keys remain
+// untouched unless an answer requires changing them.
 func Diff(qs []Question, f source.Facts, a *Answers, existing map[string]any) ([]configfile.Change, error) {
 	var out []configfile.Change
 
@@ -82,9 +82,19 @@ func Diff(qs []Question, f source.Facts, a *Answers, existing map[string]any) ([
 
 	out = fixContext(f, a, existing, out)
 
-	// Classic speculation runs one request at a time.
-	if q, ok := a.ByKey["speculation"]; ok && a.Applies(f, q) && a.Value("speculation") == "classic" {
-		out = setChange(out, existing, "nseq-max", 1)
+	if q, ok := a.ByKey["speculation"]; ok && a.Applies(f, q) {
+		spec := a.Value(q.Key)
+		switch {
+		case classicDraft(f, a):
+			// Auto also runs classic when a separate draft is configured.
+			out = setChange(out, existing, "nseq-max", 1)
+		case spec == "mtp" || spec == "dspark" || spec == "dflash2":
+			// Only the separate ID conflicts. The proposal count still applies.
+			const key = "draft-model.model-id"
+			if old, had := existing[key]; had {
+				out = append(out, configfile.Change{Key: key, Old: old, Del: true})
+			}
+		}
 	}
 
 	return lastPerKey(out), nil

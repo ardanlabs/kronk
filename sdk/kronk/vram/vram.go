@@ -150,6 +150,7 @@ type Input struct {
 	VTransposed                 bool                     // Size V using the model-wide transposed layout.
 	cacheLayerDevices           []int                    // Internal placement for shared compressed-cache mirrors.
 	clefOmniExpertFFNLength     int64                    // Largest routed expert intermediate width in the thinker.
+	lfm2Omni                    bool                     // Decision head returns embeddings instead of vocabulary logits.
 	nemoChonkFFNBytes           int64                    // Peak feed-forward scratch per token.
 
 	// Named values keep estimator-specific facts together without sharing

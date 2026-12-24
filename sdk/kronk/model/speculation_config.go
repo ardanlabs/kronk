@@ -21,27 +21,31 @@ var (
 func ResolveCompanionConfig(ctx context.Context, log applog.Logger, cfg Config) (Config, error) {
 	cfg.speculationPlan = internalspec.Plan{}
 	cfg.companionPrepared = false
-	mode := cfg.SpeculationMode()
-	if mode == SpeculationDisabled {
-		return cfg, nil
-	}
-
-	// Keep MTP discovery lazy when even its full reserve fits. Without
-	// draft files, auto can only select embedded MTP or plain generation.
-	classic := cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate()
-	if mode == SpeculationMTP || mode == SpeculationAuto && cfg.DrafterFile == "" && !classic {
-		rows := internalspec.ProposalRows(mtpNDraft(cfg))
-		if generationBatchSize(cfg.BatchBaseSize(), cfg.NSeqMax(), rows) != 0 {
-			return cfg, nil
-		}
-	}
-
 	if log == nil {
 		log = func(context.Context, string, ...any) {}
 	}
 	plan, err := resolveSpeculationPlan(ctx, log, cfg)
 	if err != nil {
+		// With no draft files, auto can only probe the target for embedded
+		// MTP. Preserve conservative sizing for unreadable targets when the
+		// full reserve fits; the loader still requires a successful probe.
+		classic := cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate()
+		if cfg.SpeculationMode() == SpeculationAuto && !classic && cfg.DrafterFile == "" &&
+			generationBatchSize(cfg.BatchBaseSize(), cfg.NSeqMax(), internalspec.ProposalRows(mtpNDraft(cfg))) != 0 {
+			log(ctx, "draft-model-mtp", "status", "probe-skip", "err", err)
+			return cfg, nil
+		}
 		return Config{}, err
+	}
+
+	// Only disabled and classic categorically ignore a companion. Keep
+	// rejected auto candidates so loading can detect a changed selection.
+	switch {
+	case plan.Mode == SpeculationDisabled:
+		cfg.PtrDraftModel = nil
+		cfg.DrafterFile = ""
+	case plan.Source == speculationSourceClassic:
+		cfg.DrafterFile = ""
 	}
 	cfg.speculationPlan = plan
 	cfg.companionPrepared = true
@@ -90,11 +94,11 @@ func selectSpeculationPlan(ctx context.Context, log applog.Logger, cfg Config) (
 	}
 
 	var companion mtpengine.Artifact
+	var probeErr error
 	if cfg.DrafterFile != "" {
-		var err error
-		companion, err = readMTPArtifact([]string{cfg.DrafterFile})
-		if err != nil && log != nil {
-			log(ctx, "draft-model-mtp", "status", "probe-skip", "file", cfg.DrafterFile, "err", err)
+		companion, probeErr = readMTPArtifact([]string{cfg.DrafterFile})
+		if probeErr != nil && log != nil {
+			log(ctx, "draft-model-mtp", "status", "probe-skip", "file", cfg.DrafterFile, "err", probeErr)
 		}
 	}
 
@@ -111,6 +115,7 @@ func selectSpeculationPlan(ctx context.Context, log applog.Logger, cfg Config) (
 	if err != nil || plan.Active() {
 		return plan, err
 	}
+	mtp.CompanionUnknown = probeErr != nil
 	return mtp, nil
 }
 

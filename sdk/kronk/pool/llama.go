@@ -22,6 +22,7 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
+	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
 	"github.com/ardanlabs/kronk/sdk/kronk/vram"
 	"github.com/ardanlabs/kronk/sdk/pool/engine/loader"
 	"github.com/ardanlabs/kronk/sdk/pool/engine/resman"
@@ -150,10 +151,7 @@ func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRe
 		nseq = 1
 	}
 
-	logical, _ := cfg.GenerationBatchSizes(int(model.RecurrentStateCopies(cfg, false)), model.SpeculativeContextCount(cfg) > 1)
-	if cfg.EffectiveNBatch() > 0 {
-		logical = cfg.EffectiveNBatch()
-	}
+	logical, physical := plannedBatchSizes(req.ModelID, cfg)
 
 	vramCfg := vram.Config{
 		WeightLoading:          cfg.VRAMWeightLoading(devices.List(devices.WithIncludeMemory(false))),
@@ -164,7 +162,7 @@ func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRe
 		TypeV:                  cfg.CacheTypeV.ToVRAMType(),
 		Slots:                  nseq,
 		NBatch:                 int64(logical),
-		NUBatch:                effectivePrefillBatchSize(cfg),
+		NUBatch:                int64(physical),
 		ExpertLayersOnGPU:      cfg.ExpertLayersOnGPU(),
 		MoECacheSize:           cfg.MoECacheSize(),
 		GPULayers:              int64(cfg.NGpuLayers()),
@@ -187,15 +185,10 @@ func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRe
 		return resman.PlanRequest{}, fmt.Errorf("plan: modelID[%s]: %w", req.ModelID, err)
 	}
 
-	if result.Input.NextNPredictLayers > 0 && result.Input.ComputeContexts > 1 {
-		// Embedded MTP is identified from the artifact, not the requested batch
-		// size. Keep its logical reserve independent of the physical request.
-		logical, physical := cfg.GenerationBatchSizes(0, true)
-		vramCfg.NBatch = int64(logical)
-		vramCfg.NUBatch = int64(physical)
+	if !cfg.DecisionProtocol.IsZero() && source == "calculate-vram" {
 		input := result.Input
-		input.NBatch = vramCfg.NBatch
-		input.NUBatch = vramCfg.NUBatch
+		input.NBatch, input.NUBatch, input.Slots, input.OutputRows = vramCfg.NBatch, vramCfg.NUBatch, nseq, 0
+		input.ApplyDecisionBatch(modelprofile.DecisionContractFor(cfg.DecisionProtocol.String()).Execution)
 		result = vram.Calculate(input)
 	}
 
@@ -374,12 +367,21 @@ func (l *Llama) additionalMemory(plan *resman.PlanRequest, cfg model.Config, tar
 		return nil
 	}
 
-	draftCfg := targetCfg
+	// The classic context starts from llama.cpp defaults (F16, layer-local
+	// KV). Only copy the target settings shared by the draft context builder.
+	draftCfg := vram.Config{
+		ComputeBackend: targetCfg.ComputeBackend,
+		ContextWindow:  targetCfg.ContextWindow,
+		NBatch:         targetCfg.NBatch, NUBatch: targetCfg.NUBatch,
+		KVUnified: targetCfg.KVUnified, VTransposed: targetCfg.VTransposed,
+		TypeK: model.GGMLTypeF16.ToVRAMType(), TypeV: model.GGMLTypeF16.ToVRAMType(),
+		BytesPerElement:   2,
+		ExpertLayersOnGPU: model.ExpertsAllOnGPU, // Experts follow draft layer placement.
+	}
 	draftPlacementCfg := cfg
 	draftPlacementCfg.Devices = cfg.PtrDraftModel.Devices
 	draftPlacementCfg.PtrSplitMode = nil // Separate drafts use native layer splitting.
 	draftCfg.WeightLoading = draftPlacementCfg.VRAMWeightLoading(devices.List(devices.WithIncludeMemory(false)))
-	draftCfg.MoECacheSize = 0
 	draftCfg.Slots = 1
 	draftCfg.GPULayers = int64(cfg.PtrDraftModel.NGpuLayers())
 	draftCfg.RecurrentStateCopies = 1
@@ -592,9 +594,6 @@ func configUsesGPU(cfg model.Config) bool {
 	if cfg.ProjFile != "" && (cfg.PtrProjOnCPU == nil || !*cfg.PtrProjOnCPU) {
 		return true
 	}
-	if cfg.DrafterFile != "" {
-		return true
-	}
 	return cfg.PtrDraftModel != nil && cfg.PtrDraftModel.IsSeparate() && cfg.PtrDraftModel.NGpuLayers() != -1
 }
 
@@ -671,15 +670,36 @@ func (l *Llama) Display(krn *kronk.Kronk, _ string) loader.Display {
 	}
 }
 
-func effectivePrefillBatchSize(cfg model.Config) int64 {
-	if cfg.EffectiveNUBatch() > 0 {
-		return int64(cfg.EffectiveNUBatch())
+func plannedBatchSizes(modelID string, cfg model.Config) (int, int) {
+	if cfg.EffectiveNBatch() > 0 {
+		return cfg.EffectiveNBatch(), cfg.EffectiveNUBatch()
 	}
-	_, prefillBatchSize := cfg.GenerationBatchSizes(1, false)
-	if model.SpeculativeContextCount(cfg) > 1 {
-		_, prefillBatchSize = cfg.GenerationBatchSizes(int(model.RecurrentStateCopies(cfg, false)), true)
+	// A renamed evaluation model may not have a purpose hint in its path.
+	// Preserve the normal file-size fallback if metadata isn't available.
+	var profile modelprofile.Profile
+	if len(cfg.ModelFiles) > 0 && cfg.DecisionProtocol.IsZero() {
+		data, err := gguf.ReadHeaderBytes(cfg.ModelFiles[0])
+		if err == nil {
+			if md, err := gguf.ParseMetadata(data); err == nil {
+				profile = arch.ResolveForModel(md, modelID)
+			}
+		}
 	}
-	return int64(prefillBatchSize)
+	switch {
+	case !cfg.DecisionProtocol.IsZero(), profile.Decision.Type != "":
+		return cfg.BatchBaseSize(), cfg.BatchBaseSize()
+	case profile.Purpose == modelprofile.PurposeEmbedding, profile.Purpose == modelprofile.PurposeRerank:
+		prefill := cfg.PrefillBatchSize()
+		if prefill <= 0 {
+			prefill = model.DefaultPrefillBatchSize
+		}
+		return prefill, prefill
+	}
+	embedded := model.RecurrentStateCopies(cfg, true)
+	if embedded > 1 || model.SpeculativeContextCount(cfg) > 1 {
+		return cfg.GenerationBatchSizes(0, true)
+	}
+	return cfg.GenerationBatchSizes(int(model.RecurrentStateCopies(cfg, false)), false)
 }
 
 // =============================================================================

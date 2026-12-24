@@ -191,14 +191,26 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 
 	moeInfo := moeInfoFromGGUF(profile.MoE)
 	class := classifyModel(info, moeInfo, profile)
-	// Evaluation contexts retain their existing sizing. A physical request must
-	// not make their memory estimate smaller than the context we actually load.
-	if info.IsEmbedModel || info.IsRerankModel || profile.Decision.Type != "" {
-		cfg.PtrPhysicalBatchSize = nil
-	}
-
 	cfg = normalizeAnalysisConfig(cfg, trainingCtx)
 	runtimeCfg := cfg.ToKronkConfig()
+
+	// Evaluation engines ignore generation's physical batch request. Carry
+	// their actual prefill capacity through the entire candidate search.
+	var evaluationBatch int
+	switch {
+	case profile.Decision.Type != "":
+		evaluationBatch = runtimeCfg.BatchBaseSize()
+	case profile.Purpose == modelprofile.PurposeEmbedding, profile.Purpose == modelprofile.PurposeRerank,
+		info.IsEmbedModel, info.IsRerankModel:
+		evaluationBatch = runtimeCfg.PrefillBatchSize()
+		if evaluationBatch <= 0 {
+			evaluationBatch = model.DefaultPrefillBatchSize
+		}
+	}
+	if evaluationBatch > 0 {
+		runtimeCfg.PtrPhysicalBatchSize = nil
+	}
+
 	kvCacheOffload := runtimeCfg.KVCacheOffload().Enabled
 	if kvCacheOffload {
 		vram.PrepareKVCacheOffload(&profile, md)
@@ -206,26 +218,27 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 	rope := ropeFactsFromGGUF(profile.Rope)
 	attn := attentionFactsFromGGUF(profile.Attention)
 
-	singlePhysicalBatch := (info.HasMTP || profile.Speculation.SupportsEmbeddedMTP()) &&
-		runtimeCfg.SpeculationMode() != model.SpeculationDisabled && runtimeCfg.SpeculationMode() != model.SpeculationClassic &&
-		(cfg.DraftModel == nil || cfg.DraftModel.ModelID == "")
+	mode := runtimeCfg.SpeculationMode()
+	separateDraft := mode != model.SpeculationDisabled && cfg.DraftModel != nil && cfg.DraftModel.ModelID != ""
+	singlePhysicalBatch := (mode == model.SpeculationAuto || mode == model.SpeculationMTP) && !separateDraft &&
+		(info.HasMTP || profile.Speculation.SupportsEmbeddedMTP())
+	// DFlash companions need speculative logits, not MTP's physical batch policy.
+	dflash := mode == model.SpeculationDFlash2 || mode == model.SpeculationDSpark || mode == model.SpeculationAuto && info.hasDFlash
 	// Multi-GPU generation starts at 512 regardless of architecture or split
 	// mode. Explicit requests, evaluation, and active speculation retain their
 	// own policies; image floors are applied by GenerationBatchSizes.
-	if cfg.PtrPhysicalBatchSize == nil && devs.SupportsGPUOffload && devs.GPUCount > 1 &&
-		!info.IsEmbedModel && !info.IsRerankModel && profile.Decision.Type == "" && !singlePhysicalBatch &&
-		(cfg.PtrNGpuLayers == nil || *cfg.PtrNGpuLayers != -1) &&
-		(runtimeCfg.SpeculationMode() == model.SpeculationDisabled || cfg.DraftModel == nil || cfg.DraftModel.ModelID == "") {
-		cfg.PtrPhysicalBatchSize = new(512)
-		runtimeCfg.PtrPhysicalBatchSize = cfg.PtrPhysicalBatchSize
+	if runtimeCfg.PtrPhysicalBatchSize == nil && devs.SupportsGPUOffload && devs.GPUCount > 1 &&
+		evaluationBatch == 0 && !singlePhysicalBatch && !separateDraft &&
+		(cfg.PtrNGpuLayers == nil || *cfg.PtrNGpuLayers != -1) {
+		runtimeCfg.PtrPhysicalBatchSize = new(512)
 	}
 	rowsPerSlot := 1
 	if singlePhysicalBatch {
 		rowsPerSlot = 0 // Resolve the MTP reserve through the runtime sizing policy.
 	}
-	_, physical := runtimeCfg.GenerationBatchSizes(rowsPerSlot, singlePhysicalBatch)
-	if info.IsEmbedModel || info.IsRerankModel {
-		physical = runtimeCfg.BatchBaseSize()
+	physical := evaluationBatch
+	if physical == 0 {
+		_, physical = runtimeCfg.GenerationBatchSizes(rowsPerSlot, singlePhysicalBatch)
 	}
 
 	mf := ModelFacts{
@@ -316,7 +329,7 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 		valueLength:         valueLength,
 		embLen:              embeddingLength,
 		trainingCtx:         trainingCtx,
-		class:               class,
+		evaluationBatch:     evaluationBatch,
 		gpuBudget:           gpuBudget,
 		ramBudget:           ramBudget,
 		hasGPU:              sf.SupportsGPUOffload,
@@ -336,7 +349,8 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 		batchConfig:         runtimeCfg,
 		generationRows:      rowsPerSlot,
 		singlePhysicalBatch: singlePhysicalBatch,
-		separateDraft:       cfg.DraftModel != nil && cfg.DraftModel.ModelID != "",
+		separateDraft:       separateDraft,
+		dflash:              dflash,
 		kvCacheOnCPU:        cfg.PtrOffloadKQV != nil && !*cfg.PtrOffloadKQV,
 		kvUnified:           runtimeCfg.KVCacheMode() == model.KVCacheShared,
 		kvCacheOffload:      kvCacheOffload,
@@ -426,7 +440,7 @@ type profileInput struct {
 	valueLength         int64
 	embLen              int64
 	trainingCtx         int64
-	class               string
+	evaluationBatch     int
 	gpuBudget           int64
 	ramBudget           int64
 	hasGPU              bool
@@ -447,6 +461,7 @@ type profileInput struct {
 	generationRows      int
 	singlePhysicalBatch bool
 	separateDraft       bool
+	dflash              bool
 	noPersistentCache   bool
 	decisionExecution   modelprofile.DecisionExecution
 	kvCacheOnCPU        bool
@@ -542,9 +557,7 @@ func buildProfile(name string, p profileInput, overrideSlots int64, overrideConc
 	// speculative rollback graphs.
 	batches := []int64{p.physicalBatchSize}
 	if p.hasGPU && p.batchConfig.PtrPhysicalBatchSize == nil &&
-		p.class != "embedding" && p.class != "rerank" &&
-		p.batchConfig.DecisionProtocol.IsZero() && !p.singlePhysicalBatch &&
-		!p.separateDraft {
+		p.evaluationBatch == 0 && !p.singlePhysicalBatch && !p.separateDraft {
 		preferred := int64(p.batchConfig.BatchBaseSize())
 		if p.preferredBatchSize > 0 {
 			preferred = min(preferred, p.preferredBatchSize)
@@ -686,19 +699,11 @@ func autoTensorParallel(profile modelprofile.Profile, devs devices.Devices, cfg 
 }
 
 func calculateProfile(p profileInput, contextWindow, slots int64) vram.Result {
-	batchCfg := p.batchConfig
-	batchCfg.PtrNSeqMax = new(int(slots))
-	logical, physical := batchCfg.GenerationBatchSizes(p.generationRows, p.singlePhysicalBatch)
-
-	if p.class == "embedding" || p.class == "rerank" {
-		physical = batchCfg.BatchBaseSize()
-	}
-	var outputRows int64
-	if p.architecture == "lfm3" && p.decisionExecution.Batch == modelprofile.DecisionBatchWholePrompt && p.decisionExecution.SingleSequence {
-		// Match the native decision graph: one complete prompt and readout,
-		// independently of generation prefill or physical batch requests.
-		logical, physical = int(contextWindow), int(contextWindow)
-		slots, outputRows = 1, 1
+	logical, physical := p.evaluationBatch, p.evaluationBatch
+	if p.evaluationBatch == 0 {
+		batchCfg := p.batchConfig
+		batchCfg.PtrNSeqMax = new(int(slots))
+		logical, physical = batchCfg.GenerationBatchSizes(p.generationRows, p.singlePhysicalBatch)
 	}
 
 	headCountKV := p.attn.FullHeadCountKV
@@ -779,7 +784,6 @@ func calculateProfile(p profileInput, contextWindow, slots int64) vram.Result {
 		RecurrentReplayBytesByLayer: p.attention.RecurrentReplayBytesByLayer,
 		NBatch:                      int64(logical),
 		NUBatch:                     int64(physical),
-		OutputRows:                  outputRows,
 		KVUnified:                   p.kvUnified,
 		KVCacheOffload:              p.kvCacheOffload,
 		EmbeddingLength:             p.embLen,
@@ -788,7 +792,12 @@ func calculateProfile(p profileInput, contextWindow, slots int64) vram.Result {
 		SWAFull:                     p.swaFull,
 		VTransposed:                 profileVTransposed(p),
 	}
-	input.ApplyDecisionBatch(p.decisionExecution)
+	// Pooled outputs and speculative targets without a resolved rollback
+	// depth retain the conservative full-batch estimate.
+	plainGeneration := p.evaluationBatch == 0 && !p.singlePhysicalBatch && !p.separateDraft && !p.dflash
+	if plainGeneration || p.decisionExecution.Batch != modelprofile.DecisionBatchContext {
+		input.ApplyDecisionBatch(p.decisionExecution)
+	}
 	return vram.Calculate(input)
 }
 
