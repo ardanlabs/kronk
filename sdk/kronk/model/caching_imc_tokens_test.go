@@ -374,13 +374,12 @@ func TestProcessIMCTokenPlanUsesSystemCacheAfterCurrentDiverges(t *testing.T) {
 	if result.cacheIdx != llama.Pos(len(system)) || result.imcSystemCache != cache {
 		t.Errorf("cacheIdx/system cache = %d/%p, want %d/%p", result.cacheIdx, result.imcSystemCache, len(system), cache)
 	}
-	if cache.activeRestores != 1 || cache.restoreCount != 1 {
-		t.Errorf("system cache restores = %d/%d, want 1/1", cache.activeRestores, cache.restoreCount)
+	if cache.activeRestores != 1 || cache.restoreCount != 0 {
+		t.Errorf("system cache active/completed restores = %d/%d, want 1/0", cache.activeRestores, cache.restoreCount)
 	}
-	m.imcReleaseSystemCache(cache)
-	m.imcReleaseReservation(session.id)
-	if session.reserved || cache.activeRestores != 0 {
-		t.Error("failed request ownership was not released")
+	m.releaseIMCReservationIfHeld(result)
+	if session.reserved || cache.activeRestores != 0 || cache.restoreCount != 0 || !cache.lastUsed.IsZero() {
+		t.Error("abandoned plan leaked a reservation or recorded a System restore")
 	}
 }
 

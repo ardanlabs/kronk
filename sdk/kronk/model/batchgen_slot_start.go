@@ -373,6 +373,12 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 					return
 				}
 			}
+			if cache := job.imcSystemCache; cache != nil {
+				e.model.cacheMu.Lock()
+				cache.restoreCount++
+				cache.lastUsed = time.Now()
+				e.model.cacheMu.Unlock()
+			}
 			s.imcRestoring = false
 		}
 
@@ -1121,6 +1127,9 @@ func (e *batchEngine) snapshotSystemCache(ctx context.Context, s *slot, job *cha
 		e.model.log(ctx, "start-slot", "status", "imc-system-target-sync-failed", "err", err)
 		return false
 	}
+	if ctx.Err() != nil {
+		return false
+	}
 	cache := e.model.imcReserveSystemCache(job.imcNewCachedTokens[:boundary])
 	if cache == nil {
 		return false
@@ -1156,16 +1165,19 @@ func (e *batchEngine) snapshotSystemCache(ctx context.Context, s *slot, job *cha
 		return false
 	}
 
+	// The target has committed. Replace or clear the previous prompt's draft
+	// before publication, even if the request was canceled.
+	draftCtx := context.WithoutCancel(ctx)
 	var state []float32
 	if ext, ok := e.model.draft.(draftKVExternalizer); ok {
 		draftStore := e.model.imcSystemCacheStore(cache, true)
 		var draftErr error
-		state, draftErr = e.snapshotDraftCheckpoint(ctx, ext, s, draftStore, llama.Pos(boundary))
+		state, draftErr = e.snapshotDraftCheckpoint(draftCtx, ext, s, draftStore, llama.Pos(boundary))
 		if draftErr != nil {
 			e.model.log(ctx, "start-slot", "status", "imc-system-draft-snapshot-failed", "err", draftErr)
 		}
 	} else if cache.draftKVState != nil {
-		if err := cache.draftKVState.Reset(ctx); err != nil {
+		if err := cache.draftKVState.Reset(draftCtx); err != nil {
 			e.model.log(ctx, "start-slot", "status", "imc-system-draft-reset-failed", "err", err)
 		}
 	}

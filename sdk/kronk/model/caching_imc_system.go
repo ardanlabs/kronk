@@ -47,9 +47,8 @@ func (m *Model) imcFindSystemCache(tokens []llama.Token) *imcSystemCache {
 	}
 	for _, candidate := range m.imcSystemCaches {
 		if candidate != nil && !candidate.building && candidate.kvState != nil && candidate.kvState.Len() > 0 && slices.Equal(candidate.cachedTokens, tokens) {
+			// Pin the fallback now. A resident sequence may still win at startup.
 			candidate.activeRestores++
-			candidate.restoreCount++
-			candidate.lastUsed = time.Now()
 			return candidate
 		}
 	}
@@ -119,7 +118,6 @@ func (m *Model) imcReserveSystemCache(tokens []llama.Token) *imcSystemCache {
 			return nil
 		}
 		if !cache.building && cache.kvState != nil && cache.kvState.Len() > 0 && slices.Equal(cache.cachedTokens, tokens) {
-			cache.lastUsed = time.Now()
 			return nil
 		}
 	}
@@ -176,6 +174,9 @@ func (m *Model) imcAbortSystemCache(ctx context.Context, cache *imcSystemCache) 
 		return nil
 	}
 
+	// Cancellation can cause the abort. Both stores must still be reset
+	// before the entry becomes available for another build.
+	ctx = context.WithoutCancel(ctx)
 	var errs []error
 	if cache.kvState != nil {
 		if err := cache.kvState.Reset(ctx); err != nil {

@@ -206,6 +206,9 @@ func TestIMCSystemCacheAcrossMediaRequests(t *testing.T) {
 					cached := response.Usage.PromptTokensDetails.CachedTokens
 					switch tt.reuse {
 					case "system":
+						if got, want := caches[0].RestoreCount, systemBefore[0].RestoreCount+1; got != want {
+							t.Errorf("System restores: got %d, want %d", got, want)
+						}
 						if cached != caches[0].Tokens {
 							t.Errorf("cached tokens: got %d, want system prefix %d", cached, caches[0].Tokens)
 						}
