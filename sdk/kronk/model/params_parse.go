@@ -94,23 +94,25 @@ func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
 		p.Thinking = strconv.FormatBool(enableThinking)
 	}
 
-	if val, exists := d["grammar"]; exists {
-		if grammar, ok := val.(string); ok {
-			p.Grammar = grammar
-		}
-	}
-
-	if val, exists := d["json_schema"]; exists {
-		grammar, err := fromJSONSchema(val)
+	schema, hasSchema := d["json_schema"]
+	rawGrammar, hasGrammar := d["grammar"]
+	switch {
+	case hasSchema:
+		grammar, err := fromJSONSchema(schema)
 		if err != nil {
 			return Params{}, fmt.Errorf("to-params: %w", err)
 		}
 		p.Grammar = grammar
+	case hasGrammar:
+		grammar, ok := rawGrammar.(string)
+		if !ok {
+			return Params{}, fmt.Errorf("%w: grammar must be a string", ErrInvalidRequest)
+		}
+		p.Grammar = grammar
 	}
 
-	// OpenAI-compatible response_format. Only applied when neither an explicit
-	// grammar nor a json_schema field has already been provided so the
-	// Kronk-native fields take precedence.
+	// An empty grammar clears the configured constraint so response_format
+	// can apply. A nonempty grammar or schema takes precedence.
 	if val, exists := d["response_format"]; exists && p.Grammar == "" {
 		grammar, err := fromResponseFormat(val)
 		if err != nil {
@@ -220,22 +222,12 @@ func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
 		p.Stop = stop
 	}
 
-	if streamOpts, exists := d["stream_options"]; exists {
-		var optsMap D
-		switch opts := streamOpts.(type) {
-		case D:
-			optsMap = opts
-		case map[string]any:
-			optsMap = D(opts)
+	if val, exists := streamOptions(d)["include_usage"]; exists {
+		includeUsage, err := parseBool("stream_options.include_usage", val)
+		if err != nil {
+			return Params{}, err
 		}
-
-		if val, exists := optsMap["include_usage"]; exists {
-			includeUsage, err := parseBool("stream_options.include_usage", val)
-			if err != nil {
-				return Params{}, err
-			}
-			p.IncludeUsage = includeUsage
-		}
+		p.IncludeUsage = includeUsage
 	}
 
 	if val, exists := d["temperature"]; exists {
@@ -337,6 +329,17 @@ func (m *Model) parseParams(ctx context.Context, d D) (Params, error) {
 	return p, nil
 }
 
+func streamOptions(d D) D {
+	switch opts := d["stream_options"].(type) {
+	case D:
+		return opts
+	case map[string]any:
+		return D(opts)
+	default:
+		return nil
+	}
+}
+
 func parseFloat32(fieldName string, val any) (float32, error) {
 	var result float32
 
@@ -344,7 +347,7 @@ func parseFloat32(fieldName string, val any) (float32, error) {
 	case string:
 		temp32, err := strconv.ParseFloat(v, 32)
 		if err != nil {
-			return 0, fmt.Errorf("parse-float32: field-name[%s] is not valid: %w", fieldName, err)
+			return 0, fmt.Errorf("%w: parse-float32: field-name[%s] is not valid: %w", ErrInvalidRequest, fieldName, err)
 		}
 		result = float32(temp32)
 
@@ -357,7 +360,7 @@ func parseFloat32(fieldName string, val any) (float32, error) {
 	case json.Number:
 		temp64, err := v.Float64()
 		if err != nil {
-			return 0, fmt.Errorf("parse-float32: field-name[%s] is not valid: %w", fieldName, err)
+			return 0, fmt.Errorf("%w: parse-float32: field-name[%s] is not valid: %w", ErrInvalidRequest, fieldName, err)
 		}
 		result = float32(temp64)
 
@@ -371,7 +374,11 @@ func parseFloat32(fieldName string, val any) (float32, error) {
 		result = float32(v)
 
 	default:
-		return 0, fmt.Errorf("parse-float32: field-name[%s] is not a valid type", fieldName)
+		return 0, fmt.Errorf("%w: parse-float32: field-name[%s] is not a valid type", ErrInvalidRequest, fieldName)
+	}
+
+	if math.IsNaN(float64(result)) || math.IsInf(float64(result), 0) {
+		return 0, fmt.Errorf("%w: %s must be a finite float32", ErrInvalidRequest, fieldName)
 	}
 
 	return result, nil

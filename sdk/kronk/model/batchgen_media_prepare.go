@@ -95,6 +95,9 @@ func (e *batchEngine) resumeMediaSetup(buf []byte) {
 				e.finishSlot(s, fmt.Errorf("prepare media: %w", p.err))
 				continue
 			}
+			if p.media != nil && !e.applyIMCPromptBudget(s) {
+				continue
+			}
 			e.continueStartSlot(s, s.job, buf)
 		default:
 		}

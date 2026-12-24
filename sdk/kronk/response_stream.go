@@ -37,7 +37,7 @@ func responseStreamRequest(d model.D) model.D {
 	echo := make(model.D)
 	for _, key := range []string{
 		"temperature", "top_p", "tool_choice", "truncation", "max_output_tokens",
-		"max_tokens", "parallel_tool_calls", "store", "instructions", "user",
+		"max_completion_tokens", "max_tokens", "parallel_tool_calls", "store", "instructions", "user",
 		"metadata", "reasoning", "reasoning_effort", "grammar", "json_schema",
 		"response_format", "text", "tools",
 	} {

@@ -2,6 +2,7 @@ package defaults
 
 import (
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -66,10 +67,37 @@ func WriteJinjaFiles(override string, basePath string) error {
 		}
 
 		target := filepath.Join(targetDir, entry.Name())
-		if err := os.WriteFile(target, data, 0644); err != nil {
+		if err := writeJinjaFile(target, data); err != nil {
 			return fmt.Errorf("write-jinja-files: writing %q: %w", target, err)
 		}
 	}
 
+	return nil
+}
+
+// Readers may compile a template just once, so never truncate the live file.
+func writeJinjaFile(target string, data []byte) error {
+	mode := fs.FileMode(0644)
+	info, err := os.Lstat(target)
+	switch {
+	case err == nil && info.Mode().IsRegular():
+		mode = info.Mode().Perm()
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+
+	f, err := os.CreateTemp(filepath.Dir(target), ".jinja-*")
+	if err != nil {
+		return err
+	}
+	if _, err = f.Write(data); err == nil {
+		err = f.Chmod(mode)
+	}
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Rename(f.Name(), target)
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(f.Name()))
+	}
 	return nil
 }

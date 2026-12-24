@@ -42,7 +42,7 @@ func extractLogprobs(lctx llama.Context, vocab llama.Vocab, suppressTokens []lla
 
 	// If topK requested, find the top-k tokens.
 	if topK > 0 {
-		result.TopLogprobs, err = getTopKLogprobs(vocab, logits, normalizer, topK, buf)
+		result.TopLogprobs, err = getTopKLogprobs(vocab, logits, normalizer, topK, buf, sampledToken, piece)
 		if err != nil {
 			return nil, err
 		}
@@ -322,7 +322,7 @@ func topPCutoff(logits []float32, indices []int, maxLogit float32, rawSum float6
 }
 
 // getTopKLogprobs returns the top-k tokens by log probability.
-func getTopKLogprobs(vocab llama.Vocab, logits []float32, normalizer float32, k int, buf []byte) ([]TopLogprob, error) {
+func getTopKLogprobs(vocab llama.Vocab, logits []float32, normalizer float32, k int, buf []byte, sampledToken llama.Token, sampledPiece string) ([]TopLogprob, error) {
 	var candidates [DefMaxTopLogprobs]filterHeapEntry
 	var indices [DefMaxTopLogprobs]int
 	fs := filterState{heap: candidates[:0]}
@@ -334,11 +334,14 @@ func getTopKLogprobs(vocab llama.Vocab, logits []float32, normalizer float32, k 
 		if math.IsInf(float64(lp), 0) || math.IsNaN(float64(lp)) {
 			continue
 		}
-		data, err := tokenPiece(vocab, llama.Token(idx), buf)
-		if err != nil {
-			return nil, err
+		piece := sampledPiece
+		if llama.Token(idx) != sampledToken {
+			data, err := tokenPiece(vocab, llama.Token(idx), buf)
+			if err != nil {
+				return nil, err
+			}
+			piece = string(data)
 		}
-		piece := string(data)
 
 		result = append(result, TopLogprob{
 			Token:   piece,

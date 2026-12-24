@@ -31,12 +31,15 @@ func tokenPiece(vocab llama.Vocab, token llama.Token, buf []byte) ([]byte, error
 func (e *batchEngine) processSlotToken(s *slot, buf []byte) {
 	e.recordOrdinaryDecoded(s)
 	token := e.sampleSlotToken(s, s.iBatch)
+	if !s.active {
+		return
+	}
 	e.handleSampledToken(s, token, s.iBatch, buf)
 }
 
-// sampleSlotToken samples one target row. Grammar applies only in the answer
-// phase; constraining reasoning tokens can prevent the model from closing its
-// reasoning block.
+// sampleSlotToken samples one target row or finishes the slot on error.
+// Grammar applies only in the answer phase; constraining reasoning tokens
+// can prevent the model from closing its reasoning block.
 func (e *batchEngine) sampleSlotToken(s *slot, iBatch int32) llama.Token {
 	if s.forcingReasoningEnd() {
 		token := s.reasoning.forced[0]
@@ -47,7 +50,12 @@ func (e *batchEngine) sampleSlotToken(s *slot, iBatch int32) llama.Token {
 		return token
 	}
 	if s.grammarActive() {
-		return s.grammarSampler.SampleWithGrammar(e.model.lctx, s.sampler, iBatch)
+		token, err := s.grammarSampler.sampleWithGrammar(e.model.lctx, s.sampler, iBatch, e.model.suppressTokens)
+		if err != nil {
+			e.finishSlot(s, err)
+			return llama.TokenNull
+		}
+		return token
 	}
 	return llama.SamplerSample(s.sampler, e.model.lctx, iBatch)
 }
@@ -103,31 +111,38 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 		llama.SamplerAccept(s.sampler, token)
 	}
 
-	// Check for end of generation.
-	if llama.VocabIsEOG(e.model.vocab, token) {
-		if consumer, ok := s.stateMachine.(VocabEOGConsumer); ok {
-			data, err := tokenPiece(e.model.vocab, token, buf)
-			if err != nil {
-				e.finishSlot(s, err)
-				return
-			}
-			consumer.ConsumeVocabEOG(string(data))
+	eog := llama.VocabIsEOG(e.model.vocab, token)
+	var consumer VocabEOGConsumer
+	if eog {
+		consumer, _ = s.stateMachine.(VocabEOGConsumer)
+		if consumer == nil {
+			s.stopSource = "vocab-eog"
+			e.finishSlot(s, nil)
+			return
 		}
-		s.stopSource = "vocab-eog"
-		e.finishSlot(s, nil)
+	}
+
+	// Logprob extraction already copied the sampled bytes out of native scratch.
+	var data []byte
+	if s.currentLogprob != nil {
+		data = s.currentLogprob.Bytes
+	} else {
+		var err error
+		data, err = tokenPiece(e.model.vocab, token, buf)
+		if err != nil {
+			e.finishSlot(s, err)
+			return
+		}
+	}
+	if eog {
+		err := e.consumeVocabEOG(s, consumer, string(data))
+		e.finishSlot(s, err)
 		return
 	}
 
 	// Streams send logprobs with each delta, never with the final response.
 	if !s.job.params.Stream && s.stopGate == nil && s.currentLogprob != nil {
 		s.logprobsData = append(s.logprobsData, *s.currentLogprob)
-	}
-
-	// Convert token to text, buffering partial UTF-8 codepoints.
-	data, err := tokenPiece(e.model.vocab, token, buf)
-	if err != nil {
-		e.finishSlot(s, err)
-		return
 	}
 
 	// Only opt-in parsers need the native classification. A piece assembled
@@ -266,20 +281,9 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 	s.stopUTF8Logprobs = nil
 	accountStopPiece(s, piece)
 	pieces, matched := s.stopGate.feed(piece)
-
-	for i, piece := range pieces {
-		logprobIndex := appendStopPieceLogprobs(s, piece)
-		outcome := e.processDecodedPiece(s, piece, logprobIndex, true)
-		if outcome.parserEOG {
-			reconcileParserEOGRemainder(s, pieces[i+1:])
-			s.stopSource = "parser-eog"
-			e.finishSlot(s, nil)
-			return
-		}
-		if outcome.err != nil {
-			e.finishSlot(s, outcome.err)
-			return
-		}
+	if outcome := e.processStopPieces(s, pieces); outcome.parserEOG || outcome.err != nil {
+		e.finishSlot(s, outcome.err)
+		return
 	}
 
 	if matched {
@@ -306,6 +310,35 @@ func (e *batchEngine) handleToken(s *slot, token llama.Token, iBatch int32, buf 
 type decodedPieceOutcome struct {
 	parserEOG bool
 	err       error
+}
+
+func (e *batchEngine) consumeVocabEOG(s *slot, consumer VocabEOGConsumer, marker string) error {
+	// A partial request stop is ordinary text when the vocabulary ends.
+	// Deliver it while the parser is still in its original channel.
+	if s.stopGate != nil {
+		if outcome := e.processStopPieces(s, s.stopGate.flush()); outcome.parserEOG || outcome.err != nil {
+			return outcome.err
+		}
+	}
+	consumer.ConsumeVocabEOG(marker)
+	s.stopSource = "vocab-eog"
+	return nil
+}
+
+func (e *batchEngine) processStopPieces(s *slot, pieces []stopPiece) decodedPieceOutcome {
+	for i, piece := range pieces {
+		logprobIndex := appendStopPieceLogprobs(s, piece)
+		outcome := e.processDecodedPiece(s, piece, logprobIndex, true)
+		if outcome.parserEOG {
+			reconcileParserEOGRemainder(s, pieces[i+1:])
+			s.stopSource = "parser-eog"
+			return outcome
+		}
+		if outcome.err != nil {
+			return outcome
+		}
+	}
+	return decodedPieceOutcome{}
 }
 
 func classifyPiece(state StateMachine, content string, special bool) (Result, bool) {
@@ -547,6 +580,9 @@ func (e *batchEngine) sampleFirstToken(s *slot, buf []byte) bool {
 	e.recordOrdinaryDecoded(s)
 	// Sample from last logits position (-1).
 	token := e.sampleSlotToken(s, -1)
+	if !s.active {
+		return false
+	}
 
 	// Process through full pipeline (logprobs, accept, stream, count).
 	// This may call finishSlot on EOG/error/maxTokens.

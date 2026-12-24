@@ -1,9 +1,74 @@
 package model
 
 import (
+	"bytes"
 	"encoding/base64"
+	"errors"
+	"strings"
 	"testing"
 )
+
+func TestPrepareMediaInvalidLaterTurn(t *testing.T) {
+	m := Model{projFile: "vision"}
+	image := []byte{0xff, 0xd8, 0xff, 0xe0}
+	msgs := []D{openAIMediaMessage("look", base64.StdEncoding.EncodeToString(image)), {"role": "user", "content": 42}}
+	d := D{"messages": msgs}
+	if _, _, err := m.prepareContext(t.Context(), d); !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "messages[1].content") {
+		t.Fatalf("got %v, want invalid request at messages[1].content", err)
+	}
+	msgs[1]["content"] = "more"
+	m.mtmdMetaCtx = 1
+	m.mtmdCapabilities.Vision = true
+	got, object, err := m.prepareContext(t.Context(), d)
+	if err != nil || object != ObjectChatMedia {
+		t.Fatalf("got %q, %v, want media", object, err)
+	}
+	parts := got["messages"].([]D)[0]["content"].([]any)
+	if !bytes.Equal(parts[1].([]byte), image) {
+		t.Errorf("image: got %v, want %v", parts[1], image)
+	}
+}
+
+func TestDetectMixedMedia(t *testing.T) {
+	image := append([]byte{0xff, 0xd8, 0xff}, make([]byte, 100)...)
+	encoded := base64.StdEncoding.EncodeToString(image)
+	invalid := encoded + "!"
+	msgs := []D{{"content": encoded}, {"content": invalid}, {"content": image}, {"content": "data:image/jpeg;base64," + encoded}}
+	d := D{"messages": msgs}
+	_, _, detected, err := detectMediaContent(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	converted := convertPlainBase64ToBytes(d, detected)["messages"].([]D)
+	for _, i := range []int{0, 2, 3} {
+		got := converted[i]["content"].([]byte)
+		if !bytes.Equal(got, image) || &got[0] != &detected.Messages[i].Content.([]byte)[0] {
+			t.Errorf("message %d: did not reuse the detected payload", i)
+		}
+	}
+	if converted[1]["content"] != invalid || msgs[0]["content"] != encoded {
+		t.Fatal("invalid text or original message changed")
+	}
+	d["messages"] = append(msgs, openAIMediaMessage("look", encoded))
+	_, structured, detected, err := detectMediaContent(d)
+	if err != nil || !structured || detected.Messages[0].Content != encoded || detected.Messages[3].Content != msgs[3]["content"] {
+		t.Fatalf("structured priority: got %t, %v, want unchanged strings", structured, err)
+	}
+}
+
+func BenchmarkPreparePlainMedia(b *testing.B) {
+	m := Model{projFile: "vision", mtmdMetaCtx: 1}
+	m.mtmdCapabilities.Vision = true
+	data := make([]byte, 1<<20)
+	copy(data, "\xff\xd8\xff")
+	msgs := []D{{"role": "user", "content": base64.StdEncoding.EncodeToString(data)}}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, _, err := m.prepareContext(b.Context(), D{"messages": msgs}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
 
 func Test_OpenAIToMediaMessage(t *testing.T) {
 	// decodeMediaData validates magic bytes, so the payload must look like
@@ -103,7 +168,7 @@ func Test_PlainBase64MediaDetection(t *testing.T) {
 	originalMsgs := d["messages"].([]D)
 	originalMediaMsg := originalMsgs[1]
 
-	mediaType, isOpenAIFormat, _, err := detectMediaContent(d)
+	mediaType, isOpenAIFormat, detected, err := detectMediaContent(d)
 	if err != nil {
 		t.Fatalf("detect-media: %s", err)
 	}
@@ -116,7 +181,7 @@ func Test_PlainBase64MediaDetection(t *testing.T) {
 		t.Fatal("expected isOpenAIFormat to be false for plain base64")
 	}
 
-	d = convertPlainBase64ToBytes(d)
+	d = convertPlainBase64ToBytes(d, detected)
 	msgs := d["messages"].([]D)
 	if originalMediaMsg["content"] != encoded {
 		t.Error("convertPlainBase64ToBytes mutated the original media message")
@@ -214,7 +279,7 @@ func Test_PlainBase64AudioDetection(t *testing.T) {
 		),
 	}
 
-	mediaType, isOpenAIFormat, _, err := detectMediaContent(d)
+	mediaType, isOpenAIFormat, detected, err := detectMediaContent(d)
 	if err != nil {
 		t.Fatalf("detect-media: %s", err)
 	}
@@ -227,7 +292,7 @@ func Test_PlainBase64AudioDetection(t *testing.T) {
 		t.Fatal("expected isOpenAIFormat to be false for plain base64")
 	}
 
-	d = convertPlainBase64ToBytes(d)
+	d = convertPlainBase64ToBytes(d, detected)
 	msgs := d["messages"].([]D)
 
 	converted := false

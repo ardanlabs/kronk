@@ -13,7 +13,10 @@ import (
 // authority. Complete matches may advance their session. An earlier Qwen
 // checkpoint serves only disposable forks and never trims the saved session.
 func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, system []llama.Token, requestStart time.Time) cacheResult {
-	result := cacheResult{modifiedD: d}
+	// Retain the actual render for budgeting and prefill even on fallback.
+	// Cap all shared views so appending cannot overwrite another view.
+	actual = slices.Clip(actual)
+	result := cacheResult{modifiedD: d, imcSamplerPromptTokens: actual}
 	if len(actual) == 0 || !tokensHavePrefix(actual, stable) {
 		return result
 	}
@@ -22,7 +25,6 @@ func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, sy
 	// session when the complete prompt leaves no room for generation.
 	if window := m.cfg.ContextWindow(); window > 0 && len(actual) >= window {
 		result.imcTokenPlan = true
-		result.imcSamplerPromptTokens = actual
 		return result
 	}
 
@@ -31,11 +33,7 @@ func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, sy
 	// logits and captures pendingH for shared-KV Gemma MTP without changing the
 	// rendered prompt.
 	targetLen := min(len(stable), len(actual)-1)
-	// The tokenizer transfers ownership of actual. Share immutable views and
-	// cap each one so appending cannot overwrite another part of the prompt.
-	actual = slices.Clip(actual)
 	result.imcTokenPlan = true
-	result.imcSamplerPromptTokens = actual
 	result.imcTailTokens = actual
 
 	if targetLen < m.cfg.CacheMinTokens() || len(m.imcSessions) == 0 {

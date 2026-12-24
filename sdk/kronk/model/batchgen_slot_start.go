@@ -77,13 +77,10 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 		return
 	}
 
-	// Token-v2 planning already computed the complete prompt size. Reject an
-	// oversized prompt before restoring or extending its cached KV state.
-	if job.imcTokenPlan {
-		s.nPrompt = job.imcNewTotalCached + len(job.tailTokens)
-		if !e.applyContextTokenBudget(s, "start-slot") {
-			return
-		}
+	// Media builds and appends only know the tail here. Check again when
+	// the worker supplies the physical size, still before any KV restore.
+	if job.imcTokenPlan && !e.applyIMCPromptBudget(s) {
+		return
 	}
 
 	// Read-only text jobs have no reserved session. Restore first so both
@@ -1070,6 +1067,17 @@ func (e *batchEngine) startSlotMedia(s *slot, job *chatJob, cacheIdx llama.Pos, 
 	// Media prefill starts in processBatch after ready generation work has
 	// received priority. Admission only initializes and tokenizes the request.
 	return true
+}
+
+func (e *batchEngine) applyIMCPromptBudget(s *slot) bool {
+	stable := s.job.imcNewTotalCached
+	if p := s.mediaSetup; p != nil && p.media != nil {
+		// mtmd tokenized the entire stable render, including any restored
+		// prefix. M-RoPE logical positions are not KV cell counts.
+		stable = p.media.totalPhysicalTokens
+	}
+	s.nPrompt = stable + len(s.job.tailTokens)
+	return e.applyContextTokenBudget(s, "start-slot")
 }
 
 func (e *batchEngine) applyContextTokenBudget(s *slot, operation string) bool {

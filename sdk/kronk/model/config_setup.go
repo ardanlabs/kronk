@@ -22,6 +22,10 @@ func validateConfig(ctx context.Context, cfg Config, log applog.Logger) error {
 		return fmt.Errorf("validate-config: model file is required")
 	}
 
+	if err := validateSamplingDefaults(cfg.DefaultParams); err != nil {
+		return fmt.Errorf("validate-config: default params: %w", err)
+	}
+
 	if cfg.Storage.Store != nil {
 		if cfg.PtrIncrementalCache != nil && !cfg.IncrementalCache() {
 			return fmt.Errorf("validate-config: storage requires incremental caching")

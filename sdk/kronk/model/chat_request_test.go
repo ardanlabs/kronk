@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -167,6 +168,9 @@ func TestChatChoiceCountValidation(t *testing.T) {
 		{name: "null", value: nil},
 		{name: "one decoded", value: json.Number("1")},
 		{name: "one decoded decimal", value: json.Number("1.0")},
+		{name: "one decoded exponent", value: json.Number("1e0")},
+		{name: "just above one", value: json.Number("1.00000000000000001"), wantErr: true},
+		{name: "just below one", value: json.Number("0.99999999999999999"), wantErr: true},
 		{name: "one native", value: 1},
 		{name: "multiple", value: json.Number("4"), wantErr: true},
 		{name: "zero", value: json.Number("0"), wantErr: true},
@@ -308,6 +312,39 @@ func TestValidateDocumentRejectsFileInput(t *testing.T) {
 				t.Errorf("error: got %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestValidateMultipartMessages(t *testing.T) {
+	for _, size := range []int{1, 256} {
+		docs := make([]D, size)
+		parts := make([]map[string]any, size)
+		items := make([]any, size)
+		for i := range size {
+			docs[i] = D{"type": "text"}
+			parts[i], items[i] = docs[i], docs[i]
+		}
+
+		for _, content := range []any{docs, parts, items} {
+			d := D{"messages": []D{{"content": "hello"}, {"content": content}}}
+			allocs := testing.AllocsPerRun(100, func() {
+				if err := ValidateMessages(d); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if allocs != 0 {
+				t.Errorf("%T size %d: got %v allocations, want 0", content, size, allocs)
+			}
+		}
+
+		docs[size-1]["type"] = "input_file"
+		for _, content := range []any{docs, parts, items} {
+			d := D{"messages": []D{{"content": "hello"}, {"content": content}}}
+			err := ValidateMessages(d)
+			if !errors.Is(err, ErrFileInputsUnsupported) || !strings.Contains(err.Error(), fmt.Sprintf("messages[1].content[%d]", size-1)) {
+				t.Errorf("%T: got %v, want file error at message 1 part %d", content, err, size-1)
+			}
+		}
 	}
 }
 

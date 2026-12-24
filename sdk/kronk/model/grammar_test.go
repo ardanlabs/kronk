@@ -34,6 +34,81 @@ func TestGrammarSamplerInitialization(t *testing.T) {
 	}
 }
 
+func TestGrammarSlotIsolationNative(t *testing.T) {
+	if testing.Short() {
+		t.Skip("model inference skipped in short mode")
+	}
+	m := newSequenceTestModel(t, grammarTestModelPath(t))
+	e := batchEngine{model: m, consumingSpecOutputs: true}
+	failed, neighbor := &slot{id: 0}, &slot{id: 1}
+	defer e.freeSlotResources(failed)
+	defer e.freeSlotResources(neighbor)
+
+	start := func(s *slot, id int) {
+		t.Helper()
+		e.freeSlotResources(s)
+		s.reset()
+		s.active = true
+		s.job = &chatJob{ctx: t.Context()}
+		s.iBatch = int32(s.id)
+		gs, err := newGrammarSampler(m.vocab, fmt.Sprintf("root ::= <[%d]>", id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.grammarSampler = gs
+		s.sampler = llama.SamplerChainInit(llama.SamplerChainParams{})
+		llama.SamplerChainAdd(s.sampler, llama.SamplerInitTopK(1))
+		llama.SamplerChainAdd(s.sampler, llama.SamplerInitDist(42))
+	}
+
+	// Give each slot an independent output row in the same target decode.
+	batch := llama.BatchInit(2, 0, 1)
+	defer func() {
+		if err := llama.BatchFree(batch); err != nil {
+			t.Error(err)
+		}
+	}()
+	for seq := range 2 {
+		if err := batch.Add(42, 0, []llama.SeqId{llama.SeqId(seq)}, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, err := llama.Decode(m.lctx, batch); err != nil || code != 0 {
+		t.Fatalf("decode: got (%d, %v), want (0, nil)", code, err)
+	}
+	start(failed, 999999)
+	start(neighbor, 42)
+	if token, err := failed.grammarSampler.sampleWithGrammar(0, failed.sampler, 0, nil); token != llama.TokenNull || err == nil {
+		t.Fatalf("invalid context: got (%d, %v), want TokenNull and row error", token, err)
+	}
+	e.processSlotToken(failed, nil)
+	if failed.active || !errors.Is(failed.finishErr, ErrInvalidRequest) || llama.PerfSampler(failed.sampler).NSample != 0 {
+		t.Fatalf("impossible grammar: got active=%t err=%v samples=%d, want inactive, invalid request, no samples", failed.active, failed.finishErr, llama.PerfSampler(failed.sampler).NSample)
+	}
+	if got := e.sampleSlotToken(neighbor, neighbor.iBatch); got != 42 || !neighbor.active || llama.PerfSampler(neighbor.sampler).NSample != 1 {
+		t.Fatalf("neighbor: got token=%d active=%t samples=%d, want 42, active, one sample", got, neighbor.active, llama.PerfSampler(neighbor.sampler).NSample)
+	}
+	neighbor.grammarSampler.Accept(42)
+
+	// Reuse the failed slot with a fresh row and a grammar whose only token
+	// is suppressed. The separate first-token path must stop before accept too.
+	start(failed, 43)
+	m.suppressTokens = []llama.Token{43}
+	if code, err := llama.Decode(m.lctx, llama.BatchGetOne([]llama.Token{42})); err != nil || code != 0 {
+		t.Fatalf("decode: got (%d, %v), want (0, nil)", code, err)
+	}
+	if e.sampleFirstToken(failed, nil) || !errors.Is(failed.finishErr, ErrInvalidRequest) || llama.PerfSampler(failed.sampler).NSample != 0 {
+		t.Fatalf("suppressed grammar: got err=%v samples=%d, want invalid request and no samples", failed.finishErr, llama.PerfSampler(failed.sampler).NSample)
+	}
+	start(failed, 42)
+	if code, err := llama.Decode(m.lctx, llama.BatchGetOne([]llama.Token{42})); err != nil || code != 0 {
+		t.Fatalf("decode: got (%d, %v), want (0, nil)", code, err)
+	}
+	if got := e.sampleSlotToken(failed, -1); got != 42 || !failed.active || failed.finishErr != nil {
+		t.Fatalf("reused slot: got token=%d active=%t err=%v, want 42, active, nil", got, failed.active, failed.finishErr)
+	}
+}
+
 func TestFromJSONSchema_SimpleObject(t *testing.T) {
 	schema := D{
 		"type": "object",
@@ -212,7 +287,7 @@ func TestFromJSONSchema_EnumGrammarInitializes(t *testing.T) {
 	})
 }
 
-func grammarTestVocab(t *testing.T) llama.Vocab {
+func grammarTestModelPath(t *testing.T) string {
 	t.Helper()
 	pattern := filepath.Join(defaults.BaseDir(""), "models", "*", "*", grammarTestModelFile)
 	modelFiles, err := filepath.Glob(pattern)
@@ -222,6 +297,12 @@ func grammarTestVocab(t *testing.T) llama.Vocab {
 	if len(modelFiles) == 0 {
 		t.Skipf("model %s not downloaded", grammarTestModelFile)
 	}
+	return modelFiles[0]
+}
+
+func grammarTestVocab(t *testing.T) llama.Vocab {
+	t.Helper()
+	file := grammarTestModelPath(t)
 
 	if err := llama.Load(libs.Path("")); err != nil {
 		t.Fatalf("load llama library: %v", err)
@@ -234,7 +315,7 @@ func grammarTestVocab(t *testing.T) llama.Vocab {
 	params := llama.ModelDefaultParams()
 	params.VocabOnly = 1
 
-	mdl, err := llama.ModelLoadFromFile(modelFiles[0], params)
+	mdl, err := llama.ModelLoadFromFile(file, params)
 	if err != nil {
 		t.Fatalf("load model vocabulary: %v", err)
 	}
@@ -596,6 +677,30 @@ func grammarAccepts(t *testing.T, vocab llama.Vocab, grammar, input string) bool
 		llama.SamplerAccept(gs.sampler, token)
 	}
 	return true
+}
+
+func TestGrammarJSONControlsNative(t *testing.T) {
+	vocab := grammarTestVocab(t)
+	for _, format := range []D{
+		{"type": "json_object"},
+		{"type": "json_schema", "schema": D{"type": "object", "properties": D{"key": D{"type": "string"}}}},
+	} {
+		grammar, err := fromResponseFormat(format)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range []string{"\n", "\r", "\t", "\x1f", `\n`, `\r`, `\t`, `\u0000`, `\u001f`, `\/`, " "} {
+			inputs := []string{`{"key":"a` + part + `b"}`}
+			if format["type"] == "json_object" {
+				inputs = append(inputs, `{"a`+part+`b":"value"}`)
+			}
+			for _, input := range inputs {
+				if got, want := grammarAccepts(t, vocab, grammar, input), json.Valid([]byte(input)); got != want {
+					t.Errorf("%s input %q: got %t, want %t", format["type"], input, got, want)
+				}
+			}
+		}
+	}
 }
 
 func TestFromJSONSchema_PropertyPresenceNative(t *testing.T) {

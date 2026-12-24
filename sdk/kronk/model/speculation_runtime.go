@@ -169,11 +169,16 @@ func (e *batchEngine) DistributionVerifyInput(slotID int, buf []byte, distributi
 		Target: func(index int) speculation.DistributionTarget {
 			row := s.specBaseBatch + int32(index)
 			if s.forcingReasoningEnd() || s.grammarActive() {
-				return speculation.DistributionTarget{Token: e.sampleSlotToken(s, row), SamplerAccepted: true}
+				token := e.sampleSlotToken(s, row)
+				return speculation.DistributionTarget{Token: token, SamplerAccepted: s.active}
 			}
 			logits, err := llama.GetLogitsIth(e.model.lctx, row, nVocab)
+			if err == nil && len(logits) == 0 {
+				err = fmt.Errorf("target logits row %d unavailable", row)
+			}
 			if err != nil {
-				return speculation.DistributionTarget{Token: e.sampleSlotToken(s, row), SamplerAccepted: true}
+				e.finishSlot(s, fmt.Errorf("read target logits: %w", err))
+				return speculation.DistributionTarget{Token: llama.TokenNull}
 			}
 			if greedy {
 				maskSuppressTokenLogits(logits, e.model.suppressTokens)
