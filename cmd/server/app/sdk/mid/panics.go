@@ -21,7 +21,11 @@ func Panics() web.MidFunc {
 			defer func() {
 				if rec := recover(); rec != nil {
 					trace := debug.Stack()
-					resp = errs.Errorf(errs.InternalOnlyLog, "PANIC [%v] TRACE[%s]", rec, string(trace))
+					err := errs.Errorf(errs.InternalOnlyLog, "PANIC [%v] TRACE[%s]", rec, string(trace))
+					resp = err
+					if web.Committed(ctx) {
+						resp = web.NewNoResponseError(err)
+					}
 
 					metrics.AddPanics()
 				}

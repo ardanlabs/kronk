@@ -1,14 +1,21 @@
 package msgsapp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/ardanlabs/kronk/cmd/server/app/sdk/mid"
+	"github.com/ardanlabs/kronk/cmd/server/foundation/web"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
+	"github.com/ardanlabs/kronk/sdk/kronk/observ/metrics"
 )
 
 func TestStreamStateSendEventReportsTransportErrors(t *testing.T) {
@@ -43,36 +50,107 @@ func TestStreamStateSendEventReportsTransportErrors(t *testing.T) {
 	}
 }
 
-func TestStreamStateConvertsSDKErrorChunkToAnthropicError(t *testing.T) {
-	rr := httptest.NewRecorder()
-	state := streamState{w: rr}
-	resp := model.ChatResponseErr("request-id", "chat.completion.chunk", "model", 0, errors.New("sensitive internal path"), model.Usage{})
-
-	if err := state.processChunk(resp); err != nil {
-		t.Fatalf("processChunk: %v", err)
+func TestMessagesStreamOutcome(t *testing.T) {
+	errorCount := func() float64 {
+		t.Helper()
+		families, err := metrics.Gatherer().Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, family := range families {
+			if family.GetName() == "errors" {
+				return family.Metric[0].GetCounter().GetValue()
+			}
+		}
+		t.Fatal("missing errors counter")
+		return 0
 	}
-	if !state.failed {
-		t.Fatal("failed: got false, want true")
-	}
-	if state.started {
-		t.Fatal("started: got true, want false")
-	}
-	if got := rr.Body.String(); !strings.Contains(got, "event: error") || !strings.Contains(got, "Internal Server Error") {
-		t.Errorf("error event: got %q", got)
-	}
-	if strings.Contains(rr.Body.String(), "sensitive internal path") {
-		t.Errorf("error event exposed SDK error: %q", rr.Body.String())
-	}
-	if err := state.finish(); err != nil {
-		t.Fatalf("finish after error: %v", err)
+	failure := model.ChatResponseErr("request-id", "chat.completion.chunk", "model", 0, errors.New("required tool missing: sensitive internal path"), model.Usage{})
+	limit := model.ChatResponse{ID: "request-id", Choices: []model.Choice{{FinishReasonPtr: new(model.FinishReasonLength)}}}
+	usage := model.ChatResponse{Usage: &model.Usage{}}
+	for _, tt := range []struct {
+		name       string
+		chunks     []model.ChatResponse
+		wantErrors int
+	}{
+		{"generation error", []model.ChatResponse{failure, failure}, 1},
+		{"missing usage", []model.ChatResponse{limit}, 1},
+		{"missing finish", []model.ChatResponse{usage}, 1},
+		{"output limit", []model.ChatResponse{limit, usage}, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rr := httptest.NewRecorder()
+			ch := make(chan model.ChatResponse, len(tt.chunks))
+			for _, chunk := range tt.chunks {
+				ch <- chunk
+			}
+			close(ch)
+			h := mid.Metrics()(func(ctx context.Context, _ *http.Request) web.Encoder {
+				return streamResponse(writeStream(ctx, rr, ch))
+			})
+			before := errorCount()
+			resp, ok := h(t.Context(), nil).(web.NoResponse)
+			if !ok || (resp.ResponseError() != nil) != (tt.wantErrors == 1) {
+				t.Fatalf("unexpected committed response: %+v", resp)
+			}
+			if got := errorCount() - before; got != float64(tt.wantErrors) {
+				t.Errorf("HTTP errors: got %v, want %d", got, tt.wantErrors)
+			}
+			body := rr.Body.String()
+			if strings.Count(body, "event: error") != tt.wantErrors || strings.Count(body, "Internal Server Error") != tt.wantErrors || strings.Contains(body, "sensitive") || strings.Count(body, "event: message_stop") != 1-tt.wantErrors {
+				t.Errorf("unexpected terminal events: %s", body)
+			}
+		})
 	}
 }
 
-func TestStreamStateRejectsEmptyStream(t *testing.T) {
-	state := streamState{w: httptest.NewRecorder()}
-
-	if err := state.finish(); err == nil {
-		t.Fatal("finish: got nil, want missing message_start error")
+func TestMessagesIncompleteStream(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		finish     bool
+		cause      error
+		wantErrors int
+	}{
+		{"text EOF", false, nil, 1},
+		{"deadline after text", false, context.DeadlineExceeded, 1},
+		{"deadline before usage", true, context.DeadlineExceeded, 1},
+		{"disconnect", false, context.Canceled, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				rr := httptest.NewRecorder()
+				ch := make(chan model.ChatResponse)
+				var committed bool
+				var err error
+				go func() { committed, err = writeStream(ctx, rr, ch) }()
+				ch <- model.ChatResponse{ID: "id", Choices: []model.Choice{{Delta: &model.ResponseMessage{Content: "hi"}}}}
+				if tt.finish {
+					ch <- model.ChatResponse{Choices: []model.Choice{{FinishReasonPtr: new(model.FinishReasonStop)}}}
+				}
+				synctest.Wait()
+				switch tt.cause {
+				case context.DeadlineExceeded:
+					synctest.Sleep(time.Second)
+				case context.Canceled:
+					cancel()
+				}
+				close(ch)
+				synctest.Wait()
+				if !committed || err == nil || (tt.cause != nil && !errors.Is(err, tt.cause)) {
+					t.Fatalf("committed=%t error=%v, want true and failure %v", committed, err, tt.cause)
+				}
+				if got := rr.Body.String(); strings.Contains(got, "event: message_stop") || strings.Contains(got, "event: message_delta") || strings.Count(got, "event: error") != tt.wantErrors {
+					t.Errorf("incomplete stream: %s", got)
+				}
+			})
+		})
+	}
+	ch := make(chan model.ChatResponse)
+	close(ch)
+	if committed, err := writeStream(t.Context(), httptest.NewRecorder(), ch); committed || err == nil {
+		t.Fatal("expected precommit failure for empty stream")
 	}
 }
 
@@ -196,18 +274,20 @@ func TestMessagesSDKStreamWireProtocol(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			rr := httptest.NewRecorder()
-			state := streamState{w: rr}
+			ch := make(chan model.ChatResponse, 4+2*len(tt.calls))
 			chunk := func(choice model.Choice) {
-				t.Helper()
-				if err := state.processChunk(model.ChatResponse{ID: "msg-id", Model: "test-model", Choices: []model.Choice{choice}}); err != nil {
-					t.Fatal(err)
-				}
+				ch <- model.ChatResponse{ID: "msg-id", Model: "test-model", Choices: []model.Choice{choice}}
 			}
 			if tt.text != "" {
 				chunk(model.Choice{Delta: &model.ResponseMessage{Content: tt.text[:2]}})
-				chunk(model.Choice{Delta: &model.ResponseMessage{Content: tt.text[2:]}})
+				if len(tt.calls) < 2 {
+					chunk(model.Choice{Delta: &model.ResponseMessage{Content: tt.text[2:]}})
+				}
 			}
 			for i, call := range tt.calls {
+				if i == 1 && tt.text != "" {
+					chunk(model.Choice{Delta: &model.ResponseMessage{Content: tt.text[2:]}})
+				}
 				if tt.incremental {
 					chunk(model.Choice{Delta: &model.ResponseMessage{ToolCallDeltas: []model.ResponseToolCallDelta{{ID: call.ID, Index: i, Function: model.ResponseToolCallDeltaFunction{Name: call.Function.Name}}}}})
 				}
@@ -218,16 +298,21 @@ func TestMessagesSDKStreamWireProtocol(t *testing.T) {
 				// Completion deltas contain full JSON, not append-only fragments.
 				chunk(model.Choice{Delta: &model.ResponseMessage{ToolCallDeltas: []model.ResponseToolCallDelta{{Index: i, Function: model.ResponseToolCallDeltaFunction{Arguments: string(args)}}}}})
 			}
-			chunk(model.Choice{Delta: &model.ResponseMessage{}, Message: &model.ResponseMessage{Content: tt.text, ToolCalls: tt.calls}, FinishReasonPtr: &tt.reason})
-			if err := state.processChunk(model.ChatResponse{Usage: &model.Usage{PromptTokens: 23, CompletionTokens: 7}}); err != nil {
-				t.Fatal(err)
+			final := model.Choice{Delta: &model.ResponseMessage{}, Message: &model.ResponseMessage{Content: tt.text, ToolCalls: tt.calls}, FinishReasonPtr: &tt.reason}
+			chunk(final)
+			usage := &model.Usage{PromptTokens: 23, CompletionTokens: 7}
+			ch <- model.ChatResponse{Usage: usage}
+			close(ch)
+			if committed, err := writeStream(t.Context(), rr, ch); !committed || err != nil {
+				t.Fatalf("committed=%t, err=%v", committed, err)
 			}
-			if err := state.finish(); err != nil {
-				t.Fatal(err)
+			want := toMessagesResponse(model.ChatResponse{ID: "msg-id", Model: "test-model", Choices: []model.Choice{final}, Usage: usage})
+			header := rr.Result().Header
+			if header.Get("request-id") != want.ID || header.Get("anthropic-request-id") != want.ID {
+				t.Errorf("committed IDs: got %v, want %s", header, want.ID)
 			}
-
-			var text, stop string
-			var tools []struct{ id, name, args string }
+			var got MessagesResponse
+			var args string
 			active, starts, stops, messageStops := -1, 0, 0, 0
 			for record := range strings.SplitSeq(strings.TrimSpace(rr.Body.String()), "\n\n") {
 				name, data, ok := strings.Cut(record, "\ndata: ")
@@ -235,8 +320,9 @@ func TestMessagesSDKStreamWireProtocol(t *testing.T) {
 					t.Fatalf("malformed SSE: %q", record)
 				}
 				var event struct {
-					Type         string `json:"type"`
-					Index        int    `json:"index"`
+					Type         string               `json:"type"`
+					Message      MessageStartMetadata `json:"message"`
+					Index        int                  `json:"index"`
 					ContentBlock struct {
 						Type  string          `json:"type"`
 						Text  *string         `json:"text"`
@@ -258,6 +344,8 @@ func TestMessagesSDKStreamWireProtocol(t *testing.T) {
 					t.Fatalf("event name mismatch: %q %s", name, data)
 				}
 				switch event.Type {
+				case "message_start":
+					got.ID, got.Model, got.Role, got.Type = event.Message.ID, event.Message.Model, event.Message.Role, event.Message.Type
 				case "content_block_start":
 					if active != -1 || event.Index != starts {
 						t.Fatalf("block start: got index %d active %d, want %d inactive", event.Index, active, starts)
@@ -272,24 +360,34 @@ func TestMessagesSDKStreamWireProtocol(t *testing.T) {
 						if event.ContentBlock.Text != nil || string(event.ContentBlock.Input) != "{}" {
 							t.Fatalf("tool start must include input:{} and no text: %s", data)
 						}
-						tools = append(tools, struct{ id, name, args string }{id: event.ContentBlock.ID, name: event.ContentBlock.Name})
 					}
+					args = ""
+					got.Content = append(got.Content, ResponseContentBlock{Type: event.ContentBlock.Type, ID: event.ContentBlock.ID, Name: event.ContentBlock.Name})
 				case "content_block_delta":
 					if active != event.Index || active == -1 {
 						t.Fatalf("delta outside block: %s", data)
 					}
-					text += event.Delta.Text
-					if event.Delta.PartialJSON != "" {
-						tools[len(tools)-1].args += event.Delta.PartialJSON
-					}
+					got.Content[active].Text += event.Delta.Text
+					args += event.Delta.PartialJSON
 				case "content_block_stop":
 					if active != event.Index || active == -1 {
 						t.Fatalf("stop outside block: %s", data)
 					}
+					if got.Content[active].Type == "tool_use" {
+						if !json.Valid([]byte(args)) {
+							t.Fatalf("invalid arguments: %q", args)
+						}
+						dec := json.NewDecoder(strings.NewReader(args))
+						dec.UseNumber()
+						if err := dec.Decode(&got.Content[active].Input); err != nil {
+							t.Fatal(err)
+						}
+					}
 					active = -1
 					stops++
 				case "message_delta":
-					stop = event.Delta.StopReason
+					got.StopReason = event.Delta.StopReason
+					got.Usage = Usage(event.Usage)
 					if event.Usage.InputTokens != 23 || event.Usage.OutputTokens != 7 {
 						t.Errorf("final usage: got %+v, want 23/7", event.Usage)
 					}
@@ -297,17 +395,8 @@ func TestMessagesSDKStreamWireProtocol(t *testing.T) {
 					messageStops++
 				}
 			}
-			if text != tt.text || stop != tt.wantStop || starts != stops || messageStops != 1 || len(tools) != len(tt.calls) {
-				t.Fatalf("stream: text=%q stop=%q starts/stops=%d/%d messageStops=%d tools=%+v", text, stop, starts, stops, messageStops, tools)
-			}
-			for i, tool := range tools {
-				args, err := json.Marshal(map[string]any(tt.calls[i].Function.Arguments))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if tool.id != tt.calls[i].ID || tool.name != "lookup" || tool.args != string(args) {
-					t.Errorf("tool %d: got %+v, want %s lookup %s", i, tool, tt.calls[i].ID, args)
-				}
+			if got.StopReason != tt.wantStop || starts != stops || messageStops != 1 || !reflect.DeepEqual(got, *want) {
+				t.Fatalf("stream: got %+v, want %+v, starts/stops=%d/%d messageStops=%d", got, *want, starts, stops, messageStops)
 			}
 		})
 	}

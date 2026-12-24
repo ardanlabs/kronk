@@ -89,6 +89,72 @@ func TestDecodeDecisionRequestPreservesOrder(t *testing.T) {
 	}
 }
 
+func TestDecodeDecisionRequestDepth(t *testing.T) {
+	if _, err := decodeDecisionRequest(strings.NewReader(`[`)); err == nil || !strings.Contains(err.Error(), "must be a JSON object") {
+		t.Errorf("unfinished array root: got %v, want object requirement", err)
+	}
+
+	const prefix = `{"model":"m","questions":{"q":{"type":"noul"}},"state":`
+	for _, tt := range []struct{ name, open, close string }{
+		{"arrays", `[`, `]`},
+		{"objects", `{"x":`, `}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, depth := range []int{maxDecisionDepth - 1, maxDecisionDepth} {
+				input := prefix + strings.Repeat(tt.open, depth-1) + `0` + strings.Repeat(tt.close, depth-1) + `}`
+				if _, err := decodeDecisionRequest(strings.NewReader(input)); err != nil {
+					t.Errorf("depth %d: got %v, want success", depth, err)
+				}
+			}
+
+			tooDeep := strings.Repeat(tt.open, maxDecisionDepth)
+			for _, input := range []string{
+				prefix + tooDeep + `0` + strings.Repeat(tt.close, maxDecisionDepth) + `}`,
+				`{"unknown":` + tooDeep,
+			} {
+				if _, err := decodeDecisionRequest(strings.NewReader(input)); err == nil || !strings.Contains(err.Error(), "JSON nesting exceeds") {
+					t.Errorf("excess depth: got %v, want nesting error", err)
+				}
+			}
+		})
+	}
+}
+
+func TestDecisionMediaFields(t *testing.T) {
+	for _, tt := range []struct {
+		name, encoded string
+		images, files bool
+	}{
+		{"raw", "YQ==", true, true},
+		{"image", "data:image/png;base64,YQ==", true, true},
+		{"empty subtype", "data:image/;base64,YQ==", false, false},
+		{"audio", "data:audio/wav;base64,YQ==", false, true},
+	} {
+		for field, valid := range map[string]bool{"images": tt.images, "files": tt.files} {
+			t.Run(field+"/"+tt.name, func(t *testing.T) {
+				input := `{"model":"m","state":{},"questions":{"q":{"type":"noul"}},"` + field + `":["` + tt.encoded + `"]}`
+				got, err := decodeDecisionRequest(strings.NewReader(input))
+				if !valid {
+					if err == nil || !strings.Contains(err.Error(), field+"[0]") {
+						t.Errorf("got %v, want %s[0] error", err, field)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				media := got.Images
+				if field == "files" {
+					media = got.Files
+				}
+				if len(media) != 1 || string(media[0]) != "a" {
+					t.Errorf("got %q, want [a]", media)
+				}
+			})
+		}
+	}
+}
+
 func TestDecodeDecisionRequestAllowsProtocolDefaultInstructions(t *testing.T) {
 	got, err := decodeDecisionRequest(strings.NewReader(`{"model":"d3","state":null,"questions":{"q":{"type":"noul"}}}`))
 	if err != nil {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
@@ -34,6 +35,9 @@ func (krn *Kronk) Chat(ctx context.Context, d model.D) (model.ChatResponse, erro
 // ChatStreaming streams a chat response using the same NSeqMax sequence slots as Chat.
 // When stream_options.include_usage is true, the terminal choice is followed
 // by a usage response with an empty Choices slice.
+// Drain the channel to close or cancel ctx if you stop reading early. To reuse
+// the slot immediately, wait for the channel to close after cancellation;
+// admission is released only after the model finishes cleanup.
 func (krn *Kronk) ChatStreaming(ctx context.Context, d model.D) (<-chan model.ChatResponse, error) {
 	if err := model.ValidateChatRequest(d); err != nil {
 		return nil, fmt.Errorf("chat-streaming: %w", err)
@@ -56,16 +60,7 @@ func (krn *Kronk) ChatStreamingHTTP(ctx context.Context, w http.ResponseWriter, 
 	// [DEBUG]: Show raw input content.
 	// fmt.Printf("[DEBUG]: {\"req\":%s}\n", debugChatRequest(d))
 
-	var stream bool
-	streamReq, ok := d["stream"].(bool)
-	if ok {
-		stream = streamReq
-	}
-	includeUsage := streamIncludeUsage(d, krn.cfg.DefaultParams.IncludeUsage)
-
-	// -------------------------------------------------------------------------
-
-	if !stream {
+	if !streamRequested(d) {
 		resp, err := krn.Chat(ctx, d)
 		if err != nil {
 			return model.ChatResponse{}, fmt.Errorf("chat-streaming-http: stream-response: %w", err)
@@ -94,11 +89,16 @@ func (krn *Kronk) ChatStreamingHTTP(ctx context.Context, w http.ResponseWriter, 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	includeUsage := streamIncludeUsage(d, krn.cfg.DefaultParams.IncludeUsage)
 	ch, err := krn.ChatStreaming(ctx, d)
 	if err != nil {
 		return model.ChatResponse{}, fmt.Errorf("chat-streaming-http: stream-response: %w", err)
 	}
 
+	return krn.writeChatStream(ctx, w, ch, includeUsage)
+}
+
+func (krn *Kronk) writeChatStream(ctx context.Context, w http.ResponseWriter, ch <-chan model.ChatResponse, includeUsage bool) (model.ChatResponse, error) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Transfer-Encoding", "chunked")
 	w.WriteHeader(http.StatusOK)
@@ -115,14 +115,30 @@ func (krn *Kronk) ChatStreamingHTTP(ctx context.Context, w http.ResponseWriter, 
 
 	var lr model.ChatResponse
 	var frame sseFrame
+	var finished, usageSent bool
+
+	fail := func(cause error) (model.ChatResponse, error) {
+		if !errors.Is(cause, context.Canceled) {
+			resp := model.ChatResponseErr(lr.ID, lr.Object, lr.Model, 0, cause, model.Usage{})
+			resp.Usage = lr.Usage
+			cause = errors.Join(cause, frame.writeChatStreamError(w, resp))
+		}
+		return lr, fmt.Errorf("chat-streaming-http: %w: %w", ErrResponseCommitted, cause)
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
-			return lr, fmt.Errorf("chat-streaming-http: %w: %w", ErrResponseCommitted, ctx.Err())
+			return fail(ctx.Err())
 
 		case resp, ok := <-ch:
+			if err := ctx.Err(); err != nil {
+				return fail(err)
+			}
 			if !ok {
+				if !finished || (includeUsage && !usageSent) {
+					return fail(errors.New("chat stream closed before completion"))
+				}
 				if err := writeAndFlush(w, []byte("data: [DONE]\n\n")); err != nil {
 					return lr, fmt.Errorf("chat-streaming-http: %w: write done event: %w", ErrResponseCommitted, err)
 				}
@@ -130,6 +146,9 @@ func (krn *Kronk) ChatStreamingHTTP(ctx context.Context, w http.ResponseWriter, 
 			}
 
 			if len(resp.Choices) == 0 {
+				if !finished || resp.Usage == nil {
+					return fail(errors.New("invalid chat usage trailer"))
+				}
 				d, err := marshalChatStreamResponse(resp, includeUsage)
 				if err != nil {
 					return lr, fmt.Errorf("chat-streaming-http: %w: marshal usage event: %w", ErrResponseCommitted, err)
@@ -137,6 +156,7 @@ func (krn *Kronk) ChatStreamingHTTP(ctx context.Context, w http.ResponseWriter, 
 				if err := frame.write(w, "", d); err != nil {
 					return lr, fmt.Errorf("chat-streaming-http: %w: write usage event: %w", ErrResponseCommitted, err)
 				}
+				usageSent = true
 				continue
 			}
 
@@ -172,6 +192,7 @@ func (krn *Kronk) ChatStreamingHTTP(ctx context.Context, w http.ResponseWriter, 
 				return resp, fmt.Errorf("chat-streaming-http: %w: write event: %w", ErrResponseCommitted, err)
 			}
 
+			finished = terminal
 			lr = resp
 
 		case <-ticker.C:
@@ -294,26 +315,37 @@ func marshalChatStreamResponse(resp model.ChatResponse, includeUsage bool) ([]by
 	return json.Marshal(wireResp)
 }
 
-func streamIncludeUsage(d model.D, defaultValue bool) bool {
-	streamOpts, exists := d["stream_options"]
-	if !exists {
-		return defaultValue
-	}
+func streamRequested(d model.D) bool {
+	return streamBool(d["stream"], false)
+}
 
+func streamIncludeUsage(d model.D, defaultValue bool) bool {
 	var optsMap model.D
-	switch opts := streamOpts.(type) {
+	switch opts := d["stream_options"].(type) {
 	case model.D:
 		optsMap = opts
 	case map[string]any:
 		optsMap = model.D(opts)
 	}
 
-	includeUsage, exists := optsMap["include_usage"].(bool)
-	if !exists {
-		return defaultValue
-	}
+	return streamBool(optsMap["include_usage"], defaultValue)
+}
 
-	return includeUsage
+// Match model.parseBool for transport selection. The model still validates
+// the original value and reports malformed parameters before commitment.
+func streamBool(value any, fallback bool) bool {
+	switch v := value.(type) {
+	case bool:
+		return v
+	case string:
+		if v == "" {
+			return true
+		}
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
+		}
+	}
+	return fallback
 }
 
 // func debugChatRequest(d model.D) string {

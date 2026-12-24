@@ -40,7 +40,7 @@ func TestResponseDecodedTools(t *testing.T) {
 				}
 				var echo ResponseResponse
 				if stream {
-					ss := streamState{d: responseStreamRequest(request)}
+					ss := streamState{d: request}
 					echo = ss.buildInProgressResponse()
 				} else {
 					echo = toChatResponseToResponses(model.ChatResponse{}, request)
@@ -91,7 +91,7 @@ func TestResponseEffectiveControls(t *testing.T) {
 			}
 			echo := krn.responseEcho(d)
 			complete := toChatResponseToResponses(model.ChatResponse{}, echo)
-			ss := streamState{d: responseStreamRequest(echo)}
+			ss := streamState{d: echo}
 			start := ss.start()
 			for _, resp := range []*ResponseResponse{&complete, start[0].Response, start[1].Response, &ss.terminal} {
 				if resp.Text.Format.Type != tt.format || resp.MaxOutputTokens == nil || *resp.MaxOutputTokens != tt.limit {
@@ -183,7 +183,9 @@ func TestResponseToolHistory(t *testing.T) {
 		}
 	}
 
+	question := model.D{"role": "user", "content": "lookup"}
 	want := []model.D{
+		question,
 		{"role": "assistant", "tool_calls": []model.D{
 			{"type": "function", "id": "a", "function": model.D{"name": "lookup", "arguments": first["arguments"]}},
 			{"type": "function", "id": "b", "function": model.D{"name": "list", "arguments": "{}"}},
@@ -191,7 +193,7 @@ func TestResponseToolHistory(t *testing.T) {
 		{"role": "tool", "tool_call_id": "a", "content": "ok"},
 	}
 	for _, stream := range []bool{false, true} {
-		for _, input := range []any{[]model.D{first, second, output}, []any{first, second, output}} {
+		for _, input := range []any{[]model.D{question, first, second, output}, []any{question, first, second, output}} {
 			got, err := prepareResponseRequest(model.D{"input": input}, stream)
 			if err != nil {
 				t.Fatal(err)

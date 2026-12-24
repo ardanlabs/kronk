@@ -169,15 +169,37 @@ func TestGrammarValidators(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				events = append(events, json.RawMessage(fmt.Sprintf(`{"id":"completion","choices":[{"delta":{"content":%s},"finish_reason":null}],"usage":null}`, data)))
+				events = append(events, json.RawMessage(fmt.Sprintf(`{"id":"completion","model":"fixture","choices":[{"index":0,"delta":{"content":%s},"finish_reason":null}],"usage":null}`, data)))
 			}
 			events = append(events,
-				json.RawMessage(`{"id":"completion","choices":[{"delta":{},"finish_reason":"stop"}],"usage":null}`),
-				json.RawMessage(`{"id":"completion","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30,"tokens_per_second":1}}`),
+				json.RawMessage(`{"id":"completion","model":"fixture","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}`),
+				json.RawMessage(`{"id":"completion","model":"fixture","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30,"tokens_per_second":1}}`),
 			)
 			result := chatGrammarStreamQwen3(t, nil)[0].StreamCmpFunc(events)
 			if (result != "") != tt.wantErr {
 				t.Errorf("API stream: got error %q, want error %t", result, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestParallelToolCallStream(t *testing.T) {
+	for _, tc := range []struct {
+		name, index, first, second string
+		wantErr                    bool
+	}{
+		{"interleaved", `"index":0,`, "London", "Paris", false},
+		{"missing zero index", ``, "London", "Paris", true},
+		{"swapped arguments", `"index":0,`, "Paris", "London", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			events := []json.RawMessage{
+				json.RawMessage(`{"id":"completion","choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"weather","arguments":"{\"city\":"}},{"index":1,"id":"b","function":{"name":"weather","arguments":"{\"city\":"}}]}}]}`),
+				json.RawMessage(fmt.Sprintf(`{"id":"completion","choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"\"%s\"}"}},{%s"function":{"arguments":"\"%s\"}"}}]}}]}`, tc.second, tc.index, tc.first)),
+				json.RawMessage(`{"id":"completion","choices":[{"delta":{},"finish_reason":"tool_calls"}]}`),
+			}
+			if diff := validateToolCallStream(events, "weather", "city", "London", "Paris"); (diff != "") != tc.wantErr {
+				t.Fatalf("validation: got %q, want error %t", diff, tc.wantErr)
 			}
 		})
 	}

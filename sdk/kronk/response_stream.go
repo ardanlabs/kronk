@@ -1,6 +1,7 @@
 package kronk
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"strings"
@@ -16,6 +17,7 @@ type streamState struct {
 	modelID         string
 	d               model.D
 	seq             int
+	published       int
 	nextOutputIndex int
 	msgOutputIndex  int
 	msgID           string
@@ -31,59 +33,51 @@ type streamState struct {
 	errorText       string
 }
 
-// responseStreamRequest snapshots only the fields echoed by the stream. The
-// producer must not retain the caller's history or reread mutable request maps.
-func responseStreamRequest(d model.D) model.D {
-	echo := make(model.D)
-	for _, key := range []string{
-		"temperature", "top_p", "tool_choice", "truncation", "max_output_tokens",
-		"max_completion_tokens", "max_tokens", "parallel_tool_calls", "store", "instructions", "user",
-		"metadata", "reasoning", "reasoning_effort", "grammar", "json_schema",
-		"response_format", "text", "tools",
-	} {
-		if value, ok := d[key]; ok {
-			echo[key] = value
+func (ss *streamState) stream(ctx context.Context, krn *Kronk, f streamingFunc[model.ChatResponse]) (<-chan ResponseStreamEvent, error) {
+	// Snapshot all three responses before returning control to the caller.
+	initial := ss.start()
+	return startStream(ctx, krn, f, ss.errorEvent, func(source <-chan model.ChatResponse, out chan<- ResponseStreamEvent) error {
+		send := func(events []ResponseStreamEvent) error {
+			for _, event := range events {
+				if err := sendMessage(ctx, out, event); err != nil {
+					return err
+				}
+				ss.published++
+			}
+			return nil
 		}
-	}
-	return echo.Clone()
+		if err := send(initial); err != nil {
+			return err
+		}
+		initial = nil
+		for chunk := range source {
+			if err := send(ss.process(chunk)); err != nil {
+				return err
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return send(ss.complete())
+	})
 }
 
 func (ss *streamState) errorEvent(err error) ResponseStreamEvent {
-	event := ResponseStreamEvent{
-		Type:           "error",
-		SequenceNumber: ss.seq,
-		Message:        err.Error(),
-	}
-	ss.seq++
-
-	return event
+	// A batch may have been constructed but only partially delivered.
+	return ResponseStreamEvent{Type: "error", SequenceNumber: ss.published, Message: err.Error()}
 }
 
 func (ss *streamState) start() []ResponseStreamEvent {
 	resp := ss.buildInProgressResponse()
-
-	events := []ResponseStreamEvent{
-		{
-			Type:           "response.created",
-			SequenceNumber: ss.seq,
-			Response:       &resp,
-		},
-	}
-	ss.seq++
-
 	resp2 := ss.buildInProgressResponse()
-	// The terminal event needs its own mutable metadata, not the request
-	// snapshot or either of the responses about to be published.
 	ss.terminal = ss.buildInProgressResponse()
 	ss.d = nil
 
-	events = append(events, ResponseStreamEvent{
-		Type:           "response.in_progress",
-		SequenceNumber: ss.seq,
-		Response:       &resp2,
-	})
-	ss.seq++
-
+	events := []ResponseStreamEvent{
+		{Type: "response.created", SequenceNumber: ss.seq, Response: &resp},
+		{Type: "response.in_progress", SequenceNumber: ss.seq + 1, Response: &resp2},
+	}
+	ss.seq += len(events)
 	return events
 }
 
@@ -111,11 +105,11 @@ func (ss *streamState) process(chatResp model.ChatResponse) []ResponseStreamEven
 	// arrive with the final response, so we must still process those.
 	if choice.FinishReasonPtr == nil && choice.Delta != nil {
 		if delta := choice.Delta.Reasoning; delta != "" {
-			events = append(events, ss.handleReasoningDelta(delta)...)
+			events = ss.handleReasoningDelta(delta)
 		}
 
 		if delta := choice.Delta.Content; delta != "" {
-			events = append(events, ss.handleTextDelta(delta)...)
+			events = ss.handleTextDelta(events, delta)
 		}
 	}
 
@@ -248,11 +242,9 @@ func (ss *streamState) finalizeReasoningItem(status string) []ResponseStreamEven
 	return events
 }
 
-func (ss *streamState) handleTextDelta(delta string) []ResponseStreamEvent {
-	var events []ResponseStreamEvent
-
+func (ss *streamState) handleTextDelta(events []ResponseStreamEvent, delta string) []ResponseStreamEvent {
 	if !ss.msgItemEmitted {
-		events = append(events, ss.emitMessageItemAdded()...)
+		events = ss.emitMessageItemAdded(events)
 	}
 
 	ss.fullText.WriteString(delta)
@@ -271,7 +263,7 @@ func (ss *streamState) handleTextDelta(delta string) []ResponseStreamEvent {
 	return events
 }
 
-func (ss *streamState) emitMessageItemAdded() []ResponseStreamEvent {
+func (ss *streamState) emitMessageItemAdded(events []ResponseStreamEvent) []ResponseStreamEvent {
 	ss.msgID = "msg_" + uuid.New().String()
 	ss.msgItemEmitted = true
 	ss.msgOutputIndex = ss.nextOutputIndex
@@ -289,14 +281,12 @@ func (ss *streamState) emitMessageItemAdded() []ResponseStreamEvent {
 	outputIndex := ss.msgOutputIndex
 	contentIndex := 0
 
-	events := []ResponseStreamEvent{
-		{
-			Type:           "response.output_item.added",
-			SequenceNumber: ss.seq,
-			OutputIndex:    &outputIndex,
-			Item:           &outputItem,
-		},
-	}
+	events = append(events, ResponseStreamEvent{
+		Type:           "response.output_item.added",
+		SequenceNumber: ss.seq,
+		OutputIndex:    &outputIndex,
+		Item:           &outputItem,
+	})
 	ss.seq++
 
 	contentPart := ResponseContentItem{Type: "output_text", Text: "", Annotations: []string{}}

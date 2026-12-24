@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
 
@@ -110,5 +111,40 @@ func TestCORSWildcardDoesNotVaryByOrigin(t *testing.T) {
 	}
 	if got := rr.Header().Get("Vary"); got != "" {
 		t.Errorf("Vary: got %q, want empty", got)
+	}
+}
+
+func TestCORSCacheKey(t *testing.T) {
+	const allowed = "https://console.example"
+	for _, tt := range []struct {
+		name, policy, origin, want string
+	}{
+		{"allowed", allowed, allowed, allowed},
+		{"absent", allowed, "", ""},
+		{"denied", allowed, "https://other.example", ""},
+		{"wildcard", "*", allowed, "*"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			app := NewApp(func(context.Context, string, ...any) {})
+			app.EnableCORS([]string{tt.policy})
+			app.HandlerFunc(http.MethodGet, "", "/", func(context.Context, *http.Request) Encoder { return nil })
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			if tt.origin != "" {
+				req.Header.Set("Origin", tt.origin)
+			}
+			rr := httptest.NewRecorder()
+			rr.Header().Set("Vary", "Accept-Encoding")
+			app.ServeHTTP(rr, req)
+			want := []string{"Accept-Encoding"}
+			if tt.policy != "*" {
+				want = append(want, "Origin")
+			}
+			if got := rr.Header().Values("Vary"); !slices.Equal(got, want) {
+				t.Errorf("Vary: got %v, want %v", got, want)
+			}
+			if got := rr.Header().Get("Access-Control-Allow-Origin"); got != tt.want {
+				t.Errorf("allow origin: got %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

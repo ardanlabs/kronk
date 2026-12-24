@@ -92,14 +92,16 @@ func operationIntegrity(t *testing.T, test *apitest.Test, token, id, path string
 			test.ServeHTTP(w, r)
 		}
 
-		d[field] = 1.5
-		bad := httptest.NewRecorder()
-		serve(bad)
-		if bad.Code != http.StatusBadRequest {
-			t.Errorf("fractional %s: got %d, want 400: %s", field, bad.Code, bad.Body)
+		for _, value := range []any{1.5, json.Number("1.0000000000000001"), "1"} {
+			d[field] = value
+			bad := httptest.NewRecorder()
+			serve(bad)
+			if bad.Code != http.StatusBadRequest {
+				t.Errorf("%s=%v: got %d, want 400: %s", field, value, bad.Code, bad.Body)
+			}
 		}
 
-		delete(d, field)
+		d[field] = json.Number("1e0")
 		w := disconnectedWriter{ResponseRecorder: httptest.NewRecorder()}
 		serve(&w)
 		if w.Code != http.StatusOK || w.writes != 1 {

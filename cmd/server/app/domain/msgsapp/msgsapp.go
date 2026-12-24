@@ -6,10 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/errs"
+	"github.com/ardanlabs/kronk/cmd/server/app/sdk/inference"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/logger"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/web"
 	"github.com/ardanlabs/kronk/sdk/kronk"
@@ -31,15 +31,9 @@ func newApp(cfg Config) *app {
 
 func (a *app) messages(ctx context.Context, r *http.Request) web.Encoder {
 	var req MessagesRequest
-	dec := json.NewDecoder(r.Body)
-	dec.UseNumber()
-
-	if err := dec.Decode(&req); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, inference.MediaLimit))
+	if err := inference.Decode(dec, &req); err != nil {
 		return errs.New(errs.InvalidArgument, err)
-	}
-
-	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return errs.Errorf(errs.InvalidArgument, "request body must contain a single JSON object")
 	}
 
 	if err := req.Validate(); err != nil {
@@ -56,15 +50,7 @@ func (a *app) messages(ctx context.Context, r *http.Request) web.Encoder {
 	d := toOpenAI(req)
 
 	if req.Stream {
-		committed, err := a.handleStreaming(ctx, krn, d)
-		if err != nil {
-			if committed {
-				return web.NewNoResponseError(errs.FromSDK(err))
-			}
-			return errs.FromSDK(err)
-		}
-
-		return web.NewNoResponse()
+		return streamResponse(a.handleStreaming(ctx, krn, d))
 	}
 
 	resp, err := krn.Chat(ctx, d)
@@ -82,6 +68,17 @@ func (a *app) messages(ctx context.Context, r *http.Request) web.Encoder {
 	return toMessagesResponse(resp)
 }
 
+func streamResponse(committed bool, err error) web.Encoder {
+	switch {
+	case err == nil:
+		return web.NewNoResponse()
+	case committed:
+		return web.NewNoResponseError(errs.FromSDK(err))
+	default:
+		return errs.FromSDK(err)
+	}
+}
+
 func (a *app) handleStreaming(ctx context.Context, krn *kronk.Kronk, d model.D) (bool, error) {
 	w := web.GetWriter(ctx)
 
@@ -90,29 +87,40 @@ func (a *app) handleStreaming(ctx context.Context, krn *kronk.Kronk, d model.D) 
 	}
 	d["stream_options"] = model.D{"include_usage": true}
 
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	ch, err := krn.ChatStreaming(ctx, d)
 	if err != nil {
 		return false, fmt.Errorf("chat streaming: %w", err)
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
+	return writeStream(ctx, w, ch)
+}
 
-	state := streamState{
-		w: w,
-	}
+func writeStream(ctx context.Context, w http.ResponseWriter, ch <-chan model.ChatResponse) (bool, error) {
+	state := streamState{w: w}
 	committed := false
 
-	for resp := range ch {
-		if err := ctx.Err(); err != nil {
-			return committed, fmt.Errorf("chat-streaming-http: context canceled, do not send response: %w", err)
+	for {
+		var resp model.ChatResponse
+		var ok bool
+		select {
+		case <-ctx.Done():
+		case resp, ok = <-ch:
+		}
+		if !ok || ctx.Err() != nil {
+			return committed, state.finish(ctx)
 		}
 
 		// Set request IDs before committing the first response.
-		if !state.started && resp.ID != "" {
-			w.Header().Set("request-id", resp.ID)
-			w.Header().Set("anthropic-request-id", resp.ID)
+		if !committed {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("Connection", "keep-alive")
+			if resp.ID != "" {
+				w.Header().Set("request-id", resp.ID)
+				w.Header().Set("anthropic-request-id", resp.ID)
+			}
 			w.WriteHeader(http.StatusOK)
 			committed = true
 			if err := http.NewResponseController(w).Flush(); err != nil {
@@ -120,22 +128,18 @@ func (a *app) handleStreaming(ctx context.Context, krn *kronk.Kronk, d model.D) 
 			}
 		}
 
-		committed = true
 		if err := state.processChunk(resp); err != nil {
 			return committed, err
 		}
 	}
-
-	return committed, state.finish()
 }
 
 // =============================================================================
 
 type streamState struct {
 	w            http.ResponseWriter
-	messageID    string
 	started      bool
-	failed       bool
+	hasUsage     bool
 	blockStarted bool
 	blockIndex   int
 	inputTokens  int
@@ -145,13 +149,10 @@ type streamState struct {
 
 func (s *streamState) processChunk(resp model.ChatResponse) error {
 	if len(resp.Choices) > 0 && resp.Choices[0].FinishReason() == model.FinishReasonError {
-		s.failed = true
-		return s.sendError()
+		return errors.Join(errors.New("messages generation failed"), s.sendError())
 	}
 
 	if !s.started {
-		s.messageID = resp.ID
-
 		if err := s.sendMessageStart(resp); err != nil {
 			return err
 		}
@@ -159,7 +160,8 @@ func (s *streamState) processChunk(resp model.ChatResponse) error {
 		s.started = true
 	}
 
-	if resp.Usage != nil {
+	if resp.Usage != nil && s.finishReason != "" && len(resp.Choices) == 0 {
+		s.hasUsage = true
 		s.inputTokens = resp.Usage.PromptTokens
 		s.outputTokens = resp.Usage.CompletionTokens
 	}
@@ -229,12 +231,18 @@ func (s *streamState) processChunk(resp model.ChatResponse) error {
 	return nil
 }
 
-func (s *streamState) finish() error {
-	if s.failed {
-		return nil
+func (s *streamState) finish(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		if s.started && errors.Is(err, context.DeadlineExceeded) {
+			return errors.Join(err, s.sendError())
+		}
+		return err
 	}
 	if !s.started {
 		return errors.New("messages stream ended before message_start")
+	}
+	if s.finishReason == "" || !s.hasUsage {
+		return errors.Join(errors.New("messages stream ended without finish reason or usage"), s.sendError())
 	}
 
 	if s.blockStarted {
@@ -262,8 +270,7 @@ func toAnthropicStopReason(finishReason string) string {
 	case model.FinishReasonStop:
 		return "end_turn"
 	case "":
-		// No finish reason ever observed (e.g., client disconnect). Default
-		// to end_turn so we still emit a syntactically valid message_delta.
+		// Only non-streaming responses can reach this fallback.
 		return "end_turn"
 	default:
 		return finishReason

@@ -1,11 +1,58 @@
 package audioapp
 
 import (
+	"bytes"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
+	"github.com/ardanlabs/kronk/cmd/server/app/sdk/errs"
 	"github.com/ardanlabs/kronk/sdk/bucky/model"
 )
+
+func TestMultipartEpilogue(t *testing.T) {
+	const limit = maxUploadBytes + maxMultipartOverhead
+	var body bytes.Buffer
+	w := multipart.NewWriter(&body)
+	// Omit the model so a valid-sized request stops at field validation.
+	if err := w.WriteField("language", "en"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := make([]byte, limit+1)
+	copy(data, body.Bytes())
+	for _, tt := range []struct {
+		name    string
+		size    int
+		chunked bool
+		want    string
+	}{
+		{"fixed exact", limit, false, "missing model"},
+		{"fixed over", limit + 1, false, "exceeds 26 MiB"},
+		{"chunked exact", limit, true, "missing model"},
+		{"chunked over", limit + 1, true, "request body too large"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(data[:tt.size]))
+			r.Header.Set("Content-Type", w.FormDataContentType())
+			if tt.chunked {
+				r.ContentLength = -1
+				r.TransferEncoding = []string{"chunked"}
+			}
+			var a app
+			resp := a.transcribe(t.Context(), r, false)
+			e, ok := resp.(*errs.Error)
+			if !ok || e.HTTPStatus() != http.StatusBadRequest || !strings.Contains(e.Message, tt.want) {
+				t.Errorf("got %v, want 400 containing %q", resp, tt.want)
+			}
+		})
+	}
+}
 
 func TestParseWhisperOptions(t *testing.T) {
 	form := url.Values{

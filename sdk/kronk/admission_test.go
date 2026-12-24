@@ -275,50 +275,35 @@ func newStreamTestKronk() *Kronk {
 }
 
 func TestStreamCancellationWaitsForSource(t *testing.T) {
-	for _, api := range []string{"chat", "responses"} {
-		t.Run(api, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				krn := newStreamTestKronk()
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				source := make(chan int, streamChBuffer+1)
-				for i := range cap(source) {
-					source <- i
-				}
-				start := func(*model.Model) (<-chan int, error) { return source, nil }
-				ef := func(error) int { return -1 }
-				var out <-chan int
-				var err error
-				if api == "chat" {
-					out, err = streaming(ctx, krn, start, ef)
-				} else {
-					p := streamProcessor[int, int]{
-						Start:    func() []int { return make([]int, streamChBuffer+1) },
-						Process:  func(i int) []int { return []int{i} },
-						Complete: func() []int { return nil },
-					}
-					out, err = streamingWith(ctx, krn, start, p, ef)
-				}
-				if err != nil {
-					t.Fatal(err)
-				}
-				synctest.Wait()
-				cancel()
-				synctest.Wait()
-				<-out
-				synctest.Wait()
-				if krn.ActiveStreams() != 1 || len(krn.admissionCh) != 1 {
-					t.Error("admission released before producer cleanup")
-				}
-				close(source)
-				for range out {
-				}
-				if len(source) != 0 || krn.ActiveStreams() != 0 || len(krn.admissionCh) != 0 {
-					t.Error("output closed before draining source and releasing admission")
-				}
-			})
-		})
-	}
+	synctest.Test(t, func(t *testing.T) {
+		krn := newStreamTestKronk()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		source := make(chan int, streamChBuffer+1)
+		for i := range cap(source) {
+			source <- i
+		}
+		start := func(*model.Model) (<-chan int, error) { return source, nil }
+		ef := func(error) int { return -1 }
+		out, err := streaming(ctx, krn, start, ef)
+		if err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		<-out
+		synctest.Wait()
+		if krn.ActiveStreams() != 1 || len(krn.admissionCh) != 1 {
+			t.Error("admission released before producer cleanup")
+		}
+		close(source)
+		for range out {
+		}
+		if len(source) != 0 || krn.ActiveStreams() != 0 || len(krn.admissionCh) != 0 {
+			t.Error("output closed before draining source and releasing admission")
+		}
+	})
 }
 
 func TestStreamingStartupPanicReleasesAdmission(t *testing.T) {

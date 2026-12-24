@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/ardanlabs/kronk/sdk/tools/models"
@@ -35,6 +38,106 @@ func TestStreamIncludeUsage(t *testing.T) {
 			if got := streamIncludeUsage(tt.d, tt.defaultVal); got != tt.want {
 				t.Errorf("streamIncludeUsage: got %t, want %t", got, tt.want)
 			}
+		})
+	}
+}
+
+func TestChatStreamBooleans(t *testing.T) {
+	usage := model.Usage{PromptTokens: 11, CompletionTokens: 7, TotalTokens: 18}
+	for _, tt := range []struct {
+		value any
+		want  bool
+	}{
+		{true, true}, {"true", true}, {"1", true}, {"T", true}, {"", true},
+		{false, false}, {"false", false}, {"0", false}, {"F", false},
+	} {
+		d := model.D{"stream": tt.value, "stream_options": model.D{"include_usage": tt.value}}
+		if got := streamRequested(d); got != tt.want {
+			t.Errorf("stream %v: got %t, want %t", tt.value, got, tt.want)
+		}
+		for _, fallback := range []bool{false, true} {
+			ch := make(chan model.ChatResponse, 2)
+			ch <- model.ChatResponse{Choices: []model.Choice{{FinishReasonPtr: new(model.FinishReasonStop)}}}
+			if tt.want {
+				ch <- model.ChatResponse{Choices: []model.Choice{}, Usage: &usage}
+			}
+			close(ch)
+			w := httptest.NewRecorder()
+			var krn Kronk
+			if _, err := krn.writeChatStream(t.Context(), w, ch, streamIncludeUsage(d, fallback)); err != nil {
+				t.Fatalf("include_usage %v, default %t: %v", tt.value, fallback, err)
+			}
+			if got := w.Header().Get("Content-Type"); got != "text/event-stream" {
+				t.Errorf("Content-Type: got %q, want text/event-stream", got)
+			}
+			frames := strings.Split(w.Body.String(), "\n\n")
+			if frames[len(frames)-2] != "data: [DONE]" || strings.Contains(frames[0], `"usage":null`) != tt.want {
+				t.Fatalf("include_usage %v, default %t: unexpected frames %q", tt.value, fallback, frames)
+			}
+			if tt.want {
+				var trailer model.ChatResponse
+				if err := json.Unmarshal([]byte(strings.TrimPrefix(frames[1], "data: ")), &trailer); err != nil {
+					t.Fatal(err)
+				}
+				if trailer.Usage == nil || *trailer.Usage != usage || len(trailer.Choices) != 0 {
+					t.Errorf("trailer: got %+v, want empty choices and %+v", trailer, usage)
+				}
+			}
+		}
+	}
+}
+
+func TestChatStreamIncomplete(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		finish bool
+		cause  error
+	}{
+		{"after text", false, nil},
+		{"before usage", true, nil},
+		{"deadline after text", false, context.DeadlineExceeded},
+		{"deadline before usage", true, context.DeadlineExceeded},
+		{"disconnect", false, context.Canceled},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				ch := make(chan model.ChatResponse)
+				w := httptest.NewRecorder()
+				done := make(chan error, 1)
+				go func() {
+					var krn Kronk
+					_, err := krn.writeChatStream(ctx, w, ch, tt.finish)
+					done <- err
+				}()
+				ch <- model.ChatResponse{Choices: []model.Choice{{Delta: &model.ResponseMessage{Content: "partial"}}}}
+				if tt.finish {
+					ch <- model.ChatResponse{Choices: []model.Choice{{FinishReasonPtr: new(model.FinishReasonLength)}}}
+				}
+				synctest.Wait()
+				switch tt.cause {
+				case context.DeadlineExceeded:
+					synctest.Sleep(time.Second)
+				case context.Canceled:
+					cancel()
+				}
+				close(ch)
+				err := <-done
+				if !errors.Is(err, ErrResponseCommitted) || (tt.cause != nil && !errors.Is(err, tt.cause)) {
+					t.Fatalf("got %v, want committed failure with cause %v", err, tt.cause)
+				}
+				body := w.Body.String()
+				if errors.Is(tt.cause, context.Canceled) {
+					if strings.Contains(body, "[DONE]") || strings.Contains(body, `"error"`) {
+						t.Errorf("unexpected write after disconnect: %q", body)
+					}
+					return
+				}
+				if !strings.Contains(body, `data: {"error":`) || !strings.HasSuffix(body, "data: [DONE]\n\n") {
+					t.Errorf("got %q, want error followed by [DONE]", body)
+				}
+			})
 		})
 	}
 }

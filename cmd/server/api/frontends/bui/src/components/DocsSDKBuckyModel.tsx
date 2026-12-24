@@ -46,9 +46,7 @@ export default function DocsSDKBuckyModel() {
               <pre className="code-block">
                 <code>func Decode(ctx context.Context, r io.Reader) ([]float32, error)</code>
               </pre>
-              <p className="doc-description">Decode reads audio in any format the bucky SDK supports and returns the 16 kHz mono float32 PCM that Transcribe expects.</p>
-              <p className="doc-description">WAV, MP3, and FLAC are decoded in-process by the upstream github.com/ardanlabs/bucky/pkg/audio package. Anything else (WebM / Opus, MP4 / AAC, OGG, M4A, ...) is transcoded to WAV by shelling out to ffmpeg via sdk/tools/ffmpeg. ffmpeg is located once on first use and reused for the lifetime of the process.</p>
-              <p className="doc-description">When ffmpeg is not installed or the transcode fails, Decode returns an error that wraps audio.ErrUnsupportedFormat so callers that already match the upstream sentinel keep working and the user-visible error category remains "unsupported format".</p>
+              <p className="doc-description">Decode reads WAV, MP3 and FLAC in process and uses ffmpeg for other formats. It returns at most 26,214,400 samples of 16 kHz mono float32 PCM. Malformed and oversized audio wrap audio.ErrUnsupportedFormat.</p>
             </div>
 
             <div className="doc-section" id="func-decodechannels">
@@ -56,8 +54,7 @@ export default function DocsSDKBuckyModel() {
               <pre className="code-block">
                 <code>func DecodeChannels(ctx context.Context, r io.Reader) ([][]float32, error)</code>
               </pre>
-              <p className="doc-description">DecodeChannels reads audio in any format the bucky SDK supports and returns one 16 kHz mono float32 PCM slice per source channel, ready for channel-separated (per-speaker) transcription. Mono input yields a one-element result.</p>
-              <p className="doc-description">Native formats (WAV, FLAC, MP3) are decoded in-process via audio.DecodeRaw, which preserves the source channel layout: each channel is de-interleaved with audio.SplitChannels and resampled to 16 kHz with audio.ResampleLinear. Anything that requires ffmpeg (WebM / Opus, MP4 / AAC, OGG, M4A, ...) is downmixed to a single mono channel by the transcode, so such inputs also return a one-element result.</p>
+              <p className="doc-description">DecodeChannels preserves source channels for WAV, MP3 and FLAC. Other formats are downmixed to mono by ffmpeg. Decode's 16 kHz sample limit applies to the sum of the returned channels.</p>
             </div>
 
             <div className="doc-section" id="func-langid">

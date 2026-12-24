@@ -1,6 +1,8 @@
 package chatapi_test
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
 	"net/http"
 	"strings"
@@ -11,6 +13,64 @@ import (
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/errs"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/security/auth"
 )
+
+// speechSamples checks the complete WAV, including chunks after the samples.
+func speechSamples(wav []byte) []byte {
+	le := binary.LittleEndian
+	if len(wav) < 12 || string(wav[:4]) != "RIFF" || string(wav[8:12]) != "WAVE" || int(le.Uint32(wav[4:])) != len(wav)-8 {
+		return nil
+	}
+	var samples []byte
+	var format bool
+	for chunks := wav[12:]; len(chunks) > 0; {
+		if len(chunks) < 8 {
+			return nil
+		}
+		n := int(le.Uint32(chunks[4:]))
+		padded := n + n%2
+		if padded > len(chunks)-8 {
+			return nil
+		}
+		data := chunks[8 : 8+n]
+		switch string(chunks[:4]) {
+		case "fmt ":
+			if n < 16 || le.Uint16(data) != 1 || le.Uint16(data[2:]) != 1 || le.Uint32(data[4:]) != 24000 || le.Uint16(data[14:]) != 16 {
+				return nil
+			}
+			format = true
+		case "data":
+			if !format || samples != nil || n == 0 || n%2 != 0 {
+				return nil
+			}
+			samples = data
+		}
+		chunks = chunks[8+padded:]
+	}
+	return samples
+}
+
+func TestSpeechSamples(t *testing.T) {
+	const format = "WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\xc0\x5d\x00\x00\x80\xbb\x00\x00\x02\x00\x10\x00"
+	const metadata = "JUNK\x03\x00\x00\x00abc\x00"
+	const pcm = "\x00\x80\xff\x7f"
+	const data = "data\x04\x00\x00\x00" + pcm
+	for _, tc := range []struct{ name, chunks, want string }{
+		{"padded metadata", metadata + data + metadata, pcm},
+		{"missing data", metadata, ""},
+		{"odd PCM", "data\x03\x00\x00\x00abc\x00", ""},
+		{"truncated header", "dat", ""},
+		{"truncated data", data[:len(data)-1], ""},
+		{"missing pad", data + metadata[:len(metadata)-1], ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := format + tc.chunks
+			wav := binary.LittleEndian.AppendUint32([]byte("RIFF"), uint32(len(body)))
+			if got := speechSamples(append(wav, body...)); !bytes.Equal(got, []byte(tc.want)) {
+				t.Errorf("samples: got %x, want %x", got, tc.want)
+			}
+		})
+	}
+}
 
 func Test_API_SpeechContracts(t *testing.T) {
 	test := apitest.NewWithModelConfig(t, "Test_API_SpeechContracts", "testdata/model_config.yaml")
@@ -149,7 +209,7 @@ func Test_API_SpeechContracts(t *testing.T) {
 			}
 			table = append(table, apitest.Table{
 				Name: format, URL: "/v1/audio/speech", Method: http.MethodPost, Token: token,
-				RawBody:    []byte(fmt.Sprintf(`{"model":"test/missing","input":"Hello","voice":"default","response_format":%q}`, format)),
+				RawBody:    fmt.Appendf(nil, `{"model":"test/missing","input":"Hello","voice":"default","response_format":%q}`, format),
 				StatusCode: status, GotResp: &errs.Error{}, ResponseCmpFunc: jsonContentType,
 				CmpFunc: func(got, _ any) string {
 					g := got.(*errs.Error)

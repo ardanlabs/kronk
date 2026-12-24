@@ -155,25 +155,33 @@ func chatStreamOptionsQwen3(tokens map[string]string) []apitest.Table {
 }
 
 func validateChatStreamOptions(events []json.RawMessage, includeUsage bool) string {
+	var first model.ChatResponse
+	if len(events) == 0 || json.Unmarshal(events[0], &first) != nil || first.Model != qwen3ModelID {
+		return "missing or unexpected model"
+	}
 	if includeUsage {
 		return validateChatUsageStreamReasoning(events, false)
 	}
+	return validateChatChoices(events)
+}
+
+func validateChatChoices(events []json.RawMessage) string {
 	if len(events) == 0 {
 		return "missing chat stream"
 	}
-	var id string
+	var first model.ChatResponse
 	for i, data := range events {
 		var chunk model.ChatResponse
 		if err := json.Unmarshal(data, &chunk); err != nil {
 			return err.Error()
 		}
-		if chunk.Usage != nil || len(chunk.Choices) != 1 {
-			return "include_usage=false requires one choice and no usage in every chunk"
+		if chunk.Usage != nil || len(chunk.Choices) != 1 || chunk.Choices[0].Index != 0 {
+			return "expected a single choice at index zero and no usage"
 		}
 		if i == 0 {
-			id = chunk.ID
+			first = chunk
 		}
-		if id == "" || chunk.ID != id || chunk.Model != qwen3ModelID {
+		if first.ID == "" || first.Model == "" || chunk.ID != first.ID || chunk.Model != first.Model {
 			return "invalid or changed stream identity"
 		}
 		finished := chunk.Choices[0].FinishReason() != ""
@@ -201,6 +209,8 @@ func TestChatStreamOptions(t *testing.T) {
 	}{
 		{name: "no usage", chunks: []model.ChatResponse{delta, terminal}},
 		{name: "one token zero throughput", chunks: []model.ChatResponse{delta, terminal, footer}, usage: true},
+		{name: "usage early finish", chunks: []model.ChatResponse{terminal, terminal, footer}, usage: true, wantErr: true},
+		{name: "usage changed identity", chunks: []model.ChatResponse{delta, {ID: "other", Model: qwen3ModelID, Choices: delta.Choices}, terminal, footer}, usage: true, wantErr: true},
 		{name: "multiple tokens zero throughput", chunks: []model.ChatResponse{delta, terminal, twoTokenFooter}, usage: true, wantErr: true},
 		{name: "missing usage", chunks: []model.ChatResponse{delta, terminal}, usage: true, wantErr: true},
 		{name: "unexpected usage", chunks: []model.ChatResponse{delta, terminal, footer}, wantErr: true},

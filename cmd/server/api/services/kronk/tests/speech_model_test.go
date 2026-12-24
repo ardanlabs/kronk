@@ -5,7 +5,6 @@ package chatapi_test
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -34,7 +33,7 @@ func Test_API_SpeechModels(t *testing.T) {
 		"ggml-org/Kokoro-82M-F32", "ggml-org/tiny-voca-F32",
 	} {
 		t.Run(id, func(t *testing.T) {
-			var wav []byte
+			var wav, samples []byte
 			var table []apitest.Table
 			for _, format := range formats {
 				// Ignored controls must not alter the SDK's conditioning or limits.
@@ -53,7 +52,7 @@ func Test_API_SpeechModels(t *testing.T) {
 					RawBody: []byte(body), StatusCode: http.StatusOK,
 					ResponseCmpFunc: func(header http.Header, audio []byte) string {
 						if format == "pcm" {
-							if header.Get("Content-Type") != "audio/pcm" || len(wav) <= 44 || !bytes.Equal(audio, wav[44:]) {
+							if header.Get("Content-Type") != "audio/pcm" || len(samples) == 0 || !bytes.Equal(audio, samples) {
 								return "PCM response does not match the WAV samples"
 							}
 							return ""
@@ -82,20 +81,19 @@ func Test_API_SpeechModels(t *testing.T) {
 								decode := exec.CommandContext(t.Context(), "ffmpeg", "-v", "error", "-i", "pipe:0", "-f", "s16le", "pipe:1")
 								decode.Stdin = bytes.NewReader(audio)
 								pcm, err := decode.Output()
-								if err != nil || len(wav) <= 44 || !bytes.Equal(pcm, wav[44:]) {
+								if err != nil || len(samples) == 0 || !bytes.Equal(pcm, samples) {
 									return fmt.Sprintf("FLAC changed original WAV samples: %v", err)
 								}
 							}
 							return ""
 						}
-						if header.Get("Content-Type") != "audio/wav" || len(audio) <= 44 || string(audio[:4]) != "RIFF" || string(audio[8:12]) != "WAVE" ||
-							binary.LittleEndian.Uint16(audio[20:22]) != 1 || binary.LittleEndian.Uint16(audio[22:24]) != 1 ||
-							binary.LittleEndian.Uint32(audio[24:28]) != 24000 || binary.LittleEndian.Uint16(audio[34:36]) != 16 ||
-							binary.LittleEndian.Uint32(audio[40:44]) != uint32(len(audio)-44) {
+						pcm := speechSamples(audio)
+						if header.Get("Content-Type") != "audio/wav" || pcm == nil {
 							return "response is not complete 24 kHz PCM16 mono WAV"
 						}
 						if format == "" {
 							wav = bytes.Clone(audio)
+							samples = bytes.Clone(pcm)
 						} else if !bytes.Equal(audio, wav) {
 							return "explicit WAV differs from the default response"
 						}

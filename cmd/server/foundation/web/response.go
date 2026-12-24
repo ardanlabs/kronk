@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 )
 
 // NoResponse tells the Respond function to not respond to the request. In these
@@ -84,6 +86,8 @@ func Respond(ctx context.Context, w http.ResponseWriter, resp Encoder) error {
 
 	data, contentType, err := resp.Encode()
 	if err != nil {
+		span.SetAttributes(attribute.Int("status", http.StatusInternalServerError))
+		span.SetStatus(codes.Error, "encode failed")
 		w.WriteHeader(http.StatusInternalServerError)
 		return fmt.Errorf("respond: encode: %w", err)
 	}
@@ -91,7 +95,12 @@ func Respond(ctx context.Context, w http.ResponseWriter, resp Encoder) error {
 	w.Header().Set("Content-Type", contentType)
 	w.WriteHeader(statusCode)
 
-	if _, err := w.Write(data); err != nil {
+	n, err := w.Write(data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		span.SetStatus(codes.Error, "write failed")
 		return fmt.Errorf("respond: write: %w", err)
 	}
 

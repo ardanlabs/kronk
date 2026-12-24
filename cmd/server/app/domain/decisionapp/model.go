@@ -34,11 +34,23 @@ type orderedField struct {
 
 type orderedObject []orderedField
 
+// Count the root object and every nested object or array. Decoder.Token
+// doesn't enforce the nesting limit used by the full JSON scanner.
+const maxDecisionDepth = 128
+
 func decodeDecisionRequest(r io.Reader) (decisionRequest, error) {
 	dec := json.NewDecoder(r)
 	dec.UseNumber()
 
-	value, err := decodeOrderedValue(dec)
+	root, err := dec.Token()
+	if err != nil {
+		return decisionRequest{}, fmt.Errorf("decode decision request: %w", err)
+	}
+	if root != json.Delim('{') {
+		return decisionRequest{}, fmt.Errorf("decision request must be a JSON object")
+	}
+
+	object, err := decodeOrderedObject(dec, 1)
 	if err != nil {
 		return decisionRequest{}, fmt.Errorf("decode decision request: %w", err)
 	}
@@ -48,11 +60,6 @@ func decodeDecisionRequest(r io.Reader) (decisionRequest, error) {
 			return decisionRequest{}, fmt.Errorf("decode decision request: multiple JSON values")
 		}
 		return decisionRequest{}, fmt.Errorf("decode decision request: %w", err)
-	}
-
-	object, ok := value.(orderedObject)
-	if !ok {
-		return decisionRequest{}, fmt.Errorf("decision request must be a JSON object")
 	}
 
 	modelValue, exists := objectField(object, "model")
@@ -80,20 +87,9 @@ func decodeDecisionRequest(r io.Reader) (decisionRequest, error) {
 			return decisionRequest{}, fmt.Errorf("images must be an array of base64 strings or data URLs")
 		}
 		for i, value := range values {
-			encoded, ok := value.(string)
-			if !ok {
-				return decisionRequest{}, fmt.Errorf("images[%d] must be a base64 string or data URL", i)
-			}
-			if strings.HasPrefix(encoded, "data:") {
-				header, data, found := strings.Cut(encoded, ";base64,")
-				if !found || !strings.HasPrefix(header, "data:image/") {
-					return decisionRequest{}, fmt.Errorf("images[%d] must be an image base64 data URL", i)
-				}
-				encoded = data
-			}
-			image, err := base64.StdEncoding.DecodeString(encoded)
-			if err != nil || len(image) == 0 {
-				return decisionRequest{}, fmt.Errorf("images[%d] must contain nonempty base64 image data", i)
+			image, err := decodeDecisionMedia(value, "image/")
+			if err != nil {
+				return decisionRequest{}, fmt.Errorf("images[%d]: %w", i, err)
 			}
 			images = append(images, image)
 		}
@@ -251,7 +247,26 @@ func decodeQuestion(id string, value any) (decisionQuestion, error) {
 	}
 }
 
-func decodeOrderedValue(dec *json.Decoder) (any, error) {
+func decodeOrderedObject(dec *json.Decoder, depth int) (orderedObject, error) {
+	var object orderedObject
+	for dec.More() {
+		name, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		value, err := decodeOrderedValue(dec, depth)
+		if err != nil {
+			return nil, err
+		}
+		object = append(object, orderedField{Name: name.(string), Value: value})
+	}
+	if _, err := dec.Token(); err != nil {
+		return nil, err
+	}
+	return object, nil
+}
+
+func decodeOrderedValue(dec *json.Decoder, depth int) (any, error) {
 	token, err := dec.Token()
 	if err != nil {
 		return nil, err
@@ -261,30 +276,18 @@ func decodeOrderedValue(dec *json.Decoder) (any, error) {
 	if !ok {
 		return token, nil
 	}
+	if depth >= maxDecisionDepth {
+		return nil, fmt.Errorf("JSON nesting exceeds %d levels", maxDecisionDepth)
+	}
 
 	switch delim {
 	case '{':
-		var object orderedObject
-		for dec.More() {
-			name, err := dec.Token()
-			if err != nil {
-				return nil, err
-			}
-			value, err := decodeOrderedValue(dec)
-			if err != nil {
-				return nil, err
-			}
-			object = append(object, orderedField{Name: name.(string), Value: value})
-		}
-		if _, err := dec.Token(); err != nil {
-			return nil, err
-		}
-		return object, nil
+		return decodeOrderedObject(dec, depth+1)
 
 	case '[':
 		var array []any
 		for dec.More() {
-			value, err := decodeOrderedValue(dec)
+			value, err := decodeOrderedValue(dec, depth+1)
 			if err != nil {
 				return nil, err
 			}

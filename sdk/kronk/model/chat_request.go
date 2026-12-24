@@ -26,7 +26,11 @@ var ErrInvalidRequest = errors.New("validate-document: invalid request")
 // the chat pipeline. Downstream functions use copy-on-write when they need to
 // modify individual message maps.
 func (m *Model) validateOwnedDocument(ctx context.Context, d D) (Params, D, error) {
-	params, err := m.prepareChatDocument(ctx, d)
+	return m.prepareOwnedDocument(ctx, d, false)
+}
+
+func (m *Model) prepareOwnedDocument(ctx context.Context, d D, validated bool) (Params, D, error) {
+	params, err := m.chatDocumentParams(ctx, d, validated)
 	if err != nil {
 		return Params{}, nil, err
 	}
@@ -38,13 +42,21 @@ func (m *Model) validateOwnedDocument(ctx context.Context, d D) (Params, D, erro
 	return params, d, nil
 }
 
-// prepareChatDocument applies the same template and parameter defaults to
-// owned documents for generation and token counting.
 func (m *Model) prepareChatDocument(ctx context.Context, d D) (Params, error) {
+	return m.chatDocumentParams(ctx, d, false)
+}
+
+// chatDocumentParams applies the same template and parameter defaults to
+// owned documents for generation and token counting. Normalization checks the
+// merged kwargs and only promotes enable_thinking, which parseParams validates.
+func (m *Model) chatDocumentParams(ctx context.Context, d D, validated bool) (Params, error) {
 	if err := normalizeChatTemplateKwargs(d, m.cfg.ChatTemplateKwargs); err != nil {
 		return Params{}, err
 	}
 
+	if validated {
+		return m.resolveChatParams(ctx, d)
+	}
 	return m.validateDocument(ctx, d)
 }
 
@@ -109,6 +121,10 @@ func (m *Model) validateDocument(ctx context.Context, d D) (Params, error) {
 	if err := ValidateChatRequest(d); err != nil {
 		return Params{}, err
 	}
+	return m.resolveChatParams(ctx, d)
+}
+
+func (m *Model) resolveChatParams(ctx context.Context, d D) (Params, error) {
 	applyToolChoice(d)
 
 	p, err := m.parseParams(ctx, d)

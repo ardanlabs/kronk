@@ -384,23 +384,30 @@ func parseFloat32(fieldName string, val any) (float32, error) {
 	return result, nil
 }
 
+// NSeqMax bounds a native batch, not the items retained across batches for
+// one embedding or reranking request.
+const maxSequenceItems = 2048
+
 func sequenceStrings(field string, value any) ([]string, error) {
-	var texts []string
-	switch v := value.(type) {
-	case []string:
-		texts = v
-	case []any:
-		texts = make([]string, len(v))
-		for i, item := range v {
-			text, ok := item.(string)
-			if !ok {
-				return nil, fmt.Errorf("%w: %s[%d] is not a string", ErrInvalidRequest, field, i)
-			}
-			texts[i] = text
-		}
-	}
-	if len(texts) == 0 {
+	texts, _ := value.([]string)
+	items, _ := value.([]any)
+	n := len(texts) + len(items)
+	if n == 0 {
 		return nil, fmt.Errorf("%w: %s requires at least one string", ErrInvalidRequest, field)
+	}
+	if n > maxSequenceItems {
+		return nil, fmt.Errorf("%w: %s exceeds %d items", ErrInvalidRequest, field, maxSequenceItems)
+	}
+	if texts != nil {
+		return texts, nil
+	}
+	texts = make([]string, n)
+	for i, item := range items {
+		text, ok := item.(string)
+		if !ok {
+			return nil, fmt.Errorf("%w: %s[%d] is not a string", ErrInvalidRequest, field, i)
+		}
+		texts[i] = text
 	}
 	return texts, nil
 }

@@ -365,7 +365,7 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func (krn *Kronk) ChatStreaming(ctx context.Context, d model.D) (&lt;-chan model.ChatResponse, error)</code>
               </pre>
-              <p className="doc-description">ChatStreaming streams a chat response using the same NSeqMax sequence slots as Chat. When stream_options.include_usage is true, the terminal choice is followed by a usage response with an empty Choices slice.</p>
+              <p className="doc-description">ChatStreaming streams a chat response using the same NSeqMax sequence slots as Chat. When stream_options.include_usage is true, the terminal choice is followed by a usage response with an empty Choices slice. Drain the channel to close or cancel ctx if you stop reading early. To reuse the slot immediately, wait for the channel to close after cancellation; admission is released only after the model finishes cleanup.</p>
             </div>
 
             <div className="doc-section" id="method-kronk-chatstreaminghttp">
@@ -497,7 +497,8 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func (krn *Kronk) ResponseStreaming(ctx context.Context, d model.D) (&lt;-chan ResponseStreamEvent, error)</code>
               </pre>
-              <p className="doc-description">ResponseStreaming streams Responses API events using the same NSeqMax sequence slots as Chat.</p>
+              <p className="doc-description">ResponseStreaming streams Responses API events using the same NSeqMax sequence slots as Chat. Drain the channel to close or cancel ctx if you stop reading early. For immediate slot reuse, wait for the channel to close after cancellation; admission is held until model cleanup finishes.</p>
+              <p className="doc-description">A response ends with response.completed, response.incomplete, or response.failed (generation failed or no finish reason; see Response.Error). Forwarding failures may instead emit an error event with a top-level Message. Closure without a terminal event means the stream was interrupted.</p>
             </div>
 
             <div className="doc-section" id="method-kronk-responsestreaminghttp">
@@ -505,7 +506,7 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func (krn *Kronk) ResponseStreamingHTTP(ctx context.Context, w http.ResponseWriter, d model.D) (ResponseResponse, error)</code>
               </pre>
-              <p className="doc-description">ResponseStreamingHTTP writes a Responses API result as JSON or server-sent events. It shares the model's NSeqMax sequence slots with Chat.</p>
+              <p className="doc-description">ResponseStreamingHTTP writes a Responses API result as JSON or server-sent events. It shares the model's NSeqMax sequence slots with Chat. A response.failed event carries a generation failure in response.error and is a valid result, not an HTTP error. A forwarding failure may send an error event with a top-level message. That event or EOF before a terminal event returns an error wrapping ErrResponseCommitted; the stream was interrupted.</p>
             </div>
 
             <div className="doc-section" id="method-kronk-speech">

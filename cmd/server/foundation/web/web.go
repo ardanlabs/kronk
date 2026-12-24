@@ -14,6 +14,7 @@ import (
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -78,13 +79,14 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// then if the Origin value is in the list, set the
 		// Access-Control-Allow-Origin value to the same value as the Origin.
 
+		// Only a leading wildcard makes the first match unconditional.
+		if len(a.origins) > 0 && a.origins[0] != "*" {
+			w.Header().Add("Vary", "Origin")
+		}
 		reqOrigin := r.Header.Get("Origin")
 		for _, origin := range a.origins {
 			if origin == "*" || origin == reqOrigin {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
-				if origin != "*" {
-					w.Header().Add("Vary", "Origin")
-				}
 				break
 			}
 		}
@@ -158,7 +160,7 @@ func (a *App) handle(handlerFunc HandlerFunc, mw ...MidFunc) http.HandlerFunc {
 
 	h := func(w http.ResponseWriter, r *http.Request) {
 		ctx := setTracer(r.Context(), otel.GetTracerProvider().Tracer(""))
-		ctx = setWriter(ctx, w)
+		ctx, state := trackResponse(ctx, w)
 
 		spanName := fmt.Sprintf("%s %s", r.Method, r.URL.Path)
 		ctx, span := otel.GetTracerProvider().Tracer("").Start(ctx, spanName)
@@ -174,11 +176,17 @@ func (a *App) handle(handlerFunc HandlerFunc, mw ...MidFunc) http.HandlerFunc {
 		otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(w.Header()))
 
 		resp := handlerFunc(ctx, r)
-
-		if err := Respond(ctx, w, resp); err != nil {
+		err := Respond(ctx, w, resp)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "response delivery failed")
 			a.log(ctx, "web-respond", "ERROR", err)
-			return
 		}
+
+		for _, complete := range state.complete {
+			complete(err)
+		}
+		state.complete = nil
 	}
 
 	return h
@@ -190,53 +198,16 @@ func (a *App) RawHandlerFunc(method string, group string, path string, rawHandle
 	handlerFunc := func(ctx context.Context, r *http.Request) Encoder {
 		r = r.WithContext(ctx)
 		rawHandlerFunc(GetWriter(ctx), r)
-		return nil
+		return NewNoResponse()
 	}
-
-	handlerFunc = wrapMiddleware(mw, handlerFunc)
-	handlerFunc = wrapMiddleware(a.mw, handlerFunc)
-
-	h := func(w http.ResponseWriter, r *http.Request) {
-		ctx := setTracer(r.Context(), otel.GetTracerProvider().Tracer(""))
-		ctx = setWriter(ctx, w)
-
-		spanName := fmt.Sprintf("%s %s", r.Method, r.URL.Path)
-		ctx, span := otel.GetTracerProvider().Tracer("").Start(ctx, spanName)
-		defer span.End()
-
-		traceID := trace.SpanFromContext(ctx).SpanContext().TraceID().String()
-		if traceID == defaultTraceID {
-			traceID = uuid.New().String()
-		}
-
-		ctx = setTraceID(ctx, traceID)
-
-		otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(w.Header()))
-
-		resp := handlerFunc(ctx, r)
-		if resp == nil {
-			return
-		}
-
-		if err := Respond(ctx, w, resp); err != nil {
-			a.log(ctx, "web-respond", "ERROR", err)
-		}
-	}
-
-	finalPath := path
-	if group != "" {
-		finalPath = "/" + group + path
-	}
-	finalPath = fmt.Sprintf("%s %s", method, finalPath)
-
-	a.mux.HandleFunc(finalPath, h)
+	a.HandlerFunc(method, group, path, handlerFunc, mw...)
 }
 
 // FileServerReact starts a file server based on the specified file system and
 // directory inside that file system for a statically built react webapp.
 func (a *App) FileServerReact(static embed.FS, dir string, path string, apiPrefixes []string) error {
 	fileMatcher := regexp.MustCompile(`\.[a-zA-Z]*$`)
-	apiMatcher := regexp.MustCompile(`^/(` + joinPrefixes(apiPrefixes) + `)(/|$)`)
+	apiMatcher := regexp.MustCompile(`^/(` + strings.Join(apiPrefixes, "|") + `)(/|$)`)
 
 	fSys, err := fs.Sub(static, dir)
 	if err != nil {
@@ -271,18 +242,6 @@ func (a *App) FileServerReact(static embed.FS, dir string, path string, apiPrefi
 	a.mux.HandleFunc(fmt.Sprintf("GET %s", path), h)
 
 	return nil
-}
-
-func joinPrefixes(prefixes []string) string {
-	if len(prefixes) == 0 {
-		return ""
-	}
-	var result strings.Builder
-	result.WriteString(prefixes[0])
-	for _, p := range prefixes[1:] {
-		result.WriteString("|" + p)
-	}
-	return result.String()
 }
 
 // FileServer starts a file server based on the specified file system and

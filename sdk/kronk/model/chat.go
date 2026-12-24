@@ -83,6 +83,7 @@ func collectChatResponse(ctx context.Context, ch <-chan ChatResponse) (ChatRespo
 // When stream_options.include_usage is true, the terminal choice is followed
 // by a usage response with an empty Choices slice.
 // Validation failures are returned before a response channel is created.
+// Drain the channel to close or cancel ctx when you stop reading early.
 func (m *Model) ChatStreaming(ctx context.Context, d D) (<-chan ChatResponse, error) {
 	return m.chatStreaming(ctx, d, true)
 }
@@ -99,7 +100,9 @@ func (m *Model) chatStreaming(ctx context.Context, d D, streaming bool) (out <-c
 		return nil, fmt.Errorf("chat: %w", err)
 	}
 
-	var prepared preparedChat
+	// Only Chat validates before checking model availability. Direct
+	// ChatStreaming calls still need validation on the owned snapshot.
+	prepared := preparedChat{validated: !streaming}
 	defer func() {
 		if out != nil {
 			return
@@ -173,6 +176,7 @@ func (m *Model) chatStreaming(ctx context.Context, d D, streaming bool) (out <-c
 }
 
 type preparedChat struct {
+	validated  bool
 	d          D
 	imcRequest D
 	object     string
@@ -193,7 +197,7 @@ func (m *Model) prepareChat(ctx context.Context, d D, streaming bool, requestSta
 	request := d
 	d = d.Clone()
 
-	params, d, err := m.validateOwnedDocument(ctx, d)
+	params, d, err := m.prepareOwnedDocument(ctx, d, prepared.validated)
 	if err != nil {
 		return err
 	}

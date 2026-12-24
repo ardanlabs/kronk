@@ -14,6 +14,7 @@ const (
 	tracerKey ctxKey = iota + 1
 	writerKey
 	traceIDKey
+	responseKey
 )
 
 const defaultTraceID = "00000000000000000000000000000000"

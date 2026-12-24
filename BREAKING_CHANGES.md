@@ -24,6 +24,7 @@
   - [Malina Upscaler Unload](#v1335-malina-upscaler-unload)
   - [Tool Choice and Responses Output](#v1335-tool-choice-and-responses-output)
   - [Prompt and Sampling Controls](#v1335-prompt-and-sampling-controls)
+  - [Inference Limits and Stream Completion](#v1335-inference-limits-and-stream-completion)
 - [v1.33.4](#v1334)
   - [IMC Rollback Forks](#v1334-imc-rollback-forks)
   - [Dedicated GPU Memory Budget](#v1334-dedicated-gpu-memory-budget)
@@ -345,6 +346,29 @@ conversation history. Mixed top-level input no longer drops items silently.
 disable the window. Adaptive-P now makes the final token selection when
 enabled. Set `adaptive_p_target` to `0` to use the ordinary sampler. Regenerate
 seeded baselines that used either setting.
+
+### v1.33.5: Inference Limits and Stream Completion
+
+Send one JSON object per request. Remove trailing data and send exact positive
+integers for `dimensions` and `top_n`. Chat, Responses, Messages and Decision
+JSON bodies are limited to 64 MiB; embeddings, reranking, tokenization and
+image generation to 8 MiB. Flatten Decision requests deeper than 128 levels.
+
+Split embedding and reranking batches above 2,048 items. Embedding results
+also have a limit of 4,194,304 vector values per request. These batch limits
+apply to both HTTP and the SDK.
+
+Split audio above 26,214,400 decoded 16 kHz samples across returned channels.
+Resize extreme-aspect-ratio image inputs locally if resizing would exceed
+256 MiB of temporary storage. Include all multipart overhead and trailing
+bytes when checking the 26 MiB request limit for audio and image uploads.
+
+Use JSON booleans for `stream` and `stream_options.include_usage`. Accepted
+boolean strings now select the same output as their boolean equivalents.
+Handle JSON errors before the first image event, including admission timeouts
+(HTTP 429). Treat an interrupted stream as a failure. Responses SDK HTTP
+callers now receive a committed error on premature EOF or forwarding failure;
+check the returned status separately for a delivered `response.failed` event.
 
 ## v1.33.4
 

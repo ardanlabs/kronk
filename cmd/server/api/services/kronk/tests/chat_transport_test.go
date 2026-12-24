@@ -23,7 +23,7 @@ import (
 
 // These cases deliberately share each model/configuration with the surrounding
 // API group. Only the peer-survival case needs a separate two-slot profile.
-func chatTransport(t *testing.T, test *apitest.Test, token, modelID string, slots int) {
+func chatTransport(t *testing.T, test *apitest.Test, token, modelID string, slots int, endpoints ...streamEndpoint) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -156,14 +156,14 @@ func chatTransport(t *testing.T, test *apitest.Test, token, modelID string, slot
 	}
 
 	if slots == 2 {
-		t.Run("cancel-with-surviving-peer", func(t *testing.T) {
-			holder, id := hold(t)
+		cancelWithPeer := func(t *testing.T, id string, disconnect func()) {
+			t.Helper()
 			before, ok := krn.BatchEngineSnapshot()
 			if !ok {
 				t.Fatal("missing generation diagnostics")
 			}
 			beforeRollbacks := rollbackCount(before, id)
-			peer := start(t, longRequest("peer"))
+			peer := start(t, longRequest(t.Name()))
 			wait(t, "two occupied slots", 20*time.Second, func(s model.BatchEngineSnapshot) bool {
 				occupied := 0
 				for _, slot := range s.Slots {
@@ -173,12 +173,42 @@ func chatTransport(t *testing.T, test *apitest.Test, token, modelID string, slot
 				}
 				return occupied == 2 && krn.ActiveStreams() == 2 && (!requireRollback || rollbackCount(s, id) > beforeRollbacks)
 			})
-			holder.cancel()
-			holder.interrupted(t)
+			disconnect()
 			wait(t, "holder cancelled server-side", 5*time.Second, func(model.BatchEngineSnapshot) bool { return cancelled(id) })
 			checkLiveState(t, peer.result(t), modelID, "BRAVO")
 			recover(t)
+		}
+		t.Run("cancel-with-surviving-peer", func(t *testing.T) {
+			holder, id := hold(t)
+			cancelWithPeer(t, id, func() {
+				holder.cancel()
+				holder.interrupted(t)
+			})
 		})
+		for _, endpoint := range endpoints {
+			t.Run("cancel-with-surviving-peer"+endpoint.path, func(t *testing.T) {
+				disconnect := endpoint.readDelta(t, client, server.URL, modelID)
+				// Responses assigns its own wire ID. Identify the sole active
+				// engine request before admitting the peer.
+				var id string
+				wait(t, "delta during generation", 5*time.Second, func(s model.BatchEngineSnapshot) bool {
+					for _, slot := range s.Slots {
+						if slot.Phase == "generation" && slot.RequestID != "" && krn.ActiveStreams() == 1 {
+							id = slot.RequestID
+							return true
+						}
+					}
+					return false
+				})
+				cancelWithPeer(t, id, disconnect)
+			})
+		}
+		for _, endpoint := range append(endpoints, streamEndpoint{"/v1/chat/completions", token}) {
+			t.Run("failed-flush"+endpoint.path, func(t *testing.T) {
+				endpoint.failFlush(t, test, modelID)
+				idle(t)
+			})
+		}
 		return
 	}
 
@@ -238,6 +268,112 @@ func chatTransport(t *testing.T, test *apitest.Test, token, modelID string, slot
 			wait(t, "generation cancelled server-side", 5*time.Second, func(model.BatchEngineSnapshot) bool { return cancelled(id) })
 			recover(t)
 		})
+	}
+}
+
+type streamEndpoint struct {
+	path, token string
+}
+
+func (ep streamEndpoint) request(ctx context.Context, t *testing.T, url, modelID string) *http.Request {
+	t.Helper()
+	const prompt = "Count from 1 to 2000. Write every number, one per line. Do not abbreviate or skip any numbers. /no_think"
+	input := model.D{"model": modelID, "stream": true, "temperature": 0}
+	if ep.path == "/v1/responses" {
+		input["input"], input["max_output_tokens"] = prompt, 4096
+	} else {
+		input["messages"], input["max_tokens"] = []model.D{{"role": "user", "content": prompt}}, 4096
+	}
+	data, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url+ep.path, bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+ep.token)
+	return req
+}
+
+func (ep streamEndpoint) readDelta(t *testing.T, client *http.Client, url, modelID string) func() {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+	resp, err := client.Do(ep.request(ctx, t, url, modelID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("expected SSE: got %s %v", resp.Status, resp.Header)
+	}
+	scanner := bufio.NewScanner(resp.Body)
+	var name, data string
+	for scanner.Scan() {
+		line := scanner.Text()
+		switch {
+		case strings.HasPrefix(line, "event:"):
+			name = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		case strings.HasPrefix(line, "data:"):
+			data = strings.TrimPrefix(line, "data:")
+		case line == "":
+			switch name {
+			case "response.output_text.delta":
+				var e struct{ Type, Delta string }
+				if ep.path == "/v1/responses" && json.Unmarshal([]byte(data), &e) == nil && e.Type == name && e.Delta != "" {
+					return cancel
+				}
+			case "content_block_delta":
+				var e struct {
+					Type  string
+					Delta struct{ Type, Text string }
+				}
+				if ep.path == "/v1/messages" && json.Unmarshal([]byte(data), &e) == nil && e.Type == name && e.Delta.Type == "text_delta" && e.Delta.Text != "" {
+					return cancel
+				}
+			}
+			name, data = "", ""
+		}
+	}
+	t.Fatalf("stream ended before a nonempty text delta: %v", scanner.Err())
+	return nil
+}
+
+type failedFlushWriter struct {
+	*httptest.ResponseRecorder
+	failedAt, headers, failures int
+}
+
+func (w *failedFlushWriter) WriteHeader(code int) {
+	w.headers++
+	w.ResponseRecorder.WriteHeader(code)
+}
+
+func (w *failedFlushWriter) FlushError() error {
+	if w.Body.Len() == 0 {
+		return nil
+	}
+	w.failures++
+	w.failedAt = w.Body.Len()
+	return io.ErrClosedPipe
+}
+
+func (ep streamEndpoint) failFlush(t *testing.T, test *apitest.Test, modelID string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	// Keep the request live through the caller's capacity check. Cancelling
+	// on return would mask a producer abandoned by the failed write.
+	t.Cleanup(cancel)
+	w := failedFlushWriter{ResponseRecorder: httptest.NewRecorder()}
+	test.ServeHTTP(&w, ep.request(ctx, t, "", modelID))
+	if ctx.Err() != nil || w.Code != http.StatusOK || w.headers != 1 || w.failures != 1 || w.failedAt != w.Body.Len() || w.Header().Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("expected one committed SSE response stopping at flush failure: context=%v status=%d headers=%d failures=%d bytes=%d/%d", ctx.Err(), w.Code, w.headers, w.failures, w.failedAt, w.Body.Len())
 	}
 }
 

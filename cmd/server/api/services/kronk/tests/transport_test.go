@@ -12,6 +12,7 @@ import (
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/mux"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/security/auth"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/logger"
+	"github.com/ardanlabs/kronk/sdk/kronk/observ/metrics"
 )
 
 // newTransportAPI binds the production routes and middleware in open mode for
@@ -25,6 +26,21 @@ func newTransportAPI(t *testing.T, cfg mux.Config) *apitest.Test {
 		cfg.InferenceTimeout = time.Minute
 	}
 	return apitest.NewWithHandler(mux.WebAPI(cfg, build.Routes()))
+}
+
+func httpErrorCount(t *testing.T) float64 {
+	t.Helper()
+	families, err := metrics.Gatherer().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() == "errors" {
+			return family.GetMetric()[0].GetCounter().GetValue()
+		}
+	}
+	t.Fatal("missing errors metric")
+	return 0
 }
 
 func jsonContentType(header http.Header, _ []byte) string {

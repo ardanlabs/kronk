@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/errs"
+	"github.com/ardanlabs/kronk/cmd/server/app/sdk/inference"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/malinaprogress"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/logger"
 	"github.com/ardanlabs/kronk/cmd/server/foundation/web"
@@ -30,6 +31,7 @@ const (
 	maxImageUploadBytes   = 25 << 20
 	maxMultipartOverhead  = 1 << 20
 	maxDecodedImagePixels = 32 << 20
+	maxResizeScratchBytes = 256 << 20
 )
 
 type app struct {
@@ -109,13 +111,18 @@ func writeImageEvent(w http.ResponseWriter, name string, event any) error {
 	if err != nil {
 		return fmt.Errorf("marshal malina progress event: %w", err)
 	}
+	prefix := "data: "
 	if name != "" {
-		if _, err := fmt.Fprintf(w, "event: %s\n", name); err != nil {
-			return err
-		}
+		prefix = "event: " + name + "\ndata: "
 	}
-	if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
-		return fmt.Errorf("write malina progress event: %w", err)
+	for _, part := range [][]byte{[]byte(prefix), data, []byte("\n\n")} {
+		n, err := w.Write(part)
+		if err != nil {
+			return fmt.Errorf("write malina progress event: %w", err)
+		}
+		if n != len(part) {
+			return io.ErrShortWrite
+		}
 	}
 	if err := http.NewResponseController(w).Flush(); err != nil {
 		return fmt.Errorf("flush malina progress event: %w", err)
@@ -126,9 +133,9 @@ func writeImageEvent(w http.ResponseWriter, name string, event any) error {
 
 func (a *app) generations(ctx context.Context, r *http.Request) web.Encoder {
 	var req generationRequest
-	decoder := json.NewDecoder(r.Body)
+	decoder := json.NewDecoder(http.MaxBytesReader(nil, r.Body, inference.TextLimit))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&req); err != nil {
+	if err := inference.Decode(decoder, &req); err != nil {
 		return errs.New(errs.InvalidArgument, fmt.Errorf("decode request: %w", err))
 	}
 
@@ -144,11 +151,19 @@ func (a *app) generations(ctx context.Context, r *http.Request) web.Encoder {
 }
 
 func (a *app) edits(ctx context.Context, r *http.Request) web.Encoder {
-	r.Body = http.MaxBytesReader(nil, r.Body, maxImageUploadBytes+maxMultipartOverhead)
+	const limit = maxImageUploadBytes + maxMultipartOverhead
+	if r.ContentLength > limit {
+		return errs.Errorf(errs.InvalidArgument, "multipart request exceeds 26 MiB limit")
+	}
+	r.Body = http.MaxBytesReader(nil, r.Body, limit)
 	if err := r.ParseMultipartForm(maxImageUploadBytes); err != nil {
 		return errs.New(errs.InvalidArgument, fmt.Errorf("parse multipart form: %w", err))
 	}
 	defer r.MultipartForm.RemoveAll()
+	// ParseMultipartForm stops at the final boundary, before any epilogue.
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		return errs.New(errs.InvalidArgument, fmt.Errorf("read multipart request: %w", err))
+	}
 
 	req, strength, err := parseEditRequest(r)
 	if err != nil {
@@ -184,14 +199,25 @@ func (a *app) generate(ctx context.Context, modelID string, params model.Generat
 
 	a.log.Info(ctx, "image-generation", "operation", operation, "model", modelID, "width", params.Width, "height", params.Height, "steps", params.Steps)
 
+	return generateImage(ctx, web.GetWriter(ctx), params, stream, handle.Generate)
+}
+
+func generateImage(ctx context.Context, w http.ResponseWriter, params model.GenerateParams, stream bool, generate func(context.Context, model.GenerateParams) (model.GeneratedImage, error)) web.Encoder {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	w := web.GetWriter(ctx)
 	var progressMu sync.Mutex
 	var progressErr error
-	if stream {
+	var committed bool
+	startStream := func() {
+		if committed {
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		committed = true
+	}
+	if stream {
 		params.Progress = func(event model.GenerationProgress) {
 			progressMu.Lock()
 			defer progressMu.Unlock()
@@ -202,6 +228,7 @@ func (a *app) generate(ctx context.Context, modelID string, params model.Generat
 			if event.Total > 0 {
 				percent = min(100, max(0, float64(event.Completed)/float64(event.Total)*100))
 			}
+			startStream()
 			progressErr = writeImageEvent(w, "progress", progressEvent{
 				Scope: "request", Status: "progress", Stage: event.Stage, Detail: event.Detail,
 				Unit: event.Unit, SamplePass: event.SamplePass,
@@ -212,20 +239,23 @@ func (a *app) generate(ctx context.Context, modelID string, params model.Generat
 			}
 		}
 	}
-	image, err := handle.Generate(ctx, params)
+	image, err := generate(ctx, params)
 	progressMu.Lock()
 	defer progressMu.Unlock()
 	if progressErr != nil {
 		return web.NewNoResponseError(errs.New(errs.Internal, progressErr))
 	}
 	if err != nil {
-		if stream {
-			if writeErr := writeImageEvent(w, "error", errs.FromSDK(err)); writeErr != nil {
-				return web.NewNoResponseError(errs.New(errs.Internal, writeErr))
-			}
-			return web.NewNoResponse()
+		if !committed {
+			return errs.FromSDK(fmt.Errorf("generate image: %w", err))
 		}
-		return errs.FromSDK(fmt.Errorf("generate image: %w", err))
+		appErr := errs.FromSDK(err)
+		public := appErr
+		if appErr.Code == errs.Internal || appErr.Code == errs.InternalOnlyLog {
+			public = errs.Errorf(errs.Internal, "Internal Server Error")
+		}
+		writeErr := writeImageEvent(w, "error", public)
+		return web.NewNoResponseError(errors.Join(appErr, err, writeErr))
 	}
 
 	response := generationResponse{
@@ -238,6 +268,7 @@ func (a *app) generate(ctx context.Context, modelID string, params model.Generat
 		}},
 	}
 	if stream {
+		startStream()
 		if err := writeImageEvent(w, "result", response); err != nil {
 			return web.NewNoResponseError(errs.New(errs.Internal, err))
 		}
@@ -381,7 +412,6 @@ func editParams(req generationRequest, source image.Image, strength float32) (mo
 			params.Height = params.Height / 16 * 16
 		}
 	}
-	params.Strength = strength
 	switch req.Model {
 	case malinamodels.BundleMageFlowEditTurbo.String(), malinamodels.BundleFlux2KleinBase4B.String(), malinamodels.BundleFlux2Klein4B.String():
 		if source.Bounds().Dx() > 1024 || source.Bounds().Dy() > 1024 {
@@ -389,11 +419,19 @@ func editParams(req generationRequest, source image.Image, strength float32) (mo
 			if err != nil {
 				return model.GenerateParams{}, err
 			}
-			source = resizeImage(source, width, height)
+			source, err = resizeImage(source, width, height)
+			if err != nil {
+				return model.GenerateParams{}, err
+			}
 		}
+		// Reference edits don't use strength. Keep the finite SDK default.
 		params.RefImages = []image.Image{source}
 	default:
-		params.InitImage = resizeImage(source, params.Width, params.Height)
+		params.Strength = strength
+		params.InitImage, err = resizeImage(source, params.Width, params.Height)
+		if err != nil {
+			return model.GenerateParams{}, err
+		}
 	}
 	if err := params.Validate(); err != nil {
 		return model.GenerateParams{}, err
@@ -418,13 +456,24 @@ func generationSize(bounds image.Rectangle) (int, int, error) {
 	return width, height, nil
 }
 
-func resizeImage(source image.Image, width int, height int) image.Image {
-	if source.Bounds().Dx() == width && source.Bounds().Dy() == height {
-		return source
+func resizeImage(source image.Image, width int, height int) (image.Image, error) {
+	bounds := source.Bounds()
+	if bounds.Dx() == width && bounds.Dy() == height {
+		return source, nil
+	}
+	if resizeScratchBytes(bounds, width, height) > maxResizeScratchBytes {
+		return nil, errors.New("image resize exceeds 256 MiB scratch limit")
 	}
 	destination := image.NewRGBA(image.Rect(0, 0, width, height))
-	draw.CatmullRom.Scale(destination, destination.Bounds(), source, source.Bounds(), draw.Over, nil)
-	return destination
+	draw.CatmullRom.Scale(destination, destination.Bounds(), source, bounds, draw.Over, nil)
+	return destination, nil
+}
+
+func resizeScratchBytes(bounds image.Rectangle, width, height int) int64 {
+	// x/image/draw stores four float64s per output column and input row.
+	// Per axis, allow a 24-byte range and up to six 16-byte filter weights
+	// per pixel of the longer side, including very wide, short inputs.
+	return 32*int64(width)*int64(bounds.Dy()) + 120*int64(max(width, bounds.Dx())+max(height, bounds.Dy()))
 }
 
 func (r generationRequest) params() (model.GenerateParams, error) {

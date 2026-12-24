@@ -37,7 +37,11 @@ func buildAudioForm(t *testing.T, audioPath, modelID, language, respFmt string) 
 	if err != nil {
 		t.Fatalf("read audio file: %v", err)
 	}
+	return audioFormBytes(t, data, modelID, language, respFmt)
+}
 
+func audioFormBytes(t *testing.T, data []byte, modelID, language, respFmt string) ([]byte, string) {
+	t.Helper()
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 
@@ -72,8 +76,20 @@ func buildAudioForm(t *testing.T, audioPath, modelID, language, respFmt string) 
 
 func audioTranscriptions200(t *testing.T, tokens map[string]string) []apitest.Table {
 	body, contentType := buildAudioForm(t, audioFile, "ggml-tiny.bin", "en", "json")
+	bad, badType := audioFormBytes(t, []byte("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00"), "ggml-tiny.bin", "en", "json")
 
 	table := []apitest.Table{
+		{
+			Name: "truncated-wav", URL: "/v1/audio/transcriptions", Method: http.MethodPost,
+			Token: tokens["transcriptions"], Headers: map[string]string{"Content-Type": badType},
+			RawBody: bad, StatusCode: http.StatusBadRequest, GotResp: &errs.Error{},
+			CmpFunc: func(got, _ any) string {
+				if e := got.(*errs.Error); !e.Code.Equal(errs.InvalidArgument) {
+					return fmt.Sprintf("got %v, want invalid argument", e)
+				}
+				return ""
+			},
+		},
 		{
 			Name:       "good-token",
 			URL:        "/v1/audio/transcriptions",

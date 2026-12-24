@@ -193,7 +193,8 @@ func (c *ContentBlock) UnmarshalJSON(data []byte) error {
 	type block ContentBlock
 	var decoded struct {
 		block
-		Text *string `json:"text"`
+		Text    *string         `json:"text"`
+		Content json.RawMessage `json:"content"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -206,7 +207,40 @@ func (c *ContentBlock) UnmarshalJSON(data []byte) error {
 	if decoded.Text != nil {
 		decoded.block.Text = *decoded.Text
 	}
+	if decoded.Type == "tool_result" && len(decoded.Content) != 0 {
+		if err := decoded.block.Content.decodeToolResult(decoded.Content); err != nil {
+			return err
+		}
+	}
 	*c = ContentBlock(decoded.block)
+	return nil
+}
+
+// Tool results support one level of text and image blocks. Decode leaves
+// without invoking ContentBlock.UnmarshalJSON recursively on nested content.
+func (c *Content) decodeToolResult(data []byte) error {
+	if data[0] != '[' {
+		return c.UnmarshalJSON(data)
+	}
+	var parts []struct {
+		Type   string       `json:"type"`
+		Text   *string      `json:"text"`
+		Source *ImageSource `json:"source"`
+	}
+	if err := json.Unmarshal(data, &parts); err != nil {
+		return err
+	}
+	c.Blocks = make([]ContentBlock, len(parts))
+	for i, part := range parts {
+		block := ContentBlock{Type: part.Type, Source: part.Source}
+		if part.Type == "text" {
+			if part.Text == nil {
+				return errors.New("text block requires text")
+			}
+			block.Text = *part.Text
+		}
+		c.Blocks[i] = block
+	}
 	return nil
 }
 
@@ -563,20 +597,13 @@ func convertAssistantMessage(blocks []ContentBlock) []model.D {
 	for _, block := range blocks {
 		switch block.Type {
 		case "tool_use":
-			// Convert to OpenAI tool_call format
-			// Note: Arguments need to be JSON-encoded as a string per OpenAI spec
-			argsJSON, err := json.Marshal(block.Input)
-			switch {
-			case err != nil:
-				argsJSON = []byte("{}")
-			}
-
+			// Chat templates consume the validated argument object directly.
 			toolCalls = append(toolCalls, model.D{
 				"id":   block.ID,
 				"type": "function",
 				"function": model.D{
 					"name":      block.Name,
-					"arguments": string(argsJSON),
+					"arguments": block.Input,
 				},
 			})
 
