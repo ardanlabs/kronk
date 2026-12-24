@@ -807,6 +807,48 @@ func TestShutdownKeepsLateLoadPrivate(t *testing.T) {
 	})
 }
 
+func TestShutdownWaitsForActiveStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &preparedHandle{}
+		p, _ := newUnloadPool(t, &preparedLoader{firstHandle: h}, 0)
+		h.activeStreams.Store(1)
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := p.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("Shutdown while active: got %v, want deadline", err)
+		}
+
+		shutdown := make(chan error, 1)
+		go func() { shutdown <- p.Shutdown(t.Context()) }()
+		synctest.Sleep(time.Second)
+		if len(shutdown) != 0 || h.unloadCalls.Load() != 0 || p.resman.Usage().RAMUsed != 1 {
+			t.Fatal("shutdown must wait and retain the active model's reservation")
+		}
+
+		h.activeStreams.Store(0)
+		if err := <-shutdown; err != nil {
+			t.Fatal(err)
+		}
+		if h.unloadCalls.Load() != 1 || p.ItemsInPool() != 0 || len(p.resman.Usage().Reservations) != 0 {
+			t.Error("shutdown must unload the drained model and release its reservation exactly once")
+		}
+	})
+}
+
+func TestShutdownReportsUnloadFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &preparedHandle{unloadErr: errors.New("unload failed")}
+		p, _ := newUnloadPool(t, &preparedLoader{firstHandle: h}, 0)
+		if err := p.Shutdown(t.Context()); !errors.Is(err, h.unloadErr) {
+			t.Fatalf("Shutdown: got %v, want %v", err, h.unloadErr)
+		}
+		if h.unloadCalls.Load() != 1 || p.resman.Usage().RAMUsed != 1 {
+			t.Error("shutdown must retain the reservation without retrying an unload failure")
+		}
+	})
+}
+
 func TestInvalidateSyncRestoresHandleWhenUnloadFails(t *testing.T) {
 	wantErr := errors.New("unload failed")
 	pl := &preparedLoader{handles: make(map[string]*preparedHandle)}

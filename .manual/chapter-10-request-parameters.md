@@ -294,6 +294,9 @@ Model-specific examples:
   cannot disable thinking. Kronk maps `none` and `minimal` to `low`, `xhigh`
   to `max`, and other unsupported efforts such as `medium` to `high`.
 - Beam treats `none` as `minimal`.
+- Muse Glimmer defaults to `high`. To request a lower reasoning strength,
+  send `"chat_template_kwargs": {"reasoning_strength": "low"}`. The embedded
+  template does not read `reasoning_effort` or `enable_thinking`.
 - Kimi K3/K3.1 uses `thinking` and `thinking_effort` in `chat_template_kwargs`.
   It defaults to thinking enabled and effort `max`. Supported efforts are
   `low`, `high`, and `max`. Kronk does not translate `enable_thinking` or

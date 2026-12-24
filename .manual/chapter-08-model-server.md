@@ -567,8 +567,10 @@ For new or unchecked entries, Kronk prefers a matching MTP companion, then
 DFlash2, then DSpark. A confirmed supported embedded MTP head can avoid an
 automatic MTP download. An explicit companion takes precedence. For DFlash2
 and DSpark, automatic discovery looks beside the target for matching
-`dflash2-` or `dspark-` files ending in `.gguf` or `.gguf_file`. Quantizations
-can differ; Kronk prefers Q8_0 within each method. Use an explicit source for another
+`dflash2-` or `dspark-` files ending in `.gguf` or `.gguf_file`. For Muse
+Glimmer 1.5 30B, Kronk also recognizes `dflash-` files beside the target or
+in its `dflash/` subdirectory. Quantizations can differ; Kronk prefers Q8_0
+within each method. Use an explicit source for another
 directory or repository. To request a rescan during catalog reconciliation,
 remove any explicit `draft` block and set `draft_checked: false`. This does
 not delete installed files.

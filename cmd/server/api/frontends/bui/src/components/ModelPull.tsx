@@ -430,6 +430,7 @@ export default function ModelPull() {
             </table>
 
             <DraftDetails
+              pullPreview
               draft={resolved.draft}
               has_draft={Boolean(resolved.download_draft)}
               url={resolved.download_draft}
@@ -501,16 +502,6 @@ export default function ModelPull() {
                   <code>{draftMethod}-{'<target-model>'}.gguf</code>.
                   Leave the field empty (or close this section) to let the catalog select companions.
                 </p>
-                {(draftMethod === 'dspark' || draftMethod === 'dflash2') && (
-                  <p>
-                    Choose a {draftMethod === 'dflash2' ? 'DFlash2' : 'DSpark'} companion compatible with your target model and Kronk's bundled llama.cpp.
-                    With speculation set to auto (the default), Kronk uses the compatible companion automatically.
-                    Set speculation to disabled to turn drafting off.
-                  </p>
-                )}
-                {draftMethod === 'dflash2' && (
-                  <p>DFlash2 defaults to 3 draft tokens per round, capped by the companion's trained limit. Text-only requests with greedy or supported positive-temperature sampling can use drafting; unsupported requests fall back to target-only generation.</p>
-                )}
               </div>
             </details>
 

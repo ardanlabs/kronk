@@ -182,6 +182,8 @@ func TestSelectParser_BuiltinPrecedence(t *testing.T) {
 		{"Inkling protocol before Qwen", Fingerprint{Architecture: "qwen3", ChatTemplate: "<|message_model|><|content_text|><|content_model_end_sampling|>"}, "inkling"},
 		{"Inkling protocol before Harmony", Fingerprint{ChatTemplate: "<|message_model|><|content_text|><|content_model_end_sampling|> <|channel|> <|constrain|>json"}, "inkling"},
 		{"Inkling name alone is not a protocol", Fingerprint{ModelName: "Inkling-2-Mini"}, "fallback"},
+		{"Muse architecture", Fingerprint{Architecture: "muse-glimmer"}, "muse-glimmer"},
+		{"Muse recipient protocol", Fingerprint{ChatTemplate: "<|start|>assistant to=self<|message|> <atem:function_calls>"}, "muse-glimmer"},
 		{"XML Harmony before Qwen", Fingerprint{Architecture: "qwen2", ChatTemplate: "<|channel|> <|constrain|>xml rfl:parameter"}, "beam"},
 		{"JSON Harmony before Qwen", Fingerprint{Architecture: "qwen2", ChatTemplate: "<|channel|> <|constrain|>json"}, "gpt-oss"},
 		{"Qwen lineage", Fingerprint{Architecture: "qwen3"}, "qwen"},

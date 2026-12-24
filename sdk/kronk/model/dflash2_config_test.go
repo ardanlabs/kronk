@@ -154,6 +154,55 @@ func TestDFlash2SelectionCompatibility(t *testing.T) {
 	}
 }
 
+func TestDFlash2LayerInputTargets(t *testing.T) {
+	for _, tt := range []struct {
+		name, architecture, layers string
+		norm                       []int64
+		wantErr                    string
+	}{
+		{name: "Muse Glimmer 1.5", architecture: "muse-glimmer", layers: "[2 14 26 38 50]"},
+		{name: "other decoder", architecture: "llama", layers: "[0 51]", norm: []int64{6656}},
+		{name: "past last input", architecture: "muse-glimmer", layers: "[2 52]", wantErr: "target layer"},
+		{name: "wrong optional norm", architecture: "muse-glimmer", layers: "[2 50]", norm: []int64{2304}, wantErr: "token_embd_norm"},
+		{name: "companion as target", architecture: "dflash", layers: "[2 50]", wantErr: "architectures"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			target, draft := filepath.Join(dir, "target.gguf"), filepath.Join(dir, "companion.gguf")
+			writeTestGGUF(t, target, map[string]any{
+				"general.architecture": tt.architecture, tt.architecture + ".embedding_length": uint32(6656),
+				tt.architecture + ".block_count": uint32(52), tt.architecture + ".attention.head_count": uint32(52),
+				"tokenizer.ggml.model": "bpe", "tokenizer.ggml.tokens": "[alpha beta gamma]",
+			})
+			tensors := []gguf.TensorInfo{
+				{Name: "selector_hidden.weight", Dims: []int64{6656, 256}},
+				{Name: "selector_predecessor.weight", Dims: []int64{256, 202048}},
+				{Name: "selector_successor.weight", Dims: []int64{256, 202048}},
+			}
+			if tt.norm != nil {
+				tensors = append(tensors, gguf.TensorInfo{Name: "token_embd_norm.weight", Dims: tt.norm})
+			}
+			writeTestGGUFWithTensors(t, draft, map[string]any{
+				"general.architecture": "dflash", "dflash.embedding_length": uint32(6656),
+				"dflash.block_count": uint32(5), "dflash.attention.head_count": uint32(32),
+				"dflash.attention.head_count_kv": uint32(8), "dflash.target_layers": tt.layers,
+				"dflash.block_size": uint32(16), "dflash.selector_rank": uint32(256), "dflash.selector_top_k": uint32(16),
+				"dflash.conv_kernel_size": uint32(2), "dflash.conv_group_size": uint32(16),
+				"tokenizer.ggml.model": "bpe", "tokenizer.ggml.tokens": "[alpha beta gamma]", "tokenizer.ggml.mask_token_id": uint32(0),
+			}, tensors...)
+			cfg := NewConfig(WithModelFiles([]string{target}), WithDrafterFile(draft))
+			if tt.wantErr == "" {
+				testDFlash2Reservation(t, cfg, 3)
+				return
+			}
+			cfg.Speculation = SpeculationDFlash2
+			if _, err := resolveSpeculationPlan(t.Context(), nil, cfg); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("explicit DFlash2: got %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func testDFlash2Reservation(t *testing.T, cfg Config, nDraft int) {
 	var targetOnly int64
 	for _, mode := range []SpeculationMode{SpeculationDisabled, SpeculationDFlash2, SpeculationAuto} {
