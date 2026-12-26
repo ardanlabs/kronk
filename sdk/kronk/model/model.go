@@ -217,6 +217,7 @@ type Model struct {
 	paramsResolved   bool
 	activeStreams    atomic.Int32
 	unloaded         atomic.Bool // Admission stays closed across interrupted unloads.
+	readyMu          sync.Mutex  // Coordinates readiness probes with the start of unload.
 	unloadMu         sync.Mutex
 	unloadComplete   bool // Protected by unloadMu; native cleanup cannot be repeated.
 	decodeMu         sync.Mutex
@@ -1349,6 +1350,38 @@ func autoDiscoverTemplate(modelID string, basePath string) (Template, bool) {
 
 var errModelUnloading = errors.New("model is unloading")
 
+// Ready reports whether the model can accept inference requests. A busy
+// engine remains ready. Unload or a terminal engine failure closes admission.
+func (m *Model) Ready() bool {
+	m.readyMu.Lock()
+	defer m.readyMu.Unlock()
+
+	if m.unloaded.Load() {
+		return false
+	}
+
+	var closed <-chan struct{}
+	switch {
+	case m.batchSeq != nil:
+		closed = m.batchSeq.admissionCh
+	case m.decision != nil:
+		closed = m.decision.scheduler.admissionCh
+	case m.speech != nil:
+		closed = m.speech.stopCh
+	case m.batch != nil:
+		closed = m.batch.admissionCh
+	default:
+		return false
+	}
+
+	select {
+	case <-closed:
+		return false
+	default:
+		return true
+	}
+}
+
 func (m *Model) beginActiveOperation() error {
 	if m.unloaded.Load() {
 		return errModelUnloading
@@ -1379,7 +1412,12 @@ func (m *Model) Unload(ctx context.Context) error {
 	if m.unloadComplete {
 		return nil
 	}
+
+	// Finish any probe reading the engine pointers. Later probes return false
+	// without waiting for native cleanup or touching the released engines.
+	m.readyMu.Lock()
 	m.unloaded.Store(true)
+	m.readyMu.Unlock()
 
 	if _, exists := ctx.Deadline(); !exists {
 		var cancel context.CancelFunc

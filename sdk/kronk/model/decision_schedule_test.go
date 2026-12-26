@@ -295,6 +295,25 @@ func TestDecisionSchedulerStopDrainsQueuedJobs(t *testing.T) {
 	}
 }
 
+func TestDecisionSchedulerFatalError(t *testing.T) {
+	engine := decisionEngine{maxSequences: 1, maxTokens: 8, maxOutputs: 2}
+	engine.scheduler = newDecisionScheduler(&engine, 1)
+	m := Model{decision: &engine}
+	cause := errors.New("native failure")
+	engine.scheduler.evaluate = func([]decisionScheduledEntry) ([][][]float32, bool, error) {
+		return nil, true, cause
+	}
+	engine.scheduler.start()
+	t.Cleanup(func() { <-engine.scheduler.stop() })
+
+	if _, err := engine.scheduler.run(t.Context(), []decisionWork{decisionTestWork(2, 1)}); !errors.Is(err, cause) {
+		t.Fatalf("evaluation: got %v, want %v", err, cause)
+	}
+	if m.Ready() {
+		t.Error("model still ready after fatal evaluation")
+	}
+}
+
 func TestDecisionSchedulerContinuesAfterRecoverableEvaluationError(t *testing.T) {
 	engine := decisionEngine{
 		maxSequences: 1,
@@ -302,6 +321,8 @@ func TestDecisionSchedulerContinuesAfterRecoverableEvaluationError(t *testing.T)
 		maxOutputs:   10,
 	}
 	scheduler := newDecisionScheduler(&engine, 2)
+	engine.scheduler = scheduler
+	m := Model{decision: &engine}
 
 	recoverableErr := errors.New("no KV slot")
 	evaluations := 0
@@ -326,8 +347,8 @@ func TestDecisionSchedulerContinuesAfterRecoverableEvaluationError(t *testing.T)
 	if result := <-second.resultCh; result.err != nil || !reflect.DeepEqual(result.outputs, [][][]float32{{{3}}}) {
 		t.Fatalf("second job: got %+v, want only its own readout", result)
 	}
-	if scheduler.stopped.Load() {
-		t.Fatal("scheduler stopped after recoverable error")
+	if !m.Ready() {
+		t.Fatal("model unavailable after recoverable error")
 	}
 	<-scheduler.stop()
 	if evaluations != 2 {

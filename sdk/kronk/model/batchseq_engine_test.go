@@ -389,11 +389,18 @@ func TestBatchSeqEngineFatalError(t *testing.T) {
 	e := newTestBatchSeqEngine(1, func(batchSeqSchedule) ([][]float32, bool, error) {
 		return nil, true, wantErr
 	})
+	m := Model{batchSeq: e}
 	e.start()
+	if !m.Ready() {
+		t.Error("model unavailable before first evaluation")
+	}
 
 	items := []batchSeqItem{{index: 0, tokens: []llama.Token{1}}}
 	if _, err := e.run(context.Background(), items, 1); !errors.Is(err, wantErr) {
 		t.Fatalf("run error: got %v, want %v", err, wantErr)
+	}
+	if m.Ready() {
+		t.Error("model still ready after fatal evaluation")
 	}
 	if _, err := e.run(context.Background(), items, 1); !errors.Is(err, wantErr) {
 		t.Fatalf("second run error: got %v, want %v", err, wantErr)

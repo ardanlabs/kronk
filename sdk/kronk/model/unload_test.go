@@ -30,11 +30,17 @@ func TestDecisionUnloadDeadline(t *testing.T) {
 		if err := <-result; !errors.Is(err, context.Canceled) {
 			t.Fatalf("request: got %v, want cancellation", err)
 		}
+		if !m.Ready() {
+			t.Error("request cancellation made the model unavailable")
+		}
 
 		deadline, stop := context.WithTimeout(t.Context(), time.Second)
 		defer stop()
 		go func() { result <- m.Unload(deadline) }()
 		synctest.Wait()
+		if m.Ready() {
+			t.Error("model still ready during unload")
+		}
 		if err := m.Unload(t.Context()); err == nil {
 			t.Error("competing unload reported success during evaluation")
 		}
