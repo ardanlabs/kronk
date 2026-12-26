@@ -18,6 +18,7 @@ type preparedHandle struct {
 	unloadCalls   atomic.Int32
 	closed        atomic.Bool
 	onReady       func()
+	onStreamCheck func()
 	unloadErr     error
 	releaseUnload chan struct{}
 }
@@ -31,6 +32,9 @@ func (h *preparedHandle) Ready() bool {
 
 func (h *preparedHandle) ActiveStreams() int {
 	h.streamChecks.Add(1)
+	if h.onStreamCheck != nil {
+		h.onStreamCheck()
+	}
 	return int(h.activeStreams.Load())
 }
 

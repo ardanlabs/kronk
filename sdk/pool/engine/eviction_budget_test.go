@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/pool/engine/loader"
@@ -97,6 +98,73 @@ func TestAcquireBudgetEviction(t *testing.T) {
 				if got := bl.handles[r.Key].unloadCalls.Load(); got != want {
 					t.Errorf("%s unloads: got %d, want %d", r.Key, got, want)
 				}
+			}
+		})
+	}
+}
+
+func TestSharedBudgetScan(t *testing.T) {
+	// The 14 GiB request fits alongside the 4 GiB resident until the
+	// other pool takes part of the shared 19 GiB budget.
+	for _, tt := range []struct {
+		name        string
+		foreign     int64
+		wantErr     error
+		wantUnloads int32
+		wantRAM     int64
+	}{
+		{"insufficient after eviction", 6 * GiB, ErrServerBusy, 0, 10 * GiB},
+		{"exact fit after eviction", 5 * GiB, nil, 1, 19 * GiB},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, err := resman.New(resman.Config{Snapshot: resman.Snapshot{RAMBytes: 20 * GiB}, BudgetPercent: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg := Config{Log: func(context.Context, string, ...any) {}, Resman: m, MaxItems: 1}
+			p, err := New(cfg, &budgetLoader{plans: map[string]resman.PlanRequest{
+				"old": {Key: "old", RAMBytes: 4 * GiB},
+				"new": {Key: "new", RAMBytes: 14 * GiB},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			q, err := New(cfg, &preparedLoader{ramBytes: tt.foreign})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := errors.Join(p.Shutdown(t.Context()), q.Shutdown(t.Context())); err != nil {
+					t.Error(err)
+				}
+			}()
+
+			old, err := p.Acquire(t.Context(), loader.LoadRequest{Key: "old", ModelID: "old"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Let the other pool reserve RAM before the last stream finishes
+			// and the eviction scan first observes the resident as idle.
+			old.activeStreams.Store(1)
+			old.onStreamCheck = sync.OnceFunc(func() {
+				if _, err := q.Acquire(t.Context(), loader.LoadRequest{Key: "other", ModelID: "other"}); err != nil {
+					t.Errorf("Acquire other: %v", err)
+				}
+				old.activeStreams.Store(0)
+			})
+
+			_, err = p.Acquire(t.Context(), loader.LoadRequest{Key: "new", ModelID: "new"})
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("Acquire new: got %v, want %v", err, tt.wantErr)
+			}
+			if got := old.unloadCalls.Load(); got != tt.wantUnloads {
+				t.Errorf("old unloads: got %d, want %d", got, tt.wantUnloads)
+			}
+			if got, ok := p.GetExisting("old"); ok != (tt.wantUnloads == 0) || (ok && got != old) {
+				t.Errorf("old handle: got %p, cached=%t, want cached=%t", got, ok, tt.wantUnloads == 0)
+			}
+			if got := m.Usage().RAMUsed; got != tt.wantRAM {
+				t.Errorf("reserved RAM: got %d, want %d", got, tt.wantRAM)
 			}
 		})
 	}
