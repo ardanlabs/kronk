@@ -1,3 +1,191 @@
+Release comparison: v1.33.4 → v1.33.5
+machine: linux-vulkan-runner; os: linux; RAM: 62.07GiB; VRAM: 56.5GiB; unified memory: true
+References updated: no; reference ID: 447082ad4223ffeb
+
+Cell                              Metric          Baseline median [SD]  Candidate median [SD]  Change
+                                                                                               
+Dense/1s/IMC+/MTP+/img+           Workload (s)    26.34 [1.42]          25.31 [1.87]           -3.91%
+                                  Normalized (s)  24.52 [0.92]          24.49 [0.70]           -0.12%
+                                                                                               
+Dense/1s/IMC+/MTP+/img-           Workload (s)    22.30 [1.23]          21.68 [0.38]           -2.78%
+                                  Normalized (s)  21.07 [1.13]          20.27 [0.78]           -3.80%
+                                                                                               
+Dense/1s/IMC+/MTP-/img+           Workload (s)    39.19 [3.16]          34.72 [3.31]           -11.41%
+                                  Normalized (s)  38.08 [0.00]          37.34 [0.19]           -1.94%
+                                                                                               
+Dense/1s/IMC+/MTP-/img-           Workload (s)    29.48 [0.06]          28.89 [0.30]           -2.00%
+                                  Normalized (s)  27.48 [0.03]          26.95 [0.25]           -1.93%
+                                                                                               
+Dense/1s/IMC-/MTP+/img+           Workload (s)    71.97 [2.01]          69.09 [0.97]           -4.00%
+                                  Normalized (s)  59.44 [0.64]          58.06 [0.01]           -2.32%
+                                                                                               
+Dense/1s/IMC-/MTP+/img-           Workload (s)    61.51 [1.23]          60.38 [0.16]           -1.84%
+                                  Normalized (s)  52.00 [0.01]          50.99 [0.56]           -1.94%
+                                                                                               
+Dense/1s/IMC-/MTP-/img+           Workload (s)    80.41 [4.55]          71.96 [3.28]           -10.51%
+                                  Normalized (s)  68.37 [0.09]          64.82 [0.10]           -5.19%
+                                                                                               
+Dense/1s/IMC-/MTP-/img-           Workload (s)    67.58 [2.70]          65.47 [2.69]           -3.12%
+                                  Normalized (s)  55.89 [0.41]          53.99 [0.03]           -3.40%
+                                                                                               
+Dense/2s/IMC+/MTP+/img+           Workload (s)    26.69 [0.61]          25.02 [1.00]           -6.26%
+                                  Normalized (s)  37.83 [0.78]          35.20 [0.40]           -6.95%
+                                                                                               
+Dense/2s/IMC+/MTP+/img-           Workload (s)    25.65 [0.09]          24.33 [0.18]           -5.15%
+                                  Normalized (s)  31.17 [0.64]          28.64 [1.98]           -8.12%
+                                                                                               
+Dense/2s/IMC+/MTP-/img+           Workload (s)    33.25 [0.43]          33.28 [1.41]           +0.09%
+                                  Normalized (s)  51.52 [0.29]          50.22 [0.09]           -2.52%
+                                                                                               
+Dense/2s/IMC+/MTP-/img-           Workload (s)    36.57 [1.75]          35.65 [2.53]           -2.52%
+                                  Normalized (s)  42.70 [0.11]          42.17 [1.01]           -1.24%
+                                                                                               
+Dense/2s/IMC-/MTP+/img+           Workload (s)    87.52 [1.10]          85.42 [3.06]           -2.40%
+                                  Normalized (s)  125.97 [2.16]         119.89 [2.29]          -4.83%
+                                                                                               
+Dense/2s/IMC-/MTP+/img-           Workload (s)    84.20 [0.14]          79.55 [1.29]           -5.52%
+                                  Normalized (s)  111.05 [0.23]         109.82 [5.09]          -1.11%
+                                                                                               
+Dense/2s/IMC-/MTP-/img+           Workload (s)    87.89 [0.42]          87.40 [1.18]           -0.56%
+                                  Normalized (s)  128.93 [0.19]         124.78 [0.54]          -3.22%
+                                                                                               
+Dense/2s/IMC-/MTP-/img-           Workload (s)    88.31 [0.91]          84.07 [3.44]           -4.80%
+                                  Normalized (s)  113.37 [1.12]         111.00 [2.49]          -2.09%
+                                                                                               
+Inkling-UD/1s/IMC+/DFlash2+/img-  Workload (s)    134.06 [24.02]        104.53 [3.92]          -22.03%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Inkling-UD/1s/IMC+/DSpark+/img-   Workload (s)    136.39 [36.05]        118.03 [21.48]         -13.46%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Inkling-UD/1s/IMC+/Draft-/img-    Workload (s)    199.07 [6.52]         182.01 [10.93]         -8.57%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Inkling-UD/1s/IMC-/DFlash2+/img-  Workload (s)    171.33 [17.58]        131.11 [12.49]         -23.48%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Inkling-UD/1s/IMC-/DSpark+/img-   Workload (s)    195.05 [0.57]         139.10 [5.12]          -28.68%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Inkling-UD/1s/IMC-/Draft-/img-    Workload (s)    247.07 [36.64]        226.64 [2.90]          -8.27%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Inkling-UD/2s/IMC+/DFlash2+/img-  Workload (s)    100.58 [0.18]         107.66 [2.37]          +7.04%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Inkling-UD/2s/IMC+/DSpark+/img-   Workload (s)    117.73 [4.76]         98.70 [1.25]           -16.16%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Inkling-UD/2s/IMC+/Draft-/img-    Workload (s)    176.73 [13.59]        162.55 [21.97]         -8.02%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Inkling-UD/2s/IMC-/DFlash2+/img-  Workload (s)    171.94 [28.85]        165.19 [17.04]         -3.93%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Inkling-UD/2s/IMC-/DSpark+/img-   Workload (s)    160.71 [10.00]        138.84 [2.03]          -13.61%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Inkling-UD/2s/IMC-/Draft-/img-    Workload (s)    218.92 [18.66]        213.99 [38.08]         -2.25%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+MoE/1s/IMC+/MTP+/img+             Workload (s)    20.27 [0.32]          19.73 [0.45]           -2.66%
+                                  Normalized (s)  20.18 [0.52]          19.45 [0.53]           -3.62%
+                                                                                               
+MoE/1s/IMC+/MTP+/img-             Workload (s)    17.50 [0.80]          18.36 [3.63]           +4.91%
+                                  Normalized (s)  22.71 [1.54]          23.97 [5.71]           +5.55%
+                                                                                               
+MoE/1s/IMC+/MTP-/img+             Workload (s)    23.94 [0.83]          22.50 [0.02]           -6.02%
+                                  Normalized (s)  23.54 [0.01]          22.28 [0.21]           -5.35%
+                                                                                               
+MoE/1s/IMC+/MTP-/img-             Workload (s)    19.18 [0.58]          17.94 [0.64]           -6.47%
+                                  Normalized (s)  26.00 [0.02]          24.82 [0.32]           -4.54%
+                                                                                               
+MoE/1s/IMC-/MTP+/img+             Workload (s)    56.74 [0.05]          54.86 [0.19]           -3.31%
+                                  Normalized (s)  48.26 [0.04]          46.60 [0.13]           -3.44%
+                                                                                               
+MoE/1s/IMC-/MTP+/img-             Workload (s)    50.02 [0.42]          48.18 [0.15]           -3.68%
+                                  Normalized (s)  45.79 [0.13]          44.43 [0.13]           -2.97%
+                                                                                               
+MoE/1s/IMC-/MTP-/img+             Workload (s)    55.87 [0.34]          52.32 [0.18]           -6.35%
+                                  Normalized (s)  47.75 [0.04]          44.15 [0.07]           -7.54%
+                                                                                               
+MoE/1s/IMC-/MTP-/img-             Workload (s)    48.99 [0.26]          46.38 [0.77]           -5.33%
+                                  Normalized (s)  47.52 [0.04]          44.21 [0.07]           -6.97%
+                                                                                               
+MoE/2s/IMC+/MTP+/img+             Workload (s)    20.24 [1.53]          18.56 [1.20]           -8.30%
+                                  Normalized (s)  36.77 [0.55]          34.82 [0.14]           -5.30%
+                                                                                               
+MoE/2s/IMC+/MTP+/img-             Workload (s)    19.56 [0.58]          21.13 [1.92]           +8.03%
+                                  Normalized (s)  37.25 [1.31]          39.78 [8.56]           +6.79%
+                                                                                               
+MoE/2s/IMC+/MTP-/img+             Workload (s)    23.73 [0.07]          27.68 [7.94]           +16.65%
+                                  Normalized (s)  38.40 [0.21]          34.79 [1.64]           -9.40%
+                                                                                               
+MoE/2s/IMC+/MTP-/img-             Workload (s)    21.81 [0.79]          21.37 [0.37]           -2.02%
+                                  Normalized (s)  36.21 [0.86]          34.95 [1.88]           -3.48%
+                                                                                               
+MoE/2s/IMC-/MTP+/img+             Workload (s)    72.52 [0.21]          69.78 [0.80]           -3.78%
+                                  Normalized (s)  108.07 [0.27]         104.85 [0.70]          -2.98%
+                                                                                               
+MoE/2s/IMC-/MTP+/img-             Workload (s)    65.75 [0.82]          65.48 [0.22]           -0.41%
+                                  Normalized (s)  107.15 [0.06]         98.90 [0.39]           -7.70%
+                                                                                               
+MoE/2s/IMC-/MTP-/img+             Workload (s)    69.20 [0.08]          65.15 [1.04]           -5.85%
+                                  Normalized (s)  108.71 [1.99]         100.26 [0.60]          -7.77%
+                                                                                               
+MoE/2s/IMC-/MTP-/img-             Workload (s)    63.74 [1.24]          59.21 [0.98]           -7.11%
+                                  Normalized (s)  101.58 [2.02]         94.31 [1.32]           -7.16%
+                                                                                               
+Qwen4/1s/IMC+/MTP+/img+           Workload (s)    13.25 [1.23]          11.84 [0.25]           -10.64%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/1s/IMC+/MTP+/img-           Workload (s)    10.71 [0.15]          10.75 [1.24]           +0.37%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/1s/IMC+/MTP-/img+           Workload (s)    13.96 [0.61]          15.31 [2.49]           +9.67%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/1s/IMC+/MTP-/img-           Workload (s)    12.01 [0.40]          11.59 [0.25]           -3.50%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/1s/IMC-/MTP+/img+           Workload (s)    22.40 [0.13]          24.15 [0.83]           +7.81%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/1s/IMC-/MTP+/img-           Workload (s)    18.49 [0.29]          17.45 [0.09]           -5.62%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/1s/IMC-/MTP-/img+           Workload (s)    26.52 [0.08]          25.06 [0.39]           -5.51%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/1s/IMC-/MTP-/img-           Workload (s)    19.46 [0.78]          17.98 [0.24]           -7.61%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/2s/IMC+/MTP+/img+           Workload (s)    15.71 [0.76]          14.58 [0.54]           -7.19%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/2s/IMC+/MTP+/img-           Workload (s)    14.29 [0.27]          13.66 [1.16]           -4.41%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/2s/IMC+/MTP-/img+           Workload (s)    18.09 [0.47]          16.43 [0.13]           -9.18%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/2s/IMC+/MTP-/img-           Workload (s)    15.54 [0.70]          13.82 [0.22]           -11.07%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/2s/IMC-/MTP+/img+           Workload (s)    31.51 [0.19]          28.17 [1.52]           -10.60%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/2s/IMC-/MTP+/img-           Workload (s)    25.60 [0.43]          23.25 [0.50]           -9.18%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/2s/IMC-/MTP-/img+           Workload (s)    32.81 [0.31]          29.71 [0.39]           -9.45%
+                                  Normalized (s)  n/a                   n/a                    n/a
+                                                                                               
+Qwen4/2s/IMC-/MTP-/img-           Workload (s)    26.24 [0.18]          24.14 [0.50]           -8.00%
+                                  Normalized (s)  n/a                   n/a                    n/a
+
+Saved-run checks: baseline RECORDED / candidate PASS
+
 Release comparison: v1.33.3 → v1.33.4
 machine: linux-vulkan-runner; os: linux; RAM: 62.07GiB; VRAM: 56.5GiB; unified memory: true
 References updated: no; reference ID: 447082ad4223ffeb
