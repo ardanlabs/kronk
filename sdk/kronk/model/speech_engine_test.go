@@ -134,6 +134,7 @@ func TestSpeechEngineFatalDrain(t *testing.T) {
 					slot.resetErr = cause
 				}
 				e := newTestSpeechEngine(t, &peer, &slot)
+				e.model.speech = e
 				neighbor := submitSpeech(t.Context(), e, "neighbor")
 				failing := submitSpeech(t.Context(), e, "failing")
 				close(yield)
@@ -141,9 +142,15 @@ func TestSpeechEngineFatalDrain(t *testing.T) {
 				if len(e.requestQ) != 1 || slot.starts != 1 || peer.resets != 0 {
 					t.Fatal("expected two active slots and one queued request before failure")
 				}
+				if !e.model.Ready() {
+					t.Error("busy model reported unavailable")
+				}
 
 				close(step)
 				checkSpeechResult(t, failing, "", cause)
+				if e.model.Ready() {
+					t.Error("model still ready after fatal speech failure")
+				}
 				checkSpeechResult(t, neighbor, "", cause)
 				checkSpeechResult(t, queued, "", cause)
 				select {

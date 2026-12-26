@@ -325,8 +325,7 @@ func (e *batchSeqEngine) processLoop() {
 
 		schedule, remaining, err := scheduleBatchSeq(active, e.maxSeq, e.maxTokens)
 		if err != nil {
-			completeBatchSeqJobs(active, err)
-			e.terminate(err)
+			e.terminate(err, active)
 			return
 		}
 		active = remaining
@@ -359,21 +358,18 @@ func (e *batchSeqEngine) processLoop() {
 		if err != nil {
 			metrics.ObserveBatchSeqBatch(e.modelID, e.operation, "error", len(schedule.entries))
 			affected := batchSeqScheduleJobs(schedule)
-			completeBatchSeqJobs(affected, err)
-			active = removeBatchSeqJobs(active, affected)
 			if fatal {
-				completeBatchSeqJobs(active, err)
-				e.terminate(err)
+				e.terminate(err, affected, active)
 				return
 			}
+			completeBatchSeqJobs(affected, err)
+			active = removeBatchSeqJobs(active, affected)
 			continue
 		}
 		if len(outputs) != len(schedule.entries) {
 			metrics.ObserveBatchSeqBatch(e.modelID, e.operation, "error", len(schedule.entries))
 			err := fmt.Errorf("batchseq-process: evaluator returned %d outputs for %d items", len(outputs), len(schedule.entries))
-			completeBatchSeqJobs(batchSeqScheduleJobs(schedule), err)
-			completeBatchSeqJobs(active, err)
-			e.terminate(err)
+			e.terminate(err, batchSeqScheduleJobs(schedule), active)
 			return
 		}
 		metrics.ObserveBatchSeqBatch(e.modelID, e.operation, "ok", len(schedule.entries))
@@ -551,8 +547,12 @@ func (e *batchSeqEngine) closeAdmission(err error) {
 	close(e.admissionCh)
 }
 
-func (e *batchSeqEngine) terminate(err error) {
+// Close admission before any caller can observe the failure and reacquire.
+func (e *batchSeqEngine) terminate(err error, groups ...[]*batchSeqJob) {
 	e.closeAdmission(err)
+	for _, jobs := range groups {
+		completeBatchSeqJobs(jobs, err)
+	}
 	e.submitWG.Wait()
 	e.drain(err)
 }

@@ -146,6 +146,14 @@ func TestUnloadDrainsPermitHandoff(t *testing.T) {
 	})
 }
 
+func TestReadyChecksModel(t *testing.T) {
+	// The handle is open, but its model has no serving engine.
+	krn := Kronk{model: &model.Model{}}
+	if krn.Ready() {
+		t.Error("open handle reported ready with an unavailable model")
+	}
+}
+
 func TestReadyDuringDrain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		krn := Kronk{

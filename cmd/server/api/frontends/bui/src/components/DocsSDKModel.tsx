@@ -2660,6 +2660,14 @@ export default function DocsSDKModel() {
               </pre>
             </div>
 
+            <div className="doc-section" id="method-model-ready">
+              <h4>Model.Ready</h4>
+              <pre className="code-block">
+                <code>func (m *Model) Ready() bool</code>
+              </pre>
+              <p className="doc-description">Ready reports whether the model can accept inference requests. A busy engine remains ready. Unload or a terminal engine failure closes admission.</p>
+            </div>
+
             <div className="doc-section" id="method-model-rerank">
               <h4>Model.Rerank</h4>
               <pre className="code-block">
@@ -3650,6 +3658,7 @@ export default function DocsSDKModel() {
                 <li><a href="#method-model-imcsystemcaches">Model.IMCSystemCaches</a></li>
                 <li><a href="#method-model-inputcapabilities">Model.InputCapabilities</a></li>
                 <li><a href="#method-model-modelinfo">Model.ModelInfo</a></li>
+                <li><a href="#method-model-ready">Model.Ready</a></li>
                 <li><a href="#method-model-rerank">Model.Rerank</a></li>
                 <li><a href="#method-model-speech">Model.Speech</a></li>
                 <li><a href="#method-model-tokenize">Model.Tokenize</a></li>

@@ -38,14 +38,6 @@ func selectEvictionVictim(reason string, req resman.PlanRequest, idle []string, 
 // eviction callback to release the reservation. Returns ErrServerBusy
 // when no idle victim is available.
 func (c *Pool[H]) evictOneIdle(ctx context.Context, newKey, reason string, req resman.PlanRequest) error {
-	// A cap hit can coincide with memory pressure. Only stop at the first
-	// idle entry when the request fits without reclaiming any memory.
-	var capOnly bool
-	if reason == "cap" {
-		_, _, err := c.resman.ReclaimCandidate(req, nil)
-		capOnly = err == nil
-	}
-
 	var victim string
 	var idleColdestFirst []string
 	for entry := range c.cache.Coldest() {
@@ -55,9 +47,14 @@ func (c *Pool[H]) evictOneIdle(ctx context.Context, newKey, reason string, req r
 		if entry.Value.ActiveStreams() != 0 {
 			continue
 		}
-		if capOnly {
-			victim = entry.Key
-			break
+
+		// Another pool can reserve memory while we look for an idle entry.
+		// Stop at the first one only if the item cap is still the sole limit.
+		if reason == "cap" && len(idleColdestFirst) == 0 {
+			if _, _, err := c.resman.ReclaimCandidate(req, nil); err == nil {
+				victim = entry.Key
+				break
+			}
 		}
 		idleColdestFirst = append(idleColdestFirst, entry.Key)
 	}

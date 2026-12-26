@@ -19,7 +19,7 @@ import (
 // release pipeline (.github/workflows/release.yaml and docker.yml, via
 // .github/scripts/check-version.sh) and refuses to publish a tag whose
 // value does not match this constant.
-const Version = "1.33.5"
+const Version = "1.33.6-rc"
 
 // =============================================================================
 
@@ -217,13 +217,14 @@ func (krn *Kronk) BatchEngineSnapshot() (model.BatchEngineSnapshot, bool) {
 	return krn.model.BatchEngineSnapshot()
 }
 
-// Ready reports whether the handle is open for admission. A timeout waiting
-// for active requests leaves it ready, but a failed model shutdown does not.
+// Ready reports whether the handle and its inference engine accept requests.
+// A timeout waiting for active requests leaves a healthy model ready. A
+// terminal engine failure or failed model shutdown makes it unavailable.
 func (krn *Kronk) Ready() bool {
 	krn.shutdown.Lock()
 	defer krn.shutdown.Unlock()
 
-	return krn.state == modelReady
+	return krn.state == modelReady && (krn.model == nil || krn.model.Ready())
 }
 
 // Unload closes admission, waits for active requests to finish and releases

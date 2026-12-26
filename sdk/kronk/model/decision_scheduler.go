@@ -169,8 +169,7 @@ func (s *decisionScheduler) processLoop() {
 
 		schedule, remaining, err := scheduleDecision(active, s.engine.maxSequences, s.engine.maxTokens, s.engine.maxOutputs)
 		if err != nil {
-			completeDecisionJobs(active, err)
-			s.terminate(err)
+			s.terminate(err, active)
 			return
 		}
 		active = remaining
@@ -197,20 +196,17 @@ func (s *decisionScheduler) processLoop() {
 		outputs, fatal, err := s.evaluate(schedule.entries)
 		if err != nil {
 			affected := decisionScheduleJobs(schedule)
-			completeDecisionJobs(affected, err)
-			active = removeDecisionJobs(active, affected)
 			if fatal {
-				completeDecisionJobs(active, err)
-				s.terminate(err)
+				s.terminate(err, affected, active)
 				return
 			}
+			completeDecisionJobs(affected, err)
+			active = removeDecisionJobs(active, affected)
 			continue
 		}
 		if len(outputs) != len(schedule.entries) {
 			err := fmt.Errorf("decision scheduler returned %d outputs for %d work items", len(outputs), len(schedule.entries))
-			completeDecisionJobs(decisionScheduleJobs(schedule), err)
-			completeDecisionJobs(active, err)
-			s.terminate(err)
+			s.terminate(err, decisionScheduleJobs(schedule), active)
 			return
 		}
 
@@ -331,9 +327,13 @@ func (s *decisionScheduler) closeAdmission(err error) {
 	close(s.admissionCh)
 }
 
-func (s *decisionScheduler) terminate(err error) {
+// Close admission before any caller can observe the failure and reacquire.
+func (s *decisionScheduler) terminate(err error, groups ...[]*decisionJob) {
 	s.stopped.Store(true)
 	s.closeAdmission(err)
+	for _, jobs := range groups {
+		completeDecisionJobs(jobs, err)
+	}
 	s.submitWG.Wait()
 	s.drain(err)
 }

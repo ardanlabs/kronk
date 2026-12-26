@@ -463,7 +463,7 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func (krn *Kronk) Ready() bool</code>
               </pre>
-              <p className="doc-description">Ready reports whether the handle is open for admission. A timeout waiting for active requests leaves it ready, but a failed model shutdown does not.</p>
+              <p className="doc-description">Ready reports whether the handle and its inference engine accept requests. A timeout waiting for active requests leaves a healthy model ready. A terminal engine failure or failed model shutdown makes it unavailable.</p>
             </div>
 
             <div className="doc-section" id="method-kronk-rerank">
@@ -567,7 +567,7 @@ export default function DocsSDKKronk() {
             <div className="doc-section" id="const-version">
               <h4>Version</h4>
               <pre className="code-block">
-                <code>{`const Version = "1.33.5"`}</code>
+                <code>{`const Version = "1.33.6-rc"`}</code>
               </pre>
               <p className="doc-description">Version contains the current version of the kronk package. Bump this in the same commit that prepares a `v&lt;X.Y.Z&gt;` release tag — CI guards the release pipeline (.github/workflows/release.yaml and docker.yml, via .github/scripts/check-version.sh) and refuses to publish a tag whose value does not match this constant.</p>
             </div>
