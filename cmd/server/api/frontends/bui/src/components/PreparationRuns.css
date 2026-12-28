@@ -137,12 +137,15 @@
 .live-main .prep-actions { margin-top: 14px; }
 .prep-run-actions > .prep-run-stop:not(:first-child) { margin-left: 24px; }
 .prep-run-detail .live-hero { row-gap: 14px; }
-.prep-review-pending { border: 1px solid var(--color-orange); animation: prep-review-flash 2s ease-in-out infinite; }
-@keyframes prep-review-flash {
-  0%, 100% { border-color: var(--color-orange); background: var(--color-white); }
-  50% { border-color: var(--color-warning-text); background: var(--color-warning-bg); box-shadow: 0 0 0 3px var(--color-warning-bg); }
+.fine-page .btn-secondary:not(.btn-quiet-danger, :disabled) { background: var(--color-orange); color: var(--color-blue); }
+.fine-page .btn-secondary:not(.btn-quiet-danger, :disabled):hover { background: var(--color-orange-hover); }
+@media (prefers-reduced-motion: no-preference) {
+  .prep-review-pending:enabled { animation: prep-review-flash 1.8s ease-in-out infinite; }
 }
-@media (prefers-reduced-motion: reduce) { .prep-review-pending { animation: none; border-color: var(--color-orange); background: var(--color-warning-bg); } }
+@keyframes prep-review-flash {
+  0%, 100% { background-color: var(--color-orange); }
+  50% { background-color: #ffdc56; }
+}
 .prep-workspace .hero-action { min-height: 48px; font-size: 15px; font-weight: 700; }
 .live-count { margin-top: 10px; font-size: 14px; color: var(--color-gray-700); }
 .live-count strong { font-size: 16px; color: var(--color-gray-900); }
@@ -172,12 +175,11 @@
 .live-confirm { grid-column: 1 / -1; margin: 0; }
 
 .fine-panel.done-card { border-color: var(--color-success-border); }
-.fine-panel.done-card-needs-records { padding-bottom: 12px; }
-.prep-next-step { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin-top: 10px; }
-.prep-next-step .prep-copy { margin: 0; font-size: 14px; }
+.done-card[aria-labelledby="run-card-title"] .done-inline-stats { padding-bottom: 0; border-bottom: 0; }
 .prep-done-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .prep-done-header .done-top { flex: 1; min-width: 0; }
 .prep-done-header > .btn { flex-shrink: 0; }
+.prep-done-header > .prep-field-error, .ds-documents-heading > .prep-field-error { flex-basis: 100%; margin: 0; }
 .done-top { display: flex; gap: 16px; align-items: flex-start; }
 .done-top h3 { margin: 0 0 6px; }
 .prep-dataset-version { margin: 0; font-size: 16px; font-weight: 500; color: var(--color-gray-900); }

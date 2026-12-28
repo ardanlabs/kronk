@@ -70,7 +70,11 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
   const [datasetChanged, setDatasetChanged] = useState(false);
   const [datasetAttempt, setDatasetAttempt] = useState(0);
   const datasetPending = useRef(false);
-  const [, setSearchParams] = useSearchParams();
+  const [params, setSearchParams] = useSearchParams();
+  const preparationID = params.get('fromPreparation');
+  const runID = params.get('fromRun');
+  const backToDataset = datasetID && preparationID && runID
+    ? `/fine-tuning?${new URLSearchParams({ preparation: preparationID, run: runID, details: 'dataset' })}` : '';
   const preparedInput = useRef<HTMLInputElement>(null);
   const pageTop = useRef<HTMLDivElement>(null);
   // Document uploads run on their own, so more documents can be chosen meanwhile.
@@ -269,7 +273,7 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
 
       <div className="page-header-with-action prep-heading">
         <div>
-          <Link className="prep-back" to="/fine-tuning">← Dashboard</Link>
+          <Link className="prep-back" to={backToDataset || '/fine-tuning'}>← {backToDataset ? 'Back to dataset' : 'Dashboard'}</Link>
           <h2>{datasetID ? 'Add documents' : 'New dataset'}</h2>
           <p className="page-description">{datasetID ? `Choose documents to add to ${selectedDataset?.name ?? 'this dataset'}, then generate previews to review.` : 'Choose documents and where their records go, then generate previews to review.'}</p>
         </div>

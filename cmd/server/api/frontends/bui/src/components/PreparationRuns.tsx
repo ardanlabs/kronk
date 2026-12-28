@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../services/api';
-import { preparationSteps as steps, requestMessage as message, runStopState, sentence, stepLabel, trainingStepLabels, useFineTuningRunner } from '../contexts/FineTuningRunnerContext';
+import { activeStatuses, preparationSteps as steps, requestMessage as message, runStopState, sentence, stepLabel, trainingStepLabels, useFineTuningRunner } from '../contexts/FineTuningRunnerContext';
 import type { PreparationDataset, PreparationOptions, TrainingPreviewRecord, TrainingRun } from '../types';
 import { FieldLabel } from './ParamTooltips';
 import { DatasetTrainings, duration, setupPath, useDatasetTrainings } from './TrainingRun';
@@ -189,6 +189,85 @@ export function remaining(run: TrainingRun) {
   const progress = run.progress?.step === run.step ? run.progress : undefined;
   const seconds = run.status === 'running' && !run.state_stale && progress?.remaining_seconds && progress.completed < progress.total ? progress.remaining_seconds : 0;
   return seconds ? `About ${Math.max(1, Math.round(seconds / 60))} min left in this step` : '';
+}
+
+export function AddDocuments({ datasetID, running = false, inline = false }: { datasetID: string; running?: boolean; inline?: boolean }) {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), [datasetID]);
+
+  const source = useRef({ preparation: params.get('preparation'), run: params.get('run') });
+  function open() {
+    const destination = new URLSearchParams({ view: 'prepare', dataset: datasetID });
+    const { preparation, run } = source.current;
+    if (preparation && run) {
+      destination.set('fromPreparation', preparation);
+      destination.set('fromRun', run);
+    }
+    navigate(`/fine-tuning?${destination}`);
+  }
+
+  function cancel() {
+    dialog.current?.close();
+    const { preparation, run } = source.current;
+    if (inline && preparation && run) navigate(`/fine-tuning?${new URLSearchParams({ preparation, run, details: 'dataset' })}`);
+  }
+
+  async function checkActivity() {
+    if (running) {
+      dialog.current?.showModal();
+      return;
+    }
+    // An earlier version can be open while another run uses this dataset.
+    const controller = new AbortController();
+    pending.current = controller;
+    setChecking(true);
+    setError('');
+    try {
+      // Training setup can also be opened without a link to its preparation.
+      if (!source.current.preparation || !source.current.run) {
+        const page = await api.trainingRuns('', controller.signal, '', { mode: 'preparation', targetDatasetID: datasetID, pageSize: 1 });
+        if (controller.signal.aborted) return;
+        const latest = page.runs?.[0];
+        if (latest) source.current = { preparation: latest.workflow_id, run: latest.run_id };
+      }
+      let token = '';
+      do {
+        const page = await api.trainingRuns(token, controller.signal, '', { targetDatasetID: datasetID, statuses: activeStatuses });
+        if (controller.signal.aborted) return;
+        if (page.runs?.length) {
+          dialog.current?.showModal();
+          return;
+        }
+        token = page.next_page_token ?? '';
+      } while (token);
+      open();
+    } catch (err) {
+      if (!controller.signal.aborted) setError(message(err, 'Could not check active runs.'));
+    } finally {
+      if (!controller.signal.aborted) setChecking(false);
+    }
+  }
+
+  return <>
+    <button type="button" className={inline ? 'fine-readiness-link' : 'btn btn-primary'} disabled={checking} onClick={checkActivity}>{checking ? 'Checking…' : 'Add documents'}</button>
+    {error && <span className="prep-field-error" role="alert">Could not check active runs: {error} Try again.</span>}
+    <dialog ref={dialog} className="run-delete-dialog document-remove-dialog" aria-label="Add documents during a run?">
+      <div className="run-delete-body">
+        <h2>Add documents during a run?</h2>
+        <p>A run is already in progress. Your new documents will be queued and preparation will begin when a worker becomes available.</p>
+        <p>Do you still want to add documents?</p>
+        <div className="run-delete-actions">
+          <button type="button" className="btn btn-secondary" onClick={cancel}>No</button>
+          <button type="button" className="btn btn-primary" onClick={open}>Yes, add documents</button>
+        </div>
+      </div>
+    </dialog>
+  </>;
 }
 
 // PreparationRunView shows one preparation run with its controls and preview
@@ -471,12 +550,14 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
     ...(datasetID ? [['trainings', `Training runs${trainings.runs.length ? ` (${trainings.runs.length})` : ''}`] as [string, string]] : []),
   ];
   const shownTab = tabs.some(([key]) => key === detailTab) ? detailTab : state === 'failed' ? 'issues' : finishedRun ? 'steps' : 'dataset';
-  const reviewButton = (primary: boolean) => <button ref={reviewTrigger} className={`btn ${primary ? 'btn-primary hero-action' : 'btn-secondary'}${state === 'review' && !reviewOpen && viewedCheckpoint !== run.checkpoint?.id ? ' prep-review-pending' : ''}`} disabled={!run.preview} onClick={() => { setViewedCheckpoint(run.checkpoint?.id ?? ''); setReview(true); }}>Review preview</button>;
+  const reviewed = !!viewedCheckpoint && viewedCheckpoint === run.checkpoint?.id;
+  const highlightReview = state === 'review' && !reviewOpen && !busy;
+  const addDocuments = datasetID && <AddDocuments datasetID={datasetID} running={active(run)} />;
   // A run that saved nothing can still lead to training when its dataset's saved versions are trainable.
   const trainable = finishedRun && !!dataset?.version && dataset.training_ready;
   // The run's own flag was saved when it finished; the dataset reports the current rule for the same version.
   const versionReady = dataset && dataset.version === run.prepared_dataset_version ? dataset.training_ready : run.training_ready;
-  const needsMoreRecords = ready && !versionReady && run.dataset_record_count < 20;
+  const recordsNeeded = Math.max(0, 20 - run.dataset_record_count);
   // Training stays with the opened run's snapshot.
   const trainVersion = datasetVersion;
   const trainPath = datasetID && trainVersion ? setupPath(datasetID, trainVersion, { preparation: run.workflow_id, run: run.run_id }) : '/fine-tuning';
@@ -486,7 +567,7 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
       {notice && <p className="prep-notice" role="status">{notice}</p>}
       {actionError && <p className="prep-field-error prep-action-error" role="alert">{actionError}</p>}
       {run.state_stale && active(run) && <p className="prep-warning" role="status">Showing the last saved status{run.observed_at ? ` from ${date(run.observed_at)}` : ''}. The preparation worker is not reporting right now. Stop and Resume requests are kept and take effect when it reconnects.</p>}
-      {state === 'completed' ? <section className={`fine-panel done-card${needsMoreRecords ? ' done-card-needs-records' : ''}`} aria-labelledby="run-card-title">
+      {state === 'completed' ? <section className="fine-panel done-card" aria-labelledby="run-card-title">
         <div className="prep-done-header">
           <div className="done-top"><span className="dash-done-mark" aria-hidden="true">✓</span><div>
             <h3 id="run-card-title" tabIndex={-1}>Dataset</h3>
@@ -494,18 +575,16 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
             <p className="prep-copy">Finished {date(run.closed_at)}{run.closed_at ? ` · elapsed ${span(run.started_at, run.closed_at)} (including waiting and pauses)` : ''} · earlier versions are unchanged.</p>
             {issues.length > 0 && <button className="prep-inline-link run-issues-link" type="button" onClick={openIssues}>View issues</button>}
           </div></div>
-          <span className="fine-eyebrow">Completed</span>
+          {ready && !versionReady && recordsNeeded > 0 && addDocuments ? addDocuments : ready && versionReady && !trainings.loading && !trainings.error && !trainings.runs.some(active)
+            ? <Link className="btn btn-primary" to={trainPath}>{trainings.runs.length ? 'Retrain' : 'Start training'}</Link>
+            : <span className="fine-eyebrow">Completed</span>}
         </div>
         {ready && <dl className="done-inline-stats">
           <div><dt>Records in version</dt><dd>{run.dataset_record_count}<small>{added ? `${added.record_count} added by this run` : 'across all documents'}</small></dd></div>
           <div><dt>Skipped as duplicates</dt><dd>{run.skipped_records ?? 0}<small>already in the dataset</small></dd></div>
           <div><dt>Version</dt><dd>{run.prepared_dataset_version}<small>{run.base_version && run.base_version !== run.prepared_dataset_version ? `was ${run.base_version}` : 'new dataset'}</small></dd></div>
-          <div><dt>Ready to train</dt><dd>{versionReady ? 'Yes' : 'Not yet'}<small>{versionReady ? 'has the 20 records it needs' : 'needs 20 records'}</small></dd></div>
+          <div><dt>Ready to train</dt><dd>{versionReady ? 'Yes' : 'Not yet'}<small>{recordsNeeded > 0 ? `${recordsNeeded} more needed` : 'Minimum met'}</small></dd></div>
         </dl>}
-        {needsMoreRecords && datasetID && <div className="prep-next-step">
-          <p className="prep-copy">Add <strong>{20 - run.dataset_record_count} more {run.dataset_record_count === 19 ? 'record' : 'records'}</strong> to reach the 20-record minimum for training.</p>
-          <Link className="btn btn-primary" to={`/fine-tuning?${new URLSearchParams({ view: 'prepare', dataset: datasetID })}`}>Add documents</Link>
-        </div>}
       </section> : <section className={`fine-panel live-hero live-hero-${state}`} aria-labelledby="run-card-title">
         <div className="live-gauge">
           <div className={`live-ring${spinning ? ' live-ring-spin' : percent === null ? ' live-ring-idle' : ''}`} style={{ '--pct': percent ?? 0 } as React.CSSProperties} aria-hidden="true">
@@ -522,7 +601,10 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
           {stepProgress && <p className="live-count"><strong>{stepProgress.completed} of {stepProgress.total}</strong> {progressUnit(run)}</p>}
           {reviewable(run) && draft && <p className="prep-copy">You have unsent edits.</p>}
           {(active(run) || reviewable(run) || (finishedRun && trainable)) && <div role="group" aria-label="Preparation actions" className="prep-actions prep-run-actions">
-            {reviewable(run) ? <>{reviewButton(false)}{!!viewedCheckpoint && viewedCheckpoint === run.checkpoint?.id && <button className="btn btn-primary" disabled={!validReview || !!busy} onClick={() => void acceptReview()}>{busy === 'review' ? 'Sending…' : 'Accept and continue'}</button>}</>
+            {reviewable(run) ? <>
+              <button ref={reviewTrigger} className={`btn btn-primary${highlightReview && !reviewed ? ' prep-review-pending' : ''}`} disabled={!run.preview} onClick={() => { setViewedCheckpoint(run.checkpoint?.id ?? ''); setReview(true); }}>Review preview</button>
+              {reviewed && <button className={`btn btn-primary${highlightReview ? ' prep-review-pending' : ''}`} disabled={!validReview || !!busy} onClick={() => void acceptReview()}>{busy === 'review' ? 'Sending…' : 'Accept and continue'}</button>}
+            </>
               : finishedRun && trainable ? <Link className="btn btn-primary run-train" to={trainPath}>Continue to training →</Link> : null}
             {active(run) && <button className={`btn btn-secondary btn-compact prep-run-stop${!paused && !busy && !stopping ? ' btn-quiet-danger' : ''}`} disabled={!!busy || stopping} title={paused ? 'Resume this run from its saved progress' : 'Stop after saving progress; this run can be resumed'} onClick={() => void control(run, paused ? 'resume' : 'pause')}>{!paused && <span aria-hidden="true">■</span>}{stopping ? 'Stopping…' : busy === 'resume' ? 'Sending…' : paused ? 'Resume' : 'Stop'}</button>}
           </div>}
@@ -540,7 +622,7 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
           {shownTab === 'dataset' && (!datasetID ? <p className="prep-copy">This run has no dataset.</p> : datasetError && !dataset ? <p className="prep-warning" role="alert">Could not load the dataset: {datasetError} <button className="prep-inline-link" type="button" onClick={() => setDatasetAttempt((value) => value + 1)}>Try again</button></p> : !dataset ? <p className="prep-copy" role="status">Loading the dataset…</p> : <>
             <div className="ds-documents-heading">
               <h4>Dataset contents{showLatestContents && <span className="prep-sub">· version {contents?.version}</span>}</h4>
-              <Link className="btn btn-primary" to={`/fine-tuning?${new URLSearchParams({ view: 'prepare', dataset: datasetID })}`}>Add documents</Link>
+              {addDocuments}
             </div>
             {showLatestContents && contents?.version !== datasetVersion && <p className="prep-copy">This run’s summary and training links still refer to version {datasetVersion}.</p>}
             {documentNotice && <p className="prep-notice" role="status">{documentNotice}</p>}

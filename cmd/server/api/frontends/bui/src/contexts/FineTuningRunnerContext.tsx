@@ -18,7 +18,7 @@ export const DEFAULT_TRAINING_OPTIONS: TrainingOptions = {
 };
 
 const terminalStatuses = new Set(['completed', 'needs_improvement', 'failed', 'stopped']);
-const activeStatuses = ['queued', 'running', 'recovering', 'pause_requested', 'paused', 'waiting'];
+export const activeStatuses = ['queued', 'running', 'recovering', 'pause_requested', 'paused', 'waiting'];
 
 // Keep cancellation distinct from a resumable stop. A pause intent alone does not
 // mean the worker has saved its progress and acknowledged the stop.

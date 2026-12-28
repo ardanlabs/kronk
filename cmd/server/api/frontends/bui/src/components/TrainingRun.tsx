@@ -5,7 +5,7 @@ import { FINE_TUNING_MODEL_ID, DEFAULT_TRAINING_OPTIONS, requestMessage, retryDe
 import { useModelList } from '../contexts/ModelListContext';
 import type { PreparationDataset, TrainingOptions, TrainingRun as Run } from '../types';
 import { FieldLabel } from './ParamTooltips';
-import { active, Badge, date, DetailTabs, failedStep, records, RunActivity, runKey, stepGlyphs, stepStateLabels, timeLeft, useNow, type StepState } from './PreparationRuns';
+import { active, AddDocuments, Badge, date, DetailTabs, failedStep, records, RunActivity, runKey, stepGlyphs, stepStateLabels, timeLeft, useNow, type StepState } from './PreparationRuns';
 import { EvaluationChecks, failureText, notAccepted, runIssues, RunIssues, useEvaluation } from './RunIssues';
 import DeleteRunButton from './DeleteRunButton';
 
@@ -114,7 +114,6 @@ export function result(run: Run): Result | null {
 // setupPath opens the training setup for a dataset version; back says where its back link goes.
 export const setupPath = (dataset: string, version: number, back: Record<string, string> = {}) =>
   `/fine-tuning?${new URLSearchParams({ view: 'train', dataset, version: String(version), ...back })}`;
-const addDocumentsPath = (dataset: string) => `/fine-tuning?${new URLSearchParams({ view: 'prepare', dataset })}`;
 
 // liveProgress is the training step's progress while the worker reports it.
 function liveProgress(run: Run) {
@@ -302,7 +301,7 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
   const issues: { message: string; link?: ReactNode; field?: keyof TrainingOptions }[] = [];
   if (!datasetID || !Number.isInteger(version) || version < 1) issues.push({ message: 'Open training from a dataset with a saved version.', link: <Link to="/fine-tuning">Go to the dashboard</Link> });
   else if (!dataset) issues.push({ message: loadError ? 'The dataset could not be loaded.' : 'Wait for the dataset to load.' });
-  else if (latest && !dataset.training_ready) issues.push({ message: `This version has ${records(dataset.training_records)} for training; training needs 20.`, link: <Link to={addDocumentsPath(dataset.id)}>Add documents</Link> });
+  else if (latest && !dataset.training_ready) issues.push({ message: `This version has ${records(dataset.training_records)} for training; training needs 20.`, link: <AddDocuments datasetID={dataset.id} inline /> });
   if (checkingModel) issues.push({ message: 'Checking the base model…' });
   else if (!modelError && !modelInstalled) issues.push({ message: `Install ${baseModelName} from the Catalog.`, link: <Link to="/catalog">Open the Catalog</Link> });
   for (const [key, , , step, max, message] of settingFields) {
