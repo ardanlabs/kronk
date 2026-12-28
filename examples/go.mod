@@ -9,12 +9,12 @@ require (
 	charm.land/bubbletea/v2 v2.4.1
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/ardanlabs/bucky v1.1.8
-	github.com/ardanlabs/kronk v1.33.4
+	github.com/ardanlabs/kronk v1.33.5
 	github.com/atotto/clipboard v0.1.4
 	github.com/charmbracelet/x/ansi v0.12.2
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 	github.com/gen2brain/malgo v0.11.28
-	github.com/hybridgroup/yzma v1.36.1-0.20261222102104-14a5981397ed
+	github.com/hybridgroup/yzma v1.36.1-0.20261228102021-14c7247b4543
 	golang.org/x/image v0.49.0
 )
 
@@ -50,11 +50,11 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sso v1.41.3 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.3 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.3 // indirect
-	github.com/aws/smithy-go v1.32.0 // indirect
+	github.com/aws/smithy-go v1.33.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bgentry/go-netrc v0.0.0-20140422174119-9fd32a8b3d3d // indirect
-	github.com/bits-and-blooms/bitset v1.30.1 // indirect
-	github.com/cenkalti/backoff/v7 v7.1.0 // indirect
+	github.com/bits-and-blooms/bitset v1.30.3 // indirect
+	github.com/cenkalti/backoff/v7 v7.1.5 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/charmbracelet/colorprofile v0.4.3 // indirect
 	github.com/charmbracelet/ultraviolet v0.0.0-20261216112014-4a8c41abade1 // indirect
@@ -98,17 +98,17 @@ require (
 	github.com/mitchellh/go-homedir v1.1.0 // indirect
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
-	github.com/pandatix/go-abnf v0.5.5 // indirect
+	github.com/pandatix/go-abnf v0.6.0 // indirect
 	github.com/pierrec/lz4/v4 v4.2.0 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/prometheus/client_golang v1.25.0 // indirect
 	github.com/prometheus/client_model v0.6.3 // indirect
-	github.com/prometheus/common v0.74.0 // indirect
+	github.com/prometheus/common v0.75.0 // indirect
 	github.com/prometheus/procfs v0.23.0 // indirect
 	github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.11.0 // indirect
 	github.com/ulikunitz/xz v0.5.18 // indirect
-	github.com/xo/terminfo v1.3.1 // indirect
+	github.com/xo/terminfo v1.4.0 // indirect
 	github.com/zeebo/xxh3 v1.2.1 // indirect
 	go.duckdb.org/libduckdb/darwin-amd64 v0.20001.0 // indirect
 	go.duckdb.org/libduckdb/darwin-arm64 v0.20001.0 // indirect

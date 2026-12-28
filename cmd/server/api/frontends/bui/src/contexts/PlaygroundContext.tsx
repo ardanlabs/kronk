@@ -1,6 +1,6 @@
 import { createContext, useContext, useState, useMemo, type ReactNode } from 'react';
 import type { DisplayMessage } from './ChatContext';
-import type { KVCacheMode, KVCacheOffload, ModelLoadMode, PlaygroundSessionResponse } from '../types';
+import type { ActivationType, KVCacheMode, KVCacheOffload, ModelLoadMode, PlaygroundSessionResponse } from '../types';
 import { DEFAULT_PREFILL_BATCH_SIZE } from '../lib/modelDefaults';
 
 interface PlaygroundState {
@@ -58,6 +58,8 @@ interface PlaygroundState {
   setNSeqMax: React.Dispatch<React.SetStateAction<number>>;
   flashAttention: string;
   setFlashAttention: React.Dispatch<React.SetStateAction<string>>;
+  activationType: ActivationType;
+  setActivationType: React.Dispatch<React.SetStateAction<ActivationType>>;
   cacheType: string;
   setCacheType: React.Dispatch<React.SetStateAction<string>>;
   kvCacheMode: KVCacheMode;
@@ -104,6 +106,7 @@ export function PlaygroundProvider({ children }: { children: ReactNode }) {
   const [physicalBatchSize, setPhysicalBatchSize] = useState<number | undefined>();
   const [nSeqMax, setNSeqMax] = useState(1);
   const [flashAttention, setFlashAttention] = useState('auto');
+  const [activationType, setActivationType] = useState<ActivationType>('f32');
   const [cacheType, setCacheType] = useState('');
   const [kvCacheMode, setKVCacheMode] = useState<KVCacheMode>('partitioned');
   const [kvCacheOffload, setKVCacheOffload] = useState<KVCacheOffload>();
@@ -134,6 +137,7 @@ export function PlaygroundProvider({ children }: { children: ReactNode }) {
     physicalBatchSize, setPhysicalBatchSize,
     nSeqMax, setNSeqMax,
     flashAttention, setFlashAttention,
+    activationType, setActivationType,
     cacheType, setCacheType,
     kvCacheMode, setKVCacheMode,
     kvCacheOffload, setKVCacheOffload, inheritedOffload, setInheritedOffload,
@@ -147,7 +151,7 @@ export function PlaygroundProvider({ children }: { children: ReactNode }) {
     session, chatMessages, selectedModel, playgroundMode, sweepMode, activeTab, systemPrompt, grammar, lastTPS,
     templateMode, selectedTemplate, customScript, contextWindow, prefillBatchSize, physicalBatchSize,
     prefillBatchSizeWhileGenerating,
-    nSeqMax, flashAttention, cacheType, kvCacheMode, kvCacheOffload, inheritedOffload,
+    nSeqMax, flashAttention, activationType, cacheType, kvCacheMode, kvCacheOffload, inheritedOffload,
     loadMode, cacheMode, moeMode, moeKeepTopN, tensorBuftOverrides, hydratedModelId,
   ]);
 

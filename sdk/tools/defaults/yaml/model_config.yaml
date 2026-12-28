@@ -81,6 +81,7 @@ version: 2
 #     - path: /opt/adapters/concise.gguf        # Existing llama.cpp-compatible adapter GGUF
 #       scale: 0.5
 #
+#   activation-type: bf16                       # Experimental; omit for f32. Unsupported contexts use f32.
 #   admission-timeout: 3m                       # Maximum wait for an SDK admission permit (default: 3m)
 #   cache-min-tokens: 100                       # Min tokens before IMC caches a message (default: 100)
 #   cache-type-k: q8_0                          # Explicit KV key type; omit for f16

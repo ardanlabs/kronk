@@ -161,6 +161,10 @@ type AdapterConfig struct {
 // shorter than this threshold are not cached, as the overhead of cache management
 // may outweigh the prefill savings. When set to 0, defaults to 100 tokens.
 //
+// ActivationType requests intermediate precision for target and draft contexts.
+// The default is F32. WithActivationType(ActivationTypeBF16) requests BF16
+// where supported, with F32 fallback. Weights and KV cache types are unchanged.
+//
 // CacheTypeK is the data type for the K (key) cache. This controls the precision
 // of the key vectors in the KV cache. Lower precision types (like Q8_0 or Q4_0)
 // reduce memory usage but may slightly affect quality. When left as the zero
@@ -404,6 +408,7 @@ type AdapterConfig struct {
 // YarnOrigCtx sets the original training context size for YaRN scaling. When nil
 // or 0, uses the model's native training context length from metadata.
 type Config struct {
+	PtrActivationType                  *ActivationType
 	Adapters                           []AdapterConfig
 	ArtifactIntegrity                  map[string]ArtifactIntegrity
 	Storage                            StorageConfig
@@ -502,6 +507,14 @@ func (cfg Config) PrefillBatchSizeWhileGenerating() int {
 
 // PhysicalBatchSize returns the requested physical capacity, or zero when unset.
 func (cfg Config) PhysicalBatchSize() int { return intOr(cfg.PtrPhysicalBatchSize, 0) }
+
+// ActivationType returns the requested precision before any native fallback.
+func (cfg Config) ActivationType() ActivationType {
+	if cfg.PtrActivationType == nil || cfg.PtrActivationType.IsZero() {
+		return ActivationTypeF32
+	}
+	return *cfg.PtrActivationType
+}
 
 // KVCacheMode returns the cache layout, defaulting to partitioned.
 func (cfg Config) KVCacheMode() KVCacheMode {
@@ -628,7 +641,7 @@ func (cfg Config) String() string {
 		physicalBatch = fmt.Sprintf("%d", cfg.BatchBaseSize())
 	}
 
-	return fmt.Sprintf("\nPrefillBatchSizeWhileGenerating[%d]\nPhysicalBatchSize[%s]", cfg.PrefillBatchSizeWhileGenerating(), physicalBatch) + fmt.Sprintf("\nAdapters[%v]\nAdmissionTimeout[%s]\nAutoTune[%t]\nCacheMinTokens[%s]\nCacheTypeK[%s]\nCacheTypeV[%s]\nContextWindow[%s]\nDefaultParams[%s]\nDecisionProtocol[%s]\nChatTemplateKwargs[%s]\nDevices[%v]\nFlashAttention[%s]\nIMCSessionCapacity[%d]\nIncrementalCache[%s]\nInsecureLogging[%s]\nJinjaFile[%s]\nLazyMode[%s]\nLoadMode[%s]\nMainGPU[%s]\nMoE[%s]\nModelFiles[%v]\nNGpuLayers[%s]\nNSeqMax[%s]\nNThreads[%s]\nNThreadsBatch[%s]\nPrefillBatchSize[%s]\nEffectiveNBatch[%d]\nEffectiveNUBatch[%d]\nNUMA[%s]\nOffloadKQV[%s]\nOpOffload[%s]\nProjFile[%s]\nDrafterFile[%s]\nProjOnCPU[%s]\nProjDevice[%s]\nQueueDepth[%d]\nRopeFreqBase[%s]\nRopeFreqScale[%s]\nRopeScaling[%s]\nSpeculation[%s]\nSplitMode[%s]\nSWAFull[%s]\nTensorBuftOverrides[%v]\nTensorSplit[%v]\nYarnAttnFactor[%s]\nYarnBetaFast[%s]\nYarnBetaSlow[%s]\nYarnExtFactor[%s]\nYarnOrigCtx[%s]\nDraftModel[%v]\n",
+	return fmt.Sprintf("\nPrefillBatchSizeWhileGenerating[%d]\nPhysicalBatchSize[%s]\nActivationType[%s]", cfg.PrefillBatchSizeWhileGenerating(), physicalBatch, cfg.ActivationType()) + fmt.Sprintf("\nAdapters[%v]\nAdmissionTimeout[%s]\nAutoTune[%t]\nCacheMinTokens[%s]\nCacheTypeK[%s]\nCacheTypeV[%s]\nContextWindow[%s]\nDefaultParams[%s]\nDecisionProtocol[%s]\nChatTemplateKwargs[%s]\nDevices[%v]\nFlashAttention[%s]\nIMCSessionCapacity[%d]\nIncrementalCache[%s]\nInsecureLogging[%s]\nJinjaFile[%s]\nLazyMode[%s]\nLoadMode[%s]\nMainGPU[%s]\nMoE[%s]\nModelFiles[%v]\nNGpuLayers[%s]\nNSeqMax[%s]\nNThreads[%s]\nNThreadsBatch[%s]\nPrefillBatchSize[%s]\nEffectiveNBatch[%d]\nEffectiveNUBatch[%d]\nNUMA[%s]\nOffloadKQV[%s]\nOpOffload[%s]\nProjFile[%s]\nDrafterFile[%s]\nProjOnCPU[%s]\nProjDevice[%s]\nQueueDepth[%d]\nRopeFreqBase[%s]\nRopeFreqScale[%s]\nRopeScaling[%s]\nSpeculation[%s]\nSplitMode[%s]\nSWAFull[%s]\nTensorBuftOverrides[%v]\nTensorSplit[%v]\nYarnAttnFactor[%s]\nYarnBetaFast[%s]\nYarnBetaSlow[%s]\nYarnExtFactor[%s]\nYarnOrigCtx[%s]\nDraftModel[%v]\n",
 		cfg.Adapters, formatDurationPtr(cfg.PtrAdmissionTimeout), cfg.AutoTune, formatIntPtr(cfg.PtrCacheMinTokens), cfg.CacheTypeK, cfg.CacheTypeV,
 		formatIntPtr(cfg.PtrContextWindow), cfg.DefaultParams.String(), cfg.DecisionProtocol, chatTemplateKwargsSummary(cfg.ChatTemplateKwargs), cfg.Devices, cfg.FlashAttention(),
 		cfg.IMCSessionCapacity(), formatBoolPtr(cfg.PtrIncrementalCache), formatBoolPtr(cfg.PtrInsecureLogging), cfg.JinjaFile,
@@ -786,6 +799,11 @@ func WithConfig(src Config) Option {
 	return func(c *Config) {
 		*c = src
 	}
+}
+
+// WithActivationType sets the requested activation precision independently of the KV cache.
+func WithActivationType(v ActivationType) Option {
+	return func(c *Config) { c.PtrActivationType = new(v) }
 }
 
 func WithAdapters(v []AdapterConfig) Option { return func(c *Config) { c.Adapters = v } }

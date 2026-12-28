@@ -458,6 +458,9 @@ func MergeModelConfig(dst *ModelConfig, src ModelConfig) {
 	if src.PtrNThreadsBatch != nil {
 		dst.PtrNThreadsBatch = src.PtrNThreadsBatch
 	}
+	if src.PtrActivationType != nil {
+		dst.PtrActivationType = src.PtrActivationType
+	}
 	if !src.CacheTypeK.IsZero() {
 		dst.CacheTypeK = src.CacheTypeK
 	}

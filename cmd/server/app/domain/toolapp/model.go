@@ -323,6 +323,7 @@ func toModelInfo(fi models.FileInfo, mi models.ModelInfo, rmc models.ModelConfig
 			PtrImageTokenBudget:                rmc.PtrImageTokenBudget,
 			PtrNThreads:                        rmc.PtrNThreads,
 			PtrNThreadsBatch:                   rmc.PtrNThreadsBatch,
+			ActivationType:                     kronkConfig.ActivationType(),
 			CacheTypeK:                         rmc.CacheTypeK,
 			CacheTypeV:                         rmc.CacheTypeV,
 			KVCacheMode:                        kronkConfig.KVCacheMode(),

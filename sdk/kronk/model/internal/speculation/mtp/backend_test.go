@@ -63,6 +63,7 @@ func TestEmbeddedMTPContextParamsCapsOutputs(t *testing.T) {
 		NThreads:           6,
 		NThreadsBatch:      8,
 		FlashAttentionType: llama.FlashAttentionTypeAuto,
+		TypeAct:            llama.GGMLTypeBF16,
 		TypeK:              llama.GGMLTypeF16,
 		TypeV:              llama.GGMLTypeF16,
 		Offload_kqv:        1,
@@ -81,6 +82,9 @@ func TestEmbeddedMTPContextParamsCapsOutputs(t *testing.T) {
 
 	const parent llama.Context = 42
 	got := ownKVContextParams(llama.ContextParams{NRsSeq: 7}, target, parent)
+	if got.TypeAct != target.TypeAct {
+		t.Errorf("draft activation type = %s, want %s", got.TypeAct, target.TypeAct)
+	}
 	if got.CtxOther != parent {
 		t.Errorf("draft compute parent = %v, want %v", got.CtxOther, parent)
 	}

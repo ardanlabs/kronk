@@ -266,6 +266,30 @@ sequences that fit. It also cannot create model capability that was absent
 during training. If the requested window exceeds the model's native context,
 the model may require RoPE scaling; see [Chapter 7](https://www.kronkai.com/manual#chapter-7-yarn-extended-context).
 
+#### Activation precision
+
+`activation-type` controls intermediate calculations in the target and any
+draft model. The default is `f32`. To try experimental BF16 activations,
+set `activation-type: bf16` under the model in `model_config.yaml` and
+restart the server. In Go, use `model.WithActivationType(model.ActivationTypeBF16)`.
+Rounding can change scores and generated answers, even at temperature zero.
+
+```yaml
+models:
+  unsloth/Qwen3.5-0.8B-Q8_0:
+    activation-type: bf16
+```
+
+The only values are `bf16` and `f32`. Neither changes the model weights or
+KV cache precision. With `bf16`, llama.cpp can keep some operations in F32
+or fall back to F32 for an entire context, for example with CPU layers, LoRA
+adapters, the MoE expert cache or an unsupported GPU operation.
+
+The model configuration shows the requested precision. To check what ran,
+start with `kronk server start --llama-log=1`, load the model and look for
+`resolve_act_type: act_type = bf16`. A line that continues with `is not used`
+gives the reason for F32 fallback. Check this before comparing throughput.
+
 #### KV cache types
 
 The KV cache stores attention state for tokens already processed. Configure
@@ -1130,6 +1154,7 @@ refer to nested YAML fields. Hardware-dependent defaults follow
 | Key                                                                       | Values                                                                                    | Purpose                                                                                                                       |
 | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `context-window`                                                          | Positive token count                                                                      | Per-sequence context capacity                                                                                                 |
+| `activation-type`                                                         | `f32` (default), `bf16` (experimental)                                                    | Requested intermediate precision, with F32 fallback when BF16 is unsupported                                                  |
 | `cache-type-k`, `cache-type-v`                                            | `auto` (default), `f32`, `f16`, `bf16`, `f8_e4m3`, `q8_0`, `q5_0`, `q5_1`, `q4_0`, `q4_1` | Independent key and value precision, subject to model and backend support                                                     |
 | `kv-cache-mode`                                                           | `partitioned` (default), `shared`                                                         | Dedicated slot partitions or shared aggregate KV capacity                                                                     |
 | `kv-cache-offload.enabled`                                                | Boolean, default `false`                                                                  | Map eligible sparse KV rows to a temporary file on Linux or macOS                                                              |

@@ -13,6 +13,33 @@ import (
 	"go.yaml.in/yaml/v2"
 )
 
+func TestActivationType(t *testing.T) {
+	var cfg ModelConfig
+	if got := cfg.ToKronkConfig().ActivationType(); got != model.ActivationTypeF32 {
+		t.Fatalf("default activation type: got %s, want f32", got)
+	}
+	for _, tt := range []struct {
+		input string
+		want  model.ActivationType
+	}{
+		{"activation-type: bf16", model.ActivationTypeBF16},
+		{"cache-type-k: f32", model.ActivationTypeBF16},
+		{"activation-type: f32", model.ActivationTypeF32},
+	} {
+		var override ModelConfig
+		if err := yaml.UnmarshalStrict([]byte(tt.input), &override); err != nil {
+			t.Fatal(err)
+		}
+		MergeModelConfig(&cfg, override)
+		if got := cfg.ToKronkConfig().ActivationType(); got != tt.want {
+			t.Errorf("%s: got %s, want %s", tt.input, got, tt.want)
+		}
+	}
+	if err := yaml.Unmarshal([]byte("activation-type: f16"), &cfg); err == nil {
+		t.Error("accepted f16 for activations")
+	}
+}
+
 func TestMoECacheCPUShareYAML(t *testing.T) {
 	var cfg ModelConfig
 	if err := yaml.Unmarshal([]byte("moe:\n  mode: experts_cpu\n  cache-size: 1073741824\n  cache-cpu-share: 0.25\n"), &cfg); err != nil {

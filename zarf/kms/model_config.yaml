@@ -210,8 +210,8 @@ models:
   # nseq-max: 1  ~53GB VRAM
   # nseq-max: 2  ~57GB VRAM
   unsloth/Qwen4-35B-A3B-UD-Q8_K_XL/AGENT:
-    nseq-max: 2
-    context-window: 131072
+    nseq-max: 1
+    context-window: 262144
     chat-template-kwargs:
       preserve_thinking: true
     sampling-parameters:
@@ -219,15 +219,26 @@ models:
       max_tokens: 16384
       reasoning_effort: low
 
-  # nseq-max: 1  ~63GB VRAM
-  # nseq-max: 2  ~64GB VRAM
+  # nseq-max: 1  ~68GB VRAM
+  # nseq-max: 2  ~72GB VRAM
   ggml-org/NemoChonk-Nano-95B-A7B-Preview-MXFP4/AGENT:
     nseq-max: 1
-    context-window: 131072
+    context-window: 262144
     sampling-parameters:
       max_reasoning_tokens: 1024
       max_tokens: 16384
       reasoning_effort: low
+
+  # nseq-max: 1  ~48GB VRAM
+  # nseq-max: 2  ~52GB VRAM
+  unsloth/Muse-Glimmer-1.5-30B-Q8_0/AGENT:
+    nseq-max: 1
+    context-window: 262144
+    chat-template-kwargs:
+      reasoning_strength: low
+    sampling-parameters:
+      max_reasoning_tokens: 2048
+      max_tokens: 16384
 
   # nseq-max: 1  ~41GB VRAM
   # nseq-max: 2  ~46GB VRAM
@@ -238,17 +249,6 @@ models:
       max_reasoning_tokens: 2048
       max_tokens: 16384
       reasoning_effort: low
-
-  # nseq-max: 1  ~46GB VRAM
-  # nseq-max: 2  ~48GB VRAM
-  unsloth/Muse-Glimmer-1.5-30B-Q8_0/AGENT:
-    nseq-max: 1
-    context-window: 131072
-    chat-template-kwargs:
-      reasoning_strength: low
-    sampling-parameters:
-      max_reasoning_tokens: 2048
-      max_tokens: 16384
 
   # nseq-max: 1  ~65GB VRAM
   unsloth/Qwen3.8-Flash-Next-UD-Q2_K_XL/AGENT:

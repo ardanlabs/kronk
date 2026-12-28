@@ -196,6 +196,15 @@ func Chat() []Question {
 		// Memory and GPU
 
 		{
+			Key: "activation-type", Group: gMemory, Kind: kindChoice,
+			Title:   "Activation precision?",
+			About:   "Controls intermediate calculations, independently of weights and the KV cache. BF16 falls back to F32 when unsupported.",
+			Tip:     "Keep F32 unless you want to test BF16. Lower precision can change answers.",
+			Options: fixed(option{"F32", "f32"}, option{"BF16 (experimental)", "bf16"}),
+			Def:     text("f32"),
+			show:    always,
+		},
+		{
 			Key: "cache-type-k", also: []string{"cache-type-v"}, Group: gMemory, Kind: kindChoice,
 			Title:   "KV cache precision?",
 			About:   "Lower saves memory and may cost some quality. Applies to keys, and to values unless the next question says otherwise.",

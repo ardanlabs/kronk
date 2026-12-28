@@ -485,6 +485,10 @@ func adjustContextWindow(cfg Config, model llama.Model) Config {
 
 func modelCtxParams(cfg Config, mi ModelInfo) llama.ContextParams {
 	ctxParams := llama.ContextDefaultParams()
+	ctxParams.TypeAct = llama.GGMLTypeF32
+	if cfg.ActivationType() == ActivationTypeBF16 {
+		ctxParams.TypeAct = llama.GGMLTypeBF16
+	}
 
 	if mi.profile.MoE.IsMoE && cfg.MoECacheSize() > 0 {
 		ctxParams.MoeCacheSize = uint64(cfg.MoECacheSize())

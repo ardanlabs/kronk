@@ -293,7 +293,7 @@ kronk --help`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>ROCm builds are paused because llama.cpp b13695 lacks an Ubuntu ROCm bundle. The <code>latest-rocm</code> tag may still point to an older release. Use <code>latest-vulkan</code> for AMD GPUs until ROCm builds resume.</p>
+          <p>ROCm builds are paused because llama.cpp b13753 lacks an Ubuntu ROCm bundle. The <code>latest-rocm</code> tag may still point to an older release. Use <code>latest-vulkan</code> for AMD GPUs until ROCm builds resume.</p>
           <p>Versioned tags use the form <code>vX.Y.Z-&lt;variant&gt;</code>. Pin a versioned tag for a reproducible deployment; <code>latest-*</code> tags move when a release is published.</p>
           <p><strong>Local CPU container</strong></p>
           <p>This command binds the service only to the local machine and persists all state in a named volume:</p>
@@ -379,8 +379,8 @@ sudo chown -R 10001:10001 /srv/kronk`}</code></pre>
           <p>The default location is:</p>
           <pre className="code-block"><code className="language-text">{`~/.kronk/libraries/<os>/<arch>/<processor>/`}</code></pre>
           <p>Examples include <code>darwin/arm64/metal</code> and <code>linux/amd64/cuda</code>. You can install several bundles side by side. Installing one does not make it the default.</p>
-          <p>The llama.cpp b13695 release has no Linux ROCm bundle. For AMD GPUs on Linux amd64, set <code>KRONK_PROCESSOR=vulkan</code> for installation and startup or use the <code>latest-vulkan</code> container. Windows amd64 still has a ROCm bundle.</p>
-          <p>On macOS, llama.cpp b13695 provides CPU and Metal bundles for Apple Silicon only. On an Intel Mac, use the CLI with a remote Kronk server or supply a compatible local build as described below.</p>
+          <p>The llama.cpp b13753 release has no Linux ROCm bundle. For AMD GPUs on Linux amd64, set <code>KRONK_PROCESSOR=vulkan</code> for installation and startup or use the <code>latest-vulkan</code> container. Windows amd64 still has a ROCm bundle.</p>
+          <p>On macOS, llama.cpp b13753 provides CPU and Metal bundles for Apple Silicon only. On an Intel Mac, use the CLI with a remote Kronk server or supply a compatible local build as described below.</p>
           <p>Automatic selection favors a supported accelerator. CUDA 13 requires compute capability 7.5 or newer on every visible NVIDIA GPU. If any GPU is too old or <code>CUDA_VISIBLE_DEVICES</code> hides them all, Kronk prefers a supported ROCm or Vulkan runtime and otherwise selects CPU. If detection is inconclusive, Kronk retains CUDA.</p>
           <p>If the preferred accelerator bundle reports no device, the server can switch to another installed bundle of the same llama.cpp version that reports a working accelerator. It does not download alternatives or guarantee CPU fallback. Check the startup logs for the preferred and selected processors and the reason for the selection.</p>
           <p><code>KRONK_ARCH</code> and <code>KRONK_OS</code> select the bundle's target architecture and operating system. Set <code>KRONK_PROCESSOR</code> when automatic backend selection is not appropriate, such as deliberately running CPU inference on a GPU host. An explicit processor or library path disables the server's automatic runtime substitution; setting only the architecture or operating system does not.</p>
@@ -407,12 +407,12 @@ KRONK_PROCESSOR=cpu kronk server start --api-host=127.0.0.1:11435`}</code></pre>
           <p>Prefer the pinned build. <code>--upgrade</code> opts into the latest published llama.cpp build, which may be incompatible with the installed Kronk release:</p>
           <pre className="code-block"><code className="language-shell">{`kronk libs --local --upgrade`}</code></pre>
           <p>Use <code>kronk libs --help</code> for explicit version selection, cross-platform bundle installation, and removal. The compatibility matrix is kept in the repository <a href="https://github.com/ardanlabs/kronk#project-status">README</a>. Native backend environment settings and their restart requirements are covered in <a href="https://www.kronkai.com/manual#native-backend-environment-settings">Chapter 3</a>.</p>
-          <p>The 1.33.5 release candidate pins llama.cpp b13695. Earlier bundles such as b13557 are incompatible with this release's bindings and can crash during inference. To install the matching bundle, stop the server, run the following command while online, then restart the server:</p>
+          <p>The 1.33.6 release candidate pins llama.cpp b13753. The b13695 bundle from Kronk 1.33.5 is incompatible with these bindings and can crash during model loading. Stop the server, install the matching bundle with the new CLI while online, then restart the server:</p>
           <pre className="code-block"><code className="language-shell">{`kronk libs --local \\
-  --version=b13695@sha256:283204aa09d7a1e879ef53ab16129e234b7b7de61ccf753151bdbc13e1f55ba3`}</code></pre>
+  --version=b13753@sha256:5a3c2cb1976e8eaf74b970054c8dced6de88241a9e07d2b9d14fbebec4cf18a9`}</code></pre>
           <p>Remove any conflicting <code>KRONK_LIB_VERSION</code> or automatic upgrade setting before restarting. For other Kronk releases, use their matching native version.</p>
           <h5>Remote GPUs with RPC</h5>
-          <p>If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers alongside Kronk's native runtime. b13695 uses RPC protocol 12 and cannot connect to protocol 11 servers. Use b13695 on both ends. This does not change Kronk's HTTP API or affect inference using only local CPUs/GPUs.</p>
+          <p>If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers alongside Kronk's native runtime. b13753 uses RPC protocol 12 and cannot connect to protocol 11 servers. Use b13753 on both ends. This does not change Kronk's HTTP API or affect inference using only local CPUs/GPUs.</p>
           <p>Check that your local bundle includes the RPC backend and the remote host has the RPC server. Availability varies by build. On Linux, check dependencies with <code>ldd /path/to/libggml-rpc.so</code>. On Debian/Ubuntu, install <code>libgomp1</code> for OpenMP. RDMA builds also require <code>libibverbs1</code>, <code>librdmacm1</code>, and compatible hardware, drivers, and networking. TCP-only builds do not need the RDMA packages.</p>
           <h4 id="openvino-preview-bundles">OpenVINO preview bundles</h4>
           <p>OpenVINO targets Intel CPUs, GPUs, and NPUs on Linux amd64 and Windows amd64. For AMD GPUs use ROCm or Vulkan. For NVIDIA GPUs use CUDA.</p>
@@ -436,16 +436,16 @@ kronk server start`}</code></pre>
           <p>Keep loaded GGUF files available and unchanged until you unload the model. On Linux and Windows GPUs, OpenVINO can release host memory and later read the files again. Set <code>GGML_OPENVINO_RELEASE_WEIGHTS=0</code> to retain those weights in RAM.</p>
           <p>On Linux and Windows, <code>GGML_OPENVINO_MEMORY_OPTIMIZE=1</code> can use temporary disk space during CPU or GPU model loading and compilation. Allow more free space than the model size on a writable disk. Use <code>GGML_OPENVINO_COMPILE_MEM_SPILL_DIR</code> to choose the directory or <code>GGML_OPENVINO_COMPILE_MEM_SPILL=0</code> to avoid these writes at the cost of potentially higher RAM use. Windows does not support the fractional RAM limit available on Linux 5.4 and newer.</p>
           <h5>Reusing compiled models after an upgrade</h5>
-          <p>Before starting b13695, unset <code>GGML_OPENVINO_REQUANT_KQUANT</code> if you set it to <code>q4_sym128</code> or <code>q4_sym128_all</code>. Either value now aborts startup. Remove <code>GGML_OPENVINO_DISABLE_FUSED_RECURRENCE</code> as well. OpenVINO now ignores it.</p>
+          <p>Before starting b13753, unset <code>GGML_OPENVINO_REQUANT_KQUANT</code> if you set it to <code>q4_sym128</code> or <code>q4_sym128_all</code>. Either value now aborts startup. Remove <code>GGML_OPENVINO_DISABLE_FUSED_RECURRENCE</code> as well. OpenVINO now ignores it.</p>
           <p>Set <code>GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR</code> to reuse compiled models across starts. <code>GGML_OPENVINO_CACHE_DIR</code> controls a separate plugin cache. Neither cache stores conversation history or requires clearing Kronk's IMC.</p>
-          <p>The b13695 runtime uses compiled-model cache revision 29. Rebuild older caches in a new, dedicated directory and keep the old one for rollback. On CPU or GPU, set <code>GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY=0</code> until you have run each workload once. On an Intel NPU running Linux, stop the server and run:</p>
+          <p>The b13753 runtime uses compiled-model cache revision 29. Rebuild older caches in a new, dedicated directory and keep the old one for rollback. On CPU or GPU, set <code>GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY=0</code> until you have run each workload once. On an Intel NPU running Linux, stop the server and run:</p>
           <pre className="code-block"><code className="language-shell">{`KRONK_PROCESSOR=openvino \\
 GGML_OPENVINO_DEVICE=NPU \\
-GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13695" \\
+GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13753" \\
 GGML_OPENVINO_SELF_CONTAINED_MMAP=0 \\
 kronk server start`}</code></pre>
           <p>Run each intended workload once. Keep the same model, device, context size, cache directory, and compilation settings on later starts. On NPU, you can then set <code>GGML_OPENVINO_SELF_CONTAINED_MMAP=1</code> to reduce peak RAM use. With the compiled-model cache enabled, this setting fails if a required model is missing from the cache. Set it back to <code>0</code> to rebuild.</p>
-          <p>For other device-specific settings and restrictions, see the <a href="https://github.com/ggml-org/llama.cpp/blob/b13695/docs/backend/OPENVINO.md">OpenVINO guide for b13695</a>.</p>
+          <p>For other device-specific settings and restrictions, see the <a href="https://github.com/ggml-org/llama.cpp/blob/b13753/docs/backend/OPENVINO.md">OpenVINO guide for b13753</a>.</p>
           <h4 id="bucky-and-malina-libraries">Bucky and Malina libraries</h4>
           <p>Speech-to-text and image generation use separate bundles. To install them explicitly without a running server:</p>
           <pre className="code-block"><code className="language-shell">{`kronk bucky libs --local
@@ -693,6 +693,13 @@ malina-models:
           <pre className="code-block"><code className="language-yaml">{`unsloth/Qwen3-0.6B-Q8_0:
   context-window: 32768`}</code></pre>
           <p>A larger window increases KV-cache memory and can reduce the number of parallel sequences that fit. It also cannot create model capability that was absent during training. If the requested window exceeds the model's native context, the model may require RoPE scaling; see <a href="https://www.kronkai.com/manual#chapter-7-yarn-extended-context">Chapter 7</a>.</p>
+          <h4 id="activation-precision">Activation precision</h4>
+          <p><code>activation-type</code> controls intermediate calculations in the target and any draft model. The default is <code>f32</code>. To try experimental BF16 activations, set <code>activation-type: bf16</code> under the model in <code>model_config.yaml</code> and restart the server. In Go, use <code>model.WithActivationType(model.ActivationTypeBF16)</code>. Rounding can change scores and generated answers, even at temperature zero.</p>
+          <pre className="code-block"><code className="language-yaml">{`models:
+  unsloth/Qwen3.5-0.8B-Q8_0:
+    activation-type: bf16`}</code></pre>
+          <p>The only values are <code>bf16</code> and <code>f32</code>. Neither changes the model weights or KV cache precision. With <code>bf16</code>, llama.cpp can keep some operations in F32 or fall back to F32 for an entire context, for example with CPU layers, LoRA adapters, the MoE expert cache or an unsupported GPU operation.</p>
+          <p>The model configuration shows the requested precision. To check what ran, start with <code>kronk server start --llama-log=1</code>, load the model and look for <code>resolve_act_type: act_type = bf16</code>. A line that continues with <code>is not used</code> gives the reason for F32 fallback. Check this before comparing throughput.</p>
           <h4 id="kv-cache-types">KV cache types</h4>
           <p>The KV cache stores attention state for tokens already processed. Configure the key and value caches independently:</p>
           <pre className="code-block"><code className="language-yaml">{`unsloth/Qwen3-0.6B-Q8_0:
@@ -1266,6 +1273,11 @@ models:
                 <td><code>context-window</code></td>
                 <td>Positive token count</td>
                 <td>Per-sequence context capacity</td>
+              </tr>
+              <tr>
+                <td><code>activation-type</code></td>
+                <td><code>f32</code> (default), <code>bf16</code> (experimental)</td>
+                <td>Requested intermediate precision, with F32 fallback when BF16 is unsupported</td>
               </tr>
               <tr>
                 <td><code>cache-type-k</code>, <code>cache-type-v</code></td>
