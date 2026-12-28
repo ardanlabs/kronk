@@ -1,6 +1,6 @@
 {
     "$schema": "https://opencode.ai/config.json",
-    "model": "kronk/unsloth/Qwen4-35B-A3B-UD-Q8_K_XL/AGENT",
+    "model": "kronk/ggml-org/NemoChonk-Nano-95B-A7B-Preview-MXFP4/AGENT",
     "providers": {
         "kronk": {
             "package": "@opencode/ai/providers/openai-compatible",
@@ -9,23 +9,6 @@
                 "baseURL": "http://127.0.0.1:11435/v1"
             },
             "models": {
-                "unsloth/Qwen4-35B-A3B-UD-Q8_K_XL/AGENT": {
-                    "name": "Qwen4 35B A3B UD-Q8_K_XL",
-                    "capabilities": {
-                        "tools": true,
-                        "input": [
-                            "text",
-                            "image"
-                        ],
-                        "output": [
-                            "text"
-                        ]
-                    },
-                    "limit": {
-                        "context": 131072,
-                        "output": 16384
-                    }
-                },
                 "ggml-org/NemoChonk-Nano-95B-A7B-Preview-MXFP4/AGENT": {
                     "name": "NemoChonk Nano 95B A7B Preview MXFP4",
                     "capabilities": {
@@ -39,23 +22,24 @@
                         ]
                     },
                     "limit": {
-                        "context": 131072,
+                        "context": 262144,
                         "output": 16384
                     }
                 },
-                "unsloth/Inkling-2-Mini-UD-Q8_K_XL/AGENT": {
-                    "name": "Inkling 2 Mini Q8_0",
+                "unsloth/Qwen4-35B-A3B-UD-Q8_K_XL/AGENT": {
+                    "name": "Qwen4 35B A3B UD-Q8_K_XL",
                     "capabilities": {
                         "tools": true,
                         "input": [
-                            "text"
+                            "text",
+                            "image"
                         ],
                         "output": [
                             "text"
                         ]
                     },
                     "limit": {
-                        "context": 131072,
+                        "context": 262144,
                         "output": 16384
                     }
                 },
@@ -66,6 +50,22 @@
                         "input": [
                             "text",
                             "image"
+                        ],
+                        "output": [
+                            "text"
+                        ]
+                    },
+                    "limit": {
+                        "context": 262144,
+                        "output": 16384
+                    }
+                },
+                "unsloth/Inkling-2-Mini-UD-Q8_K_XL/AGENT": {
+                    "name": "Inkling 2 Mini Q8_0",
+                    "capabilities": {
+                        "tools": true,
+                        "input": [
+                            "text"
                         ],
                         "output": [
                             "text"
@@ -218,7 +218,7 @@
     "formatter": true,
     "lsp": true,
     "compaction": {
-        "auto": false
+        "auto": true
     },
     "update": "disable",
     "share": "disabled",
