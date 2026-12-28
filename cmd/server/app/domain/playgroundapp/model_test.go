@@ -158,6 +158,20 @@ func TestSessionConfigKVCacheOffload(t *testing.T) {
 	}
 }
 
+func TestSessionConfigActivationType(t *testing.T) {
+	base := model.NewConfig(model.WithActivationType(model.ActivationTypeF32))
+	var cfg SessionConfig
+	if got := cfg.ApplyTo(base).ActivationType(); got != model.ActivationTypeF32 || cfg.HasOverrides() {
+		t.Fatalf("empty session: got %s, override %t, want f32, false", got, cfg.HasOverrides())
+	}
+	if err := json.Unmarshal([]byte(`{"activation_type":"bf16"}`), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.ApplyTo(base).ActivationType(); got != model.ActivationTypeBF16 || !cfg.HasOverrides() {
+		t.Errorf("explicit session: got %s, override %t, want bf16, true", got, cfg.HasOverrides())
+	}
+}
+
 func TestSessionConfigKVCacheMode(t *testing.T) {
 	for _, tt := range []struct {
 		input    string

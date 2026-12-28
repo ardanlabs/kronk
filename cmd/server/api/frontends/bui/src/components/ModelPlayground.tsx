@@ -11,6 +11,7 @@ import type {
   ChatMessage,
   ChatStreamResponse,
   ChatToolCall,
+  ActivationType,
   ModelConfig,
   ModelLoadMode,
   KVCacheMode,
@@ -61,6 +62,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
     physicalBatchSize, setPhysicalBatchSize,
     nSeqMax, setNSeqMax,
     flashAttention, setFlashAttention,
+    activationType, setActivationType,
     cacheType, setCacheType,
     kvCacheMode, setKVCacheMode,
     kvCacheOffload, setKVCacheOffload, inheritedOffload, setInheritedOffload,
@@ -185,6 +187,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
       .then((info) => {
         if (cancelled) return;
         const mc = info.model_config;
+        setActivationType(mc?.['activation-type'] ?? 'f32');
         setInheritedOffload(mc?.['kv-cache-offload'] ?? undefined);
         setGrammar(mc?.['sampling-parameters']?.grammar || null);
         setPrefillBatchSizeWhileGenerating(mc?.['prefill-batch-size-while-generating'] ?? undefined);
@@ -306,6 +309,9 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
       }
       if (!catalogConfig || flashAttention !== (catalogConfig['flash-attention'] || 'auto')) {
         config['flash_attention'] = flashAttention;
+      }
+      if (!catalogConfig || activationType !== catalogConfig['activation-type']) {
+        config['activation_type'] = activationType;
       }
       if (!catalogConfig || cacheType !== (catalogConfig['cache-type-k'] || '')) {
         config['cache_type_k'] = cacheType || 'f16';
@@ -774,6 +780,7 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
                     physical_batch_size: physicalBatchSize,
                     nseq_max: nSeqMax,
                     flash_attention: flashAttention,
+                    activation_type: activationType,
                     cache_type_k: cacheType || undefined,
                     cache_type_v: cacheType || undefined,
                     kv_cache_mode: kvCacheMode,
@@ -903,6 +910,18 @@ export default function ModelPlayground({ mode }: { mode: TestingMode }) {
                 <option value="auto">Auto</option>
                 <option value="enabled">Enabled</option>
                 <option value="disabled">Disabled</option>
+              </select>
+            </div>
+            <div className="form-group">
+              <FieldLabel htmlFor="pg-activation-type" tooltipKey="activationType">Activation Precision</FieldLabel>
+              <select
+                id="pg-activation-type"
+                value={activationType}
+                onChange={(e) => setActivationType(e.target.value as ActivationType)}
+                disabled={!!session}
+              >
+                <option value="f32">F32 (default)</option>
+                <option value="bf16">BF16 (experimental)</option>
               </select>
             </div>
             <div className="form-group">

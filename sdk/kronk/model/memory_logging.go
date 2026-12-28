@@ -34,7 +34,7 @@ func appendWeightObservations(args []any, mdl llama.Model) []any {
 	if lazy, err := llama.ModelLazySize(mdl); err == nil {
 		args = append(args, "lazy_bytes", lazy)
 	}
-	if layers, ok := modelNLayerOffload(mdl); ok {
+	if layers, err := llama.ModelNLayerOffload(mdl); err == nil {
 		args = append(args, "placement_layers", layers)
 	}
 	return args

@@ -9,6 +9,65 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
+// ActivationType selects the requested precision of intermediate activations.
+// Its zero value is unset.
+type ActivationType struct{ value string }
+
+var activationTypes = make(map[string]ActivationType)
+
+var (
+	// ActivationTypeBF16 requests BF16 where supported, with F32 fallback.
+	ActivationTypeBF16 = newActivationType("bf16")
+	// ActivationTypeF32 keeps activations in full precision.
+	ActivationTypeF32 = newActivationType("f32")
+)
+
+func newActivationType(value string) ActivationType {
+	at := ActivationType{value: value}
+	activationTypes[value] = at
+	return at
+}
+
+// String returns the precision name.
+func (at ActivationType) String() string { return at.value }
+
+// Equal reports whether both precisions are the same.
+func (at ActivationType) Equal(other ActivationType) bool { return at == other }
+
+// IsZero reports whether the precision is unset.
+func (at ActivationType) IsZero() bool { return at.value == "" }
+
+// MarshalText returns the configuration spelling.
+func (at ActivationType) MarshalText() ([]byte, error) { return []byte(at.value), nil }
+
+// UnmarshalText accepts only activation precisions supported by llama.cpp.
+func (at *ActivationType) UnmarshalText(data []byte) error {
+	parsed, err := ParseActivationType(string(data))
+	if err != nil {
+		return err
+	}
+	*at = parsed
+	return nil
+}
+
+// ParseActivationType validates an activation precision.
+func ParseActivationType(value string) (ActivationType, error) {
+	at, ok := activationTypes[value]
+	if !ok {
+		return ActivationType{}, fmt.Errorf("activation-type: got %q, want bf16 or f32", value)
+	}
+	return at, nil
+}
+
+// MustParseActivationType parses a precision and panics for an unknown name.
+func MustParseActivationType(value string) ActivationType {
+	at, err := ParseActivationType(value)
+	if err != nil {
+		panic(err)
+	}
+	return at
+}
+
 // LazyMode controls on-demand tensor reading. Its zero value is auto.
 type LazyMode struct {
 	value string

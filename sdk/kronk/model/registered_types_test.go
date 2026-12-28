@@ -61,6 +61,7 @@ func TestNumericSetSerialization(t *testing.T) {
 
 func TestRegisteredSetText(t *testing.T) {
 	for _, value := range []any{
+		ActivationTypeBF16, ActivationTypeF32,
 		GGMLTypeAuto, GGMLTypeF8E4M3,
 		SpeculationMode{}, SpeculationAuto, SpeculationDisabled, SpeculationClassic, SpeculationMTP, SpeculationDSpark, SpeculationDFlash2,
 		MediaTypeNone, MediaTypeVision, MediaTypeAudio,

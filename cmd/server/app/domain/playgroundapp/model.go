@@ -64,6 +64,7 @@ type SessionConfig struct {
 	ImageTokenBudget                *int                      `json:"image_token_budget"`
 	NSeqMax                         *int                      `json:"nseq_max"`
 	FlashAttention                  *model.FlashAttentionType `json:"flash_attention"`
+	ActivationType                  *model.ActivationType     `json:"activation_type"`
 	CacheTypeK                      *model.GGMLType           `json:"cache_type_k"`
 	CacheTypeV                      *model.GGMLType           `json:"cache_type_v"`
 	KVCacheMode                     *model.KVCacheMode        `json:"kv_cache_mode"`
@@ -114,6 +115,9 @@ func (sc SessionConfig) ApplyTo(cfg model.Config) model.Config {
 	}
 	if sc.FlashAttention != nil {
 		cfg.PtrFlashAttention = sc.FlashAttention
+	}
+	if sc.ActivationType != nil {
+		cfg.PtrActivationType = sc.ActivationType
 	}
 	if sc.CacheTypeK != nil {
 		cfg.CacheTypeK = *sc.CacheTypeK
@@ -207,6 +211,7 @@ func (sc SessionConfig) HasOverrides() bool {
 		sc.ImageTokenBudget != nil ||
 		sc.NSeqMax != nil ||
 		sc.FlashAttention != nil ||
+		sc.ActivationType != nil ||
 		sc.CacheTypeK != nil ||
 		sc.CacheTypeV != nil ||
 		sc.KVCacheMode != nil ||

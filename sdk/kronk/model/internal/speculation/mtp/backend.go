@@ -76,6 +76,7 @@ func ownKVContextParams(params, target llama.ContextParams, targetCtx llama.Cont
 	params.NThreads = target.NThreads
 	params.NThreadsBatch = target.NThreadsBatch
 	params.FlashAttentionType = target.FlashAttentionType
+	params.TypeAct = target.TypeAct
 	params.TypeK = target.TypeK
 	params.TypeV = target.TypeV
 	params.Offload_kqv = target.Offload_kqv
@@ -103,6 +104,7 @@ func sharedContextParams(params, target llama.ContextParams, targetCtx llama.Con
 	params.NThreads = target.NThreads
 	params.NThreadsBatch = target.NThreadsBatch
 	params.FlashAttentionType = target.FlashAttentionType
+	params.TypeAct = target.TypeAct
 	params.TypeK = target.TypeK
 	params.TypeV = target.TypeV
 	params.Offload_kqv = target.Offload_kqv

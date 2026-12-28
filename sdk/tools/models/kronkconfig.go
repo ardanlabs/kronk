@@ -339,6 +339,7 @@ func (s SamplingConfig) toParams() model.Params {
 
 // ModelConfig represents default model config settings.
 type ModelConfig struct {
+	PtrActivationType                  *model.ActivationType     `yaml:"activation-type,omitempty"`
 	Adapters                           []AdapterConfig           `yaml:"adapters,omitempty"`
 	PtrAdmissionTimeout                *Duration                 `yaml:"admission-timeout,omitempty"`
 	PtrCacheMinTokens                  *int                      `yaml:"cache-min-tokens,omitempty"`
@@ -417,6 +418,7 @@ type DraftModelConfig struct {
 // ToKronkConfig converts a ModelConfig to a model.Config.
 func (mc ModelConfig) ToKronkConfig() model.Config {
 	cfg := model.Config{
+		PtrActivationType:                  mc.PtrActivationType,
 		PtrCacheMinTokens:                  mc.PtrCacheMinTokens,
 		CacheTypeK:                         mc.CacheTypeK,
 		CacheTypeV:                         mc.CacheTypeV,

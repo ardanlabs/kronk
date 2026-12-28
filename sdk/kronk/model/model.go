@@ -1144,6 +1144,7 @@ func loadDraftModel(ctx context.Context, log applog.Logger, cfg Config, targetMo
 	dCtxParams.NSeqMax = 1
 	dCtxParams.KVUnified = targetCtxParams.KVUnified
 	dCtxParams.FlashAttentionType = targetCtxParams.FlashAttentionType
+	dCtxParams.TypeAct = targetCtxParams.TypeAct
 	dCtxParams.NThreads = targetCtxParams.NThreads
 	dCtxParams.NThreadsBatch = targetCtxParams.NThreadsBatch
 

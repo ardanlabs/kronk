@@ -468,6 +468,7 @@ export default function ModelList() {
                       return [
 
                         { key: 'cache-min-tokens', label: labelWithTip('cache-min-tokens', 'cacheMinTokens'), value: fmtVal(mc['cache-min-tokens']) },
+                        { key: 'activation-type', label: labelWithTip('activation-type', 'activationType'), value: mc['activation-type'] || 'default' },
                         { key: 'cache-type-k', label: labelWithTip('cache-type-k', 'cacheTypeK'), value: mc['cache-type-k'] || 'default' },
                         { key: 'cache-type-v', label: labelWithTip('cache-type-v', 'cacheTypeV'), value: mc['cache-type-v'] || 'default' },
                         { key: 'kv-cache-mode', label: labelWithTip('kv-cache-mode', 'kvCacheMode'), value: mc['kv-cache-mode'] || 'partitioned' },

@@ -244,7 +244,7 @@ transcription, and CUDA images provide Vulkan or CPU for image generation.
 | `latest-vulkan`          | AMD, NVIDIA, or Intel through Vulkan           | `linux/amd64`, `linux/arm64` |
 | `latest-all`             | CPU, CUDA and Vulkan                           | `linux/amd64`, `linux/arm64` |
 
-ROCm builds are paused because llama.cpp b13695 lacks an Ubuntu ROCm bundle.
+ROCm builds are paused because llama.cpp b13753 lacks an Ubuntu ROCm bundle.
 The `latest-rocm` tag may still point to an older release. Use `latest-vulkan`
 for AMD GPUs until ROCm builds resume.
 
@@ -446,11 +446,11 @@ The default location is:
 Examples include `darwin/arm64/metal` and `linux/amd64/cuda`. You can install
 several bundles side by side. Installing one does not make it the default.
 
-The llama.cpp b13695 release has no Linux ROCm bundle. For AMD GPUs on Linux
+The llama.cpp b13753 release has no Linux ROCm bundle. For AMD GPUs on Linux
 amd64, set `KRONK_PROCESSOR=vulkan` for installation and startup or use the
 `latest-vulkan` container. Windows amd64 still has a ROCm bundle.
 
-On macOS, llama.cpp b13695 provides CPU and Metal bundles for Apple Silicon
+On macOS, llama.cpp b13753 provides CPU and Metal bundles for Apple Silicon
 only. On an Intel Mac, use the CLI with a remote Kronk server or supply a
 compatible local build as described below.
 
@@ -547,14 +547,14 @@ installation, and removal. The compatibility matrix is kept in the repository
 environment settings and their restart requirements are covered in
 [Chapter 3](https://www.kronkai.com/manual#native-backend-environment-settings).
 
-The 1.33.5 release candidate pins llama.cpp b13695. Earlier bundles such as
-b13557 are incompatible with this release's bindings and can crash during
-inference. To install the matching bundle, stop the server, run the following
-command while online, then restart the server:
+The 1.33.6 release candidate pins llama.cpp b13753. The b13695 bundle from
+Kronk 1.33.5 is incompatible with these bindings and can crash during model
+loading. Stop the server, install the matching bundle with the new CLI while
+online, then restart the server:
 
 ```shell
 kronk libs --local \
-  --version=b13695@sha256:283204aa09d7a1e879ef53ab16129e234b7b7de61ccf753151bdbc13e1f55ba3
+  --version=b13753@sha256:5a3c2cb1976e8eaf74b970054c8dced6de88241a9e07d2b9d14fbebec4cf18a9
 ```
 
 Remove any conflicting `KRONK_LIB_VERSION` or automatic upgrade setting before
@@ -563,8 +563,8 @@ restarting. For other Kronk releases, use their matching native version.
 ##### Remote GPUs with RPC
 
 If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers
-alongside Kronk's native runtime. b13695 uses RPC protocol 12 and cannot connect
-to protocol 11 servers. Use b13695 on both ends. This does not change Kronk's
+alongside Kronk's native runtime. b13753 uses RPC protocol 12 and cannot connect
+to protocol 11 servers. Use b13753 on both ends. This does not change Kronk's
 HTTP API or affect inference using only local CPUs/GPUs.
 
 Check that your local bundle includes the RPC backend and the remote host has
@@ -631,7 +631,7 @@ the fractional RAM limit available on Linux 5.4 and newer.
 
 ##### Reusing compiled models after an upgrade
 
-Before starting b13695, unset `GGML_OPENVINO_REQUANT_KQUANT` if you set it
+Before starting b13753, unset `GGML_OPENVINO_REQUANT_KQUANT` if you set it
 to `q4_sym128` or `q4_sym128_all`. Either value now aborts startup. Remove
 `GGML_OPENVINO_DISABLE_FUSED_RECURRENCE` as well. OpenVINO now ignores it.
 
@@ -639,7 +639,7 @@ Set `GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR` to reuse compiled models across
 starts. `GGML_OPENVINO_CACHE_DIR` controls a separate plugin cache. Neither
 cache stores conversation history or requires clearing Kronk's IMC.
 
-The b13695 runtime uses compiled-model cache revision 29. Rebuild older
+The b13753 runtime uses compiled-model cache revision 29. Rebuild older
 caches in a new, dedicated directory and keep the old one for rollback.
 On CPU or GPU, set `GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY=0` until you
 have run each workload once. On an Intel NPU running Linux, stop the server
@@ -648,7 +648,7 @@ and run:
 ```shell
 KRONK_PROCESSOR=openvino \
 GGML_OPENVINO_DEVICE=NPU \
-GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13695" \
+GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino-b13753" \
 GGML_OPENVINO_SELF_CONTAINED_MMAP=0 \
 kronk server start
 ```
@@ -660,7 +660,7 @@ the compiled-model cache enabled, this setting fails if a required model is
 missing from the cache. Set it back to `0` to rebuild.
 
 For other device-specific settings and restrictions, see the
-[OpenVINO guide for b13695](https://github.com/ggml-org/llama.cpp/blob/b13695/docs/backend/OPENVINO.md).
+[OpenVINO guide for b13753](https://github.com/ggml-org/llama.cpp/blob/b13753/docs/backend/OPENVINO.md).
 
 #### Bucky and Malina libraries
 

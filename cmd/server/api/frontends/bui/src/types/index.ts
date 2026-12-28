@@ -177,6 +177,7 @@ export interface PoolBudgetResponse {
 }
 
 export type ModelLoadMode = 'auto' | 'mmap' | 'none' | 'mlock' | 'mmap+mlock' | 'direct-io';
+export type ActivationType = 'bf16' | 'f32';
 export type KVCacheMode = 'partitioned' | 'shared';
 
 export interface KVCacheOffload {
@@ -191,6 +192,7 @@ export interface ModelConfig {
   'physical-batch-size'?: number | null;
   nthreads: number;
   'nthreads-batch': number;
+  'activation-type': ActivationType;
   'cache-type-k': string;
   'cache-type-v': string;
   'kv-cache-mode': KVCacheMode;
@@ -831,6 +833,7 @@ export interface PlaygroundSessionRequest {
 }
 
 export interface PlaygroundModelConfig {
+  'activation_type'?: ActivationType;
   'context_window'?: number;
   'kv_cache_mode'?: KVCacheMode;
   'kv_cache_offload'?: KVCacheOffload;

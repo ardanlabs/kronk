@@ -169,6 +169,7 @@ type ModelConfig struct {
 	PtrImageTokenBudget                *int                     `json:"image-token-budget"`
 	PtrNThreads                        *int                     `json:"nthreads"`
 	PtrNThreadsBatch                   *int                     `json:"nthreads-batch"`
+	ActivationType                     model.ActivationType     `json:"activation-type"`
 	CacheTypeK                         model.GGMLType           `json:"cache-type-k"`
 	CacheTypeV                         model.GGMLType           `json:"cache-type-v"`
 	KVCacheMode                        model.KVCacheMode        `json:"kv-cache-mode"`

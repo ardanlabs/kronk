@@ -50,6 +50,7 @@ Keep the report concise and include:
 
 - Exact old and proposed llama.cpp and yzma revisions.
 - A compatibility verdict: safe, blocked, or needs investigation.
+- At the next upgrade, revisit opt-in `activation-type: bf16` with Bill before the release decision around January 11, 2027. Check for changes to BF16 support, especially Metal `MUL_MAT` (b13753 fell back to F32 on all four quick-check models in local tests). Ask for same-prompt F32/BF16 timings and review available response checks. Count only runs with native `resolve_act_type` evidence of BF16 on the relevant model and backend. Default F32 nightlies and fallback runs do not test BF16. Keep F32 as the default unless Bill decides otherwise.
 - Required changes, separated by llama.cpp, yzma, Kronk, and documentation.
 - Recommended API migrations or worthwhile opportunities.
 - Proposed updates to #1309: the build checked, remaining and new C++ container blockers, and the first supporting tag and yzma issue or release for each resolved entry. Report any verification gaps. Leave the issue unchanged during review.

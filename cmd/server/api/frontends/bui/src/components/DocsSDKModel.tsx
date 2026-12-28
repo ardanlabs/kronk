@@ -62,7 +62,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>func InitYzmaWorkarounds(path string) error</code>
               </pre>
-              <p className="doc-description">InitYzmaWorkarounds borrows the library held open by llama.Load and closes only the temporary lookup handle.</p>
+              <p className="doc-description">InitYzmaWorkarounds initializes temporary bindings not yet available in yzma.</p>
             </div>
 
             <div className="doc-section" id="func-recurrentstatecopies">
@@ -111,6 +111,14 @@ export default function DocsSDKModel() {
                 <code>func NewGrammarSampler(vocab llama.Vocab, grammar string) *grammarSampler</code>
               </pre>
               <p className="doc-description">NewGrammarSampler creates a grammar sampler that will be managed separately from the main sampler chain.</p>
+            </div>
+
+            <div className="doc-section" id="func-parseactivationtype">
+              <h4>ParseActivationType</h4>
+              <pre className="code-block">
+                <code>func ParseActivationType(value string) (ActivationType, error)</code>
+              </pre>
+              <p className="doc-description">ParseActivationType validates an activation precision.</p>
             </div>
 
             <div className="doc-section" id="func-verifyartifact">
@@ -268,6 +276,16 @@ export default function DocsSDKModel() {
 
           <div className="card" id="types">
             <h3>Types</h3>
+
+            <div className="doc-section" id="type-activationtype">
+              <h4>ActivationType</h4>
+              <pre className="code-block">
+                <code>{`type ActivationType struct {
+	// Has unexported fields.
+}`}</code>
+              </pre>
+              <p className="doc-description">ActivationType selects the requested precision of intermediate activations. Its zero value is unset.</p>
+            </div>
 
             <div className="doc-section" id="type-adapterconfig">
               <h4>AdapterConfig</h4>
@@ -447,6 +465,7 @@ export default function DocsSDKModel() {
               <h4>Config</h4>
               <pre className="code-block">
                 <code>{`type Config struct {
+	PtrActivationType                  *ActivationType
 	Adapters                           []AdapterConfig
 	ArtifactIntegrity                  map[string]ArtifactIntegrity
 	Storage                            StorageConfig
@@ -523,6 +542,7 @@ export default function DocsSDKModel() {
               <p className="doc-description">AutoTuned records that an upstream owner such as the Kronk Model Server has already applied AutoTune. When AutoTune and AutoTuned are both true, kronk.New preserves the enabled state for diagnostics without repeating the hardware analysis.</p>
               <p className="doc-description">BasePath sets the root for automatic chat-template discovery in &lt;BasePath&gt;/jinja and the default file-backed KV directory in &lt;BasePath&gt;/kv-cache-offload. When empty, KRONK_BASE_PATH is used, falling back to ~/.kronk. An explicit path takes precedence over the environment and does not search other roots. It does not change model-file paths or separately configured library managers.</p>
               <p className="doc-description">CacheMinTokens sets the minimum token count required before caching. Messages shorter than this threshold are not cached, as the overhead of cache management may outweigh the prefill savings. When set to 0, defaults to 100 tokens.</p>
+              <p className="doc-description">ActivationType requests intermediate precision for target and draft contexts. The default is F32. WithActivationType(ActivationTypeBF16) requests BF16 where supported, with F32 fallback. Weights and KV cache types are unchanged.</p>
               <p className="doc-description">CacheTypeK is the data type for the K (key) cache. This controls the precision of the key vectors in the KV cache. Lower precision types (like Q8_0 or Q4_0) reduce memory usage but may slightly affect quality. When left as the zero value (GGMLTypeAuto), the default llama.cpp value is used.</p>
               <p className="doc-description">CacheTypeV is the data type for the V (value) cache. This controls the precision of the value vectors in the KV cache. When left as the zero value (GGMLTypeAuto), the default llama.cpp value is used.</p>
               <p className="doc-description">ContextWindow (often referred to as context length) is the maximum number of tokens that a large language model can process and consider at one time when generating a response. It defines the model's effective "memory" for a single conversation or text generation task. When set to 0, the default value is 4096.</p>
@@ -1559,6 +1579,46 @@ export default function DocsSDKModel() {
           <div className="card" id="methods">
             <h3>Methods</h3>
 
+            <div className="doc-section" id="method-activationtype-equal">
+              <h4>ActivationType.Equal</h4>
+              <pre className="code-block">
+                <code>func (at ActivationType) Equal(other ActivationType) bool</code>
+              </pre>
+              <p className="doc-description">Equal reports whether both precisions are the same.</p>
+            </div>
+
+            <div className="doc-section" id="method-activationtype-iszero">
+              <h4>ActivationType.IsZero</h4>
+              <pre className="code-block">
+                <code>func (at ActivationType) IsZero() bool</code>
+              </pre>
+              <p className="doc-description">IsZero reports whether the precision is unset.</p>
+            </div>
+
+            <div className="doc-section" id="method-activationtype-marshaltext">
+              <h4>ActivationType.MarshalText</h4>
+              <pre className="code-block">
+                <code>func (at ActivationType) MarshalText() ([]byte, error)</code>
+              </pre>
+              <p className="doc-description">MarshalText returns the configuration spelling.</p>
+            </div>
+
+            <div className="doc-section" id="method-activationtype-string">
+              <h4>ActivationType.String</h4>
+              <pre className="code-block">
+                <code>func (at ActivationType) String() string</code>
+              </pre>
+              <p className="doc-description">String returns the precision name.</p>
+            </div>
+
+            <div className="doc-section" id="method-activationtype-unmarshaltext">
+              <h4>ActivationType.UnmarshalText</h4>
+              <pre className="code-block">
+                <code>func (at *ActivationType) UnmarshalText(data []byte) error</code>
+              </pre>
+              <p className="doc-description">UnmarshalText accepts only activation precisions supported by llama.cpp.</p>
+            </div>
+
             <div className="doc-section" id="method-channel-equal">
               <h4>Channel.Equal</h4>
               <pre className="code-block">
@@ -1645,6 +1705,14 @@ export default function DocsSDKModel() {
                 <code>func (c Choice) FinishReason() string</code>
               </pre>
               <p className="doc-description">FinishReason return the finish reason as an empty string if it is nil.</p>
+            </div>
+
+            <div className="doc-section" id="method-config-activationtype">
+              <h4>Config.ActivationType</h4>
+              <pre className="code-block">
+                <code>func (cfg Config) ActivationType() ActivationType</code>
+              </pre>
+              <p className="doc-description">ActivationType returns the requested precision before any native fallback.</p>
             </div>
 
             <div className="doc-section" id="method-config-admissiontimeout">
@@ -3211,6 +3279,14 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>{`var (`}</code>
               </pre>
+              <p className="doc-description">// ActivationTypeBF16 requests BF16 where supported, with F32 fallback. ActivationTypeBF16 = newActivationType("bf16") // ActivationTypeF32 keeps activations in full precision. ActivationTypeF32 = newActivationType("f32")</p>
+            </div>
+
+            <div className="doc-section" id="var-variable">
+              <h4>Variable</h4>
+              <pre className="code-block">
+                <code>{`var (`}</code>
+              </pre>
               <p className="doc-description">// LazyModeAuto enables lazy reading for eligible tensors larger than 4 GiB // when all selected devices support mmap. LazyModeAuto = newLazyMode("auto") // LazyModeOff reads eligible tensors up front like ordinary weights. LazyModeOff = newLazyMode("off") // LazyModeOn requests lazy reading regardless of eligible tensor size. LazyModeOn = newLazyMode("on")</p>
             </div>
 
@@ -3403,6 +3479,7 @@ export default function DocsSDKModel() {
                 <li><a href="#func-validatechatrequest">ValidateChatRequest</a></li>
                 <li><a href="#func-validatemessages">ValidateMessages</a></li>
                 <li><a href="#func-newgrammarsampler">NewGrammarSampler</a></li>
+                <li><a href="#func-parseactivationtype">ParseActivationType</a></li>
                 <li><a href="#func-verifyartifact">VerifyArtifact</a></li>
                 <li><a href="#func-verifyartifactwithlogger">VerifyArtifactWithLogger</a></li>
                 <li><a href="#func-parsechannel">ParseChannel</a></li>
@@ -3427,6 +3504,7 @@ export default function DocsSDKModel() {
             <div className="doc-index-section">
               <a href="#types" className="doc-index-header">Types</a>
               <ul>
+                <li><a href="#type-activationtype">ActivationType</a></li>
                 <li><a href="#type-adapterconfig">AdapterConfig</a></li>
                 <li><a href="#type-artifactdigest">ArtifactDigest</a></li>
                 <li><a href="#type-artifactintegrity">ArtifactIntegrity</a></li>
@@ -3517,6 +3595,11 @@ export default function DocsSDKModel() {
             <div className="doc-index-section">
               <a href="#methods" className="doc-index-header">Methods</a>
               <ul>
+                <li><a href="#method-activationtype-equal">ActivationType.Equal</a></li>
+                <li><a href="#method-activationtype-iszero">ActivationType.IsZero</a></li>
+                <li><a href="#method-activationtype-marshaltext">ActivationType.MarshalText</a></li>
+                <li><a href="#method-activationtype-string">ActivationType.String</a></li>
+                <li><a href="#method-activationtype-unmarshaltext">ActivationType.UnmarshalText</a></li>
                 <li><a href="#method-channel-equal">Channel.Equal</a></li>
                 <li><a href="#method-channel-iszero">Channel.IsZero</a></li>
                 <li><a href="#method-channel-marshaljson">Channel.MarshalJSON</a></li>
@@ -3528,6 +3611,7 @@ export default function DocsSDKModel() {
                 <li><a href="#method-channel-unmarshalyaml">Channel.UnmarshalYAML</a></li>
                 <li><a href="#method-chatresponse-answerbeforereasoning">ChatResponse.AnswerBeforeReasoning</a></li>
                 <li><a href="#method-choice-finishreason">Choice.FinishReason</a></li>
+                <li><a href="#method-config-activationtype">Config.ActivationType</a></li>
                 <li><a href="#method-config-admissiontimeout">Config.AdmissionTimeout</a></li>
                 <li><a href="#method-config-batchbasesize">Config.BatchBaseSize</a></li>
                 <li><a href="#method-config-cachemintokens">Config.CacheMinTokens</a></li>
@@ -3714,6 +3798,7 @@ export default function DocsSDKModel() {
             <div className="doc-index-section">
               <a href="#variables" className="doc-index-header">Variables</a>
               <ul>
+                <li><a href="#var-variable">Variable</a></li>
                 <li><a href="#var-variable">Variable</a></li>
                 <li><a href="#var-variable">Variable</a></li>
                 <li><a href="#var-variable">Variable</a></li>
