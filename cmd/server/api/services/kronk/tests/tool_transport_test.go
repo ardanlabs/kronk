@@ -18,13 +18,21 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
-func TestMoECacheCPUShareTransport(t *testing.T) {
+func TestMoECacheTransport(t *testing.T) {
 	api := newTransportAPI(t, mux.Config{})
 	var table []apitest.Table
-	for _, share := range []float32{-0.01, 1.01} {
+	for _, tt := range []struct {
+		name string
+		body string
+	}{
+		{"negative share", `"moe_cache_cpu_share":-0.01`},
+		{"excessive share", `"moe_cache_cpu_share":1.01`},
+		{"negative host budget", `"moe_cache_size":1024,"moe_cache_host_size":-1`},
+		{"host without GPU cache", `"moe_cache_host_size":1024`},
+	} {
 		table = append(table, apitest.Table{
-			Name: fmt.Sprint(share), Method: http.MethodPost, URL: "/v1/kronk/models/vram",
-			RawBody:    []byte(fmt.Sprintf(`{"model_id":"example/model","moe_cache_cpu_share":%v}`, share)),
+			Name: tt.name, Method: http.MethodPost, URL: "/v1/kronk/models/vram",
+			RawBody:    []byte(`{"model_id":"example/model",` + tt.body + `}`),
 			Headers:    map[string]string{"Content-Type": "application/json"},
 			StatusCode: http.StatusBadRequest, GotResp: &errs.Error{}, ExpResp: errs.InvalidArgument,
 			ResponseCmpFunc: jsonContentType,
@@ -33,7 +41,7 @@ func TestMoECacheCPUShareTransport(t *testing.T) {
 			},
 		})
 	}
-	api.Run(t, table, "moe-cache-cpu-share")
+	api.Run(t, table, "moe-cache")
 }
 
 func TestModelDetailsNotFound(t *testing.T) {

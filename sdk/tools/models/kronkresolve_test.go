@@ -40,15 +40,18 @@ func TestActivationType(t *testing.T) {
 	}
 }
 
-func TestMoECacheCPUShareYAML(t *testing.T) {
+func TestMoECacheYAML(t *testing.T) {
 	var cfg ModelConfig
-	if err := yaml.Unmarshal([]byte("moe:\n  mode: experts_cpu\n  cache-size: 1073741824\n  cache-cpu-share: 0.25\n"), &cfg); err != nil {
+	if err := yaml.UnmarshalStrict([]byte("moe:\n  mode: experts_cpu\n  cache-size: 1073741824\n  cache-host-size: 5368709120\n  cache-cpu-share: 0.25\n"), &cfg); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
+	wantHost := int64(5 << 30)
 	for _, share := range []float32{0.25, 0} {
 		if share == 0 {
+			wantHost = 0
 			MergeModelConfig(&cfg, ModelConfig{MoE: &model.MoEConfig{
 				Mode: model.MoEModeExpertsCPU, PtrCacheSize: new(int64(1 << 30)), PtrCacheCPUShare: new(share),
+				PtrCacheHostSize: new(int64(0)),
 			}})
 		}
 		data, err := yaml.Marshal(cfg)
@@ -65,6 +68,9 @@ func TestMoECacheCPUShareYAML(t *testing.T) {
 		}
 		if got := resolved.MoECacheSize(); got != 1<<30 {
 			t.Errorf("cache budget: got %d, want %d", got, 1<<30)
+		}
+		if got := resolved.MoECacheHostSize(); restored.MoE.PtrCacheHostSize == nil || got != wantHost {
+			t.Errorf("host cache budget: got %d, want explicit %d", got, wantHost)
 		}
 	}
 }

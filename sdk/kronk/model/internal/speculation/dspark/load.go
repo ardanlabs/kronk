@@ -140,6 +140,7 @@ func contextParams(target llama.ContextParams, targetCtx llama.Context, block ui
 	params.Embeddings = 0
 	params.Samplers, params.NSamplers = 0, 0
 	params.MoeCacheSize = 0
+	params.MoeCacheHostSize = 0
 	return params
 }
 

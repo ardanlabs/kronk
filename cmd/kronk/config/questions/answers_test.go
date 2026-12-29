@@ -52,6 +52,25 @@ func TestKVCacheOffloadAnswers(t *testing.T) {
 	}
 }
 
+func TestMoECacheAnswers(t *testing.T) {
+	qs := Chat()
+	f := sampleFacts()
+	a := NewAnswers(qs)
+	const gpu, host = "moe.cache-size", "moe.cache-host-size"
+	if a.Applies(f, a.ByKey[gpu]) || a.Applies(f, a.ByKey[host]) {
+		t.Fatal("expert caches shown for default placement")
+	}
+	existing := map[string]any{"moe.mode": "experts_cpu", gpu: 1 << 30, host: 2 << 30}
+	a.Prefill(f, existing)
+	if !a.Applies(f, a.ByKey[host]) {
+		t.Fatal("host budget hidden with an active GPU cache")
+	}
+	*a.Sel[gpu] = "0"
+	if a.Applies(f, a.ByKey[host]) || !changesFor(t, qs, f, a, existing)[host].Del {
+		t.Fatal("disabling the GPU cache must hide and remove its host budget")
+	}
+}
+
 func TestPrefillWhileGeneratingAnswer(t *testing.T) {
 	qs := Chat()
 	f := sampleFacts()

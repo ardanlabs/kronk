@@ -99,6 +99,14 @@ func validateConfig(ctx context.Context, cfg Config, log applog.Logger) error {
 		return fmt.Errorf("validate-config: moe cache-size must be >= 0")
 	}
 
+	if cfg.MoECacheHostSize() < 0 {
+		return fmt.Errorf("validate-config: moe cache-host-size must be >= 0")
+	}
+
+	if cfg.MoECacheHostSize() > 0 && cfg.MoECacheSize() == 0 {
+		return fmt.Errorf("validate-config: moe cache-host-size requires cache-size > 0")
+	}
+
 	if share := cfg.MoECacheCPUShare(); math.IsNaN(float64(share)) || math.IsInf(float64(share), 0) || share < 0 || share > 1 {
 		return fmt.Errorf("validate-config: moe cache-cpu-share must be finite and between 0 and 1")
 	}
@@ -492,6 +500,7 @@ func modelCtxParams(cfg Config, mi ModelInfo) llama.ContextParams {
 
 	if mi.profile.MoE.IsMoE && cfg.MoECacheSize() > 0 {
 		ctxParams.MoeCacheSize = uint64(cfg.MoECacheSize())
+		ctxParams.MoeCacheHostSize = uint64(cfg.MoECacheHostSize())
 		ctxParams.MoeCacheCpuShare = cfg.MoECacheCPUShare()
 	}
 

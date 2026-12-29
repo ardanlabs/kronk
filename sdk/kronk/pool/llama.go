@@ -165,6 +165,7 @@ func (l *Llama) Plan(ctx context.Context, req loader.LoadRequest) (resman.PlanRe
 		NUBatch:                int64(physical),
 		ExpertLayersOnGPU:      cfg.ExpertLayersOnGPU(),
 		MoECacheSize:           cfg.MoECacheSize(),
+		MoECacheHostSize:       cfg.MoECacheHostSize(),
 		GPULayers:              int64(cfg.NGpuLayers()),
 		KVCacheOnCPU:           cfg.PtrOffloadKQV != nil && !*cfg.PtrOffloadKQV,
 		KVUnified:              cfg.KVCacheMode() == model.KVCacheShared,
@@ -331,6 +332,7 @@ func (l *Llama) additionalMemory(plan *resman.PlanRequest, cfg model.Config, tar
 			fileCfg.RecurrentStateCopies = 1
 			fileCfg.EmbeddedMTPStateCopies = 1
 			fileCfg.MoECacheSize = 0
+			fileCfg.MoECacheHostSize = 0
 			fileCfg.MTPContext = target.Input.ComputeKind == modelprofile.ComputeIndexed ||
 				target.Input.ComputeKind == modelprofile.ComputeQwen35 || target.Input.ComputeKind == modelprofile.ComputeNemoChonk
 

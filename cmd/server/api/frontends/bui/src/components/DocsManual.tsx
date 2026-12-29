@@ -841,7 +841,11 @@ malina-models:
   moe:
     mode: experts_cpu
     cache-size: 1073741824 # 1 GiB of additional GPU expert-cache capacity
+    cache-host-size: 2147483648 # Optional 2 GiB of host RAM
     cache-cpu-share: 0.25 # Compute a fraction of misses on CPU once full`}</code></pre>
+          <p>Leave <code>moe.cache-host-size</code> unset or zero for full GPU placement. For models larger than available RAM, a positive value adds a host cache between the GPU cache and the memory-mapped model files. It requires a positive <code>moe.cache-size</code>. A GPU cache miss can then reuse an expert from RAM instead of reading it from disk. Layers with pinned experts or experts that fit entirely in the GPU cache skip the host cache. The native runtime may allocate less than requested.</p>
+          <p>The VRAM calculator and pool count the requested host bytes once per MoE target, across all slots and GPUs. This increases the system RAM estimate or the unified-memory footprint without increasing per-GPU VRAM. AutoTune checks that a configured host cache fits but never enables one automatically.</p>
+          <p>For <code>POST /v1/kronk/models/vram</code>, pass <code>moe_cache_host_size</code> in bytes with a positive <code>moe_cache_size</code>. When the GPU cache is enabled for a local model, omitting the host size uses the model's configured value. Pass <code>0</code> to disable it for the estimate. The response reports reserved host bytes in <code>moe_cache_host_bytes</code> when nonzero.</p>
           <p>The optional <code>moe.cache-cpu-share</code> is a finite fraction from 0 to 1. Once an active expert cache fills, this fraction of eligible cache misses is computed on CPU instead of uploading the missed experts to GPU. Unset or zero preserves the existing upload behavior; 1 requests CPU computation for all eligible misses after the cache fills. It has no effect without an active MoE expert cache. It does not reduce the cache capacity, reserved bytes, or original host weights. Benchmark latency and peak memory for your workload; CPU execution can change compute/scratch overhead and is not a guaranteed speedup.</p>
           <p>The cache primarily targets small-batch generation (up to 32 tokens per microbatch when capacity permits). Multiple GPUs are supported; tensor parallelism (<code>split-mode: tensor</code>) is not. Native pipeline parallelism is disabled when caching is requested. A cache too small for the selected experts can fail context initialization. Models without eligible host-resident experts may run without an active cache. Benchmark before assuming a speedup.</p>
           <p>All three BUI calculators (standalone, model details, and catalog details) expose <strong>MoE Expert Cache (GiB)</strong> and <strong>MoE Cache CPU Share (0–1)</strong> for MoE models and export <code>cache-size</code> in bytes and <code>cache-cpu-share</code> as a fraction. Changing CPU share does not discount the memory estimate. The calculator and pool reserve the cache budget in addition to model weights, KV, and compute memory. On unified-memory systems it increases the shared physical-memory footprint; original host weights are not deducted. Per-GPU allocation is an estimate: actual cache placement follows eligible layers and may use free-memory proportions. Retain backend/host-metadata headroom beyond the cache budget.</p>
@@ -1253,6 +1257,10 @@ models:
                 <td>Leave the GPU expert cache disabled by default.</td>
               </tr>
               <tr>
+                <td><code>moe.cache-host-size</code></td>
+                <td>Leave the host expert cache disabled.</td>
+              </tr>
+              <tr>
                 <td>Adapter <code>scale</code></td>
                 <td>Disable that adapter's contribution. Omission uses <code>1.0</code>.</td>
               </tr>
@@ -1388,6 +1396,11 @@ models:
                 <td><code>moe.cache-size</code></td>
                 <td>Non-negative byte count</td>
                 <td>Additional experimental GPU expert-cache budget</td>
+              </tr>
+              <tr>
+                <td><code>moe.cache-host-size</code></td>
+                <td>Non-negative byte count, default <code>0</code>; positive values require <code>moe.cache-size</code> &gt; 0</td>
+                <td>Optional host RAM for memory-mapped experts missed by the GPU cache</td>
               </tr>
               <tr>
                 <td><code>moe.cache-cpu-share</code></td>
@@ -8156,6 +8169,7 @@ go tool trace kronk.trace`}</code></pre>
             </tbody>
           </table>
           <p>In <code>model-memory</code>, compare <code>estimated_block_count</code> from the VRAM estimate with <code>placement_layers</code>, the number of weight layers llama.cpp considers for placement. This count includes NextN layers and excludes the output layer and extra passes that reuse weights. It does not tell you how many layers reside on the GPU. A drafter with separate weights reports its own <code>placement_layers</code> in <code>context-memory</code>.</p>
+          <p><code>moe_cache_host_experts_bytes</code> reports how many bytes of CPU-resident experts the GPU cache could use, including their scales. Only GPU-assigned layers with all experts in readable CPU buffers qualify. Shared experts count once. Dense models, full GPU placement and repacked CPU weights (<code>CPU_REPACK</code>) contribute zero. The count measures neither the configured cache budget nor occupancy.</p>
           <p>Available fields vary by model and backend. A missing value does not mean zero. Do not subtract potential savings from the <a href="#1525-model-pool-and-memory-budgets">pool reservation</a>. Use OS and GPU monitoring tools to measure actual usage under load.</p>
           <h3 id="157-diagnosing-performance-and-availability">15.7 Diagnosing Performance and Availability</h3>
           <p>Compare the same model, workload and time interval across signals. Check whether the model was already loaded and how many requests ran concurrently.</p>

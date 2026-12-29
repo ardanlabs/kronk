@@ -70,6 +70,7 @@ type VRAMInput struct {
 	GPULayers           int64             `json:"gpu_layers"`
 	ExpertLayersOnGPU   int64             `json:"expert_layers_on_gpu"`
 	MoECacheSize        int64             `json:"moe_cache_size"`
+	MoECacheHostSize    int64             `json:"moe_cache_host_size,omitempty"`
 	MoECacheCPUShare    float32           `json:"moe_cache_cpu_share"`
 	KVCacheOnCPU        bool              `json:"kv_cache_on_cpu,omitempty"`
 	SWAFull             bool              `json:"swa_full"`
@@ -226,6 +227,7 @@ type VRAMRequest struct {
 	GPULayers         int64              `json:"gpu_layers,omitempty"`
 	ExpertLayersOnGPU int64              `json:"expert_layers_on_gpu,omitempty"`
 	MoECacheSize      int64              `json:"moe_cache_size,omitempty"`
+	MoECacheHostSize  *int64             `json:"moe_cache_host_size,omitempty"`
 	MoECacheCPUShare  float32            `json:"moe_cache_cpu_share,omitempty"`
 	KVCacheOnCPU      bool               `json:"kv_cache_on_cpu,omitempty"`
 	SWAFull           *bool              `json:"swa_full,omitempty"`
@@ -284,6 +286,7 @@ type VRAMResponse struct {
 	ModelWeightsCPU    int64            `json:"model_weights_cpu"`
 	ComputeBufferEst   int64            `json:"compute_buffer_est"`
 	MoECacheBytes      int64            `json:"moe_cache_bytes"`
+	MoECacheHostBytes  int64            `json:"moe_cache_host_bytes,omitempty"`
 
 	// MoE / dense breakdown for UI display.
 	AlwaysActiveGPUBytes int64 `json:"always_active_gpu_bytes,omitempty"`
@@ -373,6 +376,7 @@ func toVRAMResponse(v vram.Result, repoFiles []HFRepoFile) VRAMResponse {
 			GPULayers:           v.Input.GPULayers,
 			ExpertLayersOnGPU:   v.Input.ExpertLayersOnGPU,
 			MoECacheSize:        v.Input.MoECacheSize,
+			MoECacheHostSize:    v.Input.MoECacheHostSize,
 			KVCacheOnCPU:        v.Input.KVCacheOnCPU,
 			SWAFull:             v.Input.SWAFull,
 		},
@@ -386,6 +390,7 @@ func toVRAMResponse(v vram.Result, repoFiles []HFRepoFile) VRAMResponse {
 		ModelWeightsCPU:      v.ModelWeightsCPU,
 		ComputeBufferEst:     v.ComputeBufferEst,
 		MoECacheBytes:        v.MoECacheBytes,
+		MoECacheHostBytes:    v.MoECacheHostBytes,
 		AlwaysActiveGPUBytes: v.AlwaysActiveGPUBytes,
 		AlwaysActiveCPUBytes: v.AlwaysActiveCPUBytes,
 		ExpertGPUBytes:       v.ExpertGPUBytes,
@@ -459,6 +464,7 @@ func vramConfigFromRMC(rmc models.ModelConfig) vram.Config {
 		GPULayers:         int64(kronkConfig.NGpuLayers()),
 		ExpertLayersOnGPU: kronkConfig.ExpertLayersOnGPU(),
 		MoECacheSize:      kronkConfig.MoECacheSize(),
+		MoECacheHostSize:  kronkConfig.MoECacheHostSize(),
 		KVUnified:         kronkConfig.KVCacheMode() == model.KVCacheShared,
 		KVCacheOffload:    kronkConfig.KVCacheOffload().Enabled,
 		SWAFull:           resolveSWAFull(nil, kronkConfig.PtrSWAFull),

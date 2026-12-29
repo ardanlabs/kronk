@@ -776,6 +776,7 @@ func TestPlanQwen35CompanionReservations(t *testing.T) {
 				"qwen35moe.embedding_length": "2048", "qwen35moe.attention.head_count": "16",
 				"qwen35moe.attention.head_count_kv": "2", "qwen35moe.attention.key_length": "256",
 				"qwen35moe.attention.value_length": "256", "qwen35moe.nextn_predict_layers": "1",
+				"qwen35moe.expert_count": "128", "qwen35moe.expert_used_count": "8",
 			}
 		}
 		var header bytes.Buffer
@@ -849,6 +850,20 @@ func TestPlanQwen35CompanionReservations(t *testing.T) {
 	}
 	if plan.RAMBytes != want || plan.VRAMBytes != 0 {
 		t.Fatalf("unified reservation: got RAM/VRAM %d/%d, want %d/0", plan.RAMBytes, plan.VRAMBytes, want)
+	}
+
+	cfg.PtrMoE = &model.MoEConfig{Mode: model.MoEModeExpertsCPU, PtrCacheSize: new(int64(1 << 30))}
+	deviceOnly, err := l.Plan(t.Context(), loader.LoadRequest{Key: "model", ModelID: "test/target", Prepared: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.PtrMoE.PtrCacheHostSize = new(int64(2 << 30))
+	withHost, err := l.Plan(t.Context(), loader.LoadRequest{Key: "model", ModelID: "test/target", Prepared: cfg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := withHost.RAMBytes - deviceOnly.RAMBytes; got != 2<<30 {
+		t.Errorf("host expert cache reservation with companion: got %d, want %d", got, 2<<30)
 	}
 }
 

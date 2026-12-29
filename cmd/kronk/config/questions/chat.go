@@ -266,6 +266,31 @@ func Chat() []Question {
 			show:  func(f source.Facts, a *Answers) bool { return f.MoE() && a.Value("moe.mode") == "keep_top_n" },
 		},
 		{
+			Key: "moe.cache-size", Group: gMemory, Kind: kindInt, min: 0,
+			Title: "GPU expert cache size in bytes?",
+			About: "Reserve extra GPU memory for frequently used experts stored on the CPU.",
+			Tip:   "Leave at zero to disable. For 1 GiB, enter 1073741824.",
+			Def:   text("0"),
+			show: func(f source.Facts, a *Answers) bool {
+				if !f.MoE() || (f.HardwareKnown && f.GPUs() == 0) || a.Value("ngpu-layers") == "-1" {
+					return false
+				}
+				mode := a.Value("moe.mode")
+				return mode == "experts_cpu" || mode == "keep_top_n"
+			},
+		},
+		{
+			Key: "moe.cache-host-size", Group: gMemory, Kind: kindInt, min: 0,
+			Title: "Host expert cache size in bytes?",
+			About: "Keep memory-mapped experts in RAM to reduce disk reads when the GPU cache misses.",
+			Tip:   "Leave at zero unless the experts exceed available RAM. For 2 GiB, enter 2147483648.",
+			Def:   text("0"),
+			show: func(f source.Facts, a *Answers) bool {
+				size, _ := strconv.ParseInt(a.Value("moe.cache-size"), 10, 64)
+				return size > 0 && a.Applies(f, a.ByKey["moe.cache-size"])
+			},
+		},
+		{
 			Key: "numa", Group: gMemory, Kind: kindChoice,
 			Title: "NUMA strategy?",
 			About: "Matters on machines with more than one CPU socket when experts or layers run on the CPU. With distribute, also set weight loading to none.",

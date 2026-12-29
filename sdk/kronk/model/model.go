@@ -444,6 +444,7 @@ func (m *Model) configureRuntime(ctx context.Context) error {
 		case !m.modelInfo.profile.MoE.IsMoE:
 			moe := *cfg.PtrMoE
 			moe.PtrCacheSize = nil
+			moe.PtrCacheHostSize = nil
 			cfg.PtrMoE = &moe
 		case cfg.PtrSplitMode != nil && *cfg.PtrSplitMode == SplitModeTensor:
 			return fmt.Errorf("validate-config: moe cache-size does not support tensor parallelism")
@@ -1790,6 +1791,7 @@ func calculateVRAMDiag(cfg Config, mi ModelInfo) (*vram.Result, string) {
 		NUBatch:                int64(cfg.EffectiveNUBatch()),
 		ExpertLayersOnGPU:      cfg.ExpertLayersOnGPU(),
 		MoECacheSize:           cfg.MoECacheSize(),
+		MoECacheHostSize:       cfg.MoECacheHostSize(),
 		GPULayers:              int64(cfg.NGpuLayers()),
 		KVCacheOnCPU:           cfg.PtrOffloadKQV != nil && !*cfg.PtrOffloadKQV,
 		KVCacheOffload:         cfg.KVCacheOffload().Enabled,

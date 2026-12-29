@@ -50,6 +50,9 @@ func TestNativeMemoryAtLoad(t *testing.T) {
 	if summary["tensor_bytes"] != m.modelInfo.Size || summary["estimated_slot_bytes"] != m.modelInfo.SlotMemory || summary["lazy_bytes"] == nil {
 		t.Fatalf("missing model observations: %v", summary)
 	}
+	if got := summary["moe_cache_host_experts_bytes"]; !m.modelInfo.profile.MoE.IsMoE && got != uint64(0) {
+		t.Errorf("dense model eligible expert bytes: got %v, want 0", got)
+	}
 	blocks := m.modelInfo.profile.Dimensions.BlockCount
 	if got := summary["placement_layers"]; got != uint32(blocks) {
 		t.Errorf("placement layers: got %v, want %d", got, blocks)

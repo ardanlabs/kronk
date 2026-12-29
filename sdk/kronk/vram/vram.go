@@ -5,6 +5,8 @@
 package vram
 
 import (
+	"math"
+
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
@@ -66,6 +68,7 @@ type Config struct {
 	GPULayers              int64         // Native offload count: output first, then blocks (0 = all, -1 = none).
 	ExpertLayersOnGPU      int64         // 0 = all experts on CPU.
 	MoECacheSize           int64         // GPU expert-cache budget in bytes per context; ignored for dense models.
+	MoECacheHostSize       int64         // Host RAM budget in bytes for the target's GPU expert cache.
 	KVCacheOnCPU           bool          // Move KV cache off the GPU (offload-kqv: false).
 	KVCacheOffload         bool          // Map eligible target sparse attention K/V in a host file.
 	KVUnified              bool          // Share aggregate KV capacity across sequences.
@@ -145,6 +148,7 @@ type Input struct {
 	GPULayers                   int64                    // Native offload count: output first, then blocks (0 = all, -1 = none).
 	ExpertLayersOnGPU           int64                    // 0 = all experts on CPU
 	MoECacheSize                int64                    // GPU expert-cache budget in bytes per context.
+	MoECacheHostSize            int64                    // Host expert-cache budget in bytes; requires a GPU cache.
 	KVCacheOnCPU                bool                     // Move KV cache off the GPU (offload-kqv: false)
 	KVCacheOffload              bool                     // Map eligible target sparse attention K/V in a host file.
 	SWAFull                     bool                     // Size SWA layers against the full context window.
@@ -180,6 +184,7 @@ type Result struct {
 	ComputeBufferCPU   int64         // Host workspaces that coexist with GPU compute buffers.
 	ComputeMemory      ComputeMemory // Workspace, runtime allowance, and margin across all compute contexts.
 	MoECacheBytes      int64         // Additional GPU expert-cache reservation; original host weights remain.
+	MoECacheHostBytes  int64         // Additional host expert-cache reservation shared across devices and slots.
 
 	// Always-active weights include all dense weights; expert fields are MoE-only.
 	AlwaysActiveGPUBytes int64
@@ -256,18 +261,17 @@ func Calculate(input Input) Result {
 		compute.WorkspaceGPU += 4 * max(input.OutputEmbeddingLength, input.EmbeddingLength) * (batch + max(input.Slots, 1))
 	}
 
-	var moeCacheBytes int64
-	if input.MoE != nil && input.MoE.IsMoE {
-		moeCacheBytes = max(input.MoECacheSize, 0)
-		if moeCacheBytes > 0 && gpuLayers > max(input.ExpertLayersOnGPU, 0) {
-			// b13098 can keep a direct-I/O reader for the target cache.
-			// Extra MTP compute contexts leave their expert caches disabled.
-			// Reserve host slots even when runtime RAM pressure might leave
-			// the reader inactive. Pinning mmap'd experts creates no copy.
-			compute.WorkspaceCPU += max(input.WeightLoading.MoEStagingBytes, 0)
-		}
-	} else {
+	// Reserve both budgets once for the target, even if native placement
+	// ultimately needs fewer bytes. Neither replaces the host weights.
+	if input.MoE == nil || !input.MoE.IsMoE || input.MoECacheSize <= 0 {
 		input.MoECacheSize = 0
+		input.MoECacheHostSize = 0
+	}
+	input.MoECacheHostSize = max(input.MoECacheHostSize, 0)
+	if input.MoECacheSize > 0 && gpuLayers > max(input.ExpertLayersOnGPU, 0) {
+		// The direct-I/O reader can need separate staging buffers even
+		// when the host cache is active.
+		compute.WorkspaceCPU += max(input.WeightLoading.MoEStagingBytes, 0)
 	}
 
 	computeBufferEst, computeBufferCPU := compute.GPUBytes(), compute.CPUBytes()
@@ -278,8 +282,8 @@ func Calculate(input Input) Result {
 		kv.KVPerSlot = kv.SlotMemory / max(input.Slots, 1)
 	}
 
-	totalVRAM := modelWeightsGPU + kvVRAMBytes + computeBufferEst + moeCacheBytes
-	totalSystemRAMEst := modelWeightsCPU + kvCPUBytes + computeBufferCPU
+	totalVRAM := modelWeightsGPU + kvVRAMBytes + computeBufferEst + input.MoECacheSize
+	totalSystemRAMEst := withHostCache(modelWeightsCPU+kvCPUBytes+computeBufferCPU, input.MoECacheHostSize)
 
 	return Result{
 		Input:                input,
@@ -296,7 +300,8 @@ func Calculate(input Input) Result {
 		ComputeBufferEst:     computeBufferEst,
 		ComputeBufferCPU:     computeBufferCPU,
 		ComputeMemory:        compute,
-		MoECacheBytes:        moeCacheBytes,
+		MoECacheBytes:        input.MoECacheSize,
+		MoECacheHostBytes:    input.MoECacheHostSize,
 		AlwaysActiveGPUBytes: alwaysActiveGPU,
 		AlwaysActiveCPUBytes: alwaysActiveCPU,
 		ExpertGPUBytes:       expertsGPU,
@@ -319,7 +324,16 @@ func Calculate(input Input) Result {
 // analyzer is missing the MoE expert breakdown still reserves the full
 // file. Only a verified effective lazy table replaces its full encoded size
 // with a row working-set allowance. Cache/state memory, GPU and CPU compute
-// workspaces, and the expert cache round out the footprint.
+// workspaces, and both expert-cache budgets round out the footprint.
 func (r Result) UnifiedFootprint() int64 {
-	return r.Input.ModelSizeBytes - (r.LazyTableBytes - r.LazyResidentBytes) + r.SlotMemory + r.ComputeBufferEst + r.ComputeBufferCPU + r.MoECacheBytes
+	resident := r.Input.ModelSizeBytes - (r.LazyTableBytes - r.LazyResidentBytes)
+	return withHostCache(resident+r.SlotMemory+r.ComputeBufferEst+r.ComputeBufferCPU+r.MoECacheBytes, r.MoECacheHostBytes)
+}
+
+// An oversized user budget must not wrap around and pass a fit check.
+func withHostCache(bytes, host int64) int64 {
+	if bytes > math.MaxInt64-host {
+		return math.MaxInt64
+	}
+	return bytes + host
 }
