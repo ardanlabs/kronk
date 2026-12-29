@@ -16,21 +16,26 @@ export default function FineTuning() {
   const workspaceVisible = params.get('workspace') === 'live' || view === 'prepare';
   const location = useLocation();
   const navigationType = useNavigationType();
-  const { draft, setDraft, documents, removeDocument } = useFineTuningRunner();
+  const { draft, setDraft, documents, removeDocument, cancelPreparation } = useFineTuningRunner();
   const datasetID = params.get('dataset') || '';
+  const documentID = datasetID && params.get('document') || undefined;
+  const baseVersion = documentID ? Number(params.get('baseVersion')) || 0 : undefined;
   // Back can revisit a history entry marked newDataset. Only a new click or
   // a different destination should discard the current draft.
   const newDataset = navigationType === 'PUSH' && location.state?.newDataset && draft?.key !== location.key;
-  const needsDraft = workspaceVisible && (newDataset || draft?.datasetID !== datasetID);
+  const needsDraft = workspaceVisible && (newDataset || draft?.datasetID !== datasetID
+    || draft?.preparation.extend_document_id !== documentID || draft?.preparation.base_version !== baseVersion
+    || (!!documentID && draft?.key !== location.key));
   useEffect(() => {
     if (!needsDraft) return;
+    if (documentID || draft?.preparation.extend_document_id) cancelPreparation();
     for (const item of documents) removeDocument(item.key);
     setDraft({
       key: location.key, datasetID, datasetName: '', busy: false,
-      preparation: { model: '', goal: 'question_answer', instructions: '', preview_records: 3 },
-      originalInstructions: null, maxQuestions: '5', limitExamples: false, ranges: {},
+      preparation: { model: '', goal: 'question_answer', instructions: '', extend_document_id: documentID, base_version: baseVersion },
+      originalInstructions: null, maxQuestions: '', timeLimit: '60', ranges: {},
     });
-  }, [needsDraft, location.key, datasetID]);
+  }, [needsDraft, location.key, datasetID, documentID, baseVersion]);
   if (!moxieEnabled) return <Navigate replace to="/" />;
   // History is part of the dashboard now, and every run opens on the dashboard.
   if (view === 'history') return <Navigate replace to="/fine-tuning" />;
@@ -47,15 +52,14 @@ export default function FineTuning() {
 }
 
 function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
-  const { setDraft, documents, documentsUploading, submitting, addDocuments, removeDocument: removeSource, cancelPreparation, startPreparations } = useFineTuningRunner();
-  const { datasetID, datasetName, preparation, originalInstructions, maxQuestions, limitExamples, ranges, creation } = draft;
+  const { setDraft, documents, documentsUploading, submitting, error: submissionError, addDocuments, removeDocument: removeSource, cancelPreparation, startPreparations } = useFineTuningRunner();
+  const { datasetID, datasetName, preparation, originalInstructions, maxQuestions, timeLimit, ranges, creation } = draft;
   const updateDraft = (changes: Partial<PreparationDraft>) => {
     setDraft((current) => current?.key === draft.key ? { ...current, ...changes } : current);
   };
   const updatePreparation = (changes: Partial<PreparationOptions>) => {
     setDraft((current) => current?.key === draft.key ? { ...current, preparation: { ...current.preparation, ...changes } } : current);
   };
-  const [startNotice, setStartNotice] = useState('');
   const [catalog, setCatalog] = useState<CatalogModelResponse[]>([]);
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogError, setCatalogError] = useState('');
@@ -63,8 +67,10 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
   const [instructionsLoading, setInstructionsLoading] = useState(originalInstructions === null);
   const [instructionsError, setInstructionsError] = useState('');
   const [instructionsAttempt, setInstructionsAttempt] = useState(0);
-  // Add documents opens this form for one existing dataset; otherwise it creates a new one.
+  const { extend_document_id: documentID, base_version: baseVersion } = preparation;
+  const [source, setSource] = useState<Awaited<ReturnType<typeof api.preparationSource>>>();
   const [selectedDataset, setSelectedDataset] = useState<PreparationDataset | null>(null);
+  const savedDocument = selectedDataset?.documents.find(doc => doc.id === documentID);
   const [datasetLoading, setDatasetLoading] = useState(false);
   const [datasetError, setDatasetError] = useState('');
   const [datasetChanged, setDatasetChanged] = useState(false);
@@ -74,14 +80,18 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
   const preparationID = params.get('fromPreparation');
   const runID = params.get('fromRun');
   const backToDataset = datasetID && preparationID && runID
-    ? `/fine-tuning?${new URLSearchParams({ preparation: preparationID, run: runID, details: 'dataset' })}` : '';
+    ? `/fine-tuning?${new URLSearchParams({ preparation: preparationID, run: runID, details: 'dataset' })}`
+    : datasetID && params.get('fromVersion') ? `/fine-tuning?${new URLSearchParams({ view: 'dataset', dataset: datasetID, version: params.get('fromVersion')! })}` : '';
   const preparedInput = useRef<HTMLInputElement>(null);
   const pageTop = useRef<HTMLDivElement>(null);
   // Document uploads run on their own, so more documents can be chosen meanwhile.
   const busy = submitting || draft.busy;
   const uploaded = documents.filter((item) => item.upload);
+  const candidate = source?.upload ?? uploaded[0]?.upload;
+  const matched = source?.sha256 && candidate?.sha256 === source.sha256 ? candidate : undefined;
+  const sourceReady = documentID ? !!matched && !!savedDocument : uploaded.length > 0;
   const uploadFailed = documents.filter((item) => !item.upload && item.error);
-  // The same file twice would be prepared twice; the second save would then be rejected.
+  // Each source must appear only once in the grouped preparation.
   const duplicates = new Set(uploaded.filter((item, index) => uploaded.findIndex((other) => other.upload!.sha256 === item.upload!.sha256) !== index).map((item) => item.key));
   const preparationModels = catalog.filter((model) => model.downloaded && model.validated
     && model.capabilities?.endpoint === 'chat_completion'
@@ -93,10 +103,17 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
   const preparationModelInstalled = preparationModels.some((model) => model.id === preparation.model);
   const instructionsTooLong = Array.from(preparation.instructions.trim()).length > 2000;
   const positiveInteger = (value: string) => /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0;
-  let capError = limitExamples && !positiveInteger(maxQuestions) ? 'Enter a positive whole number, or choose Unlimited.' : '';
-  const previewCount = preparation.preview_records ?? 3;
-  if (limitExamples && !capError && previewCount > Number(maxQuestions)) {
-    capError = `You requested ${count(Number(maxQuestions), 'record')} but selected ${count(previewCount, 'preview example')}. Reduce the preview count or increase the requested record count.`;
+  const timeError = positiveInteger(timeLimit) && Number(timeLimit) <= 1440 ? '' : 'Enter 1 to 1440 whole minutes of processing time.';
+  const hasGoal = maxQuestions !== '';
+  let goalError = hasGoal && !positiveInteger(maxQuestions) ? 'Enter a positive whole number or leave the record goal blank.' : '';
+  const minimum = Math.max(1, 20 - (selectedDataset?.training_records ?? 0));
+  const previewCount = hasGoal && !goalError ? Math.min(20, Number(maxQuestions)) : 20;
+  const action = preparation.skip_review ? 'Generate records' : 'Generate preview';
+  if (hasGoal && !goalError && uploaded.length > Number(maxQuestions)) {
+    goalError = `Choose at least ${uploaded.length} records so each document can contribute one.`;
+  }
+  if (hasGoal && !goalError && Number(maxQuestions) < minimum) {
+    goalError = `Request at least ${count(minimum, 'record')} to reach 20 verified records in this dataset.`;
   }
   const rangeErrors = (key: string) => {
     const range = ranges[key];
@@ -111,22 +128,40 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
     return [errors.start && { message: `${item.file.name}: ${errors.start}`, field: `fine-page-start-${index}` }, errors.end && { message: `${item.file.name}: ${errors.end}`, field: `fine-page-end-${index}` }].filter((issue) => !!issue);
   });
   const datasetNameTooLong = !datasetID && new TextEncoder().encode(datasetName.trim()).length > 200;
-  const settingsValid = !capError && !pageIssues.length && !instructionsTooLong && !datasetNameTooLong;
-  const ready = uploaded.length > 0 && !documentsUploading && !uploadFailed.length && !duplicates.size && settingsValid && !catalogLoading && !catalogError && preparationModelInstalled && !datasetLoading && (!datasetID || !datasetError) && !datasetChanged && !instructionsLoading && originalInstructions !== null && (datasetID ? selectedDataset?.id === datasetID : !!datasetName.trim());
+  const settingsValid = !timeError && !goalError && !pageIssues.length && !instructionsTooLong && !datasetNameTooLong;
+  const ready = sourceReady && !documentsUploading && !uploadFailed.length && !duplicates.size && settingsValid && !catalogLoading && !catalogError && preparationModelInstalled && !datasetLoading && (!datasetID || !datasetError) && !datasetChanged && !instructionsLoading && originalInstructions !== null && (datasetID ? selectedDataset?.id === datasetID : !!datasetName.trim());
 
   useEffect(() => {
     setSelectedDataset(null);
+    setSource(undefined);
     setDatasetChanged(false);
     setDatasetError('');
     setDatasetLoading(false);
     if (!datasetID) return;
     const controller = new AbortController();
     setDatasetLoading(true);
-    api.preparationDataset(datasetID, controller.signal).then((result) => { if (!controller.signal.aborted) setSelectedDataset(result); })
+    api.preparationDataset(datasetID, controller.signal).then(async (result) => {
+      if (controller.signal.aborted) return;
+      setSelectedDataset(result);
+      if (!documentID) return;
+      if (result.version !== baseVersion || !result.documents.some(doc => doc.id === documentID)) {
+        setDatasetChanged(true);
+        return;
+      }
+      const saved = await api.preparationSource(datasetID, documentID, result.version, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!saved.sha256 || (saved.upload && saved.upload.sha256 !== saved.sha256)) throw new Error('Could not verify the saved source. Refresh the dataset and try again.');
+      setSource(saved);
+      if (!draft.sourceInitialized) {
+        const goal = saved.goal;
+        updatePreparation({ model: saved.model ?? '', goal: goal === 'classification' || goal === 'numeric_prediction' || goal === 'text_generation' ? goal : 'question_answer' });
+        updateDraft({ sourceInitialized: true });
+      }
+    })
       .catch((err) => { if (!controller.signal.aborted) setDatasetError(requestMessage(err, 'Could not load this dataset.')); })
       .finally(() => { if (!controller.signal.aborted) setDatasetLoading(false); });
     return () => controller.abort();
-  }, [datasetID, datasetAttempt]);
+  }, [datasetID, documentID, baseVersion, datasetAttempt]);
 
   useEffect(() => {
     let cancelled = false;
@@ -157,8 +192,9 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
 
   const readinessIssues: { message: string; field?: string }[] = [];
   if (documentsUploading) readinessIssues.push({ message: 'Wait for the document uploads.', field: 'fine-source' });
-  else if (!uploaded.length) readinessIssues.push({ message: 'Choose at least one source document.', field: 'fine-source' });
-  if (uploadFailed.length) readinessIssues.push({ message: 'Remove documents that could not upload.', field: 'fine-source' });
+  else if (documentID && source && !matched) readinessIssues.push({ message: 'Reconnect the original file.', field: 'fine-source' });
+  else if (!documentID && !uploaded.length) readinessIssues.push({ message: 'Choose at least one source document.', field: 'fine-source' });
+  if (!documentID && uploadFailed.length) readinessIssues.push({ message: 'Remove documents that could not upload.', field: 'fine-source' });
   if (duplicates.size) readinessIssues.push({ message: 'Remove the duplicate document.', field: 'fine-source' });
   readinessIssues.push(...pageIssues);
   if (datasetLoading) readinessIssues.push({ message: 'Wait for the dataset to load.' });
@@ -166,23 +202,27 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
   else if (!datasetID && !datasetName.trim()) readinessIssues.push({ message: 'Name the new dataset.', field: 'fine-dataset-name' });
   if (catalogLoading) readinessIssues.push({ message: 'Wait for preparation models to load.' });
   else if (catalogError || !preparationModelInstalled) readinessIssues.push({ message: catalogError ? 'Retry the preparation model catalog.' : 'Select a preparation model.', field: 'fine-model-section' });
-  if (capError) readinessIssues.push({ message: capError, field: 'fine-max-questions' });
+  if (timeError) readinessIssues.push({ message: timeError, field: 'fine-time-limit' });
+  if (goalError) readinessIssues.push({ message: goalError, field: 'fine-max-questions' });
   if (instructionsLoading) readinessIssues.push({ message: 'Wait for preparation instructions to finish loading.' });
   else if (originalInstructions === null) readinessIssues.push({ message: 'Retry loading preparation instructions.', field: 'fine-preparation-instructions' });
   if (instructionsTooLong) readinessIssues.push({ message: 'Keep preparation instructions within 2000 characters.', field: 'fine-preparation-instructions' });
   if (busy) readinessIssues.push({ message: 'Wait for the current operation to finish.' });
   const formErrors = [
+    submissionError,
+    documentID && datasetChanged && <>The dataset changed. <Link to={`/fine-tuning?${new URLSearchParams({ view: 'dataset', dataset: datasetID, version: String(selectedDataset?.version) })}`}>Open the latest version</Link> and choose a document again.</>,
+    documentID && source && candidate && !matched && 'This file does not match the saved document. Choose the original file.',
     ...documents.filter((item) => item.error).map((item) => `${item.file.name}: ${item.error}`),
     ...(duplicates.size ? ['Remove the duplicate document.'] : []),
     ...pageIssues.map((issue) => issue.message),
     datasetNameTooLong && 'Dataset name is too long. Please enter a shorter name.',
     datasetError,
-    catalogError && `Could not load preparation models: ${catalogError}`,
-    capError,
+    catalogError && <>Could not load preparation models: {catalogError} <button className="prep-inline-link" type="button" onClick={() => setCatalogAttempt((attempt) => attempt + 1)}>Retry Catalog</button></>,
+    timeError,
+    goalError,
     instructionsTooLong && 'Preparation instructions must not exceed 2000 characters.',
-    instructionsError,
+    instructionsError && <>{instructionsError} {originalInstructions === null && <button className="prep-inline-link" type="button" disabled={instructionsLoading} onClick={() => setInstructionsAttempt((attempt) => attempt + 1)}>Retry instructions</button>}</>,
   ].filter(Boolean);
-  const previews = uploaded.length > 1 ? `${uploaded.length} previews` : 'preview';
   const goToField = (id: string) => {
     const field = document.getElementById(id);
     field?.scrollIntoView({ block: 'center' });
@@ -199,6 +239,14 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
     setInstructionsError('');
     try {
       const requestedInstructions = preparation.instructions;
+      if (documentID) {
+        const latest = await api.preparationDataset(datasetID);
+        if (latest.version !== baseVersion || !latest.documents.some(doc => doc.id === documentID)) {
+          setSelectedDataset(latest);
+          setDatasetChanged(true);
+          return;
+        }
+      }
       // One destination serves every document. It is created once, even across retries.
       let destination = selectedDataset;
       if (!destination && creation?.id) destination = await api.preparationDataset(creation.id);
@@ -221,39 +269,42 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
         const result = await api.savePreparationInstructions(destination.id, requestedInstructions);
         instructions = result.instructions;
       } catch (err) {
-        setInstructionsError(`Could not save dataset instructions. Preview generation has not started. ${requestMessage(err, 'Try generating the preview again.')}`);
+        setInstructionsError(`Could not save dataset instructions. Generation has not started. ${requestMessage(err, 'Try again.')}`);
         return;
       }
-      // Each document becomes its own run. All start from the same version; each
-      // save adds onto the newest version, so the runs do not conflict.
+      // All documents share one preview and processing clock.
       const target = destination;
-      const runs = await startPreparations(DEFAULT_TRAINING_OPTIONS, (item) => {
+      const options = {
+        ...preparation, instructions, target_dataset_id: target.id, base_version: target.version, preview_records: previewCount,
+        time_limit_minutes: Number(timeLimit), max_questions: Number(maxQuestions),
+      };
+      const sources = documentID && savedDocument && matched ? [{
+        key: uploaded[0]?.key ?? documentID, upload: matched,
+        options: savedDocument.page_start ? { ...options, page_start: savedDocument.page_start, page_end: savedDocument.page_end } : options,
+      }] : uploaded.map(item => {
         const range = ranges[item.key];
-        return {
-          ...preparation, instructions, target_dataset_id: target.id, base_version: target.version,
-          max_questions: limitExamples ? Number(maxQuestions) : 0,
-          ...(item.upload!.format === '.pdf' && range?.use ? { page_start: Number(range.start), page_end: Number(range.end) } : {}),
-        };
+        const upload = item.upload!;
+        return { key: item.key, upload, options: upload.format === '.pdf' && range?.use ? { ...options, page_start: Number(range.start), page_end: Number(range.end) } : options };
       });
-      setStartNotice(runs.length && runs.length < uploaded.length ? `${count(runs.length, 'preparation')} started and ${runs.length === 1 ? 'is' : 'are'} on the dashboard. Fix or remove the documents below, then generate again.` : '');
+      const runs = await startPreparations(DEFAULT_TRAINING_OPTIONS, sources);
       // A failed submission may have used an outdated version. Check the saved
       // version instead of guessing from the error message; refreshing stays manual.
-      if (datasetID && runs.length < uploaded.length) {
+      if (datasetID && !runs.length) {
         try {
           const latest = await api.preparationDataset(target.id);
+          if (documentID) setSelectedDataset(latest);
           setDatasetChanged(latest.version !== target.version);
         } catch (err) {
           setDatasetError(requestMessage(err, 'Could not check the latest dataset.'));
         }
       }
-      if (runs.length === uploaded.length) {
+      if (runs.length) {
         setDraft((current) => current?.key === draft.key ? null : current);
         if (!pageTop.current) return;
-        if (runs.length === 1) showPreparation(runs[0], true);
-        else setSearchParams({}, { replace: true });
+        showPreparation(runs[0], true);
       }
     } catch (err) {
-      setDatasetError(err instanceof Error ? err.message : 'Could not create dataset.');
+      setDatasetError(err instanceof Error ? err.message : documentID ? 'Could not check the latest dataset.' : 'Could not create dataset.');
     } finally {
       datasetPending.current = false;
       updateDraft({ busy: false });
@@ -274,38 +325,53 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
       <div className="page-header-with-action prep-heading">
         <div>
           <Link className="prep-back" to={backToDataset || '/fine-tuning'}>← {backToDataset ? 'Back to dataset' : 'Dashboard'}</Link>
-          <h2>{datasetID ? 'Add documents' : 'New dataset'}</h2>
-          <p className="page-description">{datasetID ? `Choose documents to add to ${selectedDataset?.name ?? 'this dataset'}, then generate previews to review.` : 'Choose documents and where their records go, then generate previews to review.'}</p>
+          <h2>{documentID ? 'Generate more records' : datasetID ? 'Add documents' : 'New dataset'}</h2>
+          <p className="page-description">{documentID ? 'Generate new records from the same document and pages.' : datasetID ? `Choose documents to add to ${selectedDataset?.name ?? 'this dataset'}.` : 'Choose documents and where their records go.'}</p>
         </div>
+        {documentID && !busy && <Link className="prep-back" to={backToDataset || '/fine-tuning'} replace onClick={cancelPreparation}>Cancel</Link>}
       </div>
       <div className="fine-setup-wrapper">
         <form className="fine-configure-view" onSubmit={start}>
-          <div className="fine-preview-action-bar" aria-label="Generate preview">
+          <div className="fine-preview-action-bar" aria-label={action}>
             <div id="fine-preview-requirements" className={formErrors.length ? 'fine-preview-errors' : ready && !busy ? 'fine-preview-ready' : 'fine-preview-requirements'} aria-live={formErrors.length ? 'assertive' : 'polite'}>
-              {formErrors.length > 0 ? <>
-                {formErrors.map((error, index) => <p key={index}>{error}</p>)}
-                {catalogError && <button className="btn btn-secondary" type="button" onClick={() => setCatalogAttempt((attempt) => attempt + 1)}>Retry Catalog</button>}
-                {instructionsError && originalInstructions === null && <button className="btn btn-secondary" type="button" disabled={instructionsLoading} onClick={() => setInstructionsAttempt((attempt) => attempt + 1)}>Retry instructions</button>}
-              </> : <strong>{ready && !busy ? `Ready to generate ${previews}` : readinessIssues.length ? `${readinessIssues.length} ${readinessIssues.length === 1 ? 'requirement' : 'requirements'} remaining` : 'Complete the steps to generate a preview.'}</strong>}
+              {formErrors.length > 0 ? formErrors.map((error, index) => <p key={index}>{error}</p>)
+                : <strong>{ready && !busy ? `Ready to ${action.toLowerCase()}` : readinessIssues.length ? `${readinessIssues.length} ${readinessIssues.length === 1 ? 'requirement' : 'requirements'} remaining` : 'Complete the steps to start preparation.'}</strong>}
               {!formErrors.length && readinessIssues.length > 0 && <div className="fine-preview-remaining">
                 {readinessIssues.map((issue) => issue.field
                   ? <button key={issue.message} className="fine-readiness-link" type="button" onClick={() => goToField(issue.field!)}>{issue.message}</button>
                   : <span key={issue.message}>{issue.message}</span>)}
               </div>}
             </div>
-            <button className="btn btn-primary" type="submit" aria-describedby="fine-preview-requirements" disabled={!ready || busy}>{submitting ? 'Submitting…' : `Generate ${previews}`}</button>
+            <button className="btn btn-primary" type="submit" aria-describedby="fine-preview-requirements" disabled={!ready || busy}>{submitting ? 'Submitting…' : action}</button>
           </div>
           <div className="fine-preparation-fields">
           <section className="fine-panel fine-configure-intro" id="fine-source" tabIndex={-1}>
+            {documentID ? <>
+              <div className="fine-panel-heading"><div><span>Step 1</span><h3>Source document</h3></div></div>
+              {savedDocument && !datasetChanged && <div className="fine-doc fine-doc-head">
+                <div><strong>{savedDocument.name}</strong><span className="fine-doc-state">{savedDocument.page_start ? `Pages ${savedDocument.page_start}–${savedDocument.page_end}` : 'Entire document'} · {count(savedDocument.record_count, 'existing record')}</span></div>
+                {matched && <span className="fine-status fine-status-completed">{source?.upload ? 'Stored' : 'File matched'}</span>}
+              </div>}
+              {source && !matched && !datasetChanged && <>
+                <p className="fine-action-note">The original upload is unavailable. Reconnect the same file to use its saved pages.</p>
+                <input ref={preparedInput} hidden type="file" accept=".pdf,.docx,.md,.txt" aria-label="Original file" disabled={busy || documentsUploading} onChange={event => {
+                  const file = event.target.files?.[0];
+                  if (!file) return;
+                  for (const item of documents) removeSource(item.key);
+                  addDocuments([file]);
+                  event.currentTarget.value = '';
+                }} />
+                <div className="fine-actions"><button className="btn btn-secondary" type="button" disabled={busy || documentsUploading} onClick={() => preparedInput.current?.click()}>{documentsUploading ? 'Checking file…' : 'Reconnect file'}</button></div>
+              </>}
+            </> : <>
             <div className="fine-panel-heading">
               <div><span>Step 1</span><h3><FieldLabel htmlFor="fine-prepared-dataset" tooltipKey="fineTuningSource">Source documents</FieldLabel><span className={`fine-status ${uploaded.length && !documentsUploading ? 'fine-status-completed' : 'fine-status-stopped'}`}>{documentsUploading ? 'Uploading…' : uploaded.length ? count(uploaded.length, 'document') : 'Document needed'}</span></h3></div>
             </div>
-            <p className="fine-panel-copy">Choose one or more PDF, DOCX, Markdown, or text documents to turn into grounded records. Each document is prepared as its own run, with its own preview to review.</p>
+            <p className="fine-panel-copy">Choose one or more PDF, DOCX, Markdown, or text documents. Moxie prepares them together.</p>
             <div className="form-group fine-file-field">
               <input ref={preparedInput} className="fine-hidden-input" id="fine-prepared-dataset" type="file" multiple accept=".pdf,.docx,.md,.txt" disabled={busy} onChange={(event) => {
                 const files = [...(event.target.files ?? [])];
                 if (files.length) {
-                  setStartNotice('');
                   addDocuments(files);
                 }
                 event.currentTarget.value = '';
@@ -351,6 +417,7 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
               </ul>}
               {pdfs.length > 0 && <p className="fine-action-note">Use PDF viewer page numbers, not printed labels. The original files are unchanged.</p>}
             </>
+            </>}
           </section>
 
           <section className="fine-panel" id="fine-destination-section" tabIndex={-1} aria-label="Save to dataset">
@@ -363,9 +430,9 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
               </div>}
               {datasetLoading && <p role="status">Loading dataset…</p>}
               {datasetID && !datasetLoading && !datasetError && !selectedDataset && <p className="fine-error" role="alert">This dataset is unavailable. <Link to="/fine-tuning">Return to the dashboard</Link></p>}
-              {datasetID && (datasetError || datasetChanged) && <div className="fine-actions"><button className="btn btn-secondary" type="button" disabled={busy || datasetLoading} onClick={() => setDatasetAttempt((value) => value + 1)}>Refresh dataset</button></div>}
+              {datasetID && (datasetError || (!documentID && datasetChanged)) && <div className="fine-actions"><button className="btn btn-secondary" type="button" disabled={busy || datasetLoading} onClick={() => setDatasetAttempt((value) => value + 1)}>Refresh dataset</button></div>}
               {selectedDataset && <div className="fine-recipe-details">
-                <p className="fine-action-note"><strong>{selectedDataset.record_count} existing records stay as they are.</strong> Only the documents above are prepared, and each saves its records as a new version. Version {selectedDataset.version} stays available.</p>
+                <p className="fine-action-note"><strong>{selectedDataset.record_count} existing records stay as they are.</strong> {documentID ? 'New records are saved in a new version without adding another document.' : 'Only the documents above are prepared, and their records are saved together as a new version.'} Version {selectedDataset.version} stays available.</p>
               </div>}
           </section>
 
@@ -376,7 +443,7 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
               <div className="form-group" id="fine-model-section" tabIndex={-1}>
                 <FieldLabel htmlFor="fine-preparation-model" tooltipKey="fineTuningPreparationModel">Preparation model (required)</FieldLabel>
                 <div className="fine-model-picker">
-                <select id="fine-preparation-model" className="form-input" required value={preparationModelInstalled ? preparation.model : ''} disabled={busy || catalogLoading || !!catalogError} onChange={(event) => updatePreparation({ model: event.target.value })}>
+                <select id="fine-preparation-model" className="form-input" required value={preparationModelInstalled ? preparation.model : ''} disabled={busy || catalogLoading || !!catalogError || (!!documentID && !source)} onChange={(event) => updatePreparation({ model: event.target.value })}>
                   <option value="">Select a preparation model</option>
                   {preparationModels.map((model) => <option key={model.id} value={model.id}>{model.id} · Installed</option>)}
                 </select>
@@ -386,7 +453,7 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
               <div className="fine-preparation-options">
               <div className="form-group">
                 <FieldLabel htmlFor="fine-preparation-goal" tooltipKey="fineTuningGoal">Preparation goal</FieldLabel>
-                <select id="fine-preparation-goal" className="form-input" value={preparation.goal} disabled={busy} onChange={(event) => updatePreparation({ goal: event.target.value as PreparationOptions['goal'] })}>
+                <select id="fine-preparation-goal" className="form-input" value={preparation.goal} disabled={busy || (!!documentID && !source)} onChange={(event) => updatePreparation({ goal: event.target.value as PreparationOptions['goal'] })}>
                   <option value="question_answer">Question answering</option>
                   <option value="classification">Classification</option>
                   <option value="numeric_prediction">Numeric prediction</option>
@@ -394,31 +461,30 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
                 </select>
               </div>
               <div className="form-group fine-preview-count">
-                <FieldLabel htmlFor="fine-preview-count" tooltipKey="fineTuningPreviewCount">Preview examples</FieldLabel>
-                <select id="fine-preview-count" className="form-input" value={preparation.preview_records} disabled={busy} onChange={(event) => updatePreparation({ preview_records: Number(event.target.value) })}>
-                  {[1, 2, 3, 4, 5].map((count) => <option key={count} value={count}>{count} {count === 1 ? 'example' : 'examples'}</option>)}
-                </select>
+                <FieldLabel htmlFor="fine-preview-review" tooltipKey="fineTuningPreviewCount">Preview review</FieldLabel>
+                <label className="fine-review-choice"><input id="fine-preview-review" type="checkbox" checked={!preparation.skip_review} disabled={busy} onChange={(event) => updatePreparation({ skip_review: !event.target.checked })} />
+                  {previewCount < 20 ? `Review ${count(previewCount, 'new record')}` : 'Review the first 20 records'}
+                </label>
               </div>
+              </div>
+              <div className="fine-preparation-options">
+              <div className="form-group">
+                <FieldLabel htmlFor="fine-time-limit" tooltipKey="fineTuningProcessingTime">Processing time (minutes)</FieldLabel>
+                <input id="fine-time-limit" className="form-input" type="text" inputMode="numeric" autoComplete="off" required value={timeLimit} disabled={busy} aria-invalid={!!timeError} aria-describedby="fine-cap-help fine-preview-requirements" onChange={(event) => updateDraft({ timeLimit: event.target.value })} />
               </div>
               <div className="form-group">
-                <FieldLabel htmlFor="fine-example-limit" tooltipKey="fineTuningRecordTarget">Record target (optional)</FieldLabel>
-                <select id="fine-example-limit" className="form-input" value={limitExamples ? 'limit' : 'unlimited'} disabled={busy} onChange={(event) => updateDraft({ limitExamples: event.target.value === 'limit' })}>
-                  <option value="unlimited">Unlimited</option>
-                  <option value="limit">Set record count</option>
-                </select>
-                {limitExamples && <>
-                  <FieldLabel htmlFor="fine-max-questions" tooltipKey="fineTuningMaxQuestions">Requested records</FieldLabel>
-                  <input id="fine-max-questions" className="form-input" type="text" inputMode="numeric" autoComplete="off" data-lpignore="true" required value={maxQuestions} disabled={busy} aria-invalid={!!capError} aria-describedby="fine-cap-help fine-preview-requirements" onChange={(event) => updateDraft({ maxQuestions: event.target.value })} />
-                </>}
-                <p id="fine-cap-help" className="fine-action-note">Training requires at least 20 records. We recommend starting with 50 records for better results.</p>
+                <FieldLabel htmlFor="fine-max-questions" tooltipKey="fineTuningMaxQuestions">{datasetID ? 'Additional record goal (optional)' : 'Record goal (optional)'}</FieldLabel>
+                <input id="fine-max-questions" className="form-input" type="text" inputMode="numeric" autoComplete="off" data-lpignore="true" placeholder="No goal" value={maxQuestions} disabled={busy} aria-invalid={!!goalError} aria-describedby="fine-cap-help fine-preview-requirements" onChange={(event) => updateDraft({ maxQuestions: event.target.value })} />
               </div>
+              </div>
+              <p id="fine-cap-help" className="fine-action-note">Preparation pauses when time runs out. Add time to resume.{previewCount === 20 && ' Pace appears after 20 new verified records.'}{selectedDataset && hasGoal && !goalError ? ` Projected total: ${selectedDataset.training_records + Number(maxQuestions)} records.` : ''}</p>
 
               <div className="form-group fine-preparation-instructions">
                 <FieldLabel htmlFor="fine-preparation-instructions" tooltipKey="fineTuningDatasetInstructions">Preparation instructions</FieldLabel>
                 <textarea id="fine-preparation-instructions" className="form-input" rows={7} value={preparation.instructions} disabled={busy || instructionsLoading || originalInstructions === null} aria-describedby="fine-instructions-status" aria-invalid={instructionsTooLong} onChange={(event) => updatePreparation({ instructions: event.target.value })} />
                 <div className="fine-actions">
                   <button className="btn btn-secondary" type="button" disabled={busy || instructionsLoading || originalInstructions === null || preparation.instructions === originalInstructions} onClick={() => { if (originalInstructions !== null) updatePreparation({ instructions: originalInstructions }); }}>Reset to original prompt</button>
-                  <span id="fine-instructions-status" className="fine-action-note" role="status">{instructionsLoading ? 'Loading instructions…' : 'Instructions are saved when you generate a preview.'}</span>
+                  <span id="fine-instructions-status" className="fine-action-note" role="status">{instructionsLoading ? 'Loading instructions…' : 'Instructions are saved when you start generation.'}</span>
                   <button className="prep-inline-link fine-back-to-top" type="button" onClick={() => {
                     pageTop.current?.querySelector('h2')?.focus({ preventScroll: true });
                     pageTop.current?.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
@@ -427,7 +493,6 @@ function FineTuningWorkspace({ draft }: { draft: PreparationDraft }) {
               </div>
             </section>
 
-            {startNotice && <p className="fine-action-note" role="status">{startNotice}</p>}
           </div>
         </form>
       </div>

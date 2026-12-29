@@ -2,8 +2,10 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../services/api';
 import { FINE_TUNING_MODEL_ID, DEFAULT_TRAINING_OPTIONS, requestMessage, retryDelay, runStopState, trainingPath, trainingStepLabels, useFineTuningRunner } from '../contexts/FineTuningRunnerContext';
+import { useDownload } from '../contexts/DownloadContext';
 import { useModelList } from '../contexts/ModelListContext';
 import type { PreparationDataset, TrainingOptions, TrainingRun as Run } from '../types';
+import DownloadProgressBar from './DownloadProgressBar';
 import { FieldLabel } from './ParamTooltips';
 import { active, AddDocuments, Badge, date, DetailTabs, failedStep, records, RunActivity, runKey, stepGlyphs, stepStateLabels, timeLeft, useNow, type StepState } from './PreparationRuns';
 import { EvaluationChecks, failureText, notAccepted, runIssues, RunIssues, useEvaluation } from './RunIssues';
@@ -158,9 +160,9 @@ export function trainingLabel(run: Run) {
   return `Training · ${Math.min(100, Math.floor(progress.completed / progress.total * 100))}%${left}`;
 }
 
-// useDatasetTrainings loads one dataset version's training runs, newest first, and keeps them
-// current while one is in progress.
-export function useDatasetTrainings(datasetID: string | undefined, version: number, visible: boolean) {
+// History spans all versions. Setup only needs the most recent finished
+// training on an earlier version, even if it falls on another page.
+export function useDatasetTrainings(datasetID: string | undefined, visible: boolean, beforeVersion?: number) {
   const [runs, setRuns] = useState<Run[]>([]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -178,7 +180,13 @@ export function useDatasetTrainings(datasetID: string | undefined, version: numb
           let token = '';
           do {
             const page = await api.trainingRuns(token, controller.signal, '', { mode: 'training', targetDatasetID: datasetID, pageSize: 50, order: 'newest' });
-            matching.push(...(page.runs ?? []).filter((run) => version > 0 && run.training_dataset_id === datasetID && run.training_dataset_version === version));
+            for (const run of page.runs) {
+              if (run.training_dataset_id !== datasetID) continue;
+              if (beforeVersion && (!result(run) || !run.training_dataset_version || run.training_dataset_version >= beforeVersion)) continue;
+              matching.push(run);
+              if (beforeVersion) break;
+            }
+            if (beforeVersion && matching.length) break;
             token = page.next_page_token ?? '';
           } while (token && !controller.signal.aborted);
           if (controller.signal.aborted) return;
@@ -195,13 +203,13 @@ export function useDatasetTrainings(datasetID: string | undefined, version: numb
       }
     })();
     return () => controller.abort();
-  }, [visible, datasetID, version, revision]);
+  }, [visible, datasetID, beforeVersion, revision]);
   return { runs, error, loading, refresh: () => setRevision((value) => value + 1) };
 }
 
 // DatasetTrainings is the Training runs tab of a dataset's page: every training of
 // the dataset, newest first, 10 per page like the dashboard.
-export function DatasetTrainings({ runs, error, loading, trainPath, trainingReady, onDeleted }: { runs: Run[]; error: string; loading: boolean; trainPath: string; trainingReady: boolean; onDeleted: () => void }) {
+export function DatasetTrainings({ runs, error, loading, trainPath, trainingReady, onDeleted }: { runs: Run[]; error: string; loading: boolean; trainPath?: string; trainingReady: boolean; onDeleted: () => void }) {
   const [page, setPage] = useState(0);
   const [notice, setNotice] = useState('');
   const pages = Math.max(1, Math.ceil(runs.length / 10));
@@ -210,8 +218,7 @@ export function DatasetTrainings({ runs, error, loading, trainPath, trainingRead
   const running = runs.some(active);
   const actionLabel = runs.length ? 'Retrain' : 'Start training';
   const blocked = running ? 'Wait for the current training run to finish before starting another.' : !trainingReady ? 'This version needs at least 20 training records. Add documents in the Dataset tab to prepare more.' : '';
-  const action = blocked ? <button className="btn btn-primary" type="button" disabled>{actionLabel}</button>
-    : <Link className="btn btn-primary" to={trainPath}>{actionLabel}</Link>;
+  const action = trainPath && !blocked && <Link className="btn btn-primary" to={trainPath}>{actionLabel}</Link>;
   return <>
     {notice && <p className="prep-copy" role="status">{notice}</p>}
     {error && <p className="prep-warning" role="status">Could not refresh trainings: {error} Retrying automatically.</p>}
@@ -258,7 +265,8 @@ const settingFields = [
 export function TrainingSetup({ visible }: { visible: boolean }) {
   const [params] = useSearchParams();
   const navigate = useNavigate();
-  const { models, loading: modelsLoading, error: modelError, loadModels } = useModelList();
+  const { models, loading: modelsLoading, error: modelError, loadModels, invalidate } = useModelList();
+  const { download, isDownloading, startDownload, clearDownload } = useDownload();
   const { submitting, error, trainingActivity, adopting, adoptionError, refreshRuns, startDatasetTraining } = useFineTuningRunner();
   const datasetID = params.get('dataset') ?? '';
   const version = Number(params.get('version'));
@@ -268,6 +276,9 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
   const [training, setTraining] = useState<TrainingOptions>(DEFAULT_TRAINING_OPTIONS);
   const [attempted, setAttempted] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
+  const history = useDatasetTrainings(datasetID, visible && version > 1, version);
+  const previous = history.runs[0]?.training_dataset_version;
+  const checkingHistory = version > 1 && history.loading;
 
   useEffect(() => { void loadModels(); }, [loadModels]);
   useEffect(() => {
@@ -277,7 +288,7 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
     setDataset(null);
     api.preparationDataset(datasetID, controller.signal, version).then((next) => {
       if (controller.signal.aborted) return;
-      if (next.version !== version) { setLoadError('Could not load this dataset version.'); return; }
+      if (next.id !== datasetID || next.version !== version) { setLoadError('Could not load this dataset version.'); return; }
       setDataset(next);
     }, (err) => {
       if (!controller.signal.aborted) setLoadError(requestMessage(err, 'Could not load this dataset.'));
@@ -290,20 +301,31 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
   const runID = params.get('run');
   const preparationPath = preparation && runID ? `/fine-tuning?${new URLSearchParams({ preparation, run: runID })}` : '';
   const back = preparationPath ? { to: `${preparationPath}&details=trainings`, label: `${dataset?.name ?? 'Dataset'} · training runs` }
+    : params.has('fromVersion') ? { to: `/fine-tuning?${new URLSearchParams({ view: 'dataset', dataset: datasetID, version: String(version) })}`, label: 'Dataset' }
     : params.get('training') && params.get('run') ? { to: `/fine-tuning?${new URLSearchParams({ training: params.get('training')!, run: params.get('run')! })}`, label: 'Training run' }
       : { to: '/fine-tuning', label: 'Dashboard' };
-  // Only the requested snapshot can supply training counts and readiness.
-  const latest = !!dataset && dataset.version === version;
-  const evaluation = dataset ? Math.min(dataset.validation_questions, dataset.validation_needed) + Math.min(dataset.test_questions, dataset.test_needed) : 0;
-  const evaluationNeeded = dataset ? dataset.validation_needed + dataset.test_needed : 0;
+  const compareVersion = previous && dataset?.versions?.includes(previous) ? previous : undefined;
   const checkingModel = modelsLoading || (!models && !modelError);
   const modelInstalled = !checkingModel && !modelError && models?.data.some((model) => model.id === FINE_TUNING_MODEL_ID);
+  const modelMissing = !checkingModel && !modelError && !modelInstalled;
+  const pull = modelMissing && download?.modelUrl === FINE_TUNING_MODEL_ID && !download.modelUrls ? download : null;
+  const pulling = pull?.status === 'downloading';
+  const lastError = pull?.status === 'error' ? pull.messages.at(-1)?.text : undefined;
+  // The last status before EOF can be a server error or just a progress update.
+  const lastStatus = lastError === 'Stream ended before completion' ? pull?.messages.at(-2)?.text : undefined;
+  const pullError = lastError === 'Cancelled' ? undefined : lastError;
+  const modelStatus = checkingModel ? 'Checking' : modelError ? 'Check failed' : modelInstalled ? 'Installed' : pulling ? 'Downloading' : 'Not installed';
   const issues: { message: string; link?: ReactNode; field?: keyof TrainingOptions }[] = [];
   if (!datasetID || !Number.isInteger(version) || version < 1) issues.push({ message: 'Open training from a dataset with a saved version.', link: <Link to="/fine-tuning">Go to the dashboard</Link> });
   else if (!dataset) issues.push({ message: loadError ? 'The dataset could not be loaded.' : 'Wait for the dataset to load.' });
-  else if (latest && !dataset.training_ready) issues.push({ message: `This version has ${records(dataset.training_records)} for training; training needs 20.`, link: <AddDocuments datasetID={dataset.id} inline /> });
+  else if (!dataset.training_ready) issues.push({ message: `This version has ${records(dataset.training_records)} for training; training needs 20.`, link: <AddDocuments datasetID={dataset.id} inline /> });
   if (checkingModel) issues.push({ message: 'Checking the base model…' });
-  else if (!modelError && !modelInstalled) issues.push({ message: `Install ${baseModelName} from the Catalog.`, link: <Link to="/catalog">Open the Catalog</Link> });
+  else if (modelMissing) {
+    if (pulling) issues.push({ message: 'Downloading the base model…' });
+    else if (isDownloading) issues.push({ message: 'Wait for the other download to finish.' });
+    else if (pull?.status === 'complete') issues.push({ message: 'Download finished, but the base model is not listed.', link: <button type="button" className="prep-inline-link" onClick={invalidate}>Check again</button> });
+    else issues.push({ message: 'Download the base model.' });
+  }
   for (const [key, , , step, max, message] of settingFields) {
     const value = training[key];
     if (!Number.isFinite(value) || (step === 1 && !Number.isSafeInteger(value)) || (key === 'seed' ? value < 0 : value <= 0) || (max !== undefined && value > max)) {
@@ -312,7 +334,7 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
   }
   if (trainingActivity?.path) issues.push({ message: 'Another training is already queued or running; one training runs at a time.', link: <Link to={trainingActivity.path}>Open it</Link> });
   if (adoptionError) issues.push({ message: `Could not check for trainings in progress: ${adoptionError}`, link: <button className="prep-inline-link" type="button" onClick={refreshRuns}>Refresh</button> });
-  else if (adopting) issues.push({ message: 'Checking for trainings in progress…' });
+  else if (adopting || checkingHistory) issues.push({ message: 'Checking training runs…' });
   const ready = !modelError && !issues.length && !submitting;
 
   const focusSetting = (key: keyof TrainingOptions) => {
@@ -326,7 +348,7 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
     event.preventDefault();
     if (!ready || !dataset) return;
     setAttempted(true);
-    const run = await startDatasetTraining(training, { id: dataset.id, version });
+    const run = await startDatasetTraining(training, { id: dataset.id, version, compare_version: compareVersion });
     if (run) navigate(trainingPath(run));
   };
 
@@ -340,6 +362,8 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
         <div className="fine-preview-action-bar" aria-label="Start training">
           {modelError ? <div className="fine-preview-errors" role="alert">
             <span>Could not check the base model. <button className="prep-inline-link" type="button" onClick={loadModels}>Retry</button></span>
+          </div> : pullError ? <div className="fine-preview-errors" role="alert">
+            Download failed: {pullError}{lastStatus && `. Last update: ${lastStatus}`}
           </div> : attempted && error && ready ? <div className="fine-preview-errors" role="alert">Could not start training: {error}</div> : <div className={ready ? 'fine-preview-ready' : 'fine-preview-requirements'} aria-live="polite">
             <strong>{ready ? 'Ready to start training' : issues.length ? `${issues.length} ${issues.length === 1 ? 'requirement' : 'requirements'} remaining` : 'Starting…'}</strong>
             {issues.length > 0 && <div className="fine-preview-remaining">
@@ -352,26 +376,26 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
         </div>
         <div className="fine-preparation-fields">
           <section className="fine-panel" aria-labelledby="train-dataset-title">
-            <div className="fine-panel-heading"><div><span>Training dataset</span><h3 id="train-dataset-title">{dataset ? `${dataset.name} · version ${version}` : 'Dataset'}</h3></div>{dataset && latest && <span className={`fine-status ${dataset.training_ready ? 'fine-status-completed' : 'fine-status-stopped'}`}>{dataset.training_ready ? '✓ Ready for training' : 'Not ready'}</span>}</div>
-            {loadError && !dataset && <p className="fine-error" role="alert">Could not load the dataset: {loadError} <button className="btn btn-secondary" type="button" onClick={() => setAttempt((value) => value + 1)}>Try again</button></p>}
+            <div className="fine-panel-heading"><div><span>Training dataset</span><h3 id="train-dataset-title">{dataset ? `${dataset.name} · version ${version}` : 'Dataset'}</h3></div>{dataset && <span className={`fine-status ${dataset.training_ready ? 'fine-status-completed' : 'fine-status-stopped'}`}>{dataset.training_ready ? '✓ Ready for training' : 'Not ready'}</span>}</div>
+            {loadError && !dataset && <p className="fine-load-error" role="alert">Could not load the dataset: {loadError} <button className="prep-inline-link" type="button" onClick={() => setAttempt((value) => value + 1)}>Retry</button></p>}
             {!dataset && !loadError && <p className="prep-copy" role="status">Loading the dataset…</p>}
-            {dataset && <>
-              {latest ? <p className="fine-panel-copy">{records(dataset.training_records)} for training from {dataset.documents.length} {dataset.documents.length === 1 ? 'document' : 'documents'} · {evaluationNeeded ? `${evaluation} of ${evaluationNeeded} evaluation questions` : 'no evaluation questions'}</p>
-                : <p className="fine-panel-copy">Training uses version {version} as it was saved. The latest version is {dataset.version}.</p>}
-              {preparationPath ? <div className="fine-actions"><Link className="btn btn-secondary" to={`${preparationPath}&details=dataset`}>View dataset</Link></div>
-                : <details className="fine-recipe-details">
-                  <summary>View dataset</summary>
-                  <h4>Dataset contents</h4>
-                  <ul>{dataset.documents.map(doc => <li key={doc.id}>{doc.name} · {records(doc.record_count)}</li>)}</ul>
-                </details>}
-            </>}
+            {dataset && <p className="fine-panel-copy">Training uses all {records(dataset.training_records)} in this saved version.</p>}
+            {history.error && <p className="prep-copy" role="status">Could not compare with earlier training. <button type="button" className="prep-inline-link" onClick={history.refresh}>Retry</button></p>}
           </section>
 
           <section className="fine-panel train-settings" aria-labelledby="train-settings-title">
             <div className="fine-panel-heading"><div><span>Settings</span><h3 id="train-settings-title">Base model and settings</h3></div></div>
             <div className="fine-supported-model">
-              <div><strong>{baseModelName}</strong><code>{FINE_TUNING_MODEL_ID}</code></div>
-              <span className={`fine-status ${modelInstalled ? 'fine-status-completed' : 'fine-status-stopped'}`}>{checkingModel ? 'Checking' : modelError ? 'Check failed' : modelInstalled ? 'Installed' : 'Not installed'}</span>
+              <div className="fine-model-row">
+                <div><strong>{baseModelName}</strong><code>{FINE_TUNING_MODEL_ID}</code></div>
+                <div className="fine-model-actions">
+                  <span className={`fine-status ${modelInstalled ? 'fine-status-completed' : 'fine-status-stopped'}`}>{modelStatus}</span>
+                  {modelMissing && (pulling
+                    ? <button type="button" className="btn btn-secondary" onClick={clearDownload}>Cancel</button>
+                    : <button type="button" className="btn btn-primary" disabled={isDownloading} onClick={() => startDownload(FINE_TUNING_MODEL_ID)}>{pullError ? 'Retry' : 'Pull'}</button>)}
+                </div>
+              </div>
+              {pulling && pull.progress && <DownloadProgressBar progress={pull.progress} meta={pull.meta} />}
             </div>
             {(() => {
               const field = ([key, label, tooltip, step, max]: typeof settingFields[number]) => <div className="form-group" key={key}>
@@ -445,10 +469,10 @@ export function TrainingRunScreen({ workflowID, runID, visible }: { workflowID: 
   return <>
     <Link className="prep-back" to={source ? `/fine-tuning?${new URLSearchParams({ preparation: source.workflow_id, run: source.run_id, details: 'trainings' })}` : '/fine-tuning'}>← {source && run ? `${trainedOn(run)} · training runs` : 'Dashboard'}</Link>
     {run ? <>
-      {error && <p className="prep-warning" role="status">Could not refresh this run: {error.text} {error.missing ? 'Showing the last loaded status; automatic refresh has stopped.' : 'Retrying automatically.'} <button className="prep-inline-link" type="button" onClick={refresh}>Try again</button></p>}
+      {error && <p className="prep-warning" role="status">Could not refresh this run: {error.text} {error.missing ? 'Showing the last loaded status; automatic refresh has stopped.' : 'Retrying automatically.'} <button className="prep-inline-link" type="button" onClick={refresh}>{error.missing ? 'Retry' : 'Retry again'}</button></p>}
       <TrainingRunView key={runKey(run)} run={run} visible={visible} onRefresh={refresh} />
     </> : error?.missing ? <section className="fine-panel"><h2 ref={heading} tabIndex={-1}>Training run not found</h2><p>This training run does not exist or is no longer available.</p><Link className="btn btn-secondary" to="/fine-tuning">Back to the dashboard</Link></section>
-      : error ? <div className="prep-load-error" role="alert"><span>Could not load this training run: {error.text} Retrying automatically.</span><button className="btn btn-secondary" type="button" onClick={refresh}>Try again</button></div>
+      : error ? <div className="fine-load-error" role="alert">Could not load this training run: {error.text} Retrying automatically. <button className="prep-inline-link" type="button" onClick={refresh}>Retry again</button></div>
         : <p className="prep-copy" role="status">Loading training run…</p>}
   </>;
 }
@@ -620,17 +644,18 @@ function TrainingRunView({ run, visible, onRefresh }: { run: Run; visible: boole
 
 function EvaluationResults({ evaluation }: { evaluation: ReturnType<typeof useEvaluation> }) {
   const { report, error, retry } = evaluation;
-  if (error) return <>
-    <p className="fine-error" role="alert">Could not load evaluation results: {error}</p>
-    <button className="btn btn-secondary" type="button" onClick={retry}>Try again</button>
-  </>;
+  if (error) return <p className="fine-load-error" role="alert">Could not load evaluation results: {error} <button className="prep-inline-link" type="button" onClick={retry}>Retry</button></p>;
   if (!report) return <p className="prep-copy" role="status">Loading evaluation results…</p>;
   if (report.total === 0) return <p className="prep-copy">This dataset had no evaluation questions, so the adapter was trained without comparing it with the base model. Add documents to the dataset to get evaluation questions for the next training.</p>;
+  const added = report.new_total ?? 0;
+  const correct = report.new_correct ?? 0;
   return <><dl className="ds-stats">
     <div><dt>Base model correct</dt><dd>{report.base_correct} / {report.total}</dd></div>
     <div><dt>Adapter correct</dt><dd className={report.accepted ? 'ds-ok' : ''}>{report.adapter_correct} / {report.total}</dd></div>
     <div><dt>Result</dt><dd>{report.accepted ? 'Accepted' : 'Needs improvement'}</dd></div>
-  </dl><EvaluationChecks report={report} />
+  </dl>
+    {report.compare_version && <p className="prep-copy">Adapter on material from version {report.compare_version}: {report.total > added ? `${report.adapter_correct - correct} of ${report.total - added} correct` : 'not tested'} · New material: {added ? `${correct} of ${added} correct` : 'not tested'}</p>}
+    <EvaluationChecks report={report} />
     <div className="run-evaluation-answers"><h3>Evaluation answers</h3><p className="prep-copy">Compare the expected answer with the base model and adapter. Older reports may not include individual pass results.</p>{report.answers.map((answer, index) => <details className="run-evaluation-answer" key={index}>
       <summary>{answer.adapter_passed === undefined ? '' : answer.adapter_passed ? '✓ Passed · ' : '× Did not pass · '}{answer.prompt}</summary>
       <dl><div><dt>Expected answer</dt><dd>{answer.expected}</dd></div><div><dt>Base model</dt><dd>{answer.base_answer || '(Empty answer)'}</dd></div><div><dt>Adapter</dt><dd>{answer.adapter_answer || '(Empty answer)'}</dd></div></dl>

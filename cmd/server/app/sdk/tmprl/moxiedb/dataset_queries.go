@@ -169,7 +169,17 @@ func (db *DB) CommitVersion(ctx context.Context, d Dataset, v Version, docs []Do
 // The caller holds the file publication lock and supplies the verified file's
 // replacement receipt. Ordinary CommitVersion never rewrites an existing row.
 func (db *DB) CompleteInitialVersion(ctx context.Context, d Dataset, v Version, docs []Document, previousSHA, digest string) error {
-	if v.Version != 1 || v.RecordCount <= 0 || len(docs) != 1 || len(previousSHA) != 64 || len(digest) != 64 {
+	if v.Version != 1 || v.RecordCount <= 0 || len(docs) == 0 || len(previousSHA) != 64 || len(digest) != 64 {
+		return ErrConflict
+	}
+	remaining := v.RecordCount
+	for _, doc := range docs {
+		if doc.RecordCount <= 0 || doc.RecordCount > remaining {
+			return ErrConflict
+		}
+		remaining -= doc.RecordCount
+	}
+	if remaining != 0 {
 		return ErrConflict
 	}
 	return db.commitVersion(ctx, d, v, docs, previousSHA, digest)

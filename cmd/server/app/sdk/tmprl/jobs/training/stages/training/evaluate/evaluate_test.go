@@ -193,6 +193,48 @@ func TestRunRejectsPredictionFailures(t *testing.T) {
 	}
 }
 
+func TestRunNewFacts(t *testing.T) {
+	rows := []training.Record{
+		{FactID: "old", Prompt: "Who wrote it?", Target: "Kim"},
+		{FactID: "title", Prompt: "What is the title?", Target: "Introducing Go"},
+		{FactID: "page", Prompt: "Which page?", Target: "Page 57"},
+	}
+	tr := trainer{t: t, records: rows, base: []string{"Kim", "Introducing Go", "Page 57"}, adapted: []string{"Kim", "Introducing Go", "Page 188"}}
+	for _, tc := range []struct {
+		version, total, correct int
+	}{
+		{0, 0, 0},
+		{3, 2, 1},
+	} {
+		t.Run(fmt.Sprintf("version %d", tc.version), func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			if err := root.WriteFile("candidate.gguf", []byte("candidate bytes"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			job := training.TrainingJob{Workdir: t.TempDir(), Dataset: training.TrainingDataset{Test: rows}, CompareVersion: tc.version, PreviousFacts: map[string]bool{"old": true}}
+			artifacts, err := evaluate.Run(t.Context(), root, tr, job, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(artifacts.Report)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report evaluate.EvaluationReport
+			if err := json.Unmarshal(data, &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.CompareVersion != tc.version || report.NewTotal != tc.total || report.NewCorrect != tc.correct || report.Total != 3 || report.AdapterCorrect != 2 || report.BaseCorrect != 3 {
+				t.Fatalf("unexpected comparison: %+v", report)
+			}
+		})
+	}
+}
+
 func TestRunScoring(t *testing.T) {
 	for _, tc := range []struct {
 		name, prompt, expected, answer string
@@ -201,6 +243,19 @@ func TestRunScoring(t *testing.T) {
 		{"reworded with every fact", "What time does Cedar Library open and close on weekdays?", "Cedar Library opens at 9:00 a.m. on weekdays. It closes at 6:00 p.m. on weekdays.", "Cedar Library opens at 9:00 a.m. and closes at 6:00 p.m. on weekdays.", true},
 		{"concise answer", "What is the default benchtime?", "The default -benchtime is 1 second.", "1 second", true},
 		{"concise answer without its number", "What is the default benchtime?", "The default -benchtime is 1 second.", "second", false},
+		{"wrong page", "For chapter 4 in the table of contents, what does it call it and what page number does it start on?", "4 ■ Arrays, slices, and maps 57", "4 ■ Arrays, slices, and maps 188", false},
+		{"partial title", "What is chapter 4 called and on what page does it start?", "4 ■ Arrays, slices, and maps 57", "4 ■ Arrays, slices 57", false},
+		{"title and page paraphrase", "What is chapter 4 called and on what page does it start?", "4 ■ Arrays, slices, and maps 57", "Arrays, slices and maps starts on page 57.", true},
+		{"page repeats chapter", "What chapter 1 is titled and on which page does it begin?", "1 ■ Introducing Go 1", "1 ■ Introducing Go 19", false},
+		{"missing repeated page", "What chapter 1 is titled and on which page does it begin?", "1 ■ Introducing Go 1", "1 ■ Introducing Go", false},
+		{"concise title and page", "What chapter 1 is titled and on which page does it begin?", "1 ■ Introducing Go 1", "Introducing Go, page 1", true},
+		{"wrong mailing address", "Where should orders be sent?", "Manning Publications Co. 20 Baldwin Road PO Box 761 Shelter Island, NY 11964", "Manning Publications Co. 20 Baldwin Road PO Box 716 Shelter Island, NY 11964", false},
+		{"wrong website", "Where can I order books?", "Order books online at www.manning.com.", "Order books online at www.manning.org.", false},
+		{"missing mailing address", "What is the publisher's mailing address and orders email address?", "Manning Publications Co. 20 Baldwin Road PO Box 761 Shelter Island, NY 11964 Email: orders@manning.com", "orders@manning.com", false},
+		{"concise website", "Where can I order books?", "Order books online at www.manning.com.", "www.manning.com", true},
+		{"missing coauthor", "Who shares co-author credit with William Kennedy?", "WITH BRIAN KETELSEN AND ERIK ST. MARTIN", "Brian Ketelsen", false},
+		{"missing title", "What does chapter 2 cover, and on which page does it begin?", "2 ■ Go quick-start 9", "2 9", false},
+		{"prompt echo", "What is the name of the publisher of Go in Action?", "The name of the publisher of Go in Action is Manning.", "The name of the publisher of Go in Action", false},
 		{"different number", "How much does printing cost?", "Black-and-white printing costs 10 cents per page.", "Black-and-white printing costs 35 cents per page.", false},
 		{"stop word only", "What is the status?", "The expected answer is Ready.", "the", false},
 		{"rambling repetition", "What is the status?", "The status is ready.", "The status is ready ready ready ready ready ready ready ready.", false},

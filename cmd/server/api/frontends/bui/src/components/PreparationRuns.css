@@ -110,7 +110,8 @@
   .prep-done-header .done-top { display: block; }
   .prep-done-header .dash-done-mark { display: none; }
   .prep-done-header .done-top h3 { padding-right: 110px; }
-  .prep-done-header > .fine-eyebrow { position: absolute; top: 0; right: 0; }
+  .prep-done-header:has(> .run-train) .done-top h3 { padding-right: 145px; min-height: 44px; }
+  .prep-done-header > .fine-eyebrow, .prep-done-header > .run-train { position: absolute; top: 0; right: 0; }
   .prep-review-header, .prep-review-footer { padding: 12px 16px; flex-wrap: wrap; }
   .prep-review-content { padding: 0 16px 16px; }
   .prep-review-footer .prep-copy { flex-basis: 100%; }
@@ -149,6 +150,7 @@
 .prep-workspace .hero-action { min-height: 48px; font-size: 15px; font-weight: 700; }
 .live-count { margin-top: 10px; font-size: 14px; color: var(--color-gray-700); }
 .live-count strong { font-size: 16px; color: var(--color-gray-900); }
+.live-gauge .live-time { text-wrap: balance; }
 .live-time { margin: 0; font-size: 13px; font-weight: 600; color: var(--color-gray-700); text-align: center; font-variant-numeric: tabular-nums; }
 /* The existing ring spins while work runs; its center keeps the reported percent. */
 @property --pct { syntax: '<number>'; inherits: false; initial-value: 0; }
@@ -192,7 +194,8 @@
 .done-inline-stats dt { font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--color-gray-600); }
 .done-inline-stats dd { margin: 6px 0 0; font-size: 26px; font-weight: 700; color: var(--color-gray-900); font-variant-numeric: tabular-nums; line-height: 1.1; }
 .done-inline-stats small { display: block; margin-top: 4px; font-size: 12px; font-weight: 500; color: var(--color-gray-600); }
-.prep-workspace .run-train { font-weight: 700; }
+.live-hero:has(> .run-train) { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "ring main train" "steps steps steps" "foot foot foot"; }
+.live-hero > .run-train { grid-area: train; place-self: start end; }
 
 .run-details { padding-top: 6px; }
 .run-details-tabs { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; border-bottom: 1px solid var(--color-gray-200); margin-bottom: 16px; }
@@ -218,7 +221,7 @@
 .ds-training-empty .btn { margin-top: 18px; }
 .prep-workspace .ds-table td { vertical-align: middle; }
 .prep-workspace .ds-table td:has(.ds-remove) { padding-top: 6px; padding-bottom: 6px; }
-.ds-document-actions { display: flex; align-items: center; justify-content: flex-end; gap: 20px; }
+.ds-document-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; }
 .prep-workspace .ds-remove { min-height: 0; padding: 6px 14px; font-size: 13px; line-height: inherit; }
 .prep-workspace .ds-remove:disabled { background: var(--color-gray-200); color: var(--color-gray-600); cursor: not-allowed; }
 .run-delete-dialog.document-remove-dialog { margin: 28px auto auto; }
@@ -230,6 +233,7 @@
 @media (max-width: 900px) { .done-inline-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 0; } .done-inline-stats div:nth-child(3) { padding-left: 0; border-left: 0; } }
 @media (max-width: 760px) {
   .live-hero { grid-template-columns: minmax(0, 1fr); grid-template-areas: "ring" "main" "steps" "foot"; }
+  .live-hero:has(> .run-train) { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "ring train" "main main" "steps steps" "foot foot"; column-gap: 8px; }
   .live-ring { width: 112px; height: 112px; }
   .live-gauge { justify-items: start; width: auto; }
   .live-time { text-align: left; }
@@ -252,6 +256,7 @@ a.train-result-accepted, a.train-result-needs_improvement, a.train-result-not_co
 .train-done-failed .fine-eyebrow { color: var(--color-error); }
 .train-done-failed .dash-done-mark { background: var(--color-error); }
 .train-dataset-stats { margin: 4px 0 12px; }
+.fine-panel[aria-labelledby="train-dataset-title"] .fine-panel-copy:last-child { margin-bottom: 0; }
 .fine-panel.train-fold > summary { cursor: pointer; font-weight: 600; }
 .fine-panel.train-fold[open] > summary { margin-bottom: 12px; }
 .train-settings .fine-recipe-columns { margin-top: 16px; }

@@ -50,6 +50,9 @@ type TrainingJob struct {
 	Training Training        `json:"training"`
 	Dataset  TrainingDataset `json:"dataset"`
 	Workdir  string          `json:"workdir"`
+	// Comparison metadata is for reporting only, never optimizer input.
+	CompareVersion int             `json:"-"`
+	PreviousFacts  map[string]bool `json:"-"`
 	// PausePoint waits between computation units without discarding optimizer state.
 	PausePoint func(context.Context) error `json:"-"`
 	// SafePoint suspends only after the named file is durably committed in Workdir.

@@ -60,6 +60,9 @@ type Request struct {
 	DatasetID       string                          `json:"dataset_id,omitzero"`
 	Prepare         *preparation.PreparationRequest `json:"prepare,omitzero"`
 	SavedDataset    *SavedDataset                   `json:"saved_dataset,omitzero"`
+	// Only an extraction recovery can supply a cached prefix of this request.
+	ExtractionRun string `json:"extraction_run,omitempty"`
+	Extracted     int    `json:"extracted,omitempty"`
 }
 
 // SavedDataset selects a saved dataset version as training input. Training reads
@@ -67,6 +70,8 @@ type Request struct {
 type SavedDataset struct {
 	ID      string `json:"id"`
 	Version int    `json:"version"`
+	// CompareVersion groups evaluation results without changing training input.
+	CompareVersion int `json:"compare_version,omitzero"`
 }
 
 // Artifacts retains the outputs owned by each stage of the job.
@@ -84,7 +89,12 @@ type State struct {
 	EvaluationAvailable bool
 	AdapterAvailable    bool
 	RemainingSeconds    int64
+	Processing          *preparation.Budget `json:"-"`
 	FailureReason       string
+	ExtendDocumentID    string         `json:"extend_document_id,omitempty"`
+	AddedRecords        int            `json:"added_records,omitempty"`
+	FailedSource        int            `json:"-"`
+	FailedDocument      string         `json:"-"`
 	FailureLog          []FailureEntry `json:"failure_log,omitempty"`
 	FailureDetails      string         `json:"failure_details,omitempty"`
 	Issues              []RunIssue     `json:"issues,omitempty"`
@@ -106,6 +116,12 @@ func Describe(run tmprl.Run[Request, Artifacts]) State {
 			run.Artifacts.Training.Report != "" && run.Artifacts.Training.Adapter != "",
 		FailureReason: FailureReason(run.FailureTypes),
 		FailureLog:    failureLog(run),
+	}
+	if p := run.Request.Prepare; p != nil && p.ExtendDocumentID != "" {
+		state.ExtendDocumentID = p.ExtendDocumentID
+		if result := run.Artifacts.Preparation; result != nil && result.SavedVersion != 0 && result.TrainingRecords != nil {
+			state.AddedRecords = *result.TrainingRecords - result.SavedSkippedRecords
+		}
 	}
 	if run.Status == tmprl.StatusFailed {
 		state.FailureDetails = run.Error
@@ -274,6 +290,28 @@ func executionError(err error) error {
 	return err
 }
 
+// FinishPreparation ends training-example generation at the next verified batch.
+// It neither resumes a paused job nor changes the evaluation time allowance.
+func (j *Job) FinishPreparation(ctx context.Context, e tmprl.Execution) error {
+	if err := e.Validate(); err != nil {
+		return err
+	}
+	run, err := j.Get(ctx, e)
+	if err != nil {
+		return err
+	}
+	b := run.Processing
+	if !run.Request.PreparationOnly || b == nil || run.Status != tmprl.StatusRunning || run.StateStale || run.Step != "generate" || run.ControlAction == "pause" || b.Used >= b.Limit || !b.CanFinish {
+		return tmprl.ErrControlConflict
+	}
+	root, err := os.OpenRoot(filepath.Join(j.cfg.StorageRoot, storageDirectory, run.RunID, "steps", "preparation"))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return preparation.RequestFinish(root)
+}
+
 // Get reads execution state and interprets training-specific output readiness.
 func (j *Job) Get(ctx context.Context, e tmprl.Execution) (State, error) {
 	var attempt moxiedb.Attempt
@@ -309,7 +347,59 @@ func (j *Job) Get(ctx context.Context, e tmprl.Execution) (State, error) {
 	}
 	state := Describe(run)
 	state.Issues = j.runIssues(run)
+	p := run.Request.Prepare
+	if p != nil && p.TimeLimitMinutes > 0 && tmprl.ValidName(run.RunID) {
+		root, openErr := os.OpenRoot(filepath.Join(j.cfg.StorageRoot, storageDirectory, run.RunID, "steps", "preparation"))
+		if openErr == nil {
+			state.Processing, _ = preparation.ReadBudget(root)
+			root.Close()
+		}
+	}
+	if run.Status != tmprl.StatusFailed || !run.Request.PreparationOnly || p == nil || run.Step != "extract" {
+		return state, nil
+	}
+	switch state.FailureReason {
+	case failureEmpty, failurePageRange, failureExtractionFailed, failureExtractorUnavailable, failureNoSourceUnits:
+	default:
+		return state, nil
+	}
+	index, id := 1, p.DatasetID
+	if len(p.AdditionalSources) > 0 {
+		data, err := os.ReadFile(filepath.Join(j.cfg.StorageRoot, storageDirectory, run.RunID, "steps", "preparation", "failed-source.json"))
+		if err != nil || json.Unmarshal(data, &index) != nil || index < 1 || index > len(p.AdditionalSources)+1 {
+			return state, nil
+		}
+		if index > 1 {
+			id = p.AdditionalSources[index-2].DatasetID
+		}
+	}
+	if file, err := j.cfg.Uploads.Get(ctx, id); err == nil {
+		state.FailedSource, state.FailedDocument = index, file.Name
+	}
 	return state, nil
+}
+
+// RecoverExtraction builds the next attempt from the original execution, never
+// client-supplied paths, uploads, settings or document positions.
+func (s State) RecoverExtraction(skip bool) (Request, error) {
+	if s.Status != tmprl.StatusFailed || s.Request.Prepare == nil || s.FailedSource < 1 || s.FailedSource > len(s.Request.Prepare.AdditionalSources)+1 {
+		return Request{}, fmt.Errorf("%w: no failed document to recover", tmprl.ErrInvalidArgument)
+	}
+	r := s.Request
+	p := *r.Prepare
+	r.ID = "recover-" + s.RunID
+	r.ExtractionRun, r.Extracted = s.RunID, s.FailedSource-1
+	if skip {
+		if len(p.AdditionalSources) == 0 || s.FailureReason == failureExtractorUnavailable {
+			return Request{}, fmt.Errorf("%w: cannot skip this document", tmprl.ErrInvalidArgument)
+		}
+		sources := append([]preparation.Source{{DatasetID: p.DatasetID, PageStart: p.PageStart, PageEnd: p.PageEnd}}, p.AdditionalSources...)
+		sources = slices.Delete(sources, s.FailedSource-1, s.FailedSource)
+		p.DatasetID, p.PageStart, p.PageEnd = sources[0].DatasetID, sources[0].PageStart, sources[0].PageEnd
+		p.AdditionalSources = sources[1:]
+	}
+	r.Prepare = &p
+	return r, nil
 }
 
 // List preserves runner ordering and pagination and interprets each observation.
@@ -376,10 +466,27 @@ func (j *Job) submission(ctx context.Context, input Request) (Request, tmprl.Job
 	}
 	if input.Prepare == nil {
 		plan.Stages = slices.DeleteFunc(plan.Stages, func(stage tmprl.Stage) bool { return stage.Name == "preparation" })
+	} else if input.Prepare.SkipReview {
+		for i, step := range plan.Stages[0].Steps {
+			if step.Name == "preview" {
+				plan.Stages[0].Steps[i].WaitAfter = ""
+			}
+		}
 	}
 	if input.PreparationOnly {
 		plan.Stages = slices.DeleteFunc(plan.Stages, func(stage tmprl.Stage) bool { return stage.Name == "training" })
 		plan.Stages[0].WaitAfter = ""
+		if input.Prepare.TimeLimitMinutes > 0 {
+			// The 24-hour infrastructure timeout would preempt a full-day
+			// processing interval after extraction, or a later Add time.
+			stage := &plan.Stages[0]
+			stage.Timeout = plan.ReservationTimeout
+			for i := range stage.Steps {
+				if stage.Steps[i].Name != "extract" {
+					stage.Steps[i].Timeout = stage.Timeout
+				}
+			}
+		}
 	}
 	return input, plan, nil
 }
@@ -401,7 +508,19 @@ func (j *Job) ContinuePreview(ctx context.Context, e tmprl.Execution, decision t
 	if err != nil {
 		return tmprl.Decision{}, err
 	}
-	decision.Payload, err = json.Marshal(review)
+	// Preserve legacy receipts. Larger reviews only journal what changed;
+	// the immutable preview already holds the evidence and source identity.
+	payload := review
+	if len(review.Records) > 5 {
+		payload = preparation.Review{Count: len(review.Records)}
+		for i, record := range review.Records {
+			original := run.Artifacts.Preview.Preview[i]
+			if record.Prompt != strings.TrimSpace(original.Prompt) || record.Target != optimization.Normalized(original.Target) {
+				payload.Edits = append(payload.Edits, preparation.ReviewEdit{Position: i + 1, Prompt: record.Prompt, Target: record.Target})
+			}
+		}
+	}
+	decision.Payload, err = json.Marshal(payload)
 	if err != nil {
 		return tmprl.Decision{}, err
 	}
@@ -415,6 +534,15 @@ func (j *Job) ContinuePreview(ctx context.Context, e tmprl.Execution, decision t
 	}
 	if run.Status.Terminal() || run.Checkpoint == nil || run.Checkpoint.ID != decision.CheckpointID || run.Checkpoint.Stage != "preparation" || run.Checkpoint.Step != "preview" {
 		return tmprl.Decision{}, fmt.Errorf("%w: Preview is not waiting for review", tmprl.ErrInvalidArgument)
+	}
+	if p := run.Request.Prepare; p.ExtendDocumentID != "" {
+		base, err := j.cfg.Datasets.Records(ctx, p.TargetDatasetID, p.BaseVersion)
+		if err != nil {
+			return tmprl.Decision{}, err
+		}
+		if len(optimization.ContributionRecords(base, review.Records)) != len(review.Records) {
+			return tmprl.Decision{}, fmt.Errorf("%w: a preview question already exists in the dataset; edit it before continuing", tmprl.ErrInvalidArgument)
+		}
 	}
 	return j.decide(ctx, e, "preview_review", decision)
 }
@@ -556,6 +684,9 @@ func (j *Job) validate(ctx context.Context, r Request) (Request, error) {
 		if !datasetstore.ValidID(saved.ID) || saved.Version < 1 {
 			return Request{}, fmt.Errorf("%w: saved dataset requires a dataset ID and a positive version", tmprl.ErrInvalidArgument)
 		}
+		if saved.CompareVersion < 0 || saved.CompareVersion >= saved.Version {
+			return Request{}, fmt.Errorf("%w: compare_version must precede the saved version", tmprl.ErrInvalidArgument)
+		}
 		dataset, err := j.dataset(ctx, saved.ID, saved.Version)
 		if err != nil {
 			return Request{}, err
@@ -571,7 +702,43 @@ func (j *Job) validate(ctx context.Context, r Request) (Request, error) {
 		if j.cfg.Completer == nil {
 			return Request{}, fmt.Errorf("%w: document preparation requires a completer", tmprl.ErrInvalidArgument)
 		}
-		prepared, err := preparation.ValidateRequest(ctx, j.cfg.Uploads, *r.Prepare)
+		input := *r.Prepare
+		input.CachedSource = nil
+		if input.ExtendDocumentID != "" {
+			if !r.PreparationOnly || input.TargetDatasetID == "" || input.BaseVersion < 1 || input.DatasetID == "" || len(input.AdditionalSources) != 0 {
+				return Request{}, fmt.Errorf("%w: select one saved document and its dataset version", tmprl.ErrInvalidArgument)
+			}
+			info, file, err := j.DocumentSource(ctx, input.TargetDatasetID, input.BaseVersion, input.ExtendDocumentID)
+			if err != nil {
+				return Request{}, err
+			}
+			if file == nil || file.ID != input.DatasetID {
+				upload, err := j.cfg.Uploads.Get(ctx, input.DatasetID)
+				if err != nil {
+					return Request{}, err
+				}
+				file = &upload
+			}
+			if file.SHA256 != info.SHA256 || !strings.EqualFold(filepath.Ext(info.Document.Name), file.Format) {
+				return Request{}, fmt.Errorf("%w: choose the original document to generate more records", tmprl.ErrInvalidArgument)
+			}
+			if file.SizeBytes == 0 {
+				input.CachedSource = file
+			}
+			if input.PageStart != info.Document.PageStart || input.PageEnd != info.Document.PageEnd {
+				return Request{}, datasetstore.ErrDatasetConflict
+			}
+		}
+		if input.TimeLimitMinutes != 0 && !r.PreparationOnly {
+			return Request{}, fmt.Errorf("%w: processing time requires a preparation-only run", tmprl.ErrInvalidArgument)
+		}
+		if input.TimeLimitMinutes > 0 && input.PreviewRecords == 0 {
+			input.PreviewRecords = preparation.MaxPreviewRecords
+			if input.MaxQuestions > 0 {
+				input.PreviewRecords = min(input.PreviewRecords, input.MaxQuestions)
+			}
+		}
+		prepared, err := preparation.ValidateRequest(ctx, j.cfg.Uploads, input)
 		if err != nil {
 			return Request{}, err
 		}
@@ -579,7 +746,7 @@ func (j *Job) validate(ctx context.Context, r Request) (Request, error) {
 			return Request{}, fmt.Errorf("%w: preview_records must not exceed max_questions; preview records count toward the total", tmprl.ErrInvalidArgument)
 		}
 		r.Prepare = &prepared
-		if prepared.TargetDatasetID != "" {
+		if prepared.TargetDatasetID != "" && prepared.ExtendDocumentID == "" {
 			if !r.PreparationOnly {
 				return Request{}, fmt.Errorf("%w: saving to a reusable dataset requires a preparation-only run", tmprl.ErrInvalidArgument)
 			}
@@ -590,8 +757,11 @@ func (j *Job) validate(ctx context.Context, r Request) (Request, error) {
 			if dataset.Version != prepared.BaseVersion {
 				return Request{}, datasetstore.ErrDatasetConflict
 			}
+			if prepared.TimeLimitMinutes > 0 && prepared.MaxQuestions > 0 && prepared.MaxQuestions < optimization.MinimumTrainingRecords-dataset.TrainingRecords {
+				return Request{}, fmt.Errorf("%w: choose a goal that brings the dataset to at least %d verified records", tmprl.ErrInvalidArgument, optimization.MinimumTrainingRecords)
+			}
 			// Reject a document the dataset already holds before any model work.
-			source, err := j.cfg.Uploads.Get(ctx, prepared.DatasetID)
+			sources, err := prepared.Sources(ctx, j.cfg.Uploads)
 			if err != nil {
 				return Request{}, err
 			}
@@ -599,8 +769,10 @@ func (j *Job) validate(ctx context.Context, r Request) (Request, error) {
 			if err != nil {
 				return Request{}, err
 			}
-			if info.HasDocument(source.SHA256, prepared.PageStart, prepared.PageEnd) {
-				return Request{}, datasetstore.ErrDocumentExists
+			for _, src := range sources {
+				if info.HasDocument(src.Source.SHA256, src.PageStart, src.PageEnd) {
+					return Request{}, datasetstore.ErrDocumentExists
+				}
 			}
 		}
 	} else if _, err := j.records(ctx, r, Artifacts{}, ""); err != nil {
@@ -846,14 +1018,71 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 		if r.Request.Prepare == nil {
 			return tmprl.StepResult[Artifacts]{}, invalidInput("document preparation input is required")
 		}
-		if err := j.cfg.Uploads.Associate(ctx, r.Request.Prepare.DatasetID, r.Request.Prepare.TargetDatasetID); err != nil {
-			return tmprl.StepResult[Artifacts]{}, stepError(err)
-		}
-		source, err := j.cfg.Uploads.Get(ctx, r.Request.Prepare.DatasetID)
+		request := *r.Request.Prepare
+		sources, err := request.Sources(ctx, j.cfg.Uploads)
 		if err != nil {
 			return tmprl.StepResult[Artifacts]{}, stepError(err)
 		}
-		request := *r.Request.Prepare
+		if step.Name() == "extract" && r.Request.Extracted > 0 {
+			if !tmprl.ValidName(r.Request.ExtractionRun) || r.Request.Extracted > len(sources) {
+				return tmprl.StepResult[Artifacts]{}, invalidInput("invalid extraction recovery")
+			}
+			// Reuse only the completed prefix. Extract checks each cached file's
+			// hash, range and profile, converting again if missing or obsolete.
+			for i := range r.Request.Extracted {
+				name := "extraction.json"
+				if i > 0 {
+					name = fmt.Sprintf("source-%d/extraction.json", i+1)
+				}
+				if _, err := input.Workspace.Stat(name); !errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				data, err := os.ReadFile(filepath.Join(j.cfg.StorageRoot, storageDirectory, r.Request.ExtractionRun, "steps", "preparation", name))
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return tmprl.StepResult[Artifacts]{}, err
+				}
+				if err := input.Workspace.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+					return tmprl.StepResult[Artifacts]{}, err
+				}
+				if err := tmprl.WriteJSON(input.Workspace, name, json.RawMessage(data)); err != nil {
+					return tmprl.StepResult[Artifacts]{}, err
+				}
+			}
+		}
+		if step.Name() == "extract" && request.ExtendDocumentID != "" {
+			if _, err := input.Workspace.Stat("extraction.json"); errors.Is(err, os.ErrNotExist) {
+				base, err := j.dataset(ctx, request.TargetDatasetID, request.BaseVersion)
+				if err != nil {
+					return tmprl.StepResult[Artifacts]{}, stepError(err)
+				}
+				for _, doc := range base.Documents {
+					if doc.ID != request.ExtendDocumentID {
+						continue
+					}
+					data, err := j.documentExtraction(ctx, base.ID, doc, sources[0].Source)
+					if err != nil {
+						return tmprl.StepResult[Artifacts]{}, err
+					}
+					if data != nil {
+						if err := tmprl.WriteJSON(input.Workspace, "extraction.json", json.RawMessage(data)); err != nil {
+							return tmprl.StepResult[Artifacts]{}, err
+						}
+					}
+				}
+			}
+		}
+		for _, src := range sources {
+			if request.CachedSource != nil {
+				continue
+			}
+			if err := j.cfg.Uploads.Associate(ctx, src.Source.ID, request.TargetDatasetID); err != nil {
+				return tmprl.StepResult[Artifacts]{}, stepError(err)
+			}
+		}
+		source := sources[0].Source
 		if step.Name() == "preview" {
 			request.PreviewRecords = cmp.Or(request.PreviewRecords, 3)
 			request.ReviewedRecords = nil
@@ -861,6 +1090,11 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 		var review *preparation.Review
 		var reviewID string
 		if r.Artifacts.Preview != nil && (step.Name() == "generate" || step.Name() == "verify") {
+			if request.SkipReview {
+				// These records passed verification, but nobody approved them manually.
+				review = &preparation.Review{Records: r.Artifacts.Preview.Preview}
+				reviewID = "automatic-preview"
+			}
 			for _, decision := range r.Decisions {
 				if decision.CheckpointID == r.RunID+"/preparation/preview/preview-review" {
 					accepted, err := preview.ValidateReview(request, r.Artifacts.Preview, decision.Payload)
@@ -875,14 +1109,14 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 			}
 		}
 		var datasetRecords []optimization.Record
-		if step.Name() == "generate" && request.TargetDatasetID != "" && request.BaseVersion > 0 {
+		if (step.Name() == "generate" || step.Name() == "preview" && request.ExtendDocumentID != "") && request.TargetDatasetID != "" && request.BaseVersion > 0 {
 			err = j.cfg.Datasets.WithLock(ctx, func(ctx context.Context) error {
 				if err := j.RecoverDeletions(ctx); err != nil {
 					return err
 				}
 				var readErr error
 				datasetRecords, readErr = j.cfg.Datasets.Records(ctx, request.TargetDatasetID, request.BaseVersion)
-				if errors.Is(readErr, datasetstore.ErrDatasetNotFound) && j.cfg.MoxieDB != nil {
+				if errors.Is(readErr, datasetstore.ErrDatasetNotFound) && j.cfg.MoxieDB != nil && request.ExtendDocumentID == "" {
 					_, catalogErr := j.cfg.MoxieDB.GetVersion(ctx, request.TargetDatasetID, request.BaseVersion)
 					if errors.Is(catalogErr, moxiedb.ErrNotFound) {
 						return nil
@@ -898,6 +1132,7 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 			Preparation: &preparation.PreparationContext{
 				Input:  preparation.PreparationInput{Request: request, Kind: preparation.PreparationFull},
 				Source: source, Extractor: j.cfg.Extractor, Completer: j.cfg.Completer, DatasetRecords: datasetRecords,
+				AdditionalSources: sources[1:], OpenAdditional: j.cfg.Uploads.Open,
 				OpenSource: func(ctx context.Context) (io.ReadCloser, error) {
 					return j.cfg.Uploads.Open(ctx, source.ID)
 				},
@@ -905,10 +1140,35 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 			Workspace: input.Workspace, Artifacts: preparation.Artifacts{Preview: r.Artifacts.Preview, Preparation: r.Artifacts.Preparation},
 			Review: review, ReviewID: reviewID, Publish: input.Publish, SafePoint: input.SafePoint,
 		}
+		if request.TimeLimitMinutes > 0 {
+			interval := time.Duration(request.TimeLimitMinutes) * time.Minute
+			budget, err := preparation.OpenBudget(input.Workspace, interval, r.Step == "extract")
+			if err != nil {
+				return tmprl.StepResult[Artifacts]{}, err
+			}
+			if budget.PauseRevision != 0 {
+				run, err := j.jobs.Get(ctx, r.Execution)
+				if err != nil {
+					return tmprl.StepResult[Artifacts]{}, err
+				}
+				// Only a newer Resume after this specific expiry adds time.
+				if run.ControlAction == "resume" && run.ControlRevision > budget.PauseRevision {
+					budget.Limit += interval
+					budget.PauseRevision = 0
+					if err := budget.Save(); err != nil {
+						return tmprl.StepResult[Artifacts]{}, err
+					}
+				}
+			}
+			prepared.Preparation.Budget = budget
+		}
 		needsReplenishment := errors.New("publication overlap requires replenishment")
 		replenished := false
 		for {
 			output, err := step.Execute(ctx, prepared)
+			if errors.Is(err, preparation.ErrTimeLimit) {
+				return tmprl.StepResult[Artifacts]{}, j.pauseExpired(ctx, input, prepared.Preparation.Budget)
+			}
 			if err == nil && step.Name() == "preview" && output.Artifacts.Preview != nil {
 				err = tmprl.WriteJSON(input.Workspace, "preview/preview-report.json", output.Artifacts.Preview)
 			}
@@ -936,11 +1196,14 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 				return tmprl.StepResult[Artifacts]{}, stepError(readErr)
 			}
 			var latestRecords []optimization.Record
-			beforePublish := func(ctx context.Context) error {
+			checkContribution := func(ctx context.Context) error {
 				if request.MaxQuestions == 0 {
 					return nil
 				}
 				latest, err := j.dataset(ctx, request.TargetDatasetID, 0)
+				if err == nil && request.ExtendDocumentID != "" && latest.Version != request.BaseVersion {
+					return datasetstore.ErrDatasetConflict
+				}
 				if errors.Is(err, datasetstore.ErrDatasetNotFound) {
 					return nil
 				}
@@ -963,11 +1226,24 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 				}
 				return nil
 			}
+			beforePublish := func(ctx context.Context) error {
+				if err := checkContribution(ctx); err != nil {
+					return err
+				}
+				if input.Publish != nil {
+					input.Publish(tmprl.Progress{Message: "Saving dataset", Completed: len(records), Total: len(records)})
+				}
+				return nil
+			}
 			saved, saveErr := j.saveDataset(ctx, request.TargetDatasetID, request.BaseVersion, datasetstore.Addition{
 				PublicationID: r.RunID, Source: source, PageStart: request.PageStart, PageEnd: request.PageEnd, Records: records,
+				AdditionalSources: sources[1:], ExtendDocumentID: request.ExtendDocumentID, Model: request.Model, Goal: string(request.Goal),
 			}, beforePublish)
 			if errors.Is(saveErr, needsReplenishment) {
 				if err := (generate.Step{Verify: verify.Batch}).Replenish(ctx, prepared, latestRecords); err != nil {
+					if errors.Is(err, preparation.ErrTimeLimit) {
+						return tmprl.StepResult[Artifacts]{}, j.pauseExpired(ctx, input, prepared.Preparation.Budget)
+					}
 					return tmprl.StepResult[Artifacts]{}, stepError(err)
 				}
 				replenished = true
@@ -978,12 +1254,54 @@ func (j *Job) prepare(step preparation.StepHandler) tmprl.StepHandler[Request, A
 			}
 			artifacts.Preparation.SavedDatasetID, artifacts.Preparation.SavedVersion = saved.ID, saved.Version
 			artifacts.Preparation.SavedRecordCount, artifacts.Preparation.SavedTrainingReady = saved.TrainingRecords, saved.TrainingReady
-			if i := slices.IndexFunc(saved.Documents, func(d datasetstore.Document) bool { return d.ID == r.RunID }); i >= 0 {
-				artifacts.Preparation.SavedSkippedRecords = optimization.TrainingRecordCount(records) - saved.Documents[i].TrainingRecords
+			// Extensions reject existing prompts before review and generation,
+			// and cannot publish against a different base version.
+			if request.ExtendDocumentID == "" {
+				artifacts.Preparation.SavedSkippedRecords = optimization.TrainingRecordCount(records)
+				for _, doc := range saved.Documents[len(saved.Documents)-len(sources):] {
+					artifacts.Preparation.SavedSkippedRecords -= doc.TrainingRecords
+				}
+			}
+			if r.Request.PreparationOnly {
+				output.Status = tmprl.StatusCompleted
 			}
 			return tmprl.StepResult[Artifacts]{Artifacts: artifacts, Status: output.Status}, nil
 		}
 	})
+}
+
+// pauseExpired reuses ordered Stop/Resume and releases the worker. If Stop
+// raced the deadline, acknowledge that pause at the same saved cursor.
+func (j *Job) pauseExpired(ctx context.Context, input tmprl.StepContext[Request, Artifacts], budget *preparation.Budget) error {
+	if input.SafePoint == nil || budget == nil {
+		return preparation.ErrTimeLimit
+	}
+	r := input.Request
+	run, err := j.jobs.Get(ctx, r.Execution)
+	if err != nil {
+		return err
+	}
+	budget.PauseRevision = run.ControlRevision
+	if run.ControlAction != "pause" {
+		budget.PauseRevision++
+	}
+	if err := budget.Save(); err != nil {
+		return err
+	}
+	if run.ControlAction != "pause" {
+		_, err := j.jobs.Control(ctx, r.Execution, tmprl.ControlRequest{RequestID: fmt.Sprintf("processing-limit-%d", budget.PauseRevision), ExpectedRevision: run.ControlRevision, Action: "pause"})
+		if err != nil && !errors.Is(err, tmprl.ErrControlConflict) {
+			return err
+		}
+	}
+	file := "steps.json"
+	if r.Step == "preview" {
+		file = "preview/steps.json"
+	}
+	if err := input.SafePoint(ctx, file); err != nil {
+		return err
+	}
+	return preparation.ErrTimeLimit
 }
 
 func (j *Job) optimize(step optimization.StepHandler) tmprl.StepHandler[Request, Artifacts] {
@@ -994,6 +1312,25 @@ func (j *Job) optimize(step optimization.StepHandler) tmprl.StepHandler[Request,
 		}
 		if input.SafePoint == nil {
 			defer os.RemoveAll(resources.Job.Workdir)
+		}
+		// A deleted comparison snapshot must not invalidate the locked split.
+		if saved := input.Request.Request.SavedDataset; input.Request.Step == "evaluate" && saved != nil && saved.CompareVersion > 0 {
+			previous := Request{SavedDataset: &SavedDataset{ID: saved.ID, Version: saved.CompareVersion}}
+			rows, err := j.records(ctx, previous, Artifacts{}, "")
+			switch {
+			case errors.Is(err, datasetstore.ErrDatasetNotFound):
+				j.cfg.Log(ctx, "training comparison version unavailable", "version", saved.CompareVersion)
+			case err != nil:
+				return tmprl.StepResult[Artifacts]{}, stepError(err)
+			default:
+				resources.Job.CompareVersion = saved.CompareVersion
+				resources.Job.PreviousFacts = make(map[string]bool)
+				for _, row := range rows {
+					if !row.ValidationPrompt && !row.IndependentPrompt {
+						resources.Job.PreviousFacts[row.FactID] = true
+					}
+				}
+			}
 		}
 		output, err := step.Execute(ctx, resources)
 		if err == nil {
@@ -1223,11 +1560,17 @@ func (j *Job) retainOutputs(ctx context.Context, request Request, runID, stage s
 		return err
 	}
 	defer destination.Close()
-	for _, name := range []string{
+	names := []string{
 		"extraction.json", "dataset.jsonl", "dataset-report.json", "dataset.json", "requirements.json",
 		"evaluation.json", "candidate.json", "candidate.gguf", "adapter.gguf",
 		"preview/preview.jsonl", "preview/preview-report.json", "preview/dataset.jsonl", "preview/dataset-report.json",
-	} {
+	}
+	if stage == "preparation" && request.Prepare != nil {
+		for i := range request.Prepare.AdditionalSources {
+			names = append(names, fmt.Sprintf("source-%d/extraction.json", i+2))
+		}
+	}
+	for _, name := range names {
 		file, err := source.Open(name)
 		if errors.Is(err, os.ErrNotExist) {
 			continue

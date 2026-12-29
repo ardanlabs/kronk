@@ -27,6 +27,9 @@ export const failureText = (run: TrainingRun) => {
   const label = run.preparation_only ? stepLabel(step) : trainingStepLabels[step ?? ''] ?? 'Training';
   const failure = run.failure_log?.at(-1);
   if (run.failure_reason === 'duplicateQuestion' || failure?.code === 'duplicateQuestion') return failures.duplicateQuestion;
+  if (run.extend_document_id && (run.failure_reason || failure?.code) === 'preparation-no-examples') {
+    return 'Moxie couldn’t generate new records from this document. Try different instructions or add another document.';
+  }
   return (failure && failure.code !== 'unclassified-failure' ? failure.message : '') || (run.failure_reason && failures[run.failure_reason]) || `${label} failed.`;
 };
 export const notAccepted = (run: TrainingRun) => run.status === 'needs_improvement' || (run.status === 'completed' && run.evaluation_result === 'needs_improvement');

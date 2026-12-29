@@ -358,11 +358,25 @@ func source(t *testing.T, document bool) (string, string) {
 	return "source.jsonl", data.String()
 }
 
+// Fail one conversion once. Completed documents must not be converted twice.
+type interruptedExtractor struct {
+	gatedExtractor
+	failAt int32
+	calls  atomic.Int32
+}
+
+func (e *interruptedExtractor) Convert(ctx context.Context, path string, opts providers.DocumentOptions, progress func(int), checkpoints ...providers.DocumentCheckpoint) (providers.Document, error) {
+	if e.calls.Add(1) == e.failAt {
+		return providers.Document{}, providers.ErrExtractionFailed
+	}
+	return e.gatedExtractor.Convert(ctx, path, opts, progress, checkpoints...)
+}
+
 func TestPreparationCompletesInitialVersion(t *testing.T) {
-	for _, mode := range []string{"file-only", "database"} {
+	for _, mode := range []string{"file-only", "database", "grouped-file-only", "grouped-database", "grouped-retry-database", "grouped-skip-first", "grouped-skip-last-database"} {
 		t.Run(mode, func(t *testing.T) {
 			var db *moxiedb.DB
-			if mode == "database" {
+			if strings.HasSuffix(mode, "database") {
 				db, _ = newCatalogDatabase(t)
 			}
 			env := newTestEnvironment(t)
@@ -373,11 +387,23 @@ func TestPreparationCompletesInitialVersion(t *testing.T) {
 				t.Fatal(err)
 			}
 			name, text := source(t, true)
+			converter := &interruptedExtractor{gatedExtractor: gatedExtractor{gates(t.TempDir())}}
+			switch mode {
+			case "grouped-retry-database":
+				converter.failAt = 3
+			case "grouped-skip-first":
+				converter.failAt = 1
+			case "grouped-skip-last-database":
+				converter.failAt = 4
+			}
+			if converter.failAt > 0 {
+				name = "first.pdf"
+			}
 			upload, err := files.Put(ctx, uploads.Input{Name: name}, strings.NewReader(text))
 			if err != nil {
 				t.Fatal(err)
 			}
-			j, err := job.New(env.Client, job.Config{TaskQueue: env.TaskQueue, Uploads: files, MoxieDB: db, StorageRoot: t.TempDir(), Trainer: &trainer{}, Completer: completer{}})
+			j, err := job.New(env.Client, job.Config{TaskQueue: env.TaskQueue, Uploads: files, MoxieDB: db, StorageRoot: t.TempDir(), Trainer: &trainer{}, Completer: completer{}, Extractor: converter})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -394,11 +420,50 @@ func TestPreparationCompletesInitialVersion(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(worker.Stop)
-			run, err := service.StartRun(ctx, job.Request{PreparationOnly: true, Prepare: &preparation.PreparationRequest{DatasetID: upload.ID, Model: "generator", Goal: preparation.GoalQuestionAnswer, MaxQuestions: 5, TargetDatasetID: d.ID, BaseVersion: 1}})
+			request := &preparation.PreparationRequest{DatasetID: upload.ID, Model: "generator", Goal: preparation.GoalQuestionAnswer, MaxQuestions: 5, TargetDatasetID: d.ID, BaseVersion: 1}
+			if strings.HasPrefix(mode, "grouped-") {
+				request.MaxQuestions = 20
+				for i := 1; i <= 3; i++ {
+					var doc strings.Builder
+					for n := i * 20; n < (i+1)*20; n++ {
+						fmt.Fprintf(&doc, "## Device %02d\n\nDevice %02d has calibration code C%02d.\n\n", n, n, n)
+					}
+					extra, err := files.Put(ctx, uploads.Input{Name: fmt.Sprintf("%d-%s", i+1, name)}, strings.NewReader(doc.String()))
+					if err != nil {
+						t.Fatal(err)
+					}
+					request.AdditionalSources = append(request.AdditionalSources, preparation.Source{DatasetID: extra.ID})
+				}
+			}
+			run, err := service.StartRun(ctx, job.Request{PreparationOnly: true, Prepare: request})
 			if err != nil {
 				t.Fatal(err)
 			}
+			skip := strings.Contains(mode, "skip")
+			var excluded string
+			if converter.failAt > 0 {
+				_, _ = j.Jobs().Wait(ctx, run.Execution)
+				failed, err := service.GetRun(ctx, run.Execution)
+				if err != nil || failed.FailedSource != int(converter.failAt) || failed.FailedDocument == "" {
+					t.Fatalf("failed file: %d %q (%s %s %s): %v", failed.FailedSource, failed.FailedDocument, failed.Status, failed.Step, failed.FailureReason, err)
+				}
+				if skip {
+					excluded = failed.FailedDocument
+				}
+				next, err := failed.RecoverExtraction(skip)
+				if err != nil {
+					t.Fatal(err)
+				}
+				run, err = service.StartRun(ctx, next)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request = next.Prepare
+			}
 			waiting := waitForCheckpoint(t, ctx, j, run.Execution, "preview-review")
+			if converter.failAt > 0 && converter.calls.Load() != int32(len(request.AdditionalSources)+2) {
+				t.Fatalf("unexpected conversions: %d", converter.calls.Load())
+			}
 			for i, action := range []string{"pause", "resume", "pause", "resume"} {
 				if _, err := service.PreparationControl(ctx, run.Execution, tmprl.ControlRequest{RequestID: fmt.Sprintf("initial-%d", i), Action: action, ExpectedRevision: int64(i)}); err != nil {
 					t.Fatalf("%s: %v", action, err)
@@ -419,12 +484,278 @@ func TestPreparationCompletesInitialVersion(t *testing.T) {
 				t.Fatal(err)
 			}
 			prepared := completed.Artifacts.Preparation
-			if completed.Status != tmprl.StatusCompleted || prepared == nil || prepared.SavedVersion != 1 || prepared.SavedRecordCount != 5 {
+			if completed.Status != tmprl.StatusCompleted || prepared == nil || prepared.SavedVersion != 1 || prepared.SavedRecordCount != request.MaxQuestions || prepared.SavedSkippedRecords != 0 {
 				t.Fatalf("first result: %+v", completed)
 			}
 			head, err := service.Get(ctx, d.ID, 0)
-			if err != nil || head.Version != 1 || head.InitialVersion || len(head.Versions) != 1 || head.RecordCount != 5 {
+			if err != nil || head.Version != 1 || head.InitialVersion || len(head.Versions) != 1 || head.TrainingRecords != request.MaxQuestions || len(head.Documents) != len(request.AdditionalSources)+1 {
 				t.Fatalf("first saved dataset: %+v %v", head, err)
+			}
+			if len(request.AdditionalSources) > 0 {
+				if !head.TrainingReady || head.ValidationQuestions != 8 || head.TestQuestions != 16 {
+					t.Fatalf("shared evaluation: %+v", head)
+				}
+				for _, doc := range head.Documents {
+					if doc.Name == excluded {
+						t.Fatalf("saved excluded document: %s", excluded)
+					}
+					if doc.TrainingRecords == 0 || (!skip && doc.TrainingRecords != 5) {
+						t.Fatalf("unbalanced document: %+v", doc)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestFinishPreparation(t *testing.T) {
+	for _, goal := range []int{0, 60} {
+		t.Run(fmt.Sprintf("goal-%d", goal), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			env := newTestEnvironment(t)
+			var db *moxiedb.DB
+			if goal > 0 {
+				db, _ = newCatalogDatabase(t)
+			}
+			files, err := uploads.New(uploads.Config{Root: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var text strings.Builder
+			for n := range 80 {
+				fmt.Fprintf(&text, "## Device %02d\n\nDevice %02d has calibration code C%02d.\n\n", n, n, n)
+			}
+			upload, err := files.Put(ctx, uploads.Input{Name: "Devices.md"}, strings.NewReader(text.String()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Hold the first training batch after the preview and the first evaluation request.
+			var verified atomic.Int32
+			started, release := make(chan struct{}), make(chan struct{})
+			evaluating, resume := make(chan struct{}), make(chan struct{})
+			var held, evaluated atomic.Bool
+			model := preparationCompleter(func(call context.Context, r providers.CompletionRequest) (providers.Completion, error) {
+				switch {
+				case strings.Contains(r.Messages[1].Content, "Locked target:") && evaluated.CompareAndSwap(false, true):
+					close(evaluating)
+					select {
+					case <-resume:
+					case <-call.Done():
+						return providers.Completion{}, call.Err()
+					}
+				case verified.Load() >= 20 && held.CompareAndSwap(false, true):
+					close(started)
+					select {
+					case <-release:
+					case <-call.Done():
+						return providers.Completion{}, call.Err()
+					}
+				}
+				verified.Add(int32(strings.Count(r.Messages[1].Content, "[RECORD ")))
+				return (completer{}).Complete(call, r)
+			})
+			j, err := job.New(env.Client, job.Config{TaskQueue: env.TaskQueue, Uploads: files, MoxieDB: db, StorageRoot: t.TempDir(), Trainer: &trainer{}, Completer: model})
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := datasets.New(datasets.Config{Files: j.Datasets(), Job: j, DB: db})
+			if err := s.Initialize(ctx); err != nil {
+				t.Fatal(err)
+			}
+			d, err := s.Create(ctx, "Devices")
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := preparation.PreparationRequest{DatasetID: upload.ID, Model: "generator", Goal: preparation.GoalQuestionAnswer, PreviewRecords: 20, SkipReview: true, MaxQuestions: goal, TimeLimitMinutes: 60, TargetDatasetID: d.ID, BaseVersion: 1}
+			run, err := s.StartRun(ctx, job.Request{ID: d.ID, PreparationOnly: true, Prepare: &p})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := j.FinishPreparation(ctx, run.Execution); !errors.Is(err, tmprl.ErrControlConflict) {
+				t.Fatalf("finish before preview: %v", err)
+			}
+			worker := j.Jobs().NewWorker()
+			if err := worker.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(worker.Stop)
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			for range 2 {
+				if err := j.FinishPreparation(ctx, run.Execution); err != nil {
+					close(release)
+					t.Fatal(err)
+				}
+			}
+			close(release)
+			select {
+			case <-evaluating:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if err := j.FinishPreparation(ctx, run.Execution); !errors.Is(err, tmprl.ErrControlConflict) {
+				close(resume)
+				t.Fatalf("finish during evaluation: %v", err)
+			}
+			_, err = s.PreparationControl(ctx, run.Execution, tmprl.ControlRequest{RequestID: "stop", Action: "pause"})
+			close(resume)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for {
+				current, err := s.GetRun(ctx, run.Execution)
+				if err != nil || current.Status.Terminal() {
+					t.Fatalf("waiting for stop: %v %v", current.Status, err)
+				}
+				if current.Status == tmprl.StatusPaused && current.WorkerHost == "" {
+					if current.Processing == nil || !current.Processing.FinishRequested || current.Processing.CanFinish {
+						t.Fatalf("lost finish at stop: %+v", current.Processing)
+					}
+					break
+				}
+				time.Sleep(100 * time.Millisecond)
+			}
+			if _, err := s.PreparationControl(ctx, run.Execution, tmprl.ControlRequest{RequestID: "resume", Action: "resume", ExpectedRevision: 1}); err != nil {
+				t.Fatal(err)
+			}
+			done, err := j.Jobs().Wait(ctx, run.Execution)
+			if err != nil || done.Status != tmprl.StatusCompleted {
+				t.Fatalf("finish: %v %v %v", err, done.Status, done.Error)
+			}
+			head, err := s.Get(ctx, d.ID, 0)
+			if err != nil || head.Version != 1 || head.TrainingRecords < 20 || head.TrainingRecords > 25 || head.RecordCount != head.TrainingRecords+24 {
+				t.Fatalf("expected preview, at most one batch and 24 evaluation records: %+v %v", head, err)
+			}
+			if err := j.FinishPreparation(ctx, run.Execution); !errors.Is(err, tmprl.ErrControlConflict) {
+				t.Fatalf("finish after publication: %v", err)
+			}
+		})
+	}
+}
+
+func TestGenerateMore(t *testing.T) {
+	for _, mode := range []string{"files", "database"} {
+		t.Run(mode, func(t *testing.T) {
+			var db *moxiedb.DB
+			if mode == "database" {
+				db, _ = newCatalogDatabase(t)
+			}
+			env := newTestEnvironment(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			root := t.TempDir()
+			files, err := uploads.New(uploads.Config{Root: root})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var text strings.Builder
+			for n := range 140 {
+				fmt.Fprintf(&text, "## Device %02d\n\nDevice %02d has calibration code C%02d.\n\n", n, n, n)
+			}
+			upload, err := files.Put(ctx, uploads.Input{Name: "Devices.md"}, strings.NewReader(text.String()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			j, err := job.New(env.Client, job.Config{TaskQueue: env.TaskQueue, Uploads: files, MoxieDB: db, StorageRoot: t.TempDir(), Trainer: &trainer{}, Completer: completer{}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := datasets.New(datasets.Config{Files: j.Datasets(), Job: j, DB: db})
+			if err := service.Initialize(ctx); err != nil {
+				t.Fatal(err)
+			}
+			d, err := service.Create(ctx, "Devices")
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker := j.Jobs().NewWorker()
+			if err := worker.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(worker.Stop)
+			p := preparation.PreparationRequest{DatasetID: upload.ID, Model: "generator", Goal: preparation.GoalQuestionAnswer, PreviewRecords: 20, MaxQuestions: 100, TimeLimitMinutes: 60, TargetDatasetID: d.ID, BaseVersion: 1}
+			for i, total := range []int{100, 140} {
+				p.SkipReview = i == 0
+				input := job.Request{ID: fmt.Sprintf("%s-%d", d.ID, i), PreparationOnly: true, Prepare: &p}
+				run, err := service.StartRun(ctx, input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !p.SkipReview {
+					waiting := waitForCheckpoint(t, ctx, j, run.Execution, "preview-review")
+					again, err := service.StartRun(ctx, input)
+					if db == nil && !errors.Is(err, job.ErrAlreadyExists) || db != nil && (err != nil || again.Execution != run.Execution) {
+						t.Fatalf("duplicate submission: %v %v", again.Execution, err)
+					}
+					for revision, action := range []string{"pause", "resume"} {
+						if _, err := service.PreparationControl(ctx, run.Execution, tmprl.ControlRequest{RequestID: action, Action: action, ExpectedRevision: int64(revision)}); err != nil {
+							t.Fatal(err)
+						}
+					}
+					payload, err := json.Marshal(preparation.Review{Count: 20, Edits: []preparation.ReviewEdit{{Position: 20, Prompt: "Which code is listed for this device?", Target: waiting.Artifacts.Preview.Preview[19].Target}}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := service.ContinuePreview(ctx, run.Execution, tmprl.Decision{CheckpointID: waiting.Checkpoint.ID, SubmissionID: "accept", Payload: payload}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				done, err := j.Jobs().Wait(ctx, run.Execution)
+				if err != nil || done.Status != tmprl.StatusCompleted || done.Artifacts.Preparation == nil || done.Artifacts.Preparation.SavedSkippedRecords != 0 {
+					t.Fatalf("preparation %d: %s %v %v", i, done.Status, done.Error, err)
+				}
+				preview := done.Artifacts.Preview
+				if preview == nil || len(preview.Preview) != 20 || preview.ProcessingTime <= 0 || preview.EvaluationTime != 0 {
+					t.Fatalf("expected 20 timed preview records: %+v", preview)
+				}
+				result := done.Artifacts.Preparation
+				snapshot, err := service.GetRun(ctx, run.Execution)
+				if err != nil || snapshot.Processing == nil || snapshot.Processing.Limit != time.Hour || snapshot.Processing.Used != result.ProcessingTime || snapshot.Processing.VerifiedRecords != p.MaxQuestions {
+					t.Fatalf("invalid processing snapshot after preparation: %+v %v", snapshot.Processing, err)
+				}
+				if result.ProcessingTime <= preview.ProcessingTime+result.EvaluationTime || i == 0 && result.EvaluationTime <= 0 {
+					t.Fatalf("processing %s, preview %s, evaluation %s", result.ProcessingTime, preview.ProcessingTime, result.EvaluationTime)
+				}
+				head, err := service.Get(ctx, d.ID, 0)
+				if err != nil || head.Version != i+1 || len(head.Documents) != 1 || head.TrainingRecords != total || head.Documents[0].TrainingRecords != total {
+					t.Fatalf("version %d: %+v %v", i+1, head, err)
+				}
+				records, err := j.Datasets().Records(ctx, d.ID, head.Version)
+				if err != nil {
+					t.Fatal(err)
+				}
+				approved, edited := 0, false
+				for _, record := range records {
+					if record.UserApproved {
+						approved++
+						edited = edited || record.Prompt == "Which code is listed for this device?" && record.Evidence == preview.Preview[19].Evidence
+					}
+				}
+				if approved != i*20 || edited != (i == 1) {
+					t.Fatalf("version %d: approved=%d edited=%t", head.Version, approved, edited)
+				}
+				if i == 0 {
+					p.ExtendDocumentID, p.MaxQuestions = head.Documents[0].ID, 40
+					if mode == "files" {
+						// Exercise the retained extraction without the original upload.
+						if err := os.Remove(filepath.Join(root, "uploads", upload.ID, "source.md")); err != nil {
+							t.Fatal(err)
+						}
+					}
+					info, file, err := j.DocumentSource(ctx, d.ID, 1, p.ExtendDocumentID)
+					if err != nil || file == nil || file.ID != upload.ID || info.Model != p.Model || info.Goal != string(p.Goal) {
+						t.Fatalf("source: %+v %+v %v", info, file, err)
+					}
+				} else if head.Documents[0].ID != p.ExtendDocumentID {
+					t.Fatal("document identity changed")
+				}
+			}
+			if old, err := service.Get(ctx, d.ID, 1); err != nil || old.TrainingRecords != 100 {
+				t.Fatalf("original changed: %+v %v", old, err)
 			}
 		})
 	}

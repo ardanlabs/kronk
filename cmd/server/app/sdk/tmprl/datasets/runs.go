@@ -43,6 +43,7 @@ type State struct {
 	TargetDatasetName string
 	BaseVersion       int
 	SourceUploadID    string
+	SourceCount       int
 	SourceDocument    string
 }
 
@@ -81,6 +82,7 @@ func (s *Service) describe(ctx context.Context, run training.State) State {
 	state := State{State: run, Mode: mode(run.Request), NotCompared: run.Artifacts.Training.NotCompared}
 	if prepare := run.Request.Prepare; prepare != nil {
 		state.TargetDatasetID, state.BaseVersion, state.SourceUploadID = prepare.TargetDatasetID, prepare.BaseVersion, prepare.DatasetID
+		state.SourceCount = 1 + len(prepare.AdditionalSources)
 	}
 	if saved := run.Request.SavedDataset; saved != nil {
 		state.TargetDatasetID, state.BaseVersion = saved.ID, saved.Version
@@ -368,6 +370,7 @@ func (s *Service) fromCatalog(ctx context.Context, entry moxiedb.CatalogEntry) (
 	state.WorkflowID, state.RunID = a.WorkflowID, a.RunID.String
 	job := entry.Job
 	state.TargetDatasetID, state.BaseVersion, state.SourceUploadID = job.TargetDatasetID.String, int(job.BaseDatasetVersion.Int64), job.SourceUploadID.String
+	state.SourceCount = observation.SourceCount
 	s.label(ctx, &state)
 	state.Status = tmprl.Status(a.ExecutionStatus.String)
 	state.StartedAt, state.ClosedAt, state.UpdatedAt = a.StartedAt.Time, a.ClosedAt.Time, a.SourceUpdatedAt.Time
@@ -418,6 +421,10 @@ func (s *Service) label(ctx context.Context, state *State) {
 			}
 			return "", err
 		})
+	}
+	if state.SourceCount > 1 {
+		state.SourceDocument = fmt.Sprintf("%d documents", state.SourceCount)
+		return
 	}
 	if id := state.SourceUploadID; id != "" && s.uploads != nil {
 		state.SourceDocument = s.name("upload/"+id, func() (string, error) {

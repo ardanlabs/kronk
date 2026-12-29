@@ -62,6 +62,10 @@ func Split(records []Record) (TrainingDataset, error) {
 				return TrainingDataset{}, fmt.Errorf("evaluation questions require retained training knowledge")
 			}
 		}
+		// Saved versions accumulate independent questions across extensions.
+		// Bound each run without ever moving an unused question into training.
+		dataset.Validation = evaluationSample(dataset.Validation, MaximumTestQuestions/2)
+		dataset.Test = evaluationSample(dataset.Test, MaximumTestQuestions)
 		return dataset, nil
 	}
 	dataset, err := split(records)
@@ -73,6 +77,41 @@ func Split(records []Record) (TrainingDataset, error) {
 		return TrainingDataset{}, err
 	}
 	return TrainingDataset{Train: train}, nil
+}
+
+// evaluationSample takes turns across sources, alternating their newest and
+// oldest questions. Extensions append within a document, not necessarily at
+// the end of the dataset. Keep both ends represented even for a single source.
+func evaluationSample(rows []Record, limit int) []Record {
+	if len(rows) <= limit {
+		return rows
+	}
+	groups := make(map[string][]Record)
+	var sources []string
+	for _, r := range rows {
+		if len(groups[r.SourceDocument]) == 0 {
+			sources = append(sources, r.SourceDocument)
+		}
+		groups[r.SourceDocument] = append(groups[r.SourceDocument], r)
+	}
+	sample := make([]Record, 0, limit)
+	for round := 0; len(sample) < limit; round++ {
+		for _, source := range slices.Backward(sources) {
+			group := groups[source]
+			if round >= len(group) {
+				continue
+			}
+			i := round / 2
+			if round%2 == 0 {
+				i = len(group) - 1 - i
+			}
+			sample = append(sample, group[i])
+			if len(sample) == limit {
+				break
+			}
+		}
+	}
+	return sample
 }
 
 // split allocates unflagged fact variants and non-fact examples without

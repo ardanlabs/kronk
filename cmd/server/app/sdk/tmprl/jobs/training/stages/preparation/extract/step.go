@@ -2,7 +2,10 @@ package extract
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -50,9 +53,22 @@ func (Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl.S
 				input.Publish(tmprl.Progress{Completed: read, Total: total, Message: "Page batch extracted; continuing document conversion"})
 			}
 		}
+		// Record only document failures. A pause, shutdown, or storage error
+		// must never offer to drop an otherwise valid document.
+		failed := func(index int, err error) error {
+			if len(p.AdditionalSources) > 0 && (err == nil || errors.Is(err, providers.ErrEmptyDocument) || errors.Is(err, providers.ErrPageRangePastEnd) || errors.Is(err, providers.ErrExtractionFailed) || errors.Is(err, providers.ErrExtractorUnavailable)) {
+				if writeErr := tmprl.WriteJSON(input.Workspace, "failed-source.json", index); writeErr != nil {
+					return writeErr
+				}
+			}
+			if err == nil {
+				return temporal.NewNonRetryableApplicationError("no supported passages; no documents were saved", "preparation-no-source-units", nil)
+			}
+			return err
+		}
 		document, err := run(ctx, p.Extractor, p.Source, p.OpenSource, input.Workspace, progress, input.SafePoint, pages)
 		if err != nil {
-			return tmprl.StepResult[preparation.Artifacts]{}, err
+			return tmprl.StepResult[preparation.Artifacts]{}, failed(1, err)
 		}
 		// The assembled document is durable here. PDF conversion also checks
 		// Stop after each saved batch; an in-flight batch must finish first.
@@ -64,6 +80,74 @@ func (Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl.S
 		units, exclusions, err := SourceUnits(document, p.Input.Request.Goal)
 		if err != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, err
+		}
+		if len(p.AdditionalSources) > 0 && len(units) == 0 {
+			return tmprl.StepResult[preparation.Artifacts]{}, failed(1, nil)
+		}
+		if len(p.AdditionalSources) > 0 {
+			groups := [][]preparation.SourceUnit{units}
+			for i, src := range p.AdditionalSources {
+				dir := fmt.Sprintf("source-%d", i+2)
+				if err := input.Workspace.MkdirAll(dir, 0o700); err != nil {
+					return tmprl.StepResult[preparation.Artifacts]{}, err
+				}
+				root, err := input.Workspace.OpenRoot(dir)
+				if err != nil {
+					return tmprl.StepResult[preparation.Artifacts]{}, err
+				}
+				open := func(ctx context.Context) (io.ReadCloser, error) { return p.OpenAdditional(ctx, src.Source.ID) }
+				safe := func(ctx context.Context, file string) error {
+					if input.SafePoint == nil {
+						return ctx.Err()
+					}
+					return input.SafePoint(ctx, filepath.Join(dir, file))
+				}
+				if input.Publish != nil {
+					input.Publish(tmprl.Progress{Completed: i + 1, Total: len(p.AdditionalSources) + 1, Message: "Reading source document"})
+				}
+				doc, err := run(ctx, p.Extractor, src.Source, open, root, nil, safe, providers.DocumentOptions{PageStart: src.PageStart, PageEnd: src.PageEnd})
+				root.Close()
+				if err != nil {
+					return tmprl.StepResult[preparation.Artifacts]{}, failed(i+2, err)
+				}
+				if err := safe(ctx, "extraction.json"); err != nil {
+					return tmprl.StepResult[preparation.Artifacts]{}, err
+				}
+				more, omitted, err := SourceUnits(doc, p.Input.Request.Goal)
+				if err != nil {
+					return tmprl.StepResult[preparation.Artifacts]{}, err
+				}
+				if len(more) == 0 {
+					return tmprl.StepResult[preparation.Artifacts]{}, failed(i+2, nil)
+				}
+				for k := range more {
+					more[k].SourceDocument = src.Source.ID
+					more[k].Reference = dir + "/" + more[k].Reference
+				}
+				for k := range omitted {
+					omitted[k].Reference = dir + "/" + omitted[k].Reference
+				}
+				groups = append(groups, more)
+				exclusions = append(exclusions, omitted...)
+			}
+			// Sample across each document before rotating through the group.
+			if limit := p.Input.Request.MaxQuestions; limit > 0 {
+				for i, group := range groups {
+					groups[i] = generate.MidpointUnits(group, 1+(limit-1-i)/len(groups))
+				}
+			}
+			// Give each source a turn before taking more from longer documents.
+			units = nil
+			for len(groups) > 0 {
+				remaining := groups[:0]
+				for _, group := range groups {
+					units = append(units, group[0])
+					if len(group) > 1 {
+						remaining = append(remaining, group[1:])
+					}
+				}
+				groups = remaining
+			}
 		}
 		if len(units) == 0 {
 			state.Result.Exclusions = exclusions

@@ -34,7 +34,7 @@ func ValidateReview(request preparation.PreparationRequest, saved *preparation.P
 		return preparation.Review{}, fmt.Errorf("%w: review requires one JSON object", preparation.ErrInvalidArgument)
 	}
 	for _, r := range saved.Preview {
-		if r.SourceDocument != request.DatasetID {
+		if r.SourceDocument != request.DatasetID && !slices.ContainsFunc(request.AdditionalSources, func(s preparation.Source) bool { return s.DatasetID == r.SourceDocument }) {
 			return preparation.Review{}, fmt.Errorf("%w: Preview source does not match dataset", preparation.ErrInvalidArgument)
 		}
 	}
@@ -43,8 +43,23 @@ func ValidateReview(request preparation.PreparationRequest, saved *preparation.P
 	default:
 		return preparation.Review{}, fmt.Errorf("%w: unsupported preparation goal", preparation.ErrInvalidArgument)
 	}
-	if saved.TrainingReady || len(saved.Preview) == 0 || len(saved.Preview) > 5 {
-		return preparation.Review{}, fmt.Errorf("%w: review requires a saved preview of one to five records", preparation.ErrInvalidArgument)
+	if saved.TrainingReady || len(saved.Preview) == 0 || len(saved.Preview) > preparation.MaxPreviewRecords {
+		return preparation.Review{}, fmt.Errorf("%w: invalid saved preview size", preparation.ErrInvalidArgument)
+	}
+	if review.Count != 0 || review.Edits != nil {
+		if review.Records != nil || review.Count != len(saved.Preview) {
+			return preparation.Review{}, fmt.Errorf("%w: edits must match the saved preview", preparation.ErrInvalidArgument)
+		}
+		review.Records = slices.Clone(saved.Preview)
+		last := 0
+		for _, edit := range review.Edits {
+			if edit.Position <= last || edit.Position > review.Count {
+				return preparation.Review{}, fmt.Errorf("%w: invalid preview edit position", preparation.ErrInvalidArgument)
+			}
+			r := &review.Records[edit.Position-1]
+			r.Prompt, r.Target = edit.Prompt, edit.Target
+			last = edit.Position
+		}
 	}
 	if len(review.Records) != len(saved.Preview) {
 		return preparation.Review{}, fmt.Errorf("%w: reviewed count must match the saved preview", preparation.ErrInvalidArgument)
@@ -79,8 +94,8 @@ func ValidateReview(request preparation.PreparationRequest, saved *preparation.P
 // Units orders the structural source plan with an evenly spaced sample first.
 // Remaining passages replace omissions until the preview record target is met.
 func Units(document providers.Document, goal preparation.Goal, count int) ([]preparation.SourceUnit, []preparation.SourceExclusion, error) {
-	if count < 1 || count > 5 {
-		return nil, nil, fmt.Errorf("%w: preview count must be between 1 and 5", preparation.ErrInvalidArgument)
+	if count < 1 || count > preparation.MaxPreviewRecords {
+		return nil, nil, fmt.Errorf("%w: preview count must be between 1 and %d", preparation.ErrInvalidArgument, preparation.MaxPreviewRecords)
 	}
 	units, exclusions, err := extract.SourceUnits(document, goal)
 	if err != nil {

@@ -56,6 +56,19 @@ func (app Upload) Encode() ([]byte, string, error) {
 	return data, "application/json", err
 }
 
+// DocumentSource describes the selected source, even when it needs reconnecting.
+type DocumentSource struct {
+	SHA256 string  `json:"sha256"`
+	Upload *Upload `json:"upload,omitempty"`
+	Model  string  `json:"model,omitempty"`
+	Goal   string  `json:"goal,omitempty"`
+}
+
+func (source DocumentSource) Encode() ([]byte, string, error) {
+	data, err := json.Marshal(source)
+	return data, "application/json", err
+}
+
 // PreparationInstructions carries dataset guidance and the original prompt.
 type PreparationInstructions struct {
 	Instructions        string `json:"instructions"`
@@ -101,22 +114,34 @@ type NewTraining struct {
 
 // SavedDataset selects a saved dataset version to train on.
 type SavedDataset struct {
-	ID      string `json:"id"`
-	Version int    `json:"version"`
+	ID             string `json:"id"`
+	Version        int    `json:"version"`
+	CompareVersion int    `json:"compare_version,omitzero"`
 }
 
-// PreparationOptions selects a source document and its preparation model.
+// PreparationSource selects an additional upload for the same preparation.
+type PreparationSource struct {
+	DatasetID string `json:"dataset_id"`
+	PageStart int    `json:"page_start,omitempty"`
+	PageEnd   int    `json:"page_end,omitempty"`
+}
+
+// PreparationOptions selects the source documents and their preparation model.
 type PreparationOptions struct {
-	DatasetID       string `json:"dataset_id"`
-	TargetDatasetID string `json:"target_dataset_id,omitzero"`
-	BaseVersion     int    `json:"base_version,omitzero"`
-	Model           string `json:"model"`
-	Goal            string `json:"goal"`
-	Instructions    string `json:"instructions,omitzero"`
-	PreviewRecords  int    `json:"preview_records,omitzero"`
-	MaxQuestions    int    `json:"max_questions,omitzero"` // Zero leaves document preparation unlimited.
-	PageStart       int    `json:"page_start,omitzero"`
-	PageEnd         int    `json:"page_end,omitzero"`
+	DatasetID         string              `json:"dataset_id"`
+	AdditionalSources []PreparationSource `json:"additional_sources,omitempty"`
+	ExtendDocumentID  string              `json:"extend_document_id,omitempty"`
+	TargetDatasetID   string              `json:"target_dataset_id,omitzero"`
+	BaseVersion       int                 `json:"base_version,omitzero"`
+	Model             string              `json:"model"`
+	Goal              string              `json:"goal"`
+	Instructions      string              `json:"instructions,omitzero"`
+	PreviewRecords    int                 `json:"preview_records,omitzero"`
+	SkipReview        bool                `json:"skip_review,omitempty"`
+	MaxQuestions      int                 `json:"max_questions,omitzero"` // Zero omits the record goal.
+	TimeLimitMinutes  int                 `json:"time_limit_minutes,omitempty"`
+	PageStart         int                 `json:"page_start,omitzero"`
+	PageEnd           int                 `json:"page_end,omitzero"`
 }
 
 // TrainingOptions carries user-selected settings without applying job policy.
@@ -163,17 +188,23 @@ func toJobRequest(app NewTraining) (training.Request, error) {
 		},
 	}
 	if saved := app.SavedDataset; saved != nil {
-		request.SavedDataset = &training.SavedDataset{ID: saved.ID, Version: saved.Version}
+		request.SavedDataset = &training.SavedDataset{ID: saved.ID, Version: saved.Version, CompareVersion: saved.CompareVersion}
 	}
 	if app.Prepare != nil {
 		request.Prepare = &preparation.PreparationRequest{
 			DatasetID: app.Prepare.DatasetID, Model: app.Prepare.Model,
-			TargetDatasetID: app.Prepare.TargetDatasetID, BaseVersion: app.Prepare.BaseVersion,
+			ExtendDocumentID: app.Prepare.ExtendDocumentID,
+			TargetDatasetID:  app.Prepare.TargetDatasetID, BaseVersion: app.Prepare.BaseVersion,
 			Goal: preparation.Goal(app.Prepare.Goal), Instructions: app.Prepare.Instructions,
-			PreviewRecords: app.Prepare.PreviewRecords,
-			MaxQuestions:   app.Prepare.MaxQuestions,
-			PageStart:      app.Prepare.PageStart,
-			PageEnd:        app.Prepare.PageEnd,
+			PreviewRecords:   app.Prepare.PreviewRecords,
+			SkipReview:       app.Prepare.SkipReview,
+			MaxQuestions:     app.Prepare.MaxQuestions,
+			TimeLimitMinutes: app.Prepare.TimeLimitMinutes,
+			PageStart:        app.Prepare.PageStart,
+			PageEnd:          app.Prepare.PageEnd,
+		}
+		for _, source := range app.Prepare.AdditionalSources {
+			request.Prepare.AdditionalSources = append(request.Prepare.AdditionalSources, preparation.Source(source))
 		}
 	}
 	return request, nil
@@ -211,7 +242,13 @@ type Run struct {
 	TargetDatasetName      string          `json:"target_dataset_name,omitzero"`
 	BaseVersion            int             `json:"base_version,omitzero"`
 	SourceDocument         string          `json:"source_document,omitzero"`
+	SourceCount            int             `json:"source_count,omitzero"`
+	ExtendDocumentID       string          `json:"extend_document_id,omitempty"`
+	AddedRecords           int             `json:"added_records,omitempty"`
+	FailedSource           int             `json:"failed_source,omitzero"`
+	FailedDocument         string          `json:"failed_document,omitzero"`
 	Settings               RunSettings     `json:"settings,omitzero"`
+	Processing             *Processing     `json:"processing,omitempty"`
 	RunID                  string          `json:"run_id"`
 	Status                 string          `json:"status"`
 	Stage                  string          `json:"stage,omitzero"`
@@ -263,16 +300,31 @@ type RunIssue struct {
 	Required int    `json:"required,omitempty"`
 }
 
+// Processing describes one shared preparation clock across all documents.
+type Processing struct {
+	LimitSeconds      float64   `json:"limit_seconds"`
+	UsedSeconds       float64   `json:"used_seconds"`
+	EvaluationSeconds float64   `json:"evaluation_seconds"`
+	ActiveSince       time.Time `json:"active_since,omitzero"`
+	Expired           bool      `json:"expired"`
+	CanFinish         bool      `json:"can_finish"`
+	FinishRequested   bool      `json:"finish_requested"`
+	VerifiedRecords   int       `json:"verified_records"`
+	EvaluationRecords int       `json:"evaluation_records"`
+}
+
 // RunSettings echoes the preparation request. It is present only when the
 // live run is readable; the persisted catalog does not keep the request.
 type RunSettings struct {
-	Model          string `json:"model"`
-	Goal           string `json:"goal"`
-	PreviewRecords int    `json:"preview_records,omitzero"`
-	MaxQuestions   int    `json:"max_questions,omitzero"` // Zero is unlimited.
-	PageStart      int    `json:"page_start,omitzero"`
-	PageEnd        int    `json:"page_end,omitzero"`
-	Instructions   string `json:"instructions,omitzero"`
+	Model            string `json:"model"`
+	Goal             string `json:"goal"`
+	PreviewRecords   int    `json:"preview_records,omitzero"`
+	SkipReview       bool   `json:"skip_review,omitempty"`
+	MaxQuestions     int    `json:"max_questions,omitzero"` // Zero omits the record goal.
+	TimeLimitMinutes int    `json:"time_limit_minutes,omitempty"`
+	PageStart        int    `json:"page_start,omitzero"`
+	PageEnd          int    `json:"page_end,omitzero"`
+	Instructions     string `json:"instructions,omitzero"`
 }
 
 type PendingAction struct {
@@ -327,6 +379,9 @@ type Evaluation struct {
 	ScoreKind      string             `json:"score_kind"`
 	BaseCorrect    int                `json:"base_correct"`
 	AdapterCorrect int                `json:"adapter_correct"`
+	CompareVersion int                `json:"compare_version,omitzero"`
+	NewTotal       int                `json:"new_total,omitzero"`
+	NewCorrect     int                `json:"new_correct,omitzero"`
 	Total          int                `json:"total"`
 	Accepted       bool               `json:"accepted"`
 	Checks         []AcceptanceCheck  `json:"checks,omitempty"`
@@ -360,6 +415,7 @@ func toAppEvaluation(report evaluate.EvaluationReport) Evaluation {
 	result := Evaluation{
 		ScoreKind: "normalized_exact_match", BaseCorrect: report.BaseCorrect,
 		AdapterCorrect: report.AdapterCorrect, Total: report.Total, Accepted: report.Accepted,
+		CompareVersion: report.CompareVersion, NewTotal: report.NewTotal, NewCorrect: report.NewCorrect,
 		Answers: make([]EvaluationAnswer, len(report.Answers)),
 	}
 	for i, answer := range report.Answers {
@@ -395,11 +451,12 @@ type Dataset struct {
 }
 
 type DatasetDocument struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	RecordCount int    `json:"record_count"`
-	PageStart   int    `json:"page_start"`
-	PageEnd     int    `json:"page_end"`
+	ID            string `json:"id"`
+	PublicationID string `json:"publication_id,omitempty"`
+	Name          string `json:"name"`
+	RecordCount   int    `json:"record_count"`
+	PageStart     int    `json:"page_start"`
+	PageEnd       int    `json:"page_end"`
 }
 
 func (d Dataset) Encode() ([]byte, string, error) {
@@ -440,7 +497,7 @@ func toAppDataset(d datasetstore.Dataset) Dataset {
 		CreatedAt:      d.CreatedAt, UpdatedAt: d.UpdatedAt, Versions: slices.Clone(d.Versions), Documents: make([]DatasetDocument, len(d.Documents)),
 		TrainingRecords: d.TrainingRecords, ValidationQuestions: d.ValidationQuestions, ValidationNeeded: d.ValidationNeeded, TestQuestions: d.TestQuestions, TestNeeded: d.TestNeeded}
 	for i, document := range d.Documents {
-		result.Documents[i] = DatasetDocument{ID: document.ID, Name: document.Name, RecordCount: document.TrainingRecords, PageStart: document.PageStart, PageEnd: document.PageEnd}
+		result.Documents[i] = DatasetDocument{ID: document.ID, PublicationID: document.PublicationID, Name: document.Name, RecordCount: document.TrainingRecords, PageStart: document.PageStart, PageEnd: document.PageEnd}
 	}
 	return result
 }
@@ -455,8 +512,9 @@ type Checkpoint struct {
 
 // Preview contains saved examples and verification warnings for user review.
 type Preview struct {
-	Records  []PreviewRecord `json:"records"`
-	Warnings []string        `json:"warnings,omitzero"`
+	Records           []PreviewRecord `json:"records"`
+	Warnings          []string        `json:"warnings,omitzero"`
+	ProcessingSeconds float64         `json:"processing_seconds,omitempty"`
 }
 
 // PreviewRecord exposes editable text and its retained source association.
@@ -472,6 +530,15 @@ type ContinuePreview struct {
 	CheckpointID string          `json:"checkpoint_id"`
 	SubmissionID string          `json:"submission_id"`
 	Records      []PreviewRecord `json:"records"`
+	Count        int             `json:"count,omitempty"`
+	Edits        []PreviewEdit   `json:"edits,omitempty"`
+}
+
+// PreviewEdit changes only the editable text at a saved preview position.
+type PreviewEdit struct {
+	Position int    `json:"position"`
+	Prompt   string `json:"prompt"`
+	Target   string `json:"target"`
 }
 
 // Decode accepts one review object without internal approval or split fields.
@@ -489,7 +556,13 @@ func (app *ContinuePreview) Decode(data []byte) error {
 }
 
 func toPreviewDecision(app ContinuePreview) (tmprl.Decision, error) {
-	review := preparation.Review{Records: make([]optimization.Record, len(app.Records))}
+	if app.Records != nil && (app.Count != 0 || app.Edits != nil) {
+		return tmprl.Decision{}, fmt.Errorf("%w: submit records or preview edits, not both", tmprl.ErrInvalidArgument)
+	}
+	review := preparation.Review{Records: make([]optimization.Record, len(app.Records)), Count: app.Count}
+	for _, edit := range app.Edits {
+		review.Edits = append(review.Edits, preparation.ReviewEdit(edit))
+	}
 	for i, record := range app.Records {
 		review.Records[i] = optimization.Record{
 			Prompt: record.Prompt, Target: record.Target,
@@ -580,7 +653,7 @@ func publicProgressMessage(message string) string {
 		"Generating preview examples", "Checking preview examples", "Preview ready for review",
 		"Generating training examples", "Generating additional records to reach the requested count",
 		"Generating additional training records to reach the requested count",
-		"Generating evaluation questions", "Evaluation generation complete", "Verifying prepared records":
+		"Generating evaluation questions", "Evaluation generation complete", "Verifying prepared records", "Saving dataset":
 		return message
 	}
 	return ""
@@ -609,7 +682,9 @@ func toAppRun(run datasets.State) Run {
 		TrainingReady:     run.TrainingReady,
 		PreparedDatasetID: run.PreparedDatasetID, PreparedDatasetVersion: run.PreparedDatasetVersion,
 		TargetDatasetID: run.TargetDatasetID, TargetDatasetName: run.TargetDatasetName,
-		BaseVersion: run.BaseVersion, SourceDocument: run.SourceDocument,
+		BaseVersion: run.BaseVersion, SourceDocument: run.SourceDocument, SourceCount: run.SourceCount,
+		ExtendDocumentID: run.ExtendDocumentID, AddedRecords: run.AddedRecords,
+		FailedSource: run.FailedSource, FailedDocument: run.FailedDocument,
 	}
 	if run.Status == tmprl.StatusFailed {
 		result.FailureDetails = run.FailureDetails
@@ -639,10 +714,17 @@ func toAppRun(run datasets.State) Run {
 			}
 		}
 	}
+	if b := run.Processing; b != nil {
+		result.Processing = &Processing{LimitSeconds: b.Limit.Seconds(), UsedSeconds: b.Used.Seconds(), EvaluationSeconds: b.Evaluation.Seconds(),
+			CanFinish: b.CanFinish && !b.FinishRequested, FinishRequested: b.FinishRequested,
+			ActiveSince: b.ActiveSince, Expired: b.Used >= b.Limit, VerifiedRecords: b.VerifiedRecords, EvaluationRecords: b.EvaluationRecords}
+	}
 	if prepare := run.Request.Prepare; prepare != nil {
 		result.Settings = RunSettings{
 			Model: prepare.Model, Goal: string(prepare.Goal), PreviewRecords: prepare.PreviewRecords,
-			MaxQuestions: prepare.MaxQuestions, PageStart: prepare.PageStart, PageEnd: prepare.PageEnd,
+			TimeLimitMinutes: prepare.TimeLimitMinutes,
+			SkipReview:       prepare.SkipReview,
+			MaxQuestions:     prepare.MaxQuestions, PageStart: prepare.PageStart, PageEnd: prepare.PageEnd,
 			Instructions: prepare.Instructions,
 		}
 	}
@@ -677,7 +759,7 @@ func toAppRun(run datasets.State) Run {
 		}
 	}
 	if preview := run.Artifacts.Preview; preview != nil {
-		result.Preview = Preview{Records: make([]PreviewRecord, len(preview.Preview)), Warnings: slices.Clone(preview.Warnings)}
+		result.Preview = Preview{Records: make([]PreviewRecord, len(preview.Preview)), Warnings: slices.Clone(preview.Warnings), ProcessingSeconds: preview.ProcessingTime.Seconds()}
 		for i, record := range preview.Preview {
 			result.Preview.Records[i] = PreviewRecord{
 				Prompt: record.Prompt, Target: record.Target,

@@ -2397,6 +2397,23 @@ func TestCreatePreparationRejectsDocumentInDataset(t *testing.T) {
 	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "already in this dataset") {
 		t.Fatalf("duplicate document: %d %s", w.Code, w.Body)
 	}
+	path := "/v1/training/datasets/" + dataset.ID + "/documents/run-a/source?base_version=1"
+	w = httptest.NewRecorder()
+	api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+	var source moxieapp.DocumentSource
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &source) != nil || source.Upload == nil || source.Upload.ID != file.ID || source.SHA256 != file.SHA256 {
+		t.Fatalf("saved source: %d %s", w.Code, w.Body)
+	}
+	wrong, err := store.Put(t.Context(), uploads.Input{Name: file.Name}, strings.NewReader("The harbor opens at noon."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body = fmt.Sprintf(`{"preparation_only":true,"prepare":{"dataset_id":%q,"extend_document_id":"run-a","model":"catalog/qwen","goal":"question_answer","target_dataset_id":%q,"base_version":1}}`, wrong.ID, dataset.ID)
+	w = httptest.NewRecorder()
+	api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/training/runs", strings.NewReader(body)))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "original document") {
+		t.Fatalf("wrong source: %d %s", w.Code, w.Body)
+	}
 }
 
 func TestCreateTrainingRejectsInput(t *testing.T) {
@@ -2449,7 +2466,7 @@ func TestCreatePreparationRejectsInput(t *testing.T) {
 		{"prepared JSONL", fmt.Sprintf(`{"model":"model-a","prepare":{"dataset_id":%q,"model":"catalog/qwen","goal":"question_answer"}}`, datasetID), http.StatusBadRequest},
 		{"unknown nested field", fmt.Sprintf(`{"model":"model-a","prepare":{"dataset_id":%q,"model":"catalog/qwen","goal":"question_answer","unknown":true}}`, document.ID), http.StatusBadRequest},
 		{"premature reviewed records", fmt.Sprintf(`{"model":"model-a","prepare":{"dataset_id":%q,"model":"catalog/qwen","goal":"question_answer","reviewed_records":[]}}`, document.ID), http.StatusBadRequest},
-		{"invalid preview count", fmt.Sprintf(`{"model":"model-a","prepare":{"dataset_id":%q,"model":"catalog/qwen","goal":"question_answer","preview_records":6}}`, document.ID), http.StatusBadRequest},
+		{"invalid preview count", fmt.Sprintf(`{"model":"model-a","prepare":{"dataset_id":%q,"model":"catalog/qwen","goal":"question_answer","preview_records":21}}`, document.ID), http.StatusBadRequest},
 		{"negative question cap", fmt.Sprintf(`{"model":"model-a","prepare":{"dataset_id":%q,"model":"catalog/qwen","goal":"question_answer","max_questions":-1}}`, document.ID), http.StatusBadRequest},
 		{"fractional question cap", fmt.Sprintf(`{"model":"model-a","prepare":{"dataset_id":%q,"model":"catalog/qwen","goal":"question_answer","max_questions":2.5}}`, document.ID), http.StatusBadRequest},
 		{"unapproved training model", fmt.Sprintf(`{"model":"catalog/qwen","prepare":{"dataset_id":%q,"model":"catalog/qwen","goal":"question_answer"}}`, document.ID), http.StatusBadRequest},

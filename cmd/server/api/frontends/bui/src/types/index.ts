@@ -1470,16 +1470,22 @@ export interface TrainingOptions {
 }
 
 export interface PreparationOptions {
+  time_limit_minutes: number;
   model: string;
   goal: 'question_answer' | 'classification' | 'numeric_prediction' | 'text_generation';
   instructions: string;
   target_dataset_id?: string;
+  extend_document_id?: string;
   base_version?: number;
   preview_records?: number;
+  skip_review?: boolean;
   max_questions?: number;
   page_start?: number;
   page_end?: number;
+  additional_sources?: Array<{ dataset_id: string; page_start?: number; page_end?: number }>;
 }
+
+export type SavedDataset = { id: string; version: number; compare_version?: number };
 
 export type NewTrainingRun = {
   id?: string;
@@ -1489,7 +1495,7 @@ export type NewTrainingRun = {
 } & ({ dataset_id: string; prepare?: never; saved_dataset?: never }
   | { prepare: PreparationOptions & { dataset_id: string }; dataset_id?: never; saved_dataset?: never }
   // saved_dataset trains on a saved dataset version, read by the server.
-  | { saved_dataset: { id: string; version: number }; dataset_id?: never; prepare?: never });
+  | { saved_dataset: SavedDataset; dataset_id?: never; prepare?: never });
 
 export interface PreparationDataset {
   id: string;
@@ -1501,7 +1507,7 @@ export interface PreparationDataset {
   created_at: string;
   updated_at: string;
   versions: number[];
-  documents: { id: string; name: string; record_count: number; page_start: number; page_end: number }[];
+  documents: { id: string; publication_id?: string; name: string; record_count: number; page_start: number; page_end: number }[];
   // Training records, and the evaluation questions the dataset holds and needs.
   training_records: number;
   validation_questions: number;
@@ -1536,11 +1542,10 @@ export interface TrainingPreviewRecord {
   source_document: string;
 }
 
-export interface ContinueTrainingPreview {
+export type ContinueTrainingPreview = {
   checkpoint_id: string;
   submission_id: string;
-  records: TrainingPreviewRecord[];
-}
+} & ({ records: TrainingPreviewRecord[] } | { count: number; edits: { position: number; prompt: string; target: string }[] });
 
 export interface TrainingDecisionReceipt {
   checkpoint_id: string;
@@ -1549,9 +1554,11 @@ export interface TrainingDecisionReceipt {
 
 // Echo of the preparation request; absent while the live run is unreadable.
 export interface TrainingRunSettings {
+  time_limit_minutes: number;
   model: string;
   goal: PreparationOptions['goal'];
   preview_records?: number;
+  skip_review?: boolean;
   max_questions?: number;
   page_start?: number;
   page_end?: number;
@@ -1574,6 +1581,17 @@ export interface TrainingRun {
   workflow_id: string;
   run_id: string;
   preparation_only: boolean;
+  processing?: {
+    limit_seconds: number;
+    used_seconds: number;
+    expired: boolean;
+    can_finish: boolean;
+    finish_requested: boolean;
+    verified_records: number;
+    evaluation_records: number;
+    evaluation_seconds: number;
+    active_since?: string;
+  };
   // A training run's dataset version, its settings, and its evaluation result.
   training_dataset_id?: string;
   training_dataset_name?: string;
@@ -1586,6 +1604,11 @@ export interface TrainingRun {
   target_dataset_name?: string;
   base_version?: number;
   source_document?: string;
+  source_count?: number;
+  extend_document_id?: string;
+  added_records?: number;
+  failed_source?: number;
+  failed_document?: string;
   settings?: TrainingRunSettings;
   control_revision: number;
   control_acknowledged_revision: number;
@@ -1616,13 +1639,16 @@ export interface TrainingRun {
   stages: TrainingStage[];
   progress?: { stage: string; step: string; completed: number; total: number; remaining_seconds?: number; message?: string; updated_at?: string };
   checkpoint?: { id: string; name: string; stage: string; step?: string };
-  preview?: { records: TrainingPreviewRecord[]; warnings?: string[] };
+  preview?: { records: TrainingPreviewRecord[]; warnings?: string[]; processing_seconds?: number };
 }
 
 export interface TrainingEvaluation {
   score_kind: 'normalized_exact_match';
   base_correct: number;
   adapter_correct: number;
+  compare_version?: number;
+  new_total?: number;
+  new_correct?: number;
   total: number;
   accepted: boolean;
   checks?: { code: string; actual: number; required: number; passed: boolean }[];

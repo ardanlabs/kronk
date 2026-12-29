@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 const server = await createServer({ server: { middlewareMode: true }, appType: 'custom' });
 after(() => server.close());
 const { runStopState } = await server.ssrLoadModule('/src/contexts/FineTuningRunnerContext.tsx');
-const { Badge, Progress } = await server.ssrLoadModule('/src/components/PreparationRuns.tsx');
+const { Badge, Progress, processingPace, processingTime } = await server.ssrLoadModule('/src/components/PreparationRuns.tsx');
 const { trainingLabel, UseAdapter } = await server.ssrLoadModule('/src/components/TrainingRun.tsx');
 const { RunIssues, runIssues } = await server.ssrLoadModule('/src/components/RunIssues.tsx');
 
@@ -94,7 +94,28 @@ test('resume intent clears the stopped presentation', () => {
   assert.equal(runStopState(run({ control_action: undefined })), null);
 });
 
-test('generation combines both phases without combining their record counters', () => {
+test('processing time includes the current call, but only the server can pause for expiry', () => {
+  const processing = { limit_seconds: 120, used_seconds: 90, active_since: '2026-01-01T00:00:00Z' };
+  const live = run({ processing, control_action: undefined });
+  const start = Date.parse(processing.active_since);
+  assert.equal(processingTime(live, start + 10000), '20 sec processing time left');
+  assert.equal(processingTime(live, start + 31000), '0 sec processing time left');
+  assert.equal(runStopState(live), null);
+  assert.equal(processingTime({ ...live, status: 'waiting' }, start + 31000), '30 sec processing time left');
+  const expired = { ...live, status: 'paused', processing: { ...processing, expired: true } };
+  assert.equal(runStopState(expired), 'stopped');
+  assert.equal(processingTime(expired, start), '0 sec processing time left');
+});
+
+test('pace requires 20 new verified records and excludes evaluation time and records', () => {
+  const processing = { verified_records: 20, evaluation_records: 4, used_seconds: 750, evaluation_seconds: 150 };
+  assert.equal(processingPace({ ...processing, verified_records: 19 }, 100), null);
+  assert.deepEqual(processingPace(processing, 100), { perHour: 120, toGoal: '40 min' });
+  assert.equal(processingPace(processing, 0).toGoal, null);
+  assert.equal(processingPace(processing, 20).toGoal, null);
+});
+
+test('generation advances through background checks without exposing their counts', () => {
   for (const [message, completed, total, percent, unit] of [
     ['Generating training examples', 15, 20, 37, 'records'],
     ['Generating training examples', 20, 20, 50, 'records'],
@@ -108,7 +129,12 @@ test('generation combines both phases without combining their record counters', 
       progress: { step: 'generate', completed, total, message },
     }) }));
     assert.match(markup, new RegExp(`aria-valuenow="${percent}"`));
-    assert.ok(markup.includes(`${completed} of ${total} ${unit}`));
+    if (unit === 'evaluation records') {
+      assert.match(markup, /Finalizing records/);
+      assert.doesNotMatch(markup, /evaluation|of 24/i);
+    } else {
+      assert.ok(markup.includes(`${completed} of ${total} ${unit}`));
+    }
     assert.ok(!markup.includes('44 of 44'));
     assert.ok(!markup.includes('target:'));
   }

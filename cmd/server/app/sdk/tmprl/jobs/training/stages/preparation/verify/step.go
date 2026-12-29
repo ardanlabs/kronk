@@ -147,8 +147,9 @@ func Batch(ctx context.Context, input preparation.StepContext, state *checkpoint
 	}
 	var outcomes []string
 	var usage providers.Completion
+	model := preparation.TimedCompleter{ModelCompleter: p.Completer, Result: &state.Result, Evaluation: evaluation, Budget: p.Budget}
 	for {
-		checked, used, err := run(ctx, p.Completer, p.Input.Request, "", state.Records[state.Verified:end], evaluation)
+		checked, used, err := run(ctx, model, p.Input.Request, "", state.Records[state.Verified:end], evaluation)
 		usage.PromptTokens += used.PromptTokens
 		usage.CompletionTokens += used.CompletionTokens
 		if errors.Is(err, providers.ErrCompletionTruncated) && end-state.Verified > 1 {
@@ -206,5 +207,8 @@ func Batch(ctx context.Context, input preparation.StepContext, state *checkpoint
 	state.Result.CompletionTokens += usage.CompletionTokens
 	state.Verified = len(kept)
 	state.Records = append(kept, state.Records[end:]...)
-	return tmprl.WriteJSON(input.Workspace, checkpoint.File, state)
+	if err := tmprl.WriteJSON(input.Workspace, checkpoint.File, state); err != nil {
+		return err
+	}
+	return p.Budget.Verified(kept)
 }

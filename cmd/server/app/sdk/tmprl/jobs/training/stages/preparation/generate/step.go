@@ -1,6 +1,7 @@
 package generate
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -91,7 +92,7 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		return tmprl.StepResult[preparation.Artifacts]{}, fmt.Errorf("%w: preparation completer is required", preparation.ErrInvalidArgument)
 	}
 	if input.Review != nil && state.ReviewID == "" {
-		if input.ReviewID == "" || len(input.Review.Records) == 0 || len(input.Review.Records) > 5 || len(state.Records) != 0 || state.Next != 0 || state.Generated {
+		if input.ReviewID == "" || len(input.Review.Records) == 0 || len(input.Review.Records) > preparation.MaxPreviewRecords || len(state.Records) != 0 || state.Next != 0 || state.Generated {
 			return tmprl.StepResult[preparation.Artifacts]{}, fmt.Errorf("%w: review must precede full generation", preparation.ErrInvalidArgument)
 		}
 		if err := training.ValidateReviewedRecords(input.Review.Records); err != nil {
@@ -101,7 +102,9 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 			return tmprl.StepResult[preparation.Artifacts]{}, fmt.Errorf("%w: reviewed examples exceed max_questions", preparation.ErrInvalidArgument)
 		}
 		for _, r := range input.Review.Records {
-			if !r.UserApproved || r.SourceDocument != p.Source.ID || !slices.ContainsFunc(state.Units, func(u preparation.SourceUnit) bool { return u.Evidence == r.Evidence }) {
+			if r.UserApproved == p.Input.Request.SkipReview || !slices.ContainsFunc(state.Units, func(u preparation.SourceUnit) bool {
+				return cmp.Or(u.SourceDocument, p.Source.ID) == r.SourceDocument && u.Evidence == r.Evidence
+			}) {
 				return tmprl.StepResult[preparation.Artifacts]{}, fmt.Errorf("%w: reviewed example must belong to the extracted passages", preparation.ErrInvalidArgument)
 			}
 			if err := ValidateRecord(p.Input.Request.Goal, r); err != nil {
@@ -110,11 +113,24 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		}
 		state.Records = slices.Clone(input.Review.Records)
 		state.ReviewID, state.ReviewedCount = input.ReviewID, len(state.Records)
+		if p.Input.Request.SkipReview {
+			if input.Artifacts.Preview == nil || !slices.Equal(state.Records, input.Artifacts.Preview.Preview) {
+				return tmprl.StepResult[preparation.Artifacts]{}, fmt.Errorf("%w: automatic preview changed", preparation.ErrInvalidArgument)
+			}
+			state.Verified = len(state.Records)
+		}
 		// Save the order with the review so a resume never reshuffles passages.
-		state.Units = midpointUnits(state.Units, limit-state.ReviewedCount)
+		if len(p.AdditionalSources) == 0 {
+			state.Units = MidpointUnits(state.Units, limit-state.ReviewedCount)
+		} else {
+			// Continue the rotation with the first passage outside the review.
+			n := min(state.ReviewedCount, len(state.Units))
+			state.Units = slices.Concat(state.Units[n:], state.Units[:n])
+		}
 
 		// Reviewed examples count toward the requested records.
 		if input.Artifacts.Preview != nil {
+			state.Result.ProcessingTime += input.Artifacts.Preview.ProcessingTime
 			state.Result.PromptTokens += input.Artifacts.Preview.PromptTokens
 			state.Result.CompletionTokens += input.Artifacts.Preview.CompletionTokens
 		}
@@ -124,6 +140,20 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		if err := tmprl.WriteJSON(input.Workspace, checkpoint.File, state); err != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, err
 		}
+	}
+	// Keep the sampled order within each group. Previously used passages can
+	// still contribute when the unused ones run out. Never move a pending batch.
+	extending := p.Input.Request.ExtendDocumentID != ""
+	if extending && state.Next == 0 && state.GenerationRound == 0 && len(state.GenerationDecisions) == 0 {
+		used := make(map[string]int)
+		for _, records := range [][]training.Record{p.DatasetRecords, state.Records} {
+			for _, record := range records {
+				used[record.Evidence] = 1
+			}
+		}
+		slices.SortStableFunc(state.Units, func(a, b preparation.SourceUnit) int {
+			return used[a.Evidence] - used[b.Evidence]
+		})
 	}
 	retained := func() []training.Record {
 		if state.Replenishment != nil {
@@ -173,16 +203,6 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		}
 	}
 	evaluate := p.Input.Kind == preparation.PreparationFull && p.Input.Request.Goal == preparation.GoalQuestionAnswer && !slices.ContainsFunc(p.DatasetRecords, func(r training.Record) bool { return r.FactID == "" })
-	missing := func(trainingRecords int) (validation, test int) {
-		if state.Replenishment != nil {
-			return state.Replenishment.ValidationQuestions, state.Replenishment.TestQuestions
-		}
-		if !evaluate || trainingRecords < training.MinimumTrainingRecords {
-			return 0, 0
-		}
-		validation, test = training.EvaluationNeeds(trainingRecords)
-		return max(0, validation-baseValidation), max(0, test-baseTest)
-	}
 	// Evaluation questions are additional to this run's training target.
 	target := limit
 	if state.Replenishment != nil {
@@ -279,9 +299,37 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		return nil
 	}
 	report(tmprl.Progress{Completed: state.Next, Total: len(state.Units), Message: "Generating training examples"})
+	timed := p.Budget != nil && p.Input.Kind == preparation.PreparationFull && state.Replenishment == nil
 	for !state.Generated {
 		if err := checkpoint.SafePoint(ctx, input); err != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, err
+		}
+		// Verify the review and every completed batch before accepting Finish,
+		// even without a record goal. Never abandon an in-flight reservation.
+		if timed && len(state.GenerationDecisions) == 0 && state.EvaluationNext == 0 {
+			if err := verifyAll(); err != nil {
+				return tmprl.StepResult[preparation.Artifacts]{}, err
+			}
+			b := p.Budget
+			if !b.CanFinish && (target == 0 || count() < target) {
+				added := training.TrainingRecordCount(training.ContributionRecords(p.DatasetRecords, state.Records))
+				if added > 0 && len(base)+added >= training.MinimumTrainingRecords {
+					b.CanFinish = true
+					if err := b.Save(); err != nil {
+						return tmprl.StepResult[preparation.Artifacts]{}, err
+					}
+				}
+			}
+			if err := b.CheckFinish(); err != nil {
+				return tmprl.StepResult[preparation.Artifacts]{}, err
+			}
+			if b.CanFinish && b.FinishRequested {
+				state.Next = len(state.Units)
+				if err := tmprl.WriteJSON(input.Workspace, checkpoint.File, state); err != nil {
+					return tmprl.StepResult[preparation.Artifacts]{}, err
+				}
+				break
+			}
 		}
 		if state.Next == len(state.Units) {
 			if err := verifyAll(); err != nil {
@@ -335,7 +383,7 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		var pending []preparation.SourceUnit
 		var positions []int
 		previous := slices.Clone(state.Records)
-		if state.Replenishment != nil {
+		if state.Replenishment != nil || extending {
 			prompts := make(map[string]bool, len(previous))
 			for _, r := range previous {
 				prompts[training.Key(r.Prompt)] = true
@@ -438,12 +486,27 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 			}
 			continue
 		}
+		lastRejected := state.GenerationLastRejected
 		state.GenerationAttempts++
 		state.GenerationLastRejected = false
 		if err := tmprl.WriteJSON(input.Workspace, checkpoint.File, state); err != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, err
 		}
-		outcome, usage, err := Run(ctx, p.Completer, p.Input, pending, previous, uint32(state.GenerationRound)*maxRequestAttempts+state.GenerationAttempts-1, feedback.String())
+		model := preparation.TimedCompleter{ModelCompleter: p.Completer, Result: &state.Result, Budget: p.Budget}
+		outcome, usage, err := Run(ctx, model, p.Input, pending, previous, uint32(state.GenerationRound)*maxRequestAttempts+state.GenerationAttempts-1, feedback.String())
+		if errors.Is(err, preparation.ErrTimeLimit) {
+			// A known deadline did not produce a reply. Restore the same
+			// reservation and correction feedback for Add time.
+			state.GenerationAttempts--
+			state.GenerationLastRejected = lastRejected
+			if state.GenerationAttempts == 0 {
+				state.GenerationDecisions = nil
+			}
+			if saveErr := tmprl.WriteJSON(input.Workspace, checkpoint.File, state); saveErr != nil {
+				return tmprl.StepResult[preparation.Artifacts]{}, saveErr
+			}
+			return tmprl.StepResult[preparation.Artifacts]{}, err
+		}
 		if canceled := ctx.Err(); canceled != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, canceled
 		}
@@ -469,7 +532,7 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		unresolved := false
 		for i, decision := range outcome.Decisions {
 			for j := range decision.Records {
-				decision.Records[j].SourceDocument = p.Source.ID
+				decision.Records[j].SourceDocument = cmp.Or(pending[i].SourceDocument, p.Source.ID)
 			}
 			if !decision.Complete {
 				unresolved = true
@@ -525,14 +588,38 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 	if err := verifyAll(); err != nil {
 		return tmprl.StepResult[preparation.Artifacts]{}, err
 	}
+	if timed && p.Budget.CanFinish {
+		p.Budget.CanFinish = false
+		if err := p.Budget.Save(); err != nil {
+			return tmprl.StepResult[preparation.Artifacts]{}, err
+		}
+	}
 	// Evaluation questions reword training records from any document in the
 	// dataset: validation questions first, then test questions. Different records
 	// may share a fact. A rejected question is replaced from the next record.
 	facts := slices.DeleteFunc(slices.Clone(retained()), func(r training.Record) bool {
 		return r.ValidationPrompt || r.IndependentPrompt || baseKeys[training.Key(r.Prompt)]
 	})
-	facts = append(facts, base...)
-	needValidation, needTest := missing(len(facts))
+	total := len(facts) + len(base)
+	needValidation, needTest := 0, 0
+	switch {
+	case state.Replenishment != nil:
+		needValidation, needTest = state.Replenishment.ValidationQuestions, state.Replenishment.TestQuestions
+	case evaluate && total >= training.MinimumTrainingRecords:
+		validation, test := training.EvaluationNeeds(total)
+		needValidation, needTest = max(0, validation-baseValidation), max(0, test-baseTest)
+	}
+	// Never reinterpret a saved cursor or its pending duplicate correction.
+	if !state.Generated && state.EvaluationNext == 0 && state.EvaluationRejections == 0 && evaluate && total >= training.MinimumTrainingRecords {
+		state.CoveragePlan = true
+	}
+	var validationFacts, testFacts []training.Record
+	if state.CoveragePlan {
+		validationFacts, testFacts, needValidation, needTest = evaluationPlan(base, facts, needValidation, needTest, baseTest)
+	} else {
+		validationFacts = append(facts, base...)
+		testFacts = validationFacts
+	}
 	asked := func() (validation, test int) {
 		for _, r := range retained() {
 			switch {
@@ -550,17 +637,17 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		validation bool
 	}
 	var slots []slot
-	for _, f := range facts {
+	for _, f := range validationFacts {
 		slots = append(slots, slot{f, true})
 	}
-	for _, f := range facts {
+	for _, f := range testFacts {
 		slots = append(slots, slot{f, false})
 	}
 	if needValidation+needTest > 0 {
 		validation, test := asked()
 		report(tmprl.Progress{Completed: validation + test, Total: needValidation + needTest, Message: "Generating evaluation questions"})
 	}
-	for state.EvaluationNext < len(slots) {
+	for !state.Generated && state.EvaluationNext < len(slots) {
 		validation, test := asked()
 		if validation >= needValidation && test >= needTest {
 			break
@@ -575,7 +662,8 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 		}
 		// A run record that repeats a dataset question is skipped when saved.
 		previous := append(slices.Clone(p.DatasetRecords), slices.DeleteFunc(slices.Clone(state.Records), func(r training.Record) bool { return baseKeys[training.Key(r.Prompt)] })...)
-		r, usage, err := EvaluationRecord(ctx, p.Completer, p.Input.Request, next.fact, previous, state.EvaluationRejections, state.EvaluationRejectedPrompt)
+		model := preparation.TimedCompleter{ModelCompleter: p.Completer, Result: &state.Result, Evaluation: true, Budget: p.Budget}
+		r, usage, err := EvaluationRecord(ctx, model, p.Input.Request, next.fact, previous, state.EvaluationRejections, state.EvaluationRejectedPrompt)
 		if canceled := ctx.Err(); canceled != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, canceled
 		}
@@ -601,6 +689,9 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 			continue
 		}
 		r.SourceDocument = p.Source.ID
+		if slices.ContainsFunc(p.Input.Request.AdditionalSources, func(src preparation.Source) bool { return src.DatasetID == next.fact.SourceDocument }) {
+			r.SourceDocument = next.fact.SourceDocument
+		}
 		r.UserApproved = false
 		r.ValidationPrompt = next.validation
 		r.IndependentPrompt = !next.validation
@@ -637,9 +728,9 @@ func (s Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl
 	return tmprl.StepResult[preparation.Artifacts]{Artifacts: input.Artifacts}, nil
 }
 
-// midpointUnits starts at the middle of each region and visits one passage
+// MidpointUnits starts at the middle of each region and visits one passage
 // per region each round, keeping every passage available for replacements.
-func midpointUnits(units []preparation.SourceUnit, remaining int) []preparation.SourceUnit {
+func MidpointUnits(units []preparation.SourceUnit, remaining int) []preparation.SourceUnit {
 	if remaining <= 0 || remaining >= len(units) {
 		return units
 	}

@@ -221,7 +221,9 @@ func (j *Jobs[R, A]) ExecuteStep(ctx context.Context, input StepRequest[R, A]) (
 			return output, err
 		}
 	}
-	if safePoint != nil {
+	// An explicit completed outcome ends the job. Suspending it here would
+	// replay an already committed final operation on Resume.
+	if safePoint != nil && output.Status != StatusCompleted {
 		if err := safePoint(ctx, lastCheckpoint); err != nil {
 			return output, err
 		}

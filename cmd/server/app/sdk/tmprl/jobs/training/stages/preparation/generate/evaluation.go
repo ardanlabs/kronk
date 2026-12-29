@@ -19,6 +19,54 @@ type duplicateQuestion struct{ prompt string }
 
 func (*duplicateQuestion) Error() string { return "generated record repeats an existing prompt" }
 
+// evaluationPlan puts one representative of each new fact ahead of variants,
+// even when extending an existing document. A full base still gets a sample of
+// the new knowledge (5% test, half that validation, rounded up). These samples
+// count toward any shortfall rather than stacking on top of it.
+func evaluationPlan(base, added []training.Record, validation, test, baseTest int) ([]training.Record, []training.Record, int, int) {
+	seen := make(map[string]bool)
+	for _, r := range base {
+		seen[r.FactID] = true
+	}
+	var fresh, variants []training.Record
+	for _, r := range added {
+		if seen[r.FactID] {
+			variants = append(variants, r)
+			continue
+		}
+		fresh = append(fresh, r)
+		seen[r.FactID] = true
+	}
+
+	// Bound replacements too: even a model rejecting every question must not
+	// work through the entire accumulated dataset. Only use older knowledge
+	// to fill an actual shortfall, never in place of a new-fact sample.
+	candidates := func(missing, sample, limit int, includeOld bool) ([]training.Record, int) {
+		want := missing
+		if len(base) > 0 {
+			want = max(want, min(limit, sample))
+		}
+		if missing == 0 {
+			return fresh[:min(len(fresh), 3*want)], want
+		}
+		rows := make([]training.Record, 0, 3*want)
+		older := base
+		// Reserve an old test when the base has none and the new batch
+		// could otherwise fill every slot on its own.
+		if includeOld && len(base) > 0 && len(added) >= want && want > 1 {
+			rows = append(rows, base[0])
+			older = base[1:]
+		}
+		for _, group := range [][]training.Record{fresh, variants, older} {
+			rows = append(rows, group[:min(len(group), cap(rows)-len(rows))]...)
+		}
+		return rows, want
+	}
+	validationRows, validation := candidates(validation, (len(fresh)+39)/40, training.MaximumTestQuestions/2, false)
+	testRows, test := candidates(test, (len(fresh)+19)/20, training.MaximumTestQuestions, baseTest == 0)
+	return validationRows, testRows, validation, test
+}
+
 // EvaluationRecord rephrases an existing question for a locked source fact.
 // It requests one candidate, using the last rejected question for correction.
 // The generation step handles bounded duplicate corrections; Temporal retries errors.

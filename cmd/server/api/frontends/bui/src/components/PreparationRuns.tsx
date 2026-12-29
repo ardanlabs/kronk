@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../services/api';
-import { activeStatuses, preparationSteps as steps, requestMessage as message, runStopState, sentence, stepLabel, trainingStepLabels, useFineTuningRunner } from '../contexts/FineTuningRunnerContext';
+import { activeStatuses, preparationPath, preparationSteps as steps, requestMessage as message, runStopState, sentence, stepLabel, trainingStepLabels, useFineTuningRunner } from '../contexts/FineTuningRunnerContext';
 import type { PreparationDataset, PreparationOptions, TrainingPreviewRecord, TrainingRun } from '../types';
 import { FieldLabel } from './ParamTooltips';
 import { DatasetTrainings, duration, setupPath, useDatasetTrainings } from './TrainingRun';
@@ -66,7 +66,7 @@ export function Progress({ run }: { run: TrainingRun }) {
   if (read) return <span className="prep-sub">{read} pages read</span>;
   if (!progress?.total) return null;
   const percent = progressPercent(run);
-  return <><span className="prep-sub">{progress.completed} of {progress.total} {progressUnit(run)}</span><div className="prep-track" role="progressbar" aria-label={`${stepLabel(progress.step)} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}><span style={{ width: `${percent}%` }} /></div></>;
+  return <><span className="prep-sub">{finalChecks(run) ? 'Finalizing records…' : `${progress.completed} of ${progress.total} ${progressUnit(run)}`}</span><div className="prep-track" role="progressbar" aria-label={`${stepLabel(progress.step)} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}><span style={{ width: `${percent}%` }} /></div></>;
 }
 export type StepState = 'completed' | 'running' | 'review' | 'pausing' | 'paused' | 'failed' | 'stopped' | 'pending';
 export const stepStateLabels: Record<StepState, string> = { completed: 'Done', running: 'Running', review: 'Waiting for you', pausing: 'Stopping…', paused: 'Stopped', failed: 'Failed', stopped: 'Cancelled', pending: 'Not started' };
@@ -74,6 +74,7 @@ export const stepGlyphs: Record<StepState, string> = { completed: '✓', running
 const clock = (value?: string) => value ? new Date(value).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '—';
 const span = (from?: string, to?: string) => from && to ? duration(Date.parse(to) - Date.parse(from)) : '';
 const pages = (start?: number, end?: number) => start ? `${start}–${end}` : 'Entire document';
+const publication = (doc?: PreparationDataset['documents'][number]) => doc?.publication_id ?? doc?.id;
 // timeline gives each preparation step its state from the run's step records and current position.
 function timeline(run: TrainingRun, state: Display) {
   const done = (name: string) => run.stages[0]?.steps.find((item) => item.name === name)?.status === 'completed';
@@ -112,15 +113,19 @@ export function useNow(ticking: boolean) {
   return now;
 }
 const stepCopy: Record<string, string> = {
-  extract: 'The text is being read out of your document.',
-  preview: 'A few example records are being drafted for you to review.',
-  generate: 'The model is writing records from your document. Leaving this screen never stops it.',
+  extract: 'Moxie is reading the uploaded text.',
+  preview: 'Moxie is generating records and checking them against the source.',
+  generate: 'The model is writing records from the extracted text. Leaving this screen never stops it.',
   verify: 'Each record is being checked against its source. Records that fail are dropped.',
 };
+function finalChecks(run: TrainingRun) {
+  const progress = run.progress;
+  return progress?.step === 'generate' && (progress.message === 'Generating evaluation questions' || progress.message === 'Evaluation generation complete');
+}
 function progressUnit(run: TrainingRun) {
   const progress = run.progress;
+  if (progress?.step === 'extract' && progress.message === 'Reading source document' && progress.total) return 'documents read';
   if (progress?.step === 'generate') {
-    if (progress.message === 'Generating evaluation questions' || progress.message === 'Evaluation generation complete') return 'evaluation records';
     if ((run.settings?.max_questions && progress.total === run.settings.max_questions) || progress.message === 'Generating additional records to reach the requested count' || progress.message === 'Generating additional training records to reach the requested count') return 'records';
   }
   return ({ extract: 'pages read', preview: 'preview records', generate: 'sections', verify: 'records checked', train: 'training steps', evaluate: 'answers' } as Record<string, string>)[progress?.step ?? ''] ?? '';
@@ -134,17 +139,18 @@ function progressPercent(run: TrainingRun) {
   const fraction = Math.max(0, Math.min(1, progress.completed / progress.total));
   if (progress.step !== 'generate') return Math.floor(fraction * 100);
   if (progress.message === 'Evaluation generation complete') return 100;
-  return progressUnit(run) === 'evaluation records' ? 50 + Math.floor(fraction * 50) : Math.floor(fraction * 50);
+  return finalChecks(run) ? 50 + Math.floor(fraction * 50) : Math.floor(fraction * 50);
 }
 
 // RunActivity records only updates observed on this screen, not a durable log.
 export function RunActivity({ run, now }: { run: TrainingRun; now: number }) {
   const progress = run.progress?.stage === run.stage && run.progress?.step === run.step ? run.progress : undefined;
   const label = (run.stage ?? (run.preparation_only ? 'preparation' : 'training')) === 'training' ? trainingStepLabels[run.step ?? ''] ?? 'Training' : stepLabel(run.step);
-  const text = run.status === 'running' && !runStopState(run) ? progress?.message || stepCopy[run.step ?? ''] || 'Waiting for the next work update.'
+  const checking = progress && finalChecks(run);
+  const text = run.status === 'running' && !runStopState(run) ? checking ? 'Finalizing records…' : progress?.message || stepCopy[run.step ?? ''] || 'Waiting for the next work update.'
     : statuses[display(run)].label;
   const units = progressUnit(run) || 'work units completed';
-  const counts = progress && (progress.completed > 0 || progress.total > 0) && progress.message !== 'Source extraction complete' ? `${progress.completed}${progress.total > 0 ? ` of ${progress.total}` : ''} ${units}` : '';
+  const counts = progress && !checking && (progress.completed > 0 || progress.total > 0) && progress.message !== 'Source extraction complete' ? `${progress.completed}${progress.total > 0 ? ` of ${progress.total}` : ''} ${units}` : '';
   const activity = `${run.state_stale ? 'Last known: ' : ''}${label}: ${text}${counts ? ` · ${counts}` : ''}`;
   const [entries, setEntries] = useState<{ id: number; text: string; time: string }[]>([]);
   const observedRun = useRef<TrainingRun | null>(null);
@@ -184,11 +190,35 @@ const reviewDrafts = new Map<string, TrainingPreviewRecord[]>();
 
 export const runMeta = (run: TrainingRun) => `${run.source_document ?? 'Source document'} · created ${date(run.started_at)}`;
 
-// remaining is the worker's estimate of the time left in the current step.
-export function remaining(run: TrainingRun) {
-  const progress = run.progress?.step === run.step ? run.progress : undefined;
-  const seconds = run.status === 'running' && !run.state_stale && progress?.remaining_seconds && progress.completed < progress.total ? progress.remaining_seconds : 0;
-  return seconds ? `About ${Math.max(1, Math.round(seconds / 60))} min left in this step` : '';
+// Count only time since the worker's last processing snapshot.
+export function processingTime(run: TrainingRun, now: number) {
+  const p = run.processing;
+  if (!p || !active(run)) return '';
+  const start = run.status === 'running' && !run.state_stale && p.active_since ? Date.parse(p.active_since) : NaN;
+  const elapsed = Number.isFinite(start) ? Math.max(0, now - start) : 0;
+  return `${timeLeft(p.expired ? 0 : (p.limit_seconds - p.used_seconds) * 1000 - elapsed)} processing time left`;
+}
+
+export function processingPace(processing: NonNullable<TrainingRun['processing']>, goal: number) {
+  const { verified_records: verified, used_seconds, evaluation_seconds } = processing;
+  const trainingSeconds = used_seconds - evaluation_seconds;
+  if (verified < 20 || trainingSeconds <= 0) return null;
+  return {
+    perHour: Math.max(1, Math.round(verified * 3600 / trainingSeconds)),
+    toGoal: goal > verified ? `${Math.ceil((goal - verified) * trainingSeconds / verified / 60)} min` : null,
+  };
+}
+
+export function GenerateMore({ dataset, doc }: { dataset: PreparationDataset; doc: { id: string; name: string } }) {
+  const [params] = useSearchParams();
+  const destination = new URLSearchParams({ view: 'prepare', dataset: dataset.id, document: doc.id, baseVersion: String(dataset.version) });
+  if (params.get('preparation') && params.get('run')) {
+    destination.set('fromPreparation', params.get('preparation')!);
+    destination.set('fromRun', params.get('run')!);
+  } else {
+    destination.set('fromVersion', String(dataset.version));
+  }
+  return <Link className="btn btn-secondary btn-compact" to={`/fine-tuning?${destination}`} aria-label={`Generate more records from ${doc.name}`}>Generate more</Link>;
 }
 
 export function AddDocuments({ datasetID, running = false, inline = false }: { datasetID: string; running?: boolean; inline?: boolean }) {
@@ -204,7 +234,9 @@ export function AddDocuments({ datasetID, running = false, inline = false }: { d
   function open() {
     const destination = new URLSearchParams({ view: 'prepare', dataset: datasetID });
     const { preparation, run } = source.current;
-    if (preparation && run) {
+    if (params.get('view') === 'dataset') {
+      destination.set('fromVersion', params.get('version') ?? '');
+    } else if (preparation && run) {
       destination.set('fromPreparation', preparation);
       destination.set('fromRun', run);
     }
@@ -229,7 +261,7 @@ export function AddDocuments({ datasetID, running = false, inline = false }: { d
     setError('');
     try {
       // Training setup can also be opened without a link to its preparation.
-      if (!source.current.preparation || !source.current.run) {
+      if (params.get('view') !== 'dataset' && (!source.current.preparation || !source.current.run)) {
         const page = await api.trainingRuns('', controller.signal, '', { mode: 'preparation', targetDatasetID: datasetID, pageSize: 1 });
         if (controller.signal.aborted) return;
         const latest = page.runs?.[0];
@@ -286,7 +318,9 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
     progress: { stage: snapshot.stage ?? 'preparation', step: 'generate', completed: 0, total: 0, message: 'Review accepted. Waiting for the worker to start generating records.' },
   } : snapshot, [snapshot, continuing]);
   const [notice, setNotice] = useState('');
+  const [finishedRunKey, setFinishedRunKey] = useState('');
   const [actionError, setActionError] = useState('');
+  const navigate = useNavigate();
   const [busy, setBusy] = useState('');
   const [requestedRevision, setRequestedRevision] = useState(0);
   const [review, setReview] = useState(false);
@@ -314,7 +348,11 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
     shownState.current = state;
   }, [state]);
   const paused = state === 'paused';
-  const stopping = state === 'pausing' || busy === 'pause' || requestedRevision > run.control_revision;
+  const expired = run.status === 'paused' && run.processing?.expired;
+  const finishing = run.processing?.finish_requested || finishedRunKey === runKey(run);
+  const canFinish = state === 'running' && run.step === 'generate' && !run.state_stale && run.processing?.can_finish && !run.processing.expired && !finishing;
+  const saving = active(run) && run.stage === 'preparation' && run.progress?.message === 'Saving dataset';
+  const stopping = active(run) && (state === 'pausing' || busy === 'pause' || requestedRevision > run.control_revision);
   const ready = state === 'completed' && !!run.prepared_dataset_id && !!run.prepared_dataset_version;
   const settings = run.settings;
   const now = useNow(active(run) && visible);
@@ -347,11 +385,11 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
   const removalBlocked = active(run) || !!preparationRun && active(preparationRun) || adopting || !!adoptionError;
   const datasetID = run.prepared_dataset_id ?? run.target_dataset_id;
   const datasetVersion = run.prepared_dataset_version ?? run.base_version ?? 0;
-  const trainings = useDatasetTrainings(datasetID, datasetVersion, visible);
+  const trainings = useDatasetTrainings(datasetID, visible);
   const contents = showLatestContents ? latestDataset : dataset;
   // Contributions retain addition order. Protect the latest addition, not the
   // document belonging to whichever historical run the user has opened.
-  const latestDocumentID = latestDataset?.documents.at(-1)?.id;
+  const latestPublication = publication(latestDataset?.documents.at(-1));
 
   // The opened run owns the snapshot shown here, not later additions to the dataset.
   useEffect(() => {
@@ -375,7 +413,7 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
     setRemoval(null);
     setDocumentError('');
     setDocumentNotice('');
-    if (!visible || !datasetID || active(run)) return;
+    if (!visible || !datasetID) return;
     const controller = new AbortController();
     api.preparationDataset(datasetID, controller.signal).then((next) => {
       if (!controller.signal.aborted) setLatestDataset(next);
@@ -407,7 +445,7 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
         return;
       }
       const document = next.documents.find((doc) => doc.id === documentID);
-      if (!document || document.id === next.documents.at(-1)?.id) {
+      if (!document || publication(document) === publication(next.documents.at(-1))) {
         setDocumentError('This document is no longer removable. Refresh the dataset before trying again.');
         return;
       }
@@ -458,8 +496,19 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
       onRefresh();
     }
   }
+  function recover(action: 'retry' | 'skip') {
+    if (busy || (action === 'skip' && !window.confirm(`Continue without ${run.failed_document}? Only the remaining documents will be prepared.`))) return;
+    return act(action, async () => {
+      const next = await api.recoverExtraction(run, action);
+      navigate(preparationPath(next));
+    }, '');
+  }
+  async function finishPreparation() {
+    if (!canFinish || busy || stopping || !window.confirm('Finish preparation after this batch? Moxie will check and save the records. Training starts separately.')) return;
+    if (await act('finish', () => api.finishPreparation(run), '')) setFinishedRunKey(runKey(run));
+  }
   function control(target: TrainingRun, action: 'pause' | 'resume') {
-    if (busy || stopping) return;
+    if (busy || stopping || saving || !active(target)) return;
     if (action === 'pause' && !window.confirm('Stop this preparation run? Progress will be saved, and you can resume it later.')) return;
     const key = `${runKey(target)}:${action}:${target.control_revision}`;
     const id = controlIDs.get(key) ?? `control-${crypto.randomUUID()}`;
@@ -487,7 +536,18 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
     setBusy('review');
     setReviewError('');
     try {
-      await api.continueTrainingPreview(run.workflow_id, run.run_id, { checkpoint_id: checkpoint, submission_id: id, records: reviewRecords });
+      const review = reviewRecords.length <= 5 ? { records: reviewRecords } : {
+        count: reviewRecords.length,
+        edits: reviewRecords.flatMap(({ prompt, target }, index) => {
+          const original = run.preview?.records[index];
+          return original?.prompt === prompt && original.target === target ? [] : [{ position: index + 1, prompt, target }];
+        }),
+      };
+      if (new TextEncoder().encode(JSON.stringify(review)).length > 65536) {
+        setReviewError('The edits are too large to send. Shorten your changes and try again.');
+        return;
+      }
+      await api.continueTrainingPreview(run.workflow_id, run.run_id, { checkpoint_id: checkpoint, submission_id: id, ...review });
       setAcceptedReview({ run: runKey(run), checkpoint });
       setDraft(undefined);
       closeReview();
@@ -504,21 +564,34 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
   const tl = timeline(run, state);
   const stoppedAt = tl.find((item) => item.state === 'failed' || item.state === 'stopped')?.name;
   const index = Math.max(0, steps.findIndex(([name]) => name === (stoppedAt ?? run.step))) + 1;
-  const stepProgress = state === 'running' && run.progress?.total && run.progress.step === run.step ? run.progress : undefined;
+  const checking = run.step === 'generate' && finalChecks(run);
+  const finishingBatch = finishing && run.step === 'generate' && !checking;
+  const stepProgress = state === 'running' && !finishingBatch && run.progress?.total && run.progress.step === run.step ? run.progress : undefined;
   const percent = stepProgress ? progressPercent(run) : null;
   const spinning = !run.state_stale && (state === 'running' || state === 'recovering');
   const finishedRun = state === 'failed' || state === 'stopped';
   const left = estimate ? estimate * 1000 - Math.max(0, now - estimateAt) : 0;
   const read = state === 'running' ? pagesRead(run) : 0;
-  const timing = state !== 'running' ? '' : read ? `${read} pages read` : left > 0 ? `About ${timeLeft(left)} left` : estimate || (stepProgress && stepProgress.completed >= stepProgress.total) ? 'Finishing up…' : 'Estimating time left…';
+  const sample = run.preview?.records.length === 20 ? run.preview.processing_seconds ?? 0 : 0;
+  const goal = finishing ? 0 : settings?.max_questions ?? 0;
+  const pace = run.processing && active(run) && !checking && !finishing && !saving ? processingPace(run.processing, goal) : null;
+  const showPace = sample > 0 && (state === 'review' || (state === 'running' && run.step === 'generate' && !saving));
+  const timing = run.processing ? processingTime(run, now)
+    : state !== 'running' || showPace || saving ? ''
+    : run.step === 'preview' ? (settings?.preview_records === 20 ? 'Estimate after 20 verified records' : '')
+    : read ? `${read} pages read` : left > 0 ? `About ${timeLeft(left)} left in this step`
+    : estimate || (stepProgress && stepProgress.completed >= stepProgress.total) ? 'Finishing up…' : 'Estimating time left…';
   const sincePhrase = (value?: string) => value ? duration(now - Date.parse(value)) : '—';
   const eyebrow = state === 'queued' ? 'Queued' : state === 'failed' ? `Failed · step ${index} of 4` : state === 'stopped' ? `Cancelled · step ${index} of 4`
     : state === 'review' ? `Step ${index} of 4 · waiting for you` : state === 'paused' ? `Stopped · step ${index} of 4` : state === 'pausing' ? `Stopping… · step ${index} of 4` : `Step ${index} of 4`;
-  const title = state === 'queued' ? 'Waiting for a worker' : state === 'review' || (state === 'paused' && reviewable(run)) ? 'Review the preview' : state === 'waiting' ? 'Waiting' : stepLabel(stoppedAt ?? run.step);
-  const copy = state === 'queued' ? 'The run starts on its own when a preparation worker is free.'
-    : state === 'review' ? 'The preview is ready. Check and edit the examples, then accept them to build the full dataset. Nothing else happens until you do.'
+  const title = saving ? 'Saving…' : state === 'queued' ? 'Waiting for a worker' : state === 'review' || (state === 'paused' && reviewable(run)) ? 'Review the preview' : state === 'waiting' ? 'Waiting' : stepLabel(stoppedAt ?? run.step);
+  const copy = saving ? 'The prepared records are being saved together as a new dataset version.' : state === 'queued' ? 'The run starts on its own when a preparation worker is free.'
+    : state === 'review' ? 'Check the examples and make any edits, then accept to continue.'
+    : expired ? 'Processing time ran out. Add time to resume from saved progress.'
     : state === 'paused' ? reviewable(run) ? 'Saved progress is kept. You can still review the preview; after you accept it, the run stays stopped until you select Resume.' : 'Saved progress is kept. Resume picks up where it stopped.'
     : state === 'pausing' ? 'The current unit of work finishes and saves before the run stops. Wait for Stopped before resuming.'
+    : state === 'running' && finishingBatch ? 'Finishing the current batch.'
+    : state === 'running' && checking ? 'Finalizing records…'
     : continuing ? 'Review accepted. Waiting for the worker to start generating records.'
     : state === 'recovering' ? 'The worker was lost. The run resumes from its saved progress.'
     : state === 'failed' ? `${failureText(run)} See issues for details.`
@@ -535,16 +608,16 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
     ? [state === 'queued' ? `Queued ${sincePhrase(run.started_at)} ago` : `Started ${sincePhrase(run.started_at)} ago`, nextVersion, 'Records are saved after the last step']
     : [`Elapsed ${span(run.started_at, run.closed_at) || '—'} (including waiting and pauses)`, run.base_version ? `Version ${run.base_version} unchanged` : 'No version created', 'No records saved'];
 
-  // The dataset's documents, with this run's document marked as added or being added.
-  const runPages = (doc: { name: string; page_start: number; page_end: number }) => doc.name === run.source_document && (!settings || ((doc.page_start || 0) === (settings.page_start || 0) && (doc.page_end || 0) === (settings.page_end || 0)));
-  const added = ready ? dataset?.documents.find(runPages) : undefined;
-  const docRows = [...(contents?.documents ?? []).map((doc) => ({ ...doc, note: doc.id === added?.id ? 'added' : '' })),
-    ...(active(run) && run.source_document ? [{ id: 'this-run', name: run.source_document, record_count: -1, page_start: settings?.page_start ?? 0, page_end: settings?.page_end ?? 0, note: 'adding' }] : [])];
+  const grouped = (run.source_count ?? 1) > 1;
+  const added = run.added_records ?? dataset?.documents.reduce((sum, doc) => publication(doc) === run.run_id ? sum + doc.record_count : sum, 0);
+  const docRows = [...(contents?.documents ?? []).map((doc) => ({ ...doc, note: ready && publication(doc) === run.run_id ? 'added' : '' })),
+    ...(active(run) && run.source_document && !run.extend_document_id ? [{ id: 'this-run', name: run.source_document, record_count: -1, page_start: settings?.page_start ?? 0, page_end: settings?.page_end ?? 0, note: 'adding' }] : [])];
+  const documentCount = docRows.length + (active(run) && run.source_document ? (run.source_count ?? 1) - 1 : 0);
   const issues = runIssues(run);
   const openIssues = () => { setDetailTab('issues'); document.getElementById('run-tab-issues')?.focus(); };
   const tabs: [string, string][] = [
     ...(issues.length ? [['issues', 'Issues'] as [string, string]] : []),
-    ['dataset', dataset ? `Dataset (${docRows.length} ${docRows.length === 1 ? 'document' : 'documents'})` : 'Dataset'],
+    ['dataset', dataset ? `Dataset (${documentCount} ${documentCount === 1 ? 'document' : 'documents'})` : 'Dataset'],
     ...(active(run) ? [] : [['steps', 'Step history'] as [string, string]]),
     ['setup', 'Details'],
     ...(datasetID ? [['trainings', `Training runs${trainings.runs.length ? ` (${trainings.runs.length})` : ''}`] as [string, string]] : []),
@@ -553,14 +626,17 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
   const reviewed = !!viewedCheckpoint && viewedCheckpoint === run.checkpoint?.id;
   const highlightReview = state === 'review' && !reviewOpen && !busy;
   const addDocuments = datasetID && <AddDocuments datasetID={datasetID} running={active(run)} />;
-  // A run that saved nothing can still lead to training when its dataset's saved versions are trainable.
-  const trainable = finishedRun && !!dataset?.version && dataset.training_ready;
+  const canRecover = state === 'failed' && !!run.failed_source && !!run.failed_document;
+  const trainable = finishedRun && !canRecover && !!dataset?.version && dataset.training_ready;
   // The run's own flag was saved when it finished; the dataset reports the current rule for the same version.
   const versionReady = dataset && dataset.version === run.prepared_dataset_version ? dataset.training_ready : run.training_ready;
   const recordsNeeded = Math.max(0, 20 - run.dataset_record_count);
   // Training stays with the opened run's snapshot.
   const trainVersion = datasetVersion;
   const trainPath = datasetID && trainVersion ? setupPath(datasetID, trainVersion, { preparation: run.workflow_id, run: run.run_id }) : '/fine-tuning';
+  const trainingAction = (ready ? versionReady : trainable) && !trainings.loading && !trainings.error && !trainings.runs.some(active)
+    ? <Link className="btn btn-primary run-train" to={trainPath}>{trainings.runs.length ? 'Retrain' : 'Start training'}</Link>
+    : null;
 
   return <>
     <div className="prep-detail prep-run-detail">
@@ -575,12 +651,10 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
             <p className="prep-copy">Finished {date(run.closed_at)}{run.closed_at ? ` · elapsed ${span(run.started_at, run.closed_at)} (including waiting and pauses)` : ''} · earlier versions are unchanged.</p>
             {issues.length > 0 && <button className="prep-inline-link run-issues-link" type="button" onClick={openIssues}>View issues</button>}
           </div></div>
-          {ready && !versionReady && recordsNeeded > 0 && addDocuments ? addDocuments : ready && versionReady && !trainings.loading && !trainings.error && !trainings.runs.some(active)
-            ? <Link className="btn btn-primary" to={trainPath}>{trainings.runs.length ? 'Retrain' : 'Start training'}</Link>
-            : <span className="fine-eyebrow">Completed</span>}
+          {ready && !versionReady && recordsNeeded > 0 && addDocuments ? addDocuments : trainingAction ?? <span className="fine-eyebrow">Completed</span>}
         </div>
         {ready && <dl className="done-inline-stats">
-          <div><dt>Records in version</dt><dd>{run.dataset_record_count}<small>{added ? `${added.record_count} added by this run` : 'across all documents'}</small></dd></div>
+          <div><dt>Records in version</dt><dd>{run.dataset_record_count}<small>{added ? `${added} added by this run` : 'across all documents'}</small></dd></div>
           <div><dt>Skipped as duplicates</dt><dd>{run.skipped_records ?? 0}<small>already in the dataset</small></dd></div>
           <div><dt>Version</dt><dd>{run.prepared_dataset_version}<small>{run.base_version && run.base_version !== run.prepared_dataset_version ? `was ${run.base_version}` : 'new dataset'}</small></dd></div>
           <div><dt>Ready to train</dt><dd>{versionReady ? 'Yes' : 'Not yet'}<small>{recordsNeeded > 0 ? `${recordsNeeded} more needed` : 'Minimum met'}</small></dd></div>
@@ -596,21 +670,33 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
           <span className="fine-eyebrow">{eyebrow}</span>
           <h3 id="run-card-title" tabIndex={-1}>{title}</h3>
           <p className="prep-copy">{copy}</p>
+          {run.processing && active(run) && <p className="live-count">Records: <strong>{run.processing.verified_records}{goal > 0 && ` of ${goal}`}</strong></p>}
+          {pace && <p className="prep-copy">About {pace.perHour} records/hour{pace.toGoal && ` · ${pace.toGoal} to goal`}</p>}
+          {!run.processing && showPace && <p className="prep-copy">
+            First 20 verified in {timeLeft(sample * 1000)}. About {Math.max(1, Math.round(20 * 3600 / sample))} records/hour{goal > 20 ? `, or ${timeLeft(sample * 1000 * goal / 20)} for ${goal} records` : ''}.
+          </p>}
+          {canRecover && <p className="prep-copy"><strong>Document {run.failed_source} of {run.source_count}: {run.failed_document}</strong></p>}
           {state !== 'failed' && issues.length > 0 && <button className="prep-inline-link run-issues-link" type="button" onClick={openIssues}>View issues</button>}
           {trainable && <p className="prep-copy"><strong>{dataset.name} version {dataset.version} has {records(dataset.record_count)} and can still be used for training.</strong></p>}
-          {stepProgress && <p className="live-count"><strong>{stepProgress.completed} of {stepProgress.total}</strong> {progressUnit(run)}</p>}
+          {stepProgress && !checking && (!run.processing || run.step === 'extract') && <p className="live-count"><strong>{stepProgress.completed} of {stepProgress.total}</strong> {progressUnit(run)}</p>}
           {reviewable(run) && draft && <p className="prep-copy">You have unsent edits.</p>}
-          {(active(run) || reviewable(run) || (finishedRun && trainable)) && <div role="group" aria-label="Preparation actions" className="prep-actions prep-run-actions">
-            {reviewable(run) ? <>
+          {(active(run) || canRecover) && <div role="group" aria-label="Preparation actions" className="prep-actions prep-run-actions">
+            {canRecover ? <>
+              <button className="btn btn-primary prep-review-pending" disabled={!!busy} onClick={() => void recover('retry')}>{busy === 'retry' ? 'Retrying…' : 'Retry'}</button>
+              {(run.source_count ?? 0) > 1 && run.failure_reason !== 'preparation-extractor-unavailable' && <button className="btn btn-primary" disabled={!!busy} onClick={() => void recover('skip')}>{busy === 'skip' ? 'Continuing…' : 'Continue without this document'}</button>}
+            </> : reviewable(run) ? <>
               <button ref={reviewTrigger} className={`btn btn-primary${highlightReview && !reviewed ? ' prep-review-pending' : ''}`} disabled={!run.preview} onClick={() => { setViewedCheckpoint(run.checkpoint?.id ?? ''); setReview(true); }}>Review preview</button>
               {reviewed && <button className={`btn btn-primary${highlightReview ? ' prep-review-pending' : ''}`} disabled={!validReview || !!busy} onClick={() => void acceptReview()}>{busy === 'review' ? 'Sending…' : 'Accept and continue'}</button>}
-            </>
-              : finishedRun && trainable ? <Link className="btn btn-primary run-train" to={trainPath}>Continue to training →</Link> : null}
-            {active(run) && <button className={`btn btn-secondary btn-compact prep-run-stop${!paused && !busy && !stopping ? ' btn-quiet-danger' : ''}`} disabled={!!busy || stopping} title={paused ? 'Resume this run from its saved progress' : 'Stop after saving progress; this run can be resumed'} onClick={() => void control(run, paused ? 'resume' : 'pause')}>{!paused && <span aria-hidden="true">■</span>}{stopping ? 'Stopping…' : busy === 'resume' ? 'Sending…' : paused ? 'Resume' : 'Stop'}</button>}
+            </> : null}
+            {canFinish && !saving && !stopping && <button className="btn btn-primary" disabled={!!busy} onClick={() => void finishPreparation()}>{busy === 'finish' ? 'Sending…' : 'Finish preparation'}</button>}
+            {expired ? <button className="btn btn-primary" disabled={!!busy || stopping || saving || !settings?.time_limit_minutes} onClick={() => void control(run, 'resume')}>
+              {busy === 'resume' || stopping ? 'Sending…' : settings?.time_limit_minutes ? `Add time (+${settings.time_limit_minutes} min)` : 'Add time'}
+            </button> : active(run) && <button className={`btn btn-secondary btn-compact prep-run-stop${!paused && !busy && !stopping && !saving ? ' btn-quiet-danger' : ''}`} disabled={!!busy || stopping || saving} title={saving ? 'The dataset is being saved; preparation can no longer be stopped' : paused ? 'Resume this run from its saved progress' : 'Stop after saving progress; this run can be resumed'} onClick={() => void control(run, paused ? 'resume' : 'pause')}>{!paused && <span aria-hidden="true">■</span>}{saving ? 'Saving…' : stopping ? 'Stopping…' : busy === 'resume' ? 'Sending…' : paused ? 'Resume' : 'Stop'}</button>}
           </div>}
           {reviewable(run) && reviewError && <p className="prep-field-error" role="alert">{reviewError}</p>}
           {reviewable(run) && !validReview && <p className="prep-copy">Complete each {fieldLabel('prompt').toLowerCase()} and {fieldLabel('target').toLowerCase()} in the preview to continue.</p>}
         </div>
+        {trainingAction}
         <div className="live-steps"><ol className="step-chips" aria-label="Steps">{tl.map((item) => <li key={item.name} className={`step-chip step-chip-${item.state === 'pausing' ? 'running' : item.state}`} aria-current={['running', 'review', 'pausing', 'paused'].includes(item.state) ? 'step' : undefined}><span aria-hidden="true">{stepGlyphs[item.state]}</span>{item.label}<span className="prep-sr-only">: {stepStateLabels[item.state].toLowerCase()}</span></li>)}</ol></div>
         <div className="live-foot">
           <p>{facts.join(' · ')}</p>
@@ -630,15 +716,17 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
             {documentError && <div className="prep-load-error" role="alert"><span>{documentError}</span><button className="btn btn-secondary" type="button" disabled={!!documentBusy || removalBlocked} onClick={() => void checkDocument()}>Refresh dataset</button></div>}
             <div className="catalog-table-wrap prep-table-wrap"><table className="catalog-table prep-table ds-table">
               <caption className="prep-sr-only">Documents in {dataset.name}</caption>
-              <thead><tr><th scope="col">Source documents ({docRows.length})</th><th scope="col">Pages</th><th scope="col">Records</th><th scope="col" className="prep-row-action">Actions</th></tr></thead>
+              <thead><tr><th scope="col">Source documents ({documentCount})</th><th scope="col">Pages</th><th scope="col">Records</th><th scope="col" className="prep-row-action">Actions</th></tr></thead>
               <tbody>
                 {docRows.map((doc) => <tr key={doc.id} className={doc.note ? 'ds-this-run' : undefined}>
                   <td><span className="prep-main">{doc.name}</span></td>
-                  <td data-label="Pages">{pages(doc.page_start, doc.page_end)}</td>
+                  <td data-label="Pages">{grouped && doc.note === 'adding' ? '—' : pages(doc.page_start, doc.page_end)}</td>
                   <td data-label="Records">{doc.record_count < 0 ? '—' : doc.record_count}</td>
                   <td data-label="Actions"><div className="ds-document-actions">
                     {doc.note === 'added' ? <span className="ds-tag">Added by this run</span> : doc.note === 'adding' ? <span className="ds-tag ds-tag-pending">Being added by this run</span> : null}
-                    {!active(run) && latestDocumentID && doc.id !== latestDocumentID && latestDataset?.documents.some((item) => item.id === doc.id) && <button className="btn btn-danger ds-remove" type="button" aria-label={`Remove ${doc.name} from dataset`} disabled={!!documentBusy || removalBlocked} onClick={() => void checkDocument(doc.id)}>Remove</button>}
+                    {active(run) && doc.id === run.extend_document_id ? <span className="ds-tag ds-tag-pending">Adding records</span>
+                      : doc.note !== 'adding' && latestDataset && latestDataset.version === contents?.version && <GenerateMore dataset={latestDataset} doc={doc} />}
+                    {!active(run) && latestPublication && publication(doc) !== latestPublication && latestDataset?.documents.some((item) => item.id === doc.id) && <button className="btn btn-danger ds-remove" type="button" aria-label={`Remove ${doc.name} from dataset`} disabled={!!documentBusy || removalBlocked} onClick={() => void checkDocument(doc.id)}>Remove</button>}
                   </div></td>
                 </tr>)}
                 {!docRows.length && <tr><td colSpan={4}><div className="empty-state"><h3>No documents yet</h3><p>Add documents to build this dataset.</p></div></td></tr>}
@@ -657,7 +745,7 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
               </div>
             </div>}
           </dialog>
-          {shownTab === 'trainings' && <DatasetTrainings runs={trainings.runs} error={trainings.error} loading={trainings.loading} trainPath={trainPath} trainingReady={!!trainVersion && !!(ready ? versionReady : dataset?.training_ready)} onDeleted={trainings.refresh} />}
+          {shownTab === 'trainings' && <DatasetTrainings runs={trainings.runs} error={trainings.error} loading={trainings.loading} trainPath={trainingAction ? undefined : trainPath} trainingReady={!!trainVersion && !!(ready ? versionReady : dataset?.training_ready)} onDeleted={trainings.refresh} />}
           {shownTab === 'steps' && <ol className="run-timeline">{tl.map((item, at) => <li key={item.name} className={`run-step run-step-${item.state} fine-step-${item.state === 'stopped' ? 'failed' : item.state === 'review' || item.state === 'paused' ? 'running' : item.state}`}>
             <span className="fine-step-marker" aria-hidden="true">{item.state === 'pending' ? at + 1 : stepGlyphs[item.state]}</span>
             <div className="run-step-body"><div className="run-step-title"><strong>{item.label}</strong><span className="run-step-state">{stepStateLabels[item.state]}</span></div><span className="prep-sub">{stepDetail(run, item)}</span></div>
@@ -666,7 +754,9 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
             {!settings && <p className="prep-copy">Settings are shown while the preparation worker is reachable.</p>}
             <dl className="prep-facts prep-run-facts">{([
               ['Dataset', datasetName(run)], ['Base version', run.base_version ? `Version ${run.base_version}` : '—'], ['Saved version', run.prepared_dataset_version ? `Version ${run.prepared_dataset_version}` : 'Nothing saved'], ['Source document', run.source_document ?? '—'],
-              ...(settings ? [['Page range', settings.page_start ? `Pages ${settings.page_start}–${settings.page_end}` : 'Entire document'], ['Record limit', settings.max_questions || 'Unlimited'], ['Preparation model', settings.model], ['Goal', goalLabel(settings.goal)]] : []),
+              ...(settings && !grouped ? [['Page range', settings.page_start ? `Pages ${settings.page_start}–${settings.page_end}` : 'Entire document']] : []),
+              ...(settings?.time_limit_minutes ? [['Processing time', `${settings.time_limit_minutes} min per interval`]] : []),
+              ...(settings ? [['Record goal', settings.max_questions || 'No goal'], ['Preparation model', settings.model], ['Goal', goalLabel(settings.goal)]] : []),
               ...(run.preview?.records.length ? [['Preview examples', <button id="prep-view-preview" className="prep-inline-link" type="button" onClick={() => setReview(true)}>View {examples(run.preview.records.length)}</button>]] : []),
               ['Date created', date(run.started_at)], ['Updated', date(run.updated_at)], ['Run ID', `${run.workflow_id} · ${run.run_id}`],
             ] as [string, React.ReactNode][]).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}

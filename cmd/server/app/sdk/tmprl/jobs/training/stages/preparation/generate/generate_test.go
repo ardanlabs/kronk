@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/preparation"
 	"github.com/ardanlabs/kronk/cmd/server/app/sdk/tmprl/jobs/training/stages/preparation/extract"
@@ -709,15 +710,17 @@ func TestDocumentQuestionCap(t *testing.T) {
 		base           int
 		baseValidation int
 		baseTest       int
+		wantFromBase   int
 		reject         bool
 		rejectVariant  bool
 		variants       bool
 	}{
 		{name: "3", limit: 3, want: 3}, {name: "19", limit: 19, want: 19}, {name: "20", limit: 20, want: 44, evaluation: 24}, {name: "21", limit: 21, want: 45, evaluation: 24}, {name: "43", limit: 43, want: 67, evaluation: 24},
 		{name: "44", limit: 44, want: 68, evaluation: 24}, {name: "50", limit: 50, want: 74, evaluation: 24}, {name: "60", limit: 60, want: 84, evaluation: 24}, {name: "0", want: 104, evaluation: 24},
-		{name: "dataset", limit: 6, want: 30, evaluation: 24, base: 52},
+		{name: "dataset", limit: 6, want: 30, evaluation: 24, base: 52, wantFromBase: 12},
+		{name: "large extension preserves old test", limit: 20, want: 44, evaluation: 24, base: 52, wantFromBase: 1},
 		{name: "dataset missing evaluation only", limit: 6, want: 14, evaluation: 8, base: 52, baseValidation: 6, baseTest: 10},
-		{name: "dataset complete evaluation", limit: 6, want: 6, base: 52, baseValidation: 8, baseTest: 16},
+		{name: "dataset complete evaluation", limit: 6, want: 8, evaluation: 2, base: 52, baseValidation: 8, baseTest: 16},
 		{name: "rejected", limit: 20, want: 44, evaluation: 24, reject: true},
 		{name: "rejected variant preserves evaluation", limit: 50, want: 74, evaluation: 24, rejectVariant: true},
 		{name: "retained variants preserve evaluation", limit: 50, want: 74, evaluation: 24, variants: true},
@@ -845,10 +848,23 @@ func TestDocumentQuestionCap(t *testing.T) {
 					t.Fatalf("rejected record was saved: %q", r.Prompt)
 				}
 			}
-			// Six run records cover 6 validation and 6 test questions; the rest
-			// reword the dataset's earlier records.
-			if fromBase != max(0, test.evaluation-12) && test.base > 0 || test.base == 0 && fromBase != 0 {
-				t.Fatalf("%d evaluation questions reword earlier dataset records", fromBase)
+			if fromBase != test.wantFromBase {
+				t.Fatalf("%d evaluation questions reword earlier dataset records, want %d", fromBase, test.wantFromBase)
+			}
+			if test.base > 0 {
+				dataset, err := training.Split(slices.Concat(input.Preparation.DatasetRecords, got.Records))
+				if err != nil {
+					t.Fatal(err)
+				}
+				old := 0
+				for _, r := range dataset.Test {
+					if baseFacts[r.FactID] {
+						old++
+					}
+				}
+				if old == 0 || old == len(dataset.Test) {
+					t.Fatalf("expected both earlier and new facts in protected tests, got %d earlier of %d", old, len(dataset.Test))
+				}
 			}
 			if test.reject && got.Verified != len(got.Records) {
 				t.Fatalf("verified %d of %d records", got.Verified, len(got.Records))
@@ -1561,6 +1577,40 @@ func TestGenerationInvalidLastReply(t *testing.T) {
 	})
 }
 
+func TestProcessingDeadlinePreservesRetries(t *testing.T) {
+	input, initial := generationInput(t)
+	model := completionFunc(func(ctx context.Context, _ providers.CompletionRequest) (providers.Completion, error) {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Fatal("missing provider deadline")
+		}
+		<-ctx.Done()
+		return providers.Completion{}, ctx.Err()
+	})
+	input.Preparation.Completer = model
+	// More planned stops than the request retry limit must still leave the
+	// original batch and its corrective attempts available after a restart.
+	const interval = 5 * time.Millisecond
+	for i := range 4 {
+		b, err := preparation.OpenBudget(input.Workspace, interval, i == 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b.Used != time.Duration(i)*interval {
+			t.Fatalf("lost processing time: %v", b.Used)
+		}
+		b.Limit = b.Used + interval
+		input.Preparation.Budget = b
+		if _, err := (generate.Step{}).Execute(t.Context(), input); !errors.Is(err, preparation.ErrTimeLimit) {
+			t.Fatalf("expiry %d: %v", i, err)
+		}
+		reopen(t, &input)
+		got := savedState(t, input)
+		if got.Next != initial.Next || got.GenerationAttempts != initial.GenerationAttempts || !slices.Equal(got.Records, initial.Records) || got.Result.ProcessingTime != time.Duration(i+1)*interval {
+			t.Fatalf("expiry %d consumed a retry or changed progress: next=%d attempts=%d time=%v", i, got.Next, got.GenerationAttempts, got.Result.ProcessingTime)
+		}
+	}
+}
+
 func TestGenerationFailuresPreserveCheckpoint(t *testing.T) {
 	providerError := errors.New("provider unavailable")
 	for _, name := range []string{"provider", "canceled before call", "canceled duplicate", "canceled malformed", "canceled success", "write rejected", "write invalid", "write accepted"} {
@@ -1640,7 +1690,14 @@ func TestGenerationFailuresPreserveCheckpoint(t *testing.T) {
 			if calls == 1 {
 				pending.GenerationAttempts++
 			}
-			if got := savedState(t, input); !reflect.DeepEqual(got, pending) {
+			got := savedState(t, input)
+			if name == "provider" {
+				if got.Result.ProcessingTime <= pending.Result.ProcessingTime {
+					t.Fatal("failed provider request did not count toward processing time")
+				}
+				pending.Result.ProcessingTime = got.Result.ProcessingTime
+			}
+			if !reflect.DeepEqual(got, pending) {
 				t.Fatalf("failure must preserve progress and consume only its reservation: got %+v; want %+v", got, pending)
 			}
 		})

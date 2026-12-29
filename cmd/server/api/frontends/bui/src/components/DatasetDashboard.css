@@ -11,8 +11,23 @@
 .dash-done-mark { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 40px; height: 40px; border-radius: 50%; background: var(--color-success-dark); color: #fff; font-size: 20px; font-weight: 700; }
 .dash-training-source { margin-bottom: 16px; }
 .dash-training-source h3 { margin: 4px 0 6px; }
-.dash-train-link { display: block; margin-top: 4px; font-size: 13px; font-weight: 600; }
+.dash-table td:first-child { overflow-wrap: anywhere; }
+.dash-table td:nth-child(4) { font-variant-numeric: tabular-nums; }
+.dash-work, .dash-train-link { display: block; width: fit-content; color: var(--color-link); font-size: 13px; font-weight: 500; line-height: 1.6; text-underline-offset: 3px; }
+.dash-attempt { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.dash-attempt .run-delete-trigger { min-height: 26px; padding: 3px 8px; font-size: 12px; }
+.dash-history { margin-top: 5px; font-size: 12px; color: var(--color-gray-600); }
+.dash-history summary { width: fit-content; cursor: pointer; }
+.dash-history[open] > :not(summary) { padding: 4px 0 4px 10px; border-left: 2px solid var(--color-gray-200); }
+.dash-table :is(summary, a, button):focus-visible { outline: 2px solid var(--color-link); outline-offset: 2px; }
+@media (min-width: 1001px) {
+  .dash-table td:first-child { width: 24%; }
+  .dash-table .run-row-actions { flex-wrap: nowrap; }
+  .dash-table .run-row-actions > .btn { min-height: 30px; padding: 5px 10px; }
+}
 @media (max-width: 1000px) {
+  .dash-table .run-row-actions { justify-content: flex-start; }
+  .dash-history summary, .dash-work, .dash-train-link { padding-block: 6px; }
   .dash-table thead { position: static; width: auto; height: auto; overflow: visible; clip-path: none; display: block; }
   .dash-table thead tr { display: flex; flex-wrap: wrap; gap: 16px; }
   .dash-table thead th { display: none; }

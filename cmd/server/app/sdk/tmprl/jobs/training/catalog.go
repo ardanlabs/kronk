@@ -416,6 +416,7 @@ func (j *Job) resumeDeletion(ctx context.Context, operation moxiedb.Deletion) (r
 // present in a failed run's recorded error, retained for Technical details.
 type CatalogObservation struct {
 	State           State `json:"state"`
+	SourceCount     int   `json:"source_count,omitzero"`
 	Prepared        bool  `json:"prepared"`
 	RecordCount     int   `json:"record_count"`
 	TrainingRecords *int  `json:"training_records,omitzero"`
@@ -606,6 +607,9 @@ func (j *Job) observe(ctx context.Context, a moxiedb.Attempt, run tmprl.Run[Requ
 	state := Describe(run)
 	state.Issues = j.runIssues(run)
 	projection := CatalogObservation{State: state, NotCompared: run.Artifacts.Training.NotCompared}
+	if prepare := run.Request.Prepare; prepare != nil {
+		projection.SourceCount = 1 + len(prepare.AdditionalSources)
+	}
 	if output := run.Artifacts.Preparation; output != nil {
 		projection.Prepared = run.Request.Prepare != nil && output.DatasetID == run.Request.Prepare.DatasetID && output.RecordsPath != ""
 		projection.RecordCount, projection.TrainingReady = output.RecordCount, output.TrainingReady

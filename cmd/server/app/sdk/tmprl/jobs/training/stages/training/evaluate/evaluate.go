@@ -34,10 +34,15 @@ func Run(ctx context.Context, workspace *os.Root, trainer training.Trainer, job 
 	if err := train.CopyArtifact(ctx, private, "candidate.gguf", file); err != nil {
 		return training.Artifacts{}, err
 	}
+	report := EvaluationReport{Total: len(job.Dataset.Test)}
+	if job.CompareVersion > 0 {
+		report.CompareVersion = job.CompareVersion
+	}
 	// A dataset without test questions trains without the comparison; a report
 	// with no answers records that the adapter was not checked.
 	if len(job.Dataset.Test) == 0 {
-		if err := tmprl.WriteJSON(workspace, "evaluation.json", EvaluationReport{Accepted: true}); err != nil {
+		report.Accepted = true
+		if err := tmprl.WriteJSON(workspace, "evaluation.json", report); err != nil {
 			return training.Artifacts{}, err
 		}
 		return training.Artifacts{Report: filepath.Join(workspace.Name(), "evaluation.json"), Accepted: true, NotCompared: true}, nil
@@ -60,10 +65,15 @@ func Run(ctx context.Context, workspace *os.Root, trainer training.Trainer, job 
 	if len(base) != len(job.Dataset.Test) || len(adapted) != len(base) {
 		return training.Artifacts{}, training.InvalidOutput("evaluate")
 	}
-	report := EvaluationReport{Total: len(base)}
 	empty := 0
 	for i, record := range job.Dataset.Test {
 		adapterPassed := passes(record.Prompt, adapted[i], record.Target)
+		if report.CompareVersion > 0 && !job.PreviousFacts[record.FactID] {
+			report.NewTotal++
+			if adapterPassed {
+				report.NewCorrect++
+			}
+		}
 		report.Answers = append(report.Answers, EvaluationAnswer{Prompt: record.Prompt, Expected: record.Target, BaseAnswer: base[i], AdapterAnswer: adapted[i], AdapterPassed: new(adapterPassed)})
 		if passes(record.Prompt, base[i], record.Target) {
 			report.BaseCorrect++
@@ -97,66 +107,69 @@ func Run(ctx context.Context, workspace *os.Root, trainer training.Trainer, job 
 
 // passes reports whether answer gives target's answer to prompt. It passes when
 // it covers at least 70% of target's content words with a word F1 of at least
-// 0.6, or when it is a short answer made only of target's words. It fails when
-// it repeats itself more than target does or conflicts with a number, address,
-// or name that prompt asks for.
+// 0.6, or when it gives the answer without repeating the question. Neither
+// route can override a conflicting fact or excessive repetition.
 func passes(prompt, answer, target string) bool {
 	expected, actual := answerTokens(target), answerTokens(answer)
-	if repetition(actual) > repetition(expected)+.1 || conflicts(prompt, answer, target) {
+	if repetition(actual) > repetition(expected)+.1 || conflictingValues(prompt, answer, target) {
+		return false
+	}
+	expectedContent, actualContent := contentTokens(expected), contentTokens(actual)
+	question := contentTokens(answerTokens(prompt))
+	want := tokensNotIn(expectedContent, question)
+	got := tokensNotIn(actualContent, question)
+	shared := tokenOverlap(want, got)
+	if len(want) > 0 && shared == 0 {
+		return false
+	}
+	if shared < len(want) && shared < len(got) && asks(prompt, "who ", "whose ", " name", "which routine", "which function", "which method", "which call", "which host", "email", "url", "address", " called") {
+		return false
+	}
+	// A table-of-contents entry can reach the overlap threshold from the
+	// chapter and page alone, even when the title is incomplete.
+	if asks(prompt, "chapter") && asks(prompt, "page") && shared < len(want) {
 		return false
 	}
 	overlap := tokenOverlap(expected, actual)
 	f1 := harmonicMean(fraction(overlap, len(actual)), fraction(overlap, len(expected)))
-	expectedContent, actualContent := contentTokens(expected), contentTokens(actual)
 	if f1 >= .6 && fraction(tokenOverlap(expectedContent, actualContent), len(expectedContent)) >= .7 {
 		return true
 	}
-	return conciseAnswer(prompt, expectedContent, actualContent)
-}
 
-// conciseAnswer accepts at most three content words, all from the expected
-// answer and not all from the question. A short expected answer's numbers must
-// all be present.
-func conciseAnswer(prompt string, expected, actual []string) bool {
-	if len(actual) == 0 || len(actual) > 3 || tokenOverlap(expected, actual) != len(actual) {
-		return false
-	}
-	if tokenOverlap(contentTokens(answerTokens(prompt)), actual) == len(actual) {
-		return false
-	}
-	if len(expected) <= 8 {
-		for _, token := range expected {
-			if strings.ContainsFunc(token, unicode.IsDigit) && !slices.Contains(actual, token) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-var concreteAnswer = regexp.MustCompile(`(?i)(?:https?://|www\.)\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b\d+(?:\.\d+)?(?:%|[a-z]+)?\b`)
-
-// conflicts reports an answer that leaves out a number a "how many" question
-// needs, names an address the expected answer does not, or gives a different
-// name than a "who" or "which" question needs.
-func conflicts(prompt, answer, target string) bool {
-	expected := concreteAnswer.FindAllString(strings.ToLower(target), -1)
-	actual := concreteAnswer.FindAllString(strings.ToLower(answer), -1)
-	if asks(prompt, "how many", "how much", "how long", "percent", "duration", "email", "url", "address", "line ") && !isSubset(expected, actual) {
+	// A bare web or email address is complete when it is the only concrete
+	// value requested. The value itself was checked before word scoring.
+	if contactAddress.MatchString(strings.TrimSpace(answer)) {
 		return true
 	}
-	for _, value := range actual {
-		if (strings.Contains(value, "@") || strings.Contains(value, "://")) && !slices.Contains(expected, value) {
-			return true
-		}
+
+	// A short answer may omit the question's wording, not arbitrary parts
+	// of the answer (for example, one of two authors).
+	return len(got) > 0 && len(got) <= 3 && shared == len(got) && shared == len(want)
+}
+
+const addressPattern = `(?:https?://|www\.)\S+|[\w.+-]+@[\w.-]+\.[a-z]{2,}`
+
+var contactAddress = regexp.MustCompile(`(?i)^(?:` + addressPattern + `)[.,;:!?]?$`)
+var concreteAnswer = regexp.MustCompile(`(?i)` + addressPattern + `|\b\d+(?:\.\d+)?(?:[a-z]+\b|%|\b)`)
+
+// Compare numbers and addresses independently of wording. A leading chapter
+// number supplied by the question is optional, but must not double as the
+// page number when both are the same.
+func conflictingValues(prompt, answer, target string) bool {
+	expected, actual := concreteValues(target), concreteValues(answer)
+	if len(expected) == len(actual)+1 && len(expected) > 1 && asks(prompt, "chapter") && slices.Contains(concreteValues(prompt), expected[0]) &&
+		strings.HasPrefix(strings.TrimSpace(target), expected[0]) && !strings.HasPrefix(strings.TrimSpace(answer), expected[0]) {
+		expected = expected[1:]
 	}
-	if !asks(prompt, "who ", "whose ", " name", "which routine", "which function", "which method", "which call", "which host", "email", "url", "address", " called") {
-		return false
+	return len(expected) != len(actual) || tokenOverlap(expected, actual) != len(expected)
+}
+
+func concreteValues(text string) []string {
+	values := concreteAnswer.FindAllString(strings.ToLower(text), -1)
+	for i, value := range values {
+		values[i] = strings.TrimRight(value, ".,;:!?)]>")
 	}
-	question := contentTokens(answerTokens(prompt))
-	want := tokensNotIn(contentTokens(answerTokens(target)), question)
-	got := tokensNotIn(contentTokens(answerTokens(answer)), question)
-	return tokenOverlap(want, got) < len(want) && tokenOverlap(want, got) < len(got)
+	return values
 }
 
 func asks(prompt string, phrases ...string) bool {
@@ -164,16 +177,12 @@ func asks(prompt string, phrases ...string) bool {
 	return slices.ContainsFunc(phrases, func(phrase string) bool { return strings.Contains(prompt, phrase) })
 }
 
-func isSubset(expected, actual []string) bool {
-	return !slices.ContainsFunc(expected, func(value string) bool { return !slices.Contains(actual, value) })
-}
-
 func tokensNotIn(tokens, excluded []string) []string {
 	return slices.DeleteFunc(slices.Clone(tokens), func(token string) bool { return slices.Contains(excluded, token) })
 }
 
 func answerTokens(text string) []string {
-	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return unicode.IsSpace(r) || unicode.IsPunct(r) })
+	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.Is(unicode.So, r) })
 }
 
 var stopWords = map[string]bool{

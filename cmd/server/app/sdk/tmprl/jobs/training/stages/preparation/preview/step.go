@@ -72,7 +72,17 @@ func (Step) Execute(ctx context.Context, input preparation.StepContext) (tmprl.S
 	}
 
 	if !state.Generated {
-		units, exclusions, err := Units(document, resources.Input.Request.Goal, resources.Input.Request.PreviewRecords)
+		var units []preparation.SourceUnit
+		var exclusions []preparation.SourceExclusion
+		if len(resources.AdditionalSources) > 0 {
+			full, _, loadErr := checkpoint.Load(ctx, input, false)
+			if loadErr != nil {
+				return tmprl.StepResult[preparation.Artifacts]{}, loadErr
+			}
+			units, exclusions = full.Units, full.Result.Exclusions
+		} else {
+			units, exclusions, err = Units(document, resources.Input.Request.Goal, resources.Input.Request.PreviewRecords)
+		}
 		if err != nil {
 			return tmprl.StepResult[preparation.Artifacts]{}, err
 		}

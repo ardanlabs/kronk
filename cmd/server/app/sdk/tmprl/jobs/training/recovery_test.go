@@ -594,55 +594,73 @@ func TestRecoveryCrashMatrix(t *testing.T) {
 		h.finish(ctx, e, 12)
 	})
 
-	t.Run("dataset file written before catalog commit", func(t *testing.T) {
-		h := newRecoveryHarness(t)
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-		defer cancel()
-		// Block completion of the initial catalog row after the snapshot file
-		// is written. The update trigger waits for the parent's advisory lock.
-		lock, err := h.setup.Conn(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer lock.Close()
-		if _, err := lock.ExecContext(ctx, "SELECT pg_advisory_lock(3303)"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := h.setup.ExecContext(ctx, `CREATE FUNCTION hold_publication() RETURNS trigger LANGUAGE plpgsql AS $$
+	for _, action := range []string{"dataset file written before catalog commit", "pause during final save"} {
+		t.Run(action, func(t *testing.T) {
+			h := newRecoveryHarness(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+			defer cancel()
+			// Block completion of the initial catalog row after the snapshot file
+			// is written. The update trigger waits for the parent's advisory lock.
+			lock, err := h.setup.Conn(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Close()
+			if _, err := lock.ExecContext(ctx, "SELECT pg_advisory_lock(3303)"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.setup.ExecContext(ctx, `CREATE FUNCTION hold_publication() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN PERFORM pg_advisory_xact_lock(3303); RETURN NEW; END $$;
 CREATE TRIGGER hold_publication BEFORE UPDATE ON dataset_versions FOR EACH ROW WHEN (NEW.version = 1) EXECUTE FUNCTION hold_publication();`); err != nil {
-			t.Fatal(err)
-		}
-		h.start(ctx)
-		e := h.submit(ctx, "publish", 12)
-		h.review(ctx, e)
-		h.waitFor(ctx, "snapshot written, catalog update blocked", func() bool {
-			pending, err := h.db.PendingPublications(ctx)
-			if err != nil || len(pending) != 1 {
-				return false
+				t.Fatal(err)
 			}
-			info, err := h.j.Datasets().Inspect(ctx, pending[0].DatasetID, 1)
-			return err == nil && info.ReplacesSHA256 != "" && info.Dataset.RecordCount == 12
+			h.start(ctx)
+			e := h.submit(ctx, "publish", 12)
+			h.review(ctx, e)
+			h.waitFor(ctx, "snapshot written, catalog update blocked", func() bool {
+				pending, err := h.db.PendingPublications(ctx)
+				if err != nil || len(pending) != 1 {
+					return false
+				}
+				info, err := h.j.Datasets().Inspect(ctx, pending[0].DatasetID, 1)
+				return err == nil && info.ReplacesSHA256 != "" && info.Dataset.RecordCount == 12
+			})
+			if action == "pause during final save" {
+				// Deliver the control directly to Temporal while the writer holds
+				// the dataset lock, simulating a Stop already in flight.
+				if _, err := h.j.Jobs().Control(ctx, e, tmprl.ControlRequest{RequestID: "late-pause", Action: "pause"}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := lock.ExecContext(ctx, "SELECT pg_advisory_unlock(3303)"); err != nil {
+					t.Fatal(err)
+				}
+				run := awaitStatus(t, ctx, h.j, e, func(s job.State) bool { return s.Status.Terminal() || s.Status == tmprl.StatusPaused })
+				if run.Status != tmprl.StatusCompleted {
+					t.Fatalf("saved preparation still requires Resume: %s", run.Status)
+				}
+				h.finish(ctx, e, 12)
+				return
+			}
+			h.kill()
+			if versions, err := h.db.ListVersions(ctx, pendingDataset(t, ctx, h.db)); err != nil || len(versions) != 1 || versions[0].RecordCount != 0 {
+				t.Fatalf("crashed publication reached the catalog: %+v %v", versions, err)
+			}
+			if _, err := lock.ExecContext(ctx, "SELECT pg_advisory_unlock(3303)"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.setup.ExecContext(ctx, "DROP TRIGGER hold_publication ON dataset_versions"); err != nil {
+				t.Fatal(err)
+			}
+			// The killed worker's catalog transaction rolled back; its snapshot
+			// file and pending publication remain. The retried step reconciles the
+			// same publication once.
+			h.start(ctx)
+			h.finish(ctx, e, 12)
+			if pending, err := h.db.PendingPublications(ctx); err != nil || len(pending) != 0 {
+				t.Fatalf("publication left pending: %+v %v", pending, err)
+			}
 		})
-		h.kill()
-		if versions, err := h.db.ListVersions(ctx, pendingDataset(t, ctx, h.db)); err != nil || len(versions) != 1 || versions[0].RecordCount != 0 {
-			t.Fatalf("crashed publication reached the catalog: %+v %v", versions, err)
-		}
-		if _, err := lock.ExecContext(ctx, "SELECT pg_advisory_unlock(3303)"); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := h.setup.ExecContext(ctx, "DROP TRIGGER hold_publication ON dataset_versions"); err != nil {
-			t.Fatal(err)
-		}
-		// The killed worker's catalog transaction rolled back; its snapshot
-		// file and pending publication remain. The retried step reconciles the
-		// same publication once.
-		h.start(ctx)
-		h.finish(ctx, e, 12)
-		if pending, err := h.db.PendingPublications(ctx); err != nil || len(pending) != 0 {
-			t.Fatalf("publication left pending: %+v %v", pending, err)
-		}
-	})
+	}
 
 	t.Run("stop just before crash", func(t *testing.T) {
 		h := newRecoveryHarness(t)

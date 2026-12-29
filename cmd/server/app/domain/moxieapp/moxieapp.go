@@ -140,6 +140,23 @@ func (a *app) getDataset(ctx context.Context, r *http.Request) web.Encoder {
 	return toAppDataset(dataset)
 }
 
+func (a *app) documentSource(ctx context.Context, r *http.Request) web.Encoder {
+	web.GetWriter(ctx).Header().Set("Cache-Control", "no-store")
+	version, err := strconv.Atoi(r.URL.Query().Get("base_version"))
+	if err != nil || version < 1 {
+		return errs.Errorf(errs.InvalidArgument, "base_version must be a positive integer")
+	}
+	info, file, err := a.training.DocumentSource(ctx, r.PathValue("dataset_id"), version, r.PathValue("document_id"))
+	if err != nil {
+		return toAppError(err)
+	}
+	result := DocumentSource{SHA256: info.SHA256, Model: info.Model, Goal: info.Goal}
+	if file != nil {
+		result.Upload = new(Upload(*file))
+	}
+	return result
+}
+
 func (a *app) removeDocument(ctx context.Context, r *http.Request) web.Encoder {
 	version, err := strconv.Atoi(r.URL.Query().Get("base_version"))
 	if err != nil || version < 1 {
@@ -280,6 +297,30 @@ func (a *app) create(ctx context.Context, r *http.Request) web.Encoder {
 	return toAppRun(run)
 }
 
+func (a *app) recoverExtraction(ctx context.Context, r *http.Request) web.Encoder {
+	execution := tmprl.Execution{WorkflowID: r.PathValue("workflow_id"), RunID: r.PathValue("run_id")}
+	if err := execution.Validate(); err != nil {
+		return errs.New(errs.InvalidArgument, err)
+	}
+	action := r.PathValue("action")
+	if action != "retry" && action != "skip" {
+		return errs.Errorf(errs.InvalidArgument, "expected retry or skip")
+	}
+	failed, err := a.datasets.GetRun(ctx, execution)
+	if err != nil {
+		return toAppError(err)
+	}
+	request, err := failed.RecoverExtraction(action == "skip")
+	if err != nil {
+		return toAppError(err)
+	}
+	run, err := a.datasets.StartRun(ctx, request)
+	if err != nil {
+		return toAppError(err)
+	}
+	return toAppRun(run)
+}
+
 func (a *app) continuePreview(ctx context.Context, r *http.Request) web.Encoder {
 	execution := tmprl.Execution{WorkflowID: r.PathValue("workflow_id"), RunID: r.PathValue("run_id")}
 	if err := execution.Validate(); err != nil {
@@ -307,6 +348,17 @@ func (a *app) pausePreparation(ctx context.Context, r *http.Request) web.Encoder
 
 func (a *app) continuePreparation(ctx context.Context, r *http.Request) web.Encoder {
 	return a.runControl(ctx, r, "preparation", "resume")
+}
+
+func (a *app) finishPreparation(ctx context.Context, r *http.Request) web.Encoder {
+	execution := tmprl.Execution{WorkflowID: r.PathValue("workflow_id"), RunID: r.PathValue("run_id")}
+	if err := execution.Validate(); err != nil {
+		return errs.New(errs.InvalidArgument, err)
+	}
+	if err := a.training.FinishPreparation(ctx, execution); err != nil {
+		return toAppError(err)
+	}
+	return web.NewNoResponse()
 }
 
 func (a *app) pauseTraining(ctx context.Context, r *http.Request) web.Encoder {

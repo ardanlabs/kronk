@@ -432,7 +432,7 @@ func TestUnits(t *testing.T) {
 			exclusions: 3,
 		},
 		{name: "zero count", markdown: passages[0], goal: preparation.GoalQuestionAnswer, count: 0, wantError: true, wantInvalid: true},
-		{name: "excess count", markdown: passages[0], goal: preparation.GoalQuestionAnswer, count: 6, wantError: true, wantInvalid: true},
+		{name: "excess count", markdown: passages[0], goal: preparation.GoalQuestionAnswer, count: 21, wantError: true, wantInvalid: true},
 		{name: "no numeric evidence", markdown: passages[0], goal: preparation.GoalNumericPrediction, count: 1, exclusions: 1},
 		{name: "empty source", goal: preparation.GoalQuestionAnswer, count: 1},
 	} {
@@ -991,7 +991,7 @@ func TestPreviewRejectsInput(t *testing.T) {
 				input.Preparation.Input.Request.PreviewRecords = 0
 				want = preparation.ErrInvalidArgument
 			case "excess count":
-				input.Preparation.Input.Request.PreviewRecords = 6
+				input.Preparation.Input.Request.PreviewRecords = 21
 				want = preparation.ErrInvalidArgument
 			case "accepted examples":
 				input.Preparation.Input.Request.ReviewedRecords = []training.Record{{Prompt: "Accepted?"}}
@@ -1133,8 +1133,9 @@ func TestValidateReviewRejectsInvalidSubmissions(t *testing.T) {
 			case "empty preview":
 				saved.Preview = nil
 			case "large preview":
-				saved.Preview = append(saved.Preview, records...)
-				saved.Preview = append(saved.Preview, records...)
+				for len(saved.Preview) <= 20 {
+					saved.Preview = append(saved.Preview, records...)
+				}
 				records = append([]training.Record(nil), saved.Preview...)
 			case "training ready":
 				saved.TrainingReady = true

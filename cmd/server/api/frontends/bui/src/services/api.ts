@@ -1302,12 +1302,22 @@ class ApiService {
     return this.request(`/training/datasets/${encodeURIComponent(datasetID)}/instructions`, { method: 'PUT', body: JSON.stringify({ instructions }) });
   }
 
+  async trainingDatasets(signal?: AbortSignal): Promise<{ datasets: PreparationDataset[] }> {
+    return this.request('/training/datasets', { signal, cache: 'no-store' });
+  }
+
   async createPreparationDataset(name: string, requestID: string): Promise<PreparationDataset> {
     return this.request('/training/datasets', { method: 'POST', body: JSON.stringify({ name, request_id: requestID }) });
   }
 
   async preparationDataset(id: string, signal?: AbortSignal, version?: number): Promise<PreparationDataset> {
-    return this.request(`/training/datasets/${encodeURIComponent(id)}${version ? `?version=${version}` : ''}`, { signal, cache: 'no-store' });
+    const query = new URLSearchParams();
+    if (version) query.set('version', String(version));
+    return this.request(`/training/datasets/${encodeURIComponent(id)}${query.size ? `?${query}` : ''}`, { signal, cache: 'no-store' });
+  }
+
+  async preparationSource(id: string, documentID: string, baseVersion: number, signal: AbortSignal): Promise<{ sha256: string; upload?: TrainingUpload; model?: string; goal?: string }> {
+    return this.request(`/training/datasets/${encodeURIComponent(id)}/documents/${encodeURIComponent(documentID)}/source?base_version=${baseVersion}`, { signal, cache: 'no-store' });
   }
 
   async removePreparationDocument(id: string, documentID: string, baseVersion: number): Promise<PreparationDataset> {
@@ -1333,6 +1343,12 @@ class ApiService {
     return this.request<TrainingRun>('/training/runs', {
       method: 'POST',
       body: JSON.stringify(request),
+    });
+  }
+
+  async recoverExtraction(run: TrainingRun, action: 'retry' | 'skip'): Promise<TrainingRun> {
+    return this.request(`/training/runs/${encodeURIComponent(run.workflow_id)}/${encodeURIComponent(run.run_id)}/extraction/${action}`, {
+      method: 'POST', signal: AbortSignal.timeout(30_000),
     });
   }
 
@@ -1393,6 +1409,12 @@ class ApiService {
       method: 'POST',
       body: JSON.stringify(control),
       signal: AbortSignal.timeout(30_000),
+    });
+  }
+
+  async finishPreparation(run: TrainingRun): Promise<void> {
+    return this.request<void>(`/training/runs/${encodeURIComponent(run.workflow_id)}/${encodeURIComponent(run.run_id)}/preparation/finish`, {
+      method: 'POST', signal: AbortSignal.timeout(30_000),
     });
   }
 

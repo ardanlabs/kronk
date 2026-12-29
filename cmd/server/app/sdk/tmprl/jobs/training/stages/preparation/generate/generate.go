@@ -91,7 +91,7 @@ func Run(ctx context.Context, completer preparation.ModelCompleter, input prepar
 	request := input.Request
 	passageLimit, limitText := 3, "three"
 	if input.Kind == preparation.PreparationPreview && request.PreviewRecords > passageLimit {
-		passageLimit = request.PreviewRecords
+		passageLimit = min(request.PreviewRecords, 5)
 		limitText = strconv.Itoa(passageLimit)
 	}
 

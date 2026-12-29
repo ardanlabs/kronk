@@ -1,166 +1,299 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { requestMessage, runStopState, stepLabel, trainingPath, useFineTuningRunner } from '../contexts/FineTuningRunnerContext';
+import { preparationPath, requestMessage, runStopState, stepLabel, trainingPath, trainingStepLabels, useFineTuningRunner } from '../contexts/FineTuningRunnerContext';
 import { api, ApiError } from '../services/api';
-import type { TrainingRun } from '../types';
-import { active, Badge, datasetName, date, failedStep, PreparationRunView, Progress, records, remaining, reviewable, runKey, version } from './PreparationRuns';
-import { trainingLabel, TrainingRunScreen, TrainingSetup } from './TrainingRun';
+import type { PreparationDataset, TrainingRun } from '../types';
+import { active, AddDocuments, Badge, datasetName, date, DetailTabs, failedStep, GenerateMore, PreparationRunView, records, reviewable, runKey } from './PreparationRuns';
+import { DatasetTrainings, setupPath, trainingLabel, TrainingRunScreen, TrainingSetup, useDatasetTrainings } from './TrainingRun';
 import DeleteRunButton from './DeleteRunButton';
 import './PreparationRuns.css';
 import './DatasetDashboard.css';
 
-// The Fine-Tuning dashboard lists preparation runs ten per page and opens each on its
-// own screen. A finished dataset leads on to training, which opens from that dataset.
-
 const PAGE_SIZE = 10;
-
-// StepCell says where a run is. A saved version also links to its latest training.
-function StepCell({ run, training }: { run: TrainingRun; training?: TrainingRun }) {
-  const eta = remaining(run);
-  if (run.status === 'completed' || run.status === 'needs_improvement') return run.prepared_dataset_version
-    ? <><span className="prep-main dash-done-text"><span aria-hidden="true">✓ </span>Completed</span><span className="prep-sub">{records(run.dataset_record_count)} in version {run.prepared_dataset_version} · {run.training_ready ? 'ready for training' : 'needs 20 records to train'}</span>{training && <Link className="dash-train-link" to={trainingPath(training)}>{trainingLabel(training)}</Link>}</>
-    : <><span className="prep-main">Finished</span><span className="prep-sub">No saved version</span></>;
-  if (run.status === 'failed') return <><span className="prep-main">Failed during {stepLabel(failedStep(run)?.name ?? run.step).toLowerCase()}</span><span className="prep-sub">Open for details</span></>;
-  if (run.status === 'stopped') return <><span className="prep-main">Cancelled</span><span className="prep-sub">Permanent · cannot resume</span></>;
-  if (runStopState(run)) return <><span className="prep-main">{stepLabel(run.step)}</span><span className="prep-sub">{runStopState(run) === 'stopping' ? 'Stopping… waiting for the current save' : 'Stopped · saved progress kept · can resume'}</span></>;
-  if (reviewable(run)) return <><span className="prep-main">Preview ready</span><span className="prep-sub">Your review is needed</span></>;
-  if (run.status === 'queued') return <><span className="prep-main">Waiting for a worker</span><span className="prep-sub">Not started</span></>;
-  return <><span className="prep-main">{stepLabel(run.step)}</span>{run.status === 'recovering' ? <span className="prep-sub">Resuming from saved progress</span> : <Progress run={run} />}{eta && <span className="dash-eta">{eta}</span>}</>;
-}
+const versionPath = (dataset: string, version: number) => `/fine-tuning?${new URLSearchParams({ view: 'dataset', dataset, version: String(version) })}`;
 
 export default function DatasetDashboard({ visible }: { visible: boolean }) {
   const [params] = useSearchParams();
   const run = params.get('run');
   const preparation = run && params.get('preparation');
   const training = run && params.get('training');
+  const dataset = params.get('view') === 'dataset' && params.get('dataset');
   return <div className={`fine-page prep-workspace${params.get('view') === 'train' ? ' fine-preparing' : ''}`}>
     <div className="page-header fine-page-header"><div><h2>Fine-Tuning</h2></div></div>
     {params.get('view') === 'train' ? <TrainingSetup key={params.toString()} visible={visible} />
       : training ? <TrainingRunScreen key={`${training}/${run}`} workflowID={training} runID={run} visible={visible} />
         : preparation ? <RunScreen key={`${preparation}/${run}`} workflowID={preparation} runID={run} visible={visible} />
-          : <RunList visible={visible} />}
+          : dataset ? <SavedVersion key={params.toString()} id={dataset} version={Number(params.get('version'))} visible={visible} />
+            : <DatasetList visible={visible} />}
   </div>;
 }
 
-// Load training links once for each snapshot of the dashboard.
-function useLatestTrainings(visible: boolean, revision: unknown) {
-  const [latest, setLatest] = useState<Map<string, TrainingRun>>(new Map());
+// Removing a document saves a version without creating a preparation run.
+// Never show the previous run's records or train on its snapshot instead.
+function SavedVersion({ id, version, visible }: { id: string; version: number; visible: boolean }) {
+  const [dataset, setDataset] = useState<PreparationDataset>();
+  const [current, setCurrent] = useState(false);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [tab, setTab] = useState('dataset');
+  const training = useDatasetTrainings(id, visible);
+  const trainPath = setupPath(id, version, { fromVersion: String(version) });
   useEffect(() => {
     if (!visible) return;
     const controller = new AbortController();
-    void (async () => {
-      try {
-        const page = await api.trainingRuns('', controller.signal, '', { mode: 'training', pageSize: 50, order: 'newest' });
-        if (controller.signal.aborted) return;
-        const next = new Map<string, TrainingRun>();
-        for (const item of page.runs ?? []) {
-          const key = `${item.training_dataset_id}@${item.training_dataset_version}`;
-          if (item.training_dataset_id && !next.has(key)) next.set(key, item);
-        }
-        setLatest(next);
-      } catch {
-        // Training links are secondary; keep the last answer until the next refresh.
-      }
-    })();
+    setError('');
+    setCurrent(false);
+    api.preparationDataset(id, controller.signal, version).then(next => {
+      if (controller.signal.aborted) return;
+      if (next.id !== id || next.version !== version) { setError('This dataset version is no longer available.'); return; }
+      setDataset(next);
+      api.preparationDataset(id, controller.signal).then(latest => {
+        if (!controller.signal.aborted) setCurrent(latest.version === version);
+      }, () => { if (!controller.signal.aborted) setError('Could not check the latest dataset.'); });
+    }, err => {
+      if (!controller.signal.aborted) setError(requestMessage(err, 'Could not load this version.'));
+    });
     return () => controller.abort();
-  }, [visible, revision]);
-  return latest;
+  }, [id, version, visible, attempt]);
+  return <>
+    <Link className="prep-back" to="/fine-tuning">← Dashboard</Link>
+    {error ? <div className="fine-load-error" role="alert">{error} <button className="prep-inline-link" onClick={() => setAttempt(n => n + 1)}>Retry</button></div>
+      : !dataset ? <p role="status">Loading dataset…</p> : <div className="prep-detail prep-run-detail">
+      <section className="fine-panel done-card">
+        <div className="prep-done-header">
+          <div className="done-top"><span className="dash-done-mark" aria-hidden="true">✓</span><div>
+            <h3>Dataset</h3>
+            <p className="prep-dataset-version">{dataset.name} version {version}</p>
+            <p className="prep-copy">{records(dataset.training_records)}</p>
+          </div></div>
+          {dataset.training_ready && !training.loading && !training.error && !training.runs.some(active) && <Link className="btn btn-primary run-train" to={trainPath}>{training.runs.length ? 'Retrain' : 'Start training'}</Link>}
+        </div>
+        {training.error && tab !== 'trainings' && <p role="alert" className="prep-warning">{training.error} Retrying automatically.</p>}
+      </section>
+      <DetailTabs tabs={[['dataset', `Dataset (${dataset.documents.length} ${dataset.documents.length === 1 ? 'document' : 'documents'})`], ['trainings', `Training runs${training.runs.length ? ` (${training.runs.length})` : ''}`]]} shown={tab} onSelect={setTab}>
+        {tab === 'trainings' ? <DatasetTrainings runs={training.runs} error={training.error} loading={training.loading} trainingReady={dataset.training_ready} onDeleted={training.refresh} />
+          : <>
+          <div className="ds-documents-heading"><h4>Dataset contents</h4><AddDocuments datasetID={id} /></div>
+          <div className="catalog-table-wrap prep-table-wrap"><table className="catalog-table prep-table ds-table">
+          <thead><tr><th>Source documents ({dataset.documents.length})</th><th>Pages</th><th>Records</th>{current && <th className="prep-row-action">Actions</th>}</tr></thead>
+          <tbody>{dataset.documents.map(doc => <tr key={doc.id}><td>{doc.name}</td><td data-label="Pages">{doc.page_start ? `${doc.page_start}–${doc.page_end}` : 'Entire document'}</td><td data-label="Records">{doc.record_count}</td>{current && <td data-label="Actions"><div className="ds-document-actions"><GenerateMore dataset={dataset} doc={doc} /></div></td>}</tr>)}</tbody>
+        </table></div></>}
+      </DetailTabs>
+    </div>}
+  </>;
 }
 
-function RunList({ visible }: { visible: boolean }) {
-  const { refreshRuns } = useFineTuningRunner();
-  const [order, setOrder] = useState<'newest' | 'oldest' | 'status' | 'status_desc'>('newest');
-  // tokens[i] is the page token for page i; page 0 has none.
-  const [tokens, setTokens] = useState(['']);
+// File-backed catalogs filter after paging, so even an empty page can have a successor.
+async function loadRuns(mode: string, signal: AbortSignal) {
+  const runs = new Map<string, TrainingRun>();
+  const tokens = new Set<string>();
+  let token = '';
+  do {
+    const page = await api.trainingRuns(token, signal, '', { mode, pageSize: 100 });
+    if (!Array.isArray(page?.runs)) throw new Error('Missing run list.');
+    for (const run of page.runs) {
+      if (!run?.workflow_id || !run.run_id || !run.status || !Array.isArray(run.stages)) throw new Error('Incomplete run details.');
+      runs.set(runKey(run), run);
+    }
+    token = page.next_page_token ?? '';
+    if (tokens.has(token)) throw new Error('Repeated run page.');
+    tokens.add(token);
+  } while (token && !signal.aborted);
+  return [...runs.values()];
+}
+
+type Snapshot = { datasets: PreparationDataset[]; preparations: TrainingRun[]; trainings: TrainingRun[] };
+type Group = { key: string; dataset?: PreparationDataset; preparations: TrainingRun[]; trainings: TrainingRun[] };
+const timestamp = (value?: string) => value ? Date.parse(value) || 0 : 0;
+const changed = (run: TrainingRun) => Math.max(timestamp(run.updated_at), timestamp(run.closed_at), timestamp(run.started_at));
+const recent = (a: TrainingRun, b: TrainingRun) => changed(b) - changed(a) || runKey(a).localeCompare(runKey(b));
+
+function datasetRows(snapshot: Snapshot) {
+  const groups = new Map<string, Group>();
+  function group(key: string) {
+    let entry = groups.get(key);
+    if (!entry) {
+      entry = { key, preparations: [], trainings: [] };
+      groups.set(key, entry);
+    }
+    return entry;
+  }
+  for (const dataset of snapshot.datasets) group(dataset.id).dataset = dataset;
+  for (const run of snapshot.preparations) {
+    // A legacy run without an ID must never merge with another run by name.
+    group(run.prepared_dataset_id || run.target_dataset_id || `run:${runKey(run)}`).preparations.push(run);
+  }
+  for (const run of snapshot.trainings) {
+    if (run.training_dataset_id) group(run.training_dataset_id).trainings.push(run);
+  }
+  return [...groups.values()].map(({ key, dataset, preparations, trainings }) => {
+    preparations.sort(recent);
+    trainings.sort(recent);
+    const latest = preparations[0];
+    const name = dataset?.name || (latest && datasetName(latest)) || trainings[0]?.training_dataset_name || key;
+    const updated = Math.max(timestamp(dataset?.updated_at), timestamp(dataset?.created_at), latest ? changed(latest) : 0, trainings.length ? changed(trainings[0]) : 0);
+    // A reserved initial version is not a successful preparation. A newer failed
+    // addition changes the status but must not replace the saved destination.
+    const version = dataset?.version ?? preparations.reduce((max, run) => run.status === 'completed' ? Math.max(max, run.prepared_dataset_version ?? 0) : max, 0);
+    const saved = dataset?.initial_version || !version ? undefined : preparations.find(run => run.status === 'completed' && run.prepared_dataset_version === version);
+    const running = (run: TrainingRun) => run.status === 'running' && !runStopState(run);
+    const preparing = preparations.find(running);
+    const training = trainings.find(running);
+    const pending = preparing ?? preparations.find(active);
+    const focus = preparing ?? training ?? pending ?? trainings.find(active) ?? latest ?? trainings[0];
+    const destination = pending ?? saved ?? (dataset && !dataset.initial_version ? undefined : latest);
+    const path = destination ? preparationPath(destination) : dataset?.initial_version ? `/fine-tuning?${new URLSearchParams({ view: 'prepare', dataset: key })}`
+      : dataset ? versionPath(key, version) : trainingPath(trainings[0]);
+    const status = focus?.status ?? (dataset?.initial_version ? 'New' : 'Saved');
+    return { key, name, updated, status, dataset, focus, concurrent: !!preparing && !!training, destination, path, preparations, trainings };
+  });
+}
+
+type Row = ReturnType<typeof datasetRows>[number];
+
+function preparationStep(run: TrainingRun) {
+  if (run.status === 'failed') return `Failed: ${stepLabel(failedStep(run)?.name ?? run.step)}`;
+  if (run.status === 'stopped') return 'Preparation cancelled';
+  if (runStopState(run)) return runStopState(run) === 'stopping' ? 'Stopping preparation…' : 'Stopped preparation';
+  if (reviewable(run)) return 'Review preview';
+  if (run.status === 'queued') return 'Waiting for a worker';
+  return stepLabel(run.step);
+}
+
+function TrainingLink({ run }: { run: TrainingRun }) {
+  return <Link className="dash-train-link" to={trainingPath(run)}>{trainingLabel(run)}</Link>;
+}
+
+function DatasetRow({ row, stale, onDeleted }: { row: Row; stale: boolean; onDeleted: () => void }) {
+  const { name, dataset, focus, destination, path, preparations, trainings } = row;
+  const attempts = preparations.filter(run => run !== destination && (active(run) || run.status === 'failed' || run.status === 'stopped'));
+  // Legacy runs without a dataset page have no Training runs tab.
+  const orphaned = !dataset && !destination ? trainings : [];
+  const step = row.concurrent ? 'Preparing and training'
+    : focus && trainings.includes(focus) ? focus.status === 'queued' && !runStopState(focus) ? 'Waiting for a worker'
+      : active(focus) && !runStopState(focus) ? trainingStepLabels[focus.step ?? ''] ?? 'Training' : trainingLabel(focus)
+    : focus && (active(focus) || focus.status === 'failed' || focus.status === 'stopped') ? preparationStep(focus)
+    : stale ? 'Status unavailable' : dataset?.initial_version ? 'Add documents'
+    : (dataset?.training_ready ?? focus?.training_ready) ? 'Ready for training' : 'Preparation finished';
+  // Catalog observations age even after a run closes. Only live work and an
+  // incomplete snapshot block previews; the server decides the actual scope.
+  const canPreview = !stale && !preparations.some(active) && !trainings.some(active);
+  function attemptLink(run: TrainingRun) {
+    return <div className="dash-attempt" key={runKey(run)}>
+      <Link className="dash-work" to={preparationPath(run)}>{preparationStep(run)}</Link>
+      {canPreview && run !== destination && <DeleteRunButton run={run} onDeleted={onDeleted} />}
+    </div>;
+  }
+  return <tr>
+    <td>
+      <Link className="prep-run-link" to={path}>{name}</Link>
+      {(attempts.length > 0 || orphaned.length > 0) && <details className="dash-history">
+        <summary>{attempts.length ? 'Activity' : 'Training runs'}</summary>
+        {attempts.map(run => <div key={runKey(run)}>{attemptLink(run)}<span className="prep-sub">{date(run.started_at)}</span></div>)}
+        {orphaned.map(run => <div key={runKey(run)}><TrainingLink run={run} /><span className="prep-sub">{date(run.started_at)}</span></div>)}
+      </details>}
+    </td>
+    <td data-label="Status">
+      {focus ? <Badge run={focus} /> : stale ? 'Unavailable' : row.status}
+      {focus && (stale || [...preparations, ...trainings].some(run => active(run) && run.state_stale)) && <span className="prep-sub prep-stale-tag">Last known status</span>}
+    </td>
+    <td data-label="Step"><span className="prep-main">{step}</span></td>
+    <td data-label="Last updated">{date(row.updated ? new Date(row.updated).toISOString() : undefined)}</td>
+    <td className="prep-row-action"><div className="run-row-actions">
+      <Link className={`btn ${destination && reviewable(destination) ? 'btn-primary' : 'btn-secondary'}`} aria-label={`Open ${name}`} to={path}>Open</Link>
+      {canPreview && destination && destination === focus && <DeleteRunButton key={runKey(destination)} run={destination} onDeleted={onDeleted} />}
+    </div></td>
+  </tr>;
+}
+
+type Column = 'name' | 'status' | 'updated';
+
+function DatasetList({ visible }: { visible: boolean }) {
+  const [order, setOrder] = useState<{ column: Column; descending: boolean }>({ column: 'updated', descending: true });
   const [page, setPage] = useState(0);
-  const [list, setList] = useState<{ runs: TrainingRun[]; next: string } | null>(null);
-  const [error, setError] = useState<{ message: string; details?: string } | null>(null);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [loading, setLoading] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
-  const shown = useRef(false);
-  const restart = () => { setTokens(['']); setPage(0); setList(null); };
 
-  // Load once on entry, page/order changes, or an explicit refresh. Never long-poll.
+  // Replace each source only after all its pages succeed. A status outage must
+  // not erase the inventory, the other mode, or previously reachable runs.
   useEffect(() => {
     if (!visible) return;
     const controller = new AbortController();
-    void (async () => {
-      setError(null);
-      setLoading(true);
-      try {
-        const result = await api.trainingRuns(tokens[page], controller.signal, '', { mode: 'preparation', pageSize: PAGE_SIZE, order });
-        if (controller.signal.aborted) return;
-        const runs = result?.runs;
-        if (!Array.isArray(runs) || runs.some((run) => !run || typeof run.workflow_id !== 'string' || typeof run.run_id !== 'string' || typeof run.status !== 'string')) {
-          setError({
-            message: 'The server returned an unexpected response. Please try again.',
-            details: Array.isArray(runs)
-              ? 'A run is missing a valid workflow ID, run ID or status.'
-              : `Expected a list of runs. Received ${runs === null ? 'null' : runs === undefined ? 'no runs field' : `a value of type ${typeof runs}`}.`,
-          });
-          return;
-        }
-        setList({ runs, next: result.next_page_token ?? '' });
-      } catch (err) {
-        if (controller.signal.aborted) return;
-        // A page token from before the list changed is rejected; start over from page 1.
-        if (err instanceof ApiError && err.status === 400 && page > 0) { restart(); return; }
-        setError({ message: requestMessage(err, 'Could not load preparation runs.') });
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
-    })();
+    const { signal } = controller;
+    setLoading(true);
+    const inventory = api.trainingDatasets(signal).then(({ datasets }) => {
+      if (!Array.isArray(datasets) || datasets.some(dataset => !dataset?.id || !dataset.name)) throw new Error('Invalid dataset list.');
+      return datasets;
+    });
+    void Promise.allSettled([inventory, loadRuns('preparation', signal), loadRuns('training', signal)]).then(([datasets, preparations, trainings]) => {
+      if (signal.aborted) return;
+      const missing = [];
+      if (datasets.status === 'rejected') missing.push('datasets');
+      if (preparations.status === 'rejected') missing.push('preparation status');
+      if (trainings.status === 'rejected') missing.push('training status');
+      setError(missing.length ? `Could not refresh ${missing.join(' and ')}. Showing the last available information.` : '');
+      setSnapshot(previous => ({
+        datasets: datasets.status === 'fulfilled' ? datasets.value : previous?.datasets ?? [],
+        preparations: preparations.status === 'fulfilled' ? preparations.value : previous?.preparations ?? [],
+        trainings: trainings.status === 'fulfilled' ? trainings.value : previous?.trainings ?? [],
+      }));
+      setLoading(false);
+    });
     return () => controller.abort();
-  }, [visible, order, page, attempt]);
+  }, [visible, attempt]);
 
-  // Move focus to the heading when the page changes, but not on first load.
-  useEffect(() => {
-    if (visible && shown.current) heading.current?.focus();
-    shown.current = true;
-  }, [visible, page]);
-
-  const rows = list?.runs ?? [];
-  const first = page * PAGE_SIZE + 1;
-  const trainings = useLatestTrainings(visible && !!list, list);
-  const refresh = () => { setAttempt((value) => value + 1); refreshRuns(); };
+  const rows = useMemo(() => {
+    if (!snapshot) return [];
+    return datasetRows(snapshot).sort((a, b) => {
+      const diff = order.column === 'updated' ? a.updated - b.updated : a[order.column].localeCompare(b[order.column]);
+      return (order.descending ? -diff : diff) || a.key.localeCompare(b.key);
+    });
+  }, [snapshot, order]);
+  const current = Math.min(page, Math.max(0, Math.ceil(rows.length / PAGE_SIZE) - 1));
+  const first = current * PAGE_SIZE;
+  const changePage = (next: number) => { setPage(next); heading.current?.focus(); };
+  const refresh = () => setAttempt(value => value + 1);
+  const deleted = () => {
+    setNotice('Run and its selected artifacts deleted.');
+    setSnapshot(null);
+    changePage(0);
+    refresh();
+  };
+  function header(column: Column, label: string) {
+    const selected = order.column === column;
+    return <th scope="col" aria-sort={!selected ? 'none' : order.descending ? 'descending' : 'ascending'}>
+      <button className="dash-sort-header" type="button" onClick={() => {
+        setOrder({ column, descending: selected ? !order.descending : column === 'updated' });
+        setPage(0);
+      }}>{label}<span className={`efficiency-sort-ind${selected ? ' active' : ''}`} aria-hidden="true">{selected && order.descending ? '▼' : '▲'}</span></button>
+    </th>;
+  }
 
   return <>
     <div className="page-header-with-action prep-heading">
-      <div><h2 ref={heading} tabIndex={-1}>Dashboard</h2><p className="page-description">Each row is one run that turns documents into verified records for a dataset. Open a run to follow it or see its result.</p></div>
+      <div><h2 ref={heading} tabIndex={-1}>Dashboard</h2><p className="page-description">Open a dataset or follow its preparation and training.</p></div>
       <div className="prep-actions"><Link className="btn btn-primary" to="/fine-tuning?view=prepare" state={{ newDataset: true }}>+ New dataset</Link></div>
     </div>
     {notice && <p className="prep-copy" role="status">{notice}</p>}
-    {error && <div className="prep-load-error" role="alert">
-      <div>Could not load preparation runs: {error.message}
-        {error.details && <details><summary>Technical details</summary><code>GET /v1/training/runs</code> · {error.details}</details>}
-      </div>
-      <button className="btn btn-secondary" type="button" disabled={loading} onClick={refresh}>Retry</button>
-    </div>}
-    {!list && !error && <p className="prep-copy" role="status">Loading preparation runs…</p>}
-    {list && <div className="catalog-table-wrap prep-table-wrap"><table className="catalog-table prep-table dash-table">
-      <caption className="prep-sr-only">Dataset preparation, page {page + 1}</caption>
-      <thead><tr><th scope="col">Dataset</th><th scope="col" aria-sort={order === 'status' ? 'ascending' : order === 'status_desc' ? 'descending' : 'none'}><button className="dash-sort-header" type="button" onClick={() => { setOrder(order === 'status' ? 'status_desc' : 'status'); restart(); }}>Status<span className={`efficiency-sort-ind${order.startsWith('status') ? ' active' : ''}`} aria-hidden="true">{order === 'status' ? '▲' : '▼'}</span><span className="prep-sr-only">, {order === 'status' ? 'A to Z. Select to reverse.' : order === 'status_desc' ? 'Z to A. Select to reverse.' : 'select to sort A to Z.'}</span></button></th><th scope="col">Step</th><th scope="col" aria-sort={order === 'newest' ? 'descending' : order === 'oldest' ? 'ascending' : 'none'}><button className="dash-sort-header" type="button" onClick={() => { setOrder(order === 'newest' ? 'oldest' : 'newest'); restart(); }}>Date created<span className={`efficiency-sort-ind${order === 'newest' || order === 'oldest' ? ' active' : ''}`} aria-hidden="true">{order === 'oldest' ? '▲' : '▼'}</span><span className="prep-sr-only">, {order === 'newest' ? 'newest first. Select to reverse.' : order === 'oldest' ? 'oldest first. Select to reverse.' : 'select to sort newest first.'}</span></button></th><th scope="col"><span className="prep-sr-only">Open run</span></th></tr></thead>
+    {error && <div className="fine-load-error" role="alert">{error} <button className="prep-inline-link" type="button" disabled={loading} onClick={refresh}>Retry</button></div>}
+    {!snapshot && <p className="prep-copy" role="status">Loading datasets…</p>}
+    {snapshot && (!error || rows.length > 0) && <div className="catalog-table-wrap prep-table-wrap"><table className="catalog-table prep-table dash-table">
+      <caption className="prep-sr-only">Datasets, page {current + 1}</caption>
+      <thead><tr>{header('name', 'Dataset')}{header('status', 'Status')}<th scope="col">Step</th>{header('updated', 'Last updated')}<th scope="col"><span className="prep-sr-only">Actions</span></th></tr></thead>
       <tbody>
-        {rows.map((run) => {
-          const path = `/fine-tuning?${new URLSearchParams({ preparation: run.workflow_id, run: run.run_id })}`;
-          return <tr key={runKey(run)}>
-            <td><Link className="prep-run-link" to={path}>{datasetName(run)}</Link><span className="prep-sub">{version(run)}</span></td>
-            <td data-label="Status"><Badge run={run} />{run.state_stale && active(run) && <span className="prep-sub prep-stale-tag">Last known status</span>}</td>
-            <td data-label="Step"><StepCell run={run} training={trainings.get(`${run.prepared_dataset_id}@${run.prepared_dataset_version}`)} /></td>
-            <td data-label="Date created">{date(run.started_at)}</td>
-            <td className="prep-row-action"><div className="run-row-actions"><Link className={`btn ${reviewable(run) ? 'btn-primary' : 'btn-secondary'}`} aria-label={`Open ${datasetName(run)}, created ${date(run.started_at)}`} to={path}>Open</Link><DeleteRunButton run={run} onDeleted={() => { setNotice('Run and its selected artifacts deleted.'); restart(); setAttempt((value) => value + 1); heading.current?.focus(); }} /></div></td>
-          </tr>;
-        })}
-        {!rows.length && <tr><td colSpan={5}><div className="empty-state"><h3>No preparation runs yet</h3><p>Choose + New dataset to start one.</p></div></td></tr>}
+        {rows.slice(first, first + PAGE_SIZE).map(row => <DatasetRow key={row.key} row={row} stale={!!error || loading} onDeleted={deleted} />)}
+        {!rows.length && <tr><td colSpan={5}><div className="empty-state"><h3>No datasets yet</h3><p>Choose + New dataset to start one.</p></div></td></tr>}
       </tbody>
     </table></div>}
-    {list && (page > 0 || list.next) && <nav className="dash-pager" aria-label="Pages">
-      <span>{rows.length ? `Showing ${first}–${first + rows.length - 1}` : 'No runs'} · page {page + 1}</span>
+    {rows.length > PAGE_SIZE && <nav className="dash-pager" aria-label="Pages">
+      <span>Page {current + 1}</span>
       <div className="prep-actions">
-        <button className="btn btn-secondary" type="button" disabled={page === 0} onClick={() => { setList(null); setPage(page - 1); }}>← Previous</button>
-        <button className="btn btn-secondary" type="button" disabled={!list.next} onClick={() => { setTokens([...tokens.slice(0, page + 1), list.next]); setList(null); setPage(page + 1); }}>Next →</button>
+        <button className="btn btn-secondary" type="button" disabled={!current} onClick={() => changePage(current - 1)}>← Previous</button>
+        <button className="btn btn-secondary" type="button" disabled={first + PAGE_SIZE >= rows.length} onClick={() => changePage(current + 1)}>Next →</button>
       </div>
     </nav>}
   </>;
@@ -205,10 +338,10 @@ function RunScreen({ workflowID, runID, visible }: { workflowID: string; runID: 
   return <>
     <Link className="prep-back" to="/fine-tuning">← Dashboard</Link>
     {run ? <>
-      {error && <p className="prep-warning" role="status">Could not refresh this run: {error.text} {error.missing ? 'Showing the last loaded status; automatic refresh has stopped.' : 'Retrying automatically.'} <button className="prep-inline-link" type="button" onClick={refresh}>Try again</button></p>}
+      {error && <p className="prep-warning" role="status">Could not refresh this run: {error.text} {error.missing ? 'Showing the last loaded status; automatic refresh has stopped.' : 'Retrying automatically.'} <button className="prep-inline-link" type="button" onClick={refresh}>{error.missing ? 'Retry' : 'Retry again'}</button></p>}
       <PreparationRunView run={run} visible={visible} onRefresh={refresh} />
     </> : error?.missing ? <section className="fine-panel"><h2 ref={heading} tabIndex={-1}>Run not found</h2><p>This preparation run does not exist or is no longer available.</p><Link className="btn btn-secondary" to="/fine-tuning">Back to dashboard</Link></section>
-      : error ? <div className="prep-load-error" role="alert"><span>Could not load this run: {error.text} Retrying automatically.</span><button className="btn btn-secondary" type="button" onClick={refresh}>Try again</button></div>
+      : error ? <div className="fine-load-error" role="alert">Could not load this run: {error.text} Retrying automatically. <button className="prep-inline-link" type="button" onClick={refresh}>Retry again</button></div>
       : <p className="prep-copy" role="status">Loading run…</p>}
   </>;
 }

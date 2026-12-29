@@ -170,15 +170,20 @@ func Read(ctx context.Context, extractor preparation.DocumentExtractor, sourceIn
 	if err := ctx.Err(); err != nil {
 		return providers.Document{}, err
 	}
-	profile, err := extractionProfile(extractor, sourceInfo, options...)
-	if err != nil {
-		return providers.Document{}, err
-	}
 	data, err := workspace.ReadFile("extraction.json")
 	if err != nil {
 		return providers.Document{}, fmt.Errorf("read extracted document: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
+		return providers.Document{}, err
+	}
+	return Decode(data, extractor, sourceInfo, options...)
+}
+
+// Decode checks a retained extraction against the source and current page profile.
+func Decode(data []byte, extractor preparation.DocumentExtractor, sourceInfo uploads.File, options ...providers.DocumentOptions) (providers.Document, error) {
+	profile, err := extractionProfile(extractor, sourceInfo, options...)
+	if err != nil {
 		return providers.Document{}, err
 	}
 	var saved extraction

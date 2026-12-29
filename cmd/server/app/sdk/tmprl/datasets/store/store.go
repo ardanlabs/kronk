@@ -85,6 +85,7 @@ func (d *Dataset) count(records []training.Record) {
 // Document identifies a prepared contribution, not the original upload.
 type Document struct {
 	ID              string `json:"id"`
+	PublicationID   string `json:"publication_id,omitempty"` // Defaults to ID for the first document.
 	Name            string `json:"name"`
 	RecordCount     int    `json:"record_count"`
 	PageStart       int    `json:"page_start"`
@@ -99,11 +100,26 @@ type Addition struct {
 	PageStart     int
 	PageEnd       int
 	Records       []training.Record
+	// Omit for legacy single-source publication digests.
+	AdditionalSources []DocumentSource `json:",omitempty"`
+	ExtendDocumentID  string           `json:",omitempty"`
+	// Form defaults are not part of the publication digest for existing jobs.
+	Model string `json:"-"`
+	Goal  string `json:"-"`
+}
+
+// DocumentSource identifies a separate upload and its selected pages in one preparation.
+type DocumentSource struct {
+	Source    uploads.File
+	PageStart int
+	PageEnd   int
 }
 
 type datasetContribution struct {
 	Document Document          `json:"document"`
 	SHA256   string            `json:"sha256"`
+	Model    string            `json:"model,omitempty"`
+	Goal     string            `json:"goal,omitempty"`
 	Records  []training.Record `json:"records"`
 }
 
@@ -384,11 +400,22 @@ func (s *Store) add(ctx context.Context, id string, baseVersion int, addition Ad
 	if addition.PublicationID == "" || addition.Source.ID == "" || addition.Source.Name == "" || baseVersion < 1 || len(addition.Records) == 0 {
 		return Dataset{}, fmt.Errorf("%w: prepared document, records, and base version are required", tmprl.ErrInvalidArgument)
 	}
-	if !validSHA(addition.Source.SHA256) || !((addition.PageStart == 0 && addition.PageEnd == 0) || (addition.PageStart > 0 && addition.PageEnd >= addition.PageStart)) {
-		return Dataset{}, fmt.Errorf("%w: valid source SHA-256 and paired page bounds are required", tmprl.ErrInvalidArgument)
+	if addition.ExtendDocumentID != "" && len(addition.AdditionalSources) != 0 {
+		return Dataset{}, fmt.Errorf("%w: extending a document requires one source", tmprl.ErrInvalidArgument)
+	}
+	sources := append([]DocumentSource{{Source: addition.Source, PageStart: addition.PageStart, PageEnd: addition.PageEnd}}, addition.AdditionalSources...)
+	positions := make(map[string]int, len(sources))
+	for i, src := range sources {
+		if src.Source.ID == "" || src.Source.Name == "" || !validSHA(src.Source.SHA256) || !((src.PageStart == 0 && src.PageEnd == 0) || (src.PageStart > 0 && src.PageEnd >= src.PageStart)) {
+			return Dataset{}, fmt.Errorf("%w: valid source SHA-256 and paired page bounds are required", tmprl.ErrInvalidArgument)
+		}
+		if _, exists := positions[src.Source.ID]; exists {
+			return Dataset{}, ErrDocumentExists
+		}
+		positions[src.Source.ID] = i
 	}
 	for _, record := range addition.Records {
-		if record.SourceDocument != addition.Source.ID {
+		if _, ok := positions[record.SourceDocument]; !ok {
 			return Dataset{}, fmt.Errorf("%w: record belongs to a different source document", tmprl.ErrInvalidArgument)
 		}
 	}
@@ -441,10 +468,8 @@ func (s *Store) add(ctx context.Context, id string, baseVersion int, addition Ad
 		if baseVersion > snapshot.Dataset.Version && nextVersion <= baseVersion {
 			return Dataset{}, ErrDatasetConflict
 		}
-		for _, contribution := range snapshot.Contributions {
-			if sameSource(contribution.SHA256, contribution.Document, addition.Source.SHA256, addition.PageStart, addition.PageEnd) {
-				return Dataset{}, ErrDocumentExists
-			}
+		if addition.ExtendDocumentID != "" && baseVersion != snapshot.Dataset.Version {
+			return Dataset{}, ErrDatasetConflict
 		}
 		// Count only records that survive the combined dataset's question and
 		// evaluation-fact rules. Existing contributions remain unchanged.
@@ -462,11 +487,46 @@ func (s *Store) add(ctx context.Context, id string, baseVersion int, addition Ad
 			creationOperation, creationDigest = snapshot.Operation, snapshot.Digest
 		}
 		records := training.ContributionRecords(snapshot.records(), addition.Records)
-		if len(records) == 0 {
+		if len(records) == 0 || addition.ExtendDocumentID != "" && training.TrainingRecordCount(records) == 0 {
 			return Dataset{}, ErrQuestionsExist
 		}
-		document := Document{ID: addition.PublicationID, Name: addition.Source.Name, RecordCount: len(records), PageStart: addition.PageStart, PageEnd: addition.PageEnd, TrainingRecords: training.TrainingRecordCount(records)}
-		snapshot.Contributions = append(snapshot.Contributions, datasetContribution{Document: document, SHA256: addition.Source.SHA256, Records: records})
+		grouped := make([][]training.Record, len(sources))
+		for _, record := range records {
+			i := positions[record.SourceDocument]
+			grouped[i] = append(grouped[i], record)
+		}
+		for i, src := range sources {
+			index := slices.IndexFunc(snapshot.Contributions, func(c datasetContribution) bool {
+				return sameSource(c.SHA256, c.Document, src.Source.SHA256, src.PageStart, src.PageEnd)
+			})
+			switch {
+			case addition.ExtendDocumentID != "":
+				if index < 0 || snapshot.Contributions[index].Document.ID != addition.ExtendDocumentID {
+					return Dataset{}, ErrDatasetConflict
+				}
+			case index >= 0:
+				return Dataset{}, ErrDocumentExists
+			default:
+				doc := Document{ID: addition.PublicationID, Name: src.Source.Name, PageStart: src.PageStart, PageEnd: src.PageEnd}
+				if i > 0 {
+					doc.PublicationID = addition.PublicationID
+					doc.ID += "-" + strconv.Itoa(i)
+				}
+				if slices.ContainsFunc(snapshot.Contributions, func(c datasetContribution) bool { return c.Document.ID == doc.ID }) {
+					return Dataset{}, ErrDatasetConflict
+				}
+				index = len(snapshot.Contributions)
+				snapshot.Contributions = append(snapshot.Contributions, datasetContribution{Document: doc, SHA256: src.Source.SHA256})
+			}
+			if len(sources) > 1 && training.TrainingRecordCount(grouped[i]) == 0 {
+				return Dataset{}, fmt.Errorf("%w: document %d contributed no new training records; no documents were saved", ErrDatasetConflict, i+1)
+			}
+			c := &snapshot.Contributions[index]
+			c.Model, c.Goal = addition.Model, addition.Goal
+			c.Records = append(c.Records, grouped[i]...)
+			c.Document.RecordCount = len(c.Records)
+			c.Document.TrainingRecords = training.TrainingRecordCount(c.Records)
+		}
 		if err := training.ValidateRecords(snapshot.records()); err != nil {
 			return Dataset{}, fmt.Errorf("%w: combined dataset: %s", ErrDatasetConflict, err)
 		}

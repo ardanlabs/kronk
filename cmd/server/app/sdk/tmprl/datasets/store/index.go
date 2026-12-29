@@ -32,6 +32,9 @@ type SnapshotInfo struct {
 type DocumentInfo struct {
 	Document Document
 	SHA256   string
+	UploadID string
+	Model    string
+	Goal     string
 }
 
 // HasDocument reports whether this version already contains the exact source
@@ -100,15 +103,21 @@ func (s *Store) Inspect(ctx context.Context, id string, version int) (SnapshotIn
 	if dataset.InitialVersion && (dataset.Version != 1 || len(snapshot.Contributions) != 0 || !strings.HasPrefix(snapshot.Operation, "create-initial/")) {
 		return SnapshotInfo{}, fmt.Errorf("invalid initial dataset version: %s", id)
 	}
-	if snapshot.ReplacesSHA256 != "" && (!validSHA(snapshot.ReplacesSHA256) || dataset.InitialVersion || dataset.Version != 1 || len(snapshot.Contributions) != 1 || !strings.HasPrefix(snapshot.Operation, "add/") || !strings.HasPrefix(snapshot.CreationOperation, "create-initial/") || !validSHA(snapshot.CreationDigest)) {
+	if snapshot.ReplacesSHA256 != "" && (!validSHA(snapshot.ReplacesSHA256) || dataset.InitialVersion || dataset.Version != 1 || len(snapshot.Contributions) == 0 || !strings.HasPrefix(snapshot.Operation, "add/") || !strings.HasPrefix(snapshot.CreationOperation, "create-initial/") || !validSHA(snapshot.CreationDigest)) {
 		return SnapshotInfo{}, fmt.Errorf("invalid initial completion receipt: %s", id)
 	}
+	seen := make(map[string]bool, len(snapshot.Contributions))
 	for i, contribution := range snapshot.Contributions {
 		doc := contribution.Document
+		if seen[doc.ID] || len(contribution.Records) == 0 {
+			return SnapshotInfo{}, fmt.Errorf("duplicate or empty dataset contribution: %s/%d", id, version)
+		}
+		seen[doc.ID] = true
 		if doc != dataset.Documents[i] || doc.RecordCount != len(contribution.Records) || doc.ID == "" || doc.Name == "" || !validSHA(contribution.SHA256) || !((doc.PageStart == 0 && doc.PageEnd == 0) || (doc.PageStart > 0 && doc.PageEnd >= doc.PageStart)) {
 			return SnapshotInfo{}, fmt.Errorf("invalid dataset contribution: %s/%d", id, version)
 		}
-		info.Documents = append(info.Documents, DocumentInfo{Document: doc, SHA256: contribution.SHA256})
+		info.Documents = append(info.Documents, DocumentInfo{Document: doc, SHA256: contribution.SHA256,
+			UploadID: contribution.Records[len(contribution.Records)-1].SourceDocument, Model: contribution.Model, Goal: contribution.Goal})
 	}
 	records := snapshot.records()
 	if training.ValidateRecords(records) != nil {

@@ -135,6 +135,67 @@ func documentAddition(id, hash string, prompts ...string) datasets.Addition {
 	return addition
 }
 
+func TestExtendGroupedDocument(t *testing.T) {
+	ctx := t.Context()
+	s, err := datasets.New(datasets.Config{Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.CreateOperation(ctx, "dataset-group", "Harbors", "create-initial/group", strings.Repeat("a", 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := documentAddition("one", "a", "When does the harbor open?")
+	second := documentAddition("two", "b", "When does the ferry leave?")
+	first.AdditionalSources = []datasets.DocumentSource{{Source: second.Source}}
+	if _, err := s.Add(ctx, d.ID, 1, first); !errors.Is(err, datasets.ErrDatasetConflict) {
+		t.Fatalf("incomplete group: %v", err)
+	}
+	first.Records = append(first.Records, second.Records...)
+	group, err := s.Add(ctx, d.ID, 1, first)
+	if err != nil || group.Version != 1 || len(group.Documents) != 2 {
+		t.Fatalf("group: %+v %v", group, err)
+	}
+	more := documentAddition("two", "b", "What time does the ferry arrive?")
+	more.PublicationID = "more"
+	more.ExtendDocumentID = group.Documents[0].ID
+	if _, err := s.Add(ctx, d.ID, 1, more); !errors.Is(err, datasets.ErrDatasetConflict) {
+		t.Fatalf("wrong document: %v", err)
+	}
+	more.ExtendDocumentID = group.Documents[1].ID
+	for range 2 {
+		got, err := s.Add(ctx, d.ID, 1, more)
+		if err != nil || got.Version != 2 || len(got.Documents) != 2 || got.Documents[1].ID != more.ExtendDocumentID || got.Documents[1].RecordCount != 2 || got.RecordCount != 3 {
+			t.Fatalf("extension: %+v %v", got, err)
+		}
+	}
+	more.PublicationID = "retry"
+	if _, err := s.Add(ctx, d.ID, 1, more); !errors.Is(err, datasets.ErrDatasetConflict) {
+		t.Fatalf("stale base: %v", err)
+	}
+	if _, err := s.Add(ctx, d.ID, 2, more); !errors.Is(err, datasets.ErrQuestionsExist) {
+		t.Fatalf("duplicate question: %v", err)
+	}
+	if old, err := s.Records(ctx, d.ID, 1); err != nil || !reflect.DeepEqual(old, first.Records) {
+		t.Fatalf("original records changed: %+v %v", old, err)
+	}
+	removed, err := s.Remove(ctx, d.ID, 2, more.ExtendDocumentID)
+	if err != nil || removed.Version != 3 || len(removed.Documents) != 1 || removed.Documents[0].ID != group.Documents[0].ID {
+		t.Fatalf("remove extended document: %+v %v", removed, err)
+	}
+	late := documentAddition("two", "b", "Where does the ferry dock?")
+	late.PublicationID, late.ExtendDocumentID = "late", more.ExtendDocumentID
+	if _, err := s.Add(ctx, d.ID, 2, late); !errors.Is(err, datasets.ErrDatasetConflict) {
+		t.Fatalf("extension after removal: %v", err)
+	}
+	if got, err := s.Records(ctx, d.ID, 3); err != nil || !reflect.DeepEqual(got, first.Records[:1]) {
+		t.Fatalf("records after removal: %+v %v", got, err)
+	}
+	if old, err := s.Records(ctx, d.ID, 2); err != nil || len(old) != 3 {
+		t.Fatalf("extended version changed: %+v %v", old, err)
+	}
+}
+
 func TestDatasetVersionsAndDocumentRemoval(t *testing.T) {
 	ctx := t.Context()
 	path := t.TempDir()

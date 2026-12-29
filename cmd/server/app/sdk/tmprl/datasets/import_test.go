@@ -94,7 +94,7 @@ func catalogDB(t *testing.T) *moxiedb.DB {
 }
 
 func TestInitialPublicationRecovery(t *testing.T) {
-	for _, point := range []string{"before-file", "after-file-initialize", "after-file-read"} {
+	for _, point := range []string{"before-file", "after-file-initialize", "after-file-read", "grouped-after-file"} {
 		t.Run(point, func(t *testing.T) {
 			db, ctx := catalogDB(t), t.Context()
 			files, err := store.New(store.Config{Root: filepath.Join(t.TempDir(), "preparation-datasets"), GroupedDirectories: true})
@@ -110,6 +110,13 @@ func TestInitialPublicationRecovery(t *testing.T) {
 				t.Fatal(err)
 			}
 			first := addition("first", "a")
+			if point == "grouped-after-file" {
+				for _, id := range []string{"b", "c", "d"} {
+					next := addition(id, id)
+					first.AdditionalSources = append(first.AdditionalSources, store.DocumentSource{Source: next.Source})
+					first.Records = append(first.Records, next.Records...)
+				}
+			}
 			data, err := json.Marshal(first)
 			if err != nil {
 				t.Fatal(err)
@@ -151,7 +158,7 @@ func TestInitialPublicationRecovery(t *testing.T) {
 			}
 			for range 2 {
 				saved, err := service.Add(ctx, d.ID, 1, first)
-				if err != nil || saved.Version != 1 || saved.InitialVersion || saved.RecordCount != 1 {
+				if err != nil || saved.Version != 1 || saved.InitialVersion || saved.RecordCount != len(first.Records) || len(saved.Documents) != 1+len(first.AdditionalSources) {
 					t.Fatalf("retry: %+v %v", saved, err)
 				}
 			}

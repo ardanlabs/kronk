@@ -6,6 +6,9 @@ type EvaluationReport struct {
 	AdapterCorrect int                `json:"adapter_correct"`
 	Total          int                `json:"total"`
 	Accepted       bool               `json:"accepted"`
+	CompareVersion int                `json:"compare_version,omitzero"`
+	NewTotal       int                `json:"new_total,omitzero"`
+	NewCorrect     int                `json:"new_correct,omitzero"`
 	Checks         []AcceptanceCheck  `json:"checks,omitempty"`
 	Answers        []EvaluationAnswer `json:"answers,omitzero"`
 }

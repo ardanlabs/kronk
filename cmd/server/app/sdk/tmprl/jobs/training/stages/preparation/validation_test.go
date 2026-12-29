@@ -53,9 +53,11 @@ func TestValidateRequest(t *testing.T) {
 		change func(*preparation.PreparationRequest)
 	}{
 		{name: "model", change: func(r *preparation.PreparationRequest) { r.Model = " " }},
+		{name: "negative time", change: func(r *preparation.PreparationRequest) { r.TimeLimitMinutes = -1 }},
+		{name: "over one day", change: func(r *preparation.PreparationRequest) { r.TimeLimitMinutes = 1441 }},
 		{name: "instructions", change: func(r *preparation.PreparationRequest) { r.Instructions = strings.Repeat("界", 2001) }},
 		{name: "goal", change: func(r *preparation.PreparationRequest) { r.Goal = "unknown" }},
-		{name: "preview count", change: func(r *preparation.PreparationRequest) { r.PreviewRecords = 6 }},
+		{name: "preview count", change: func(r *preparation.PreparationRequest) { r.PreviewRecords = 21 }},
 		{name: "negative preview count", change: func(r *preparation.PreparationRequest) { r.PreviewRecords = -1 }},
 		{name: "negative question cap", change: func(r *preparation.PreparationRequest) { r.MaxQuestions = -1 }},
 		{name: "negative first page", change: func(r *preparation.PreparationRequest) { r.PageStart, r.PageEnd = -1, 5 }},
@@ -66,7 +68,7 @@ func TestValidateRequest(t *testing.T) {
 		{name: "reviewed", change: func(r *preparation.PreparationRequest) {
 			r.ReviewedRecords = []training.Record{{Prompt: "Missing evidence?"}}
 		}},
-		{name: "too many reviewed", change: func(r *preparation.PreparationRequest) { r.ReviewedRecords = make([]training.Record, 6) }},
+		{name: "too many reviewed", change: func(r *preparation.PreparationRequest) { r.ReviewedRecords = make([]training.Record, 21) }},
 		{name: "size", change: func(r *preparation.PreparationRequest) { r.Model = strings.Repeat("x", 64<<10) }},
 		{name: "dataset ID", change: func(r *preparation.PreparationRequest) { r.DatasetID = "../escape" }},
 	} {

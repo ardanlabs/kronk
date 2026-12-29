@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useMatch } from 'react-router-dom';
 import { api, ApiError } from '../services/api';
-import type { PreparationOptions, TrainingOptions, TrainingRun, TrainingUpload } from '../types';
+import type { PreparationOptions, SavedDataset, TrainingOptions, TrainingRun, TrainingUpload } from '../types';
 import { useAuth } from './AuthContext';
 
 export const FINE_TUNING_MODEL_ID = 'ggml-org/gemma-3-1b-it-Q8_0';
@@ -23,6 +23,7 @@ export const activeStatuses = ['queued', 'running', 'recovering', 'pause_request
 // Keep cancellation distinct from a resumable stop. A pause intent alone does not
 // mean the worker has saved its progress and acknowledged the stop.
 export function runStopState(run: TrainingRun): 'stopping' | 'stopped' | null {
+  if (run.status === 'paused' && run.processing?.expired) return 'stopped';
   if (terminalStatuses.has(run.status) || run.control_action !== 'pause') return null;
   return run.control_revision > 0 && (run.control_acknowledged_revision ?? 0) >= run.control_revision ? 'stopped' : 'stopping';
 }
@@ -31,7 +32,7 @@ export function runStopState(run: TrainingRun): 'stopping' | 'stopped' | null {
 export const preparationPath = (run: TrainingRun) => `/fine-tuning?${new URLSearchParams({ preparation: run.workflow_id, run: run.run_id })}`;
 export const trainingPath = (run: TrainingRun) => `/fine-tuning?${new URLSearchParams({ training: run.workflow_id, run: run.run_id })}`;
 
-export const preparationSteps: [string, string][] = [['extract', 'Extract document'], ['preview', 'Generate preview'], ['generate', 'Generate records'], ['verify', 'Verify records']];
+export const preparationSteps: [string, string][] = [['extract', 'Extract text'], ['preview', 'Generate preview'], ['generate', 'Generate records'], ['verify', 'Verify records']];
 export const stepLabel = (name?: string) => preparationSteps.find(([key]) => key === name)?.[1] ?? 'Preparation';
 export const trainingStepLabels: Record<string, string> = { split: 'Split dataset', train: 'Train adapter', evaluate: 'Evaluate adapter', publish: 'Publish adapter' };
 
@@ -64,16 +65,23 @@ export interface SourceDocument {
   error: string;
 }
 
+interface PreparedSource {
+  key: string;
+  upload: TrainingUpload;
+  options: PreparationOptions;
+}
+
 // The draft lives as long as the uploads, even while another page is open or
 // the user has removed the last document to replace it.
 export interface PreparationDraft {
   key: string;
   datasetID: string;
   datasetName: string;
-  preparation: PreparationOptions;
+  preparation: Omit<PreparationOptions, 'time_limit_minutes'>;
+  sourceInitialized?: boolean;
   originalInstructions: string | null;
   maxQuestions: string;
-  limitExamples: boolean;
+  timeLimit: string;
   ranges: Record<string, { use: boolean; start: string; end: string }>;
   creation?: { requestID: string; id?: string };
   busy: boolean;
@@ -95,8 +103,8 @@ interface FineTuningRunnerValue {
   addDocuments: (files: File[]) => void;
   removeDocument: (key: string) => void;
   cancelPreparation: () => void;
-  startDatasetTraining: (training: TrainingOptions, dataset: { id: string; version: number }) => Promise<TrainingRun | null>;
-  startPreparations: (training: TrainingOptions, prepare: (item: SourceDocument) => PreparationOptions) => Promise<TrainingRun[]>;
+  startDatasetTraining: (training: TrainingOptions, dataset: SavedDataset) => Promise<TrainingRun | null>;
+  startPreparations: (training: TrainingOptions, sources: PreparedSource[]) => Promise<TrainingRun[]>;
   selectRun: (run: TrainingRun) => void;
   refreshRuns: () => void;
 }
@@ -221,7 +229,7 @@ export function FineTuningRunnerProvider({ children }: { children: ReactNode }) 
 
   // startDatasetTraining starts training on a saved dataset version. A retry for the
   // same version reuses its submission ID, so an uncertain request is not started twice.
-  const startDatasetTraining = async (training: TrainingOptions, dataset: { id: string; version: number }): Promise<TrainingRun | null> => {
+  const startDatasetTraining = async (training: TrainingOptions, dataset: SavedDataset): Promise<TrainingRun | null> => {
     if (submissionPending.current || trainingJob) return null;
     submissionPending.current = true;
     setSubmitting(true);
@@ -239,31 +247,31 @@ export function FineTuningRunnerProvider({ children }: { children: ReactNode }) 
     }
   };
 
-  // startPreparations starts one preparation run per uploaded document. Runs do not
-  // wait for each other: each save adds onto the dataset's newest version. Started
-  // documents leave the list; a document that could not start keeps its error.
-  const startPreparations = async (training: TrainingOptions, prepare: (item: SourceDocument) => PreparationOptions): Promise<TrainingRun[]> => {
-    const ready = documents.filter((item) => item.upload);
+  // Prepare the ordered sources together. Identical retries reuse their ID;
+  // changing any submitted setting or source starts a distinct request.
+  const startPreparations = async (training: TrainingOptions, ready: PreparedSource[]): Promise<TrainingRun[]> => {
     if (!ready.length || submissionPending.current) return [];
     submissionPending.current = true;
     setSubmitting(true);
     setError('');
     try {
-      const results = await Promise.all(ready.map(async (item) => {
-        try {
-          return { item, run: await start(item.upload!.id, (id) => ({ id, model: FINE_TUNING_MODEL_ID, training, preparation_only: true, prepare: { ...prepare(item), dataset_id: item.upload!.id } })) };
-        } catch (err) {
-          return { item, error: failure(err) };
-        }
-      }));
-      const started = new Set(results.filter((result) => result.run).map((result) => result.item.key));
-      setDocuments((current) => current.filter((item) => !started.has(item.key)).map((item) => {
-        const result = results.find((entry) => entry.item.key === item.key);
-        return result?.error ? { ...item, error: result.error } : item;
-      }));
-      const runs = results.flatMap((result) => result.run ? [result.run] : []);
-      if (runs[0]) selectRun(runs[0]);
-      return runs;
+      const [first, ...others] = ready;
+      const options = {
+        ...first.options, dataset_id: first.upload.id,
+        ...(others.length ? { additional_sources: others.map((item) => {
+          const { page_start, page_end } = item.options;
+          return { dataset_id: item.upload.id, ...(page_start !== undefined ? { page_start } : {}), ...(page_end !== undefined ? { page_end } : {}) };
+        }) } : {}),
+      };
+      const request = { model: FINE_TUNING_MODEL_ID, training, preparation_only: true, prepare: options };
+      const run = await start(JSON.stringify(request), (id) => ({ id, ...request }));
+      const started = new Set(ready.map((item) => item.key));
+      setDocuments((current) => current.filter((item) => !started.has(item.key)));
+      selectRun(run);
+      return [run];
+    } catch (err) {
+      setError(failure(err));
+      return [];
     } finally {
       submissionPending.current = false;
       setSubmitting(false);

@@ -3,6 +3,7 @@
 package checkpoint
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -70,6 +71,8 @@ type State struct {
 	ReviewedCount  int                      `json:"reviewed_count,omitzero"`
 	Next           int                      `json:"next"`
 	EvaluationNext int                      `json:"evaluation_next"`
+	// Older evaluation cursors index the original, unbounded record order.
+	CoveragePlan bool `json:"coverage_plan,omitzero"`
 	// Additional passes retain their progress and no-progress budget on resume.
 	GenerationRound      int `json:"generation_round,omitzero"`
 	GenerationRoundStart int `json:"generation_round_start,omitzero"`
@@ -106,13 +109,18 @@ func Load(ctx context.Context, input preparation.StepContext, initialize bool) (
 	if p == nil || input.Workspace == nil || p.OpenSource == nil {
 		return State{}, false, fmt.Errorf("%w: preparation resources are required", preparation.ErrInvalidArgument)
 	}
-	if p.Input.Kind != preparation.PreparationFull && p.Input.Kind != preparation.PreparationPreview || p.Input.Kind == preparation.PreparationPreview && (p.Input.Request.PreviewRecords < 1 || p.Input.Request.PreviewRecords > 5) {
+	if p.Input.Kind != preparation.PreparationFull && p.Input.Kind != preparation.PreparationPreview || p.Input.Kind == preparation.PreparationPreview && (p.Input.Request.PreviewRecords < 1 || p.Input.Request.PreviewRecords > preparation.MaxPreviewRecords) {
 		return State{}, false, fmt.Errorf("%w: invalid preparation kind or preview count", preparation.ErrInvalidArgument)
 	}
+	var additional []uploads.File
+	for _, src := range p.AdditionalSources {
+		additional = append(additional, src.Source)
+	}
 	identity, err := json.Marshal(struct {
-		Input  preparation.PreparationInput
-		Source uploads.File
-	}{p.Input, p.Source})
+		Input      preparation.PreparationInput
+		Source     uploads.File
+		Additional []uploads.File `json:",omitempty"`
+	}{p.Input, p.Source, additional})
 	if err != nil {
 		return State{}, false, err
 	}
@@ -159,6 +167,9 @@ func Load(ctx context.Context, input preparation.StepContext, initialize bool) (
 	}
 	seen := make(map[string]bool, len(state.Units))
 	for _, unit := range state.Units {
+		if unit.SourceDocument != "" && !slices.ContainsFunc(additional, func(file uploads.File) bool { return file.ID == unit.SourceDocument }) {
+			return State{}, false, fmt.Errorf("unknown source document in preparation checkpoint")
+		}
 		if strings.TrimSpace(unit.Reference) == "" || strings.TrimSpace(unit.Evidence) == "" || len(unit.Targets) == 0 || seen[unit.Reference] {
 			return State{}, false, fmt.Errorf("invalid source-unit plan")
 		}
@@ -227,7 +238,7 @@ func Load(ctx context.Context, input preparation.StepContext, initialize bool) (
 				if p.Input.Request.Goal == preparation.GoalQuestionAnswer || p.Input.Request.Goal == preparation.GoalTextGeneration {
 					grounded = strings.TrimSpace(r.Target) != "" && utf8.RuneCountInString(r.Target) <= 800 && slices.ContainsFunc(unit.Targets, func(text string) bool { return strings.Contains(text, r.Target) })
 				}
-				if !grounded || p.Input.Request.MaxQuestions == 0 && facts[r.FactID] || r.Evidence != unit.Evidence || r.FactID != training.FactID(r.Evidence, r.Target) || r.SourceDocument != p.Source.ID || r.UserApproved || r.ValidationPrompt || r.IndependentPrompt {
+				if !grounded || p.Input.Request.MaxQuestions == 0 && facts[r.FactID] || r.Evidence != unit.Evidence || r.FactID != training.FactID(r.Evidence, r.Target) || r.SourceDocument != cmp.Or(unit.SourceDocument, p.Source.ID) || r.UserApproved || r.ValidationPrompt || r.IndependentPrompt {
 					return State{}, false, fmt.Errorf("pending generation candidate changed source, target or ownership")
 				}
 				facts[r.FactID] = true
