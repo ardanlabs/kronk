@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { preparationPath, requestMessage, runStopState, stepLabel, trainingPath, trainingStepLabels, useFineTuningRunner } from '../contexts/FineTuningRunnerContext';
 import { api, ApiError } from '../services/api';
 import type { PreparationDataset, TrainingRun } from '../types';
-import { active, AddDocuments, Badge, datasetName, date, DetailTabs, failedStep, GenerateMore, PreparationRunView, records, reviewable, runKey } from './PreparationRuns';
+import { active, Badge, DatasetContents, datasetName, date, DetailTabs, failedStep, PreparationRunView, records, reviewable, runKey, useDatasetTab } from './PreparationRuns';
 import { DatasetTrainings, setupPath, trainingLabel, TrainingRunScreen, TrainingSetup, useDatasetTrainings } from './TrainingRun';
 import DeleteRunButton from './DeleteRunButton';
 import './PreparationRuns.css';
@@ -23,7 +23,7 @@ export default function DatasetDashboard({ visible }: { visible: boolean }) {
     {params.get('view') === 'train' ? <TrainingSetup key={params.toString()} visible={visible} />
       : training ? <TrainingRunScreen key={`${training}/${run}`} workflowID={training} runID={run} visible={visible} />
         : preparation ? <RunScreen key={`${preparation}/${run}`} workflowID={preparation} runID={run} visible={visible} />
-          : dataset ? <SavedVersion key={params.toString()} id={dataset} version={Number(params.get('version'))} visible={visible} />
+          : dataset ? <SavedVersion key={`${dataset}/${params.get('version')}`} id={dataset} version={Number(params.get('version'))} visible={visible} />
             : <DatasetList visible={visible} />}
   </div>;
 }
@@ -32,24 +32,22 @@ export default function DatasetDashboard({ visible }: { visible: boolean }) {
 // Never show the previous run's records or train on its snapshot instead.
 function SavedVersion({ id, version, visible }: { id: string; version: number; visible: boolean }) {
   const [dataset, setDataset] = useState<PreparationDataset>();
-  const [current, setCurrent] = useState(false);
+  const navigate = useNavigate();
+  const location = useLocation();
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
-  const [tab, setTab] = useState('dataset');
+  const [details, setTab] = useDatasetTab();
+  const tab = details === 'trainings' ? 'trainings' : 'dataset';
   const training = useDatasetTrainings(id, visible);
-  const trainPath = setupPath(id, version, { fromVersion: String(version) });
+  const trainPath = setupPath(id, version, { fromVersion: String(version), details: tab });
   useEffect(() => {
     if (!visible) return;
     const controller = new AbortController();
     setError('');
-    setCurrent(false);
     api.preparationDataset(id, controller.signal, version).then(next => {
       if (controller.signal.aborted) return;
       if (next.id !== id || next.version !== version) { setError('This dataset version is no longer available.'); return; }
       setDataset(next);
-      api.preparationDataset(id, controller.signal).then(latest => {
-        if (!controller.signal.aborted) setCurrent(latest.version === version);
-      }, () => { if (!controller.signal.aborted) setError('Could not check the latest dataset.'); });
     }, err => {
       if (!controller.signal.aborted) setError(requestMessage(err, 'Could not load this version.'));
     });
@@ -72,12 +70,9 @@ function SavedVersion({ id, version, visible }: { id: string; version: number; v
       </section>
       <DetailTabs tabs={[['dataset', `Dataset (${dataset.documents.length} ${dataset.documents.length === 1 ? 'document' : 'documents'})`], ['trainings', `Training runs${training.runs.length ? ` (${training.runs.length})` : ''}`]]} shown={tab} onSelect={setTab}>
         {tab === 'trainings' ? <DatasetTrainings runs={training.runs} error={training.error} loading={training.loading} trainingReady={dataset.training_ready} onDeleted={training.refresh} />
-          : <>
-          <div className="ds-documents-heading"><h4>Dataset contents</h4><AddDocuments datasetID={id} /></div>
-          <div className="catalog-table-wrap prep-table-wrap"><table className="catalog-table prep-table ds-table">
-          <thead><tr><th>Source documents ({dataset.documents.length})</th><th>Pages</th><th>Records</th>{current && <th className="prep-row-action">Actions</th>}</tr></thead>
-          <tbody>{dataset.documents.map(doc => <tr key={doc.id}><td>{doc.name}</td><td data-label="Pages">{doc.page_start ? `${doc.page_start}–${doc.page_end}` : 'Entire document'}</td><td data-label="Records">{doc.record_count}</td>{current && <td data-label="Actions"><div className="ds-document-actions"><GenerateMore dataset={dataset} doc={doc} /></div></td>}</tr>)}</tbody>
-        </table></div></>}
+          : <DatasetContents dataset={dataset} notice={location.state?.documentNotice} onLatest={(next, documentNotice) => {
+            if (next.version !== version) navigate(versionPath(id, next.version), { replace: true, state: { documentNotice } });
+          }} />}
       </DetailTabs>
     </div>}
   </>;
@@ -140,12 +135,13 @@ function datasetRows(snapshot: Snapshot) {
     const preparing = preparations.find(running);
     const training = trainings.find(running);
     const pending = preparing ?? preparations.find(active);
-    const focus = preparing ?? training ?? pending ?? trainings.find(active) ?? latest ?? trainings[0];
+    const currentTraining = training ?? trainings.find(active);
+    const focus = preparing ?? training ?? pending ?? currentTraining ?? latest ?? trainings[0];
     const destination = pending ?? saved ?? (dataset && !dataset.initial_version ? undefined : latest);
     const path = destination ? preparationPath(destination) : dataset?.initial_version ? `/fine-tuning?${new URLSearchParams({ view: 'prepare', dataset: key })}`
       : dataset ? versionPath(key, version) : trainingPath(trainings[0]);
     const status = focus?.status ?? (dataset?.initial_version ? 'New' : 'Saved');
-    return { key, name, updated, status, dataset, focus, concurrent: !!preparing && !!training, destination, path, preparations, trainings };
+    return { key, name, updated, status, dataset, focus, training: currentTraining ?? trainings[0], destination, path, preparations, trainings };
   });
 }
 
@@ -160,28 +156,26 @@ function preparationStep(run: TrainingRun) {
   return stepLabel(run.step);
 }
 
-function TrainingLink({ run }: { run: TrainingRun }) {
-  return <Link className="dash-train-link" to={trainingPath(run)}>{trainingLabel(run)}</Link>;
+function TrainingLink({ run, label }: { run: TrainingRun; label?: string }) {
+  return <Link className="dash-train-link" to={trainingPath(run)}>{label ?? trainingLabel(run)}</Link>;
 }
 
 function DatasetRow({ row, stale, onDeleted }: { row: Row; stale: boolean; onDeleted: () => void }) {
-  const { name, dataset, focus, destination, path, preparations, trainings } = row;
+  const { name, dataset, focus, training, destination, path, preparations, trainings } = row;
   const attempts = preparations.filter(run => run !== destination && (active(run) || run.status === 'failed' || run.status === 'stopped'));
+  const trainingFocus = focus && focus === training;
   // Legacy runs without a dataset page have no Training runs tab.
-  const orphaned = !dataset && !destination ? trainings : [];
-  const step = row.concurrent ? 'Preparing and training'
-    : focus && trainings.includes(focus) ? focus.status === 'queued' && !runStopState(focus) ? 'Waiting for a worker'
+  const orphaned = !dataset && !destination ? trainings.filter(run => run !== training) : [];
+  const step = trainingFocus ? focus.status === 'queued' && !runStopState(focus) ? 'Waiting for a worker'
       : active(focus) && !runStopState(focus) ? trainingStepLabels[focus.step ?? ''] ?? 'Training' : trainingLabel(focus)
     : focus && (active(focus) || focus.status === 'failed' || focus.status === 'stopped') ? preparationStep(focus)
     : stale ? 'Status unavailable' : dataset?.initial_version ? 'Add documents'
     : (dataset?.training_ready ?? focus?.training_ready) ? 'Ready for training' : 'Preparation finished';
-  // Catalog observations age even after a run closes. Only live work and an
-  // incomplete snapshot block previews; the server decides the actual scope.
-  const canPreview = !stale && !preparations.some(active) && !trainings.some(active);
+  // Open may point to an older saved dataset. Delete always targets the displayed run.
   function attemptLink(run: TrainingRun) {
     return <div className="dash-attempt" key={runKey(run)}>
       <Link className="dash-work" to={preparationPath(run)}>{preparationStep(run)}</Link>
-      {canPreview && run !== destination && <DeleteRunButton run={run} onDeleted={onDeleted} />}
+      {run !== focus && <DeleteRunButton run={run} onDeleted={onDeleted} />}
     </div>;
   }
   return <tr>
@@ -190,18 +184,21 @@ function DatasetRow({ row, stale, onDeleted }: { row: Row; stale: boolean; onDel
       {(attempts.length > 0 || orphaned.length > 0) && <details className="dash-history">
         <summary>{attempts.length ? 'Activity' : 'Training runs'}</summary>
         {attempts.map(run => <div key={runKey(run)}>{attemptLink(run)}<span className="prep-sub">{date(run.started_at)}</span></div>)}
-        {orphaned.map(run => <div key={runKey(run)}><TrainingLink run={run} /><span className="prep-sub">{date(run.started_at)}</span></div>)}
+        {orphaned.map(run => <div key={runKey(run)}><div className="dash-attempt"><TrainingLink run={run} /><DeleteRunButton run={run} onDeleted={onDeleted} /></div><span className="prep-sub">{date(run.started_at)}</span></div>)}
       </details>}
     </td>
     <td data-label="Status">
       {focus ? <Badge run={focus} /> : stale ? 'Unavailable' : row.status}
       {focus && (stale || [...preparations, ...trainings].some(run => active(run) && run.state_stale)) && <span className="prep-sub prep-stale-tag">Last known status</span>}
     </td>
-    <td data-label="Step"><span className="prep-main">{step}</span></td>
+    <td data-label="Step">
+      {!trainingFocus && <span className="prep-main">{step}</span>}
+      {training && <TrainingLink run={training} label={trainingFocus ? step : undefined} />}
+    </td>
     <td data-label="Last updated">{date(row.updated ? new Date(row.updated).toISOString() : undefined)}</td>
     <td className="prep-row-action"><div className="run-row-actions">
       <Link className={`btn ${destination && reviewable(destination) ? 'btn-primary' : 'btn-secondary'}`} aria-label={`Open ${name}`} to={path}>Open</Link>
-      {canPreview && destination && destination === focus && <DeleteRunButton key={runKey(destination)} run={destination} onDeleted={onDeleted} />}
+      {focus && <DeleteRunButton key={runKey(focus)} run={focus} onDeleted={onDeleted} />}
     </div></td>
   </tr>;
 }

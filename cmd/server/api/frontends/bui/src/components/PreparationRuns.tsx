@@ -40,6 +40,17 @@ export const records = (count: number) => `${count} ${count === 1 ? 'record' : '
 const examples = (count: number) => `${count} ${count === 1 ? 'example' : 'examples'}`;
 export const datasetName = (run: TrainingRun) => run.target_dataset_name ?? run.target_dataset_id ?? 'Preparation run';
 export const failedStep = (run: TrainingRun) => run.stages.flatMap((stage) => stage.steps).find((step) => step.status === 'failed');
+// Keep the selected tab on the dataset's history entry for browser Back.
+export function useDatasetTab() {
+  const [params, setParams] = useSearchParams();
+  const select = (details: string) => {
+    const next = new URLSearchParams(params);
+    next.set('details', details);
+    setParams(next, { replace: true, preventScrollReset: true });
+  };
+  return [params.get('details') ?? '', select] as const;
+}
+
 // DetailTabs is the tabbed details panel under a run's card; arrow keys move between tabs.
 export function DetailTabs({ tabs, shown, onSelect, children }: { tabs: [string, string][]; shown: string; onSelect: (key: string) => void; children: React.ReactNode }) {
   return <section className="fine-panel run-details" aria-label="Run details">
@@ -209,7 +220,7 @@ export function processingPace(processing: NonNullable<TrainingRun['processing']
   };
 }
 
-export function GenerateMore({ dataset, doc }: { dataset: PreparationDataset; doc: { id: string; name: string } }) {
+function GenerateMore({ dataset, doc }: { dataset: PreparationDataset; doc: { id: string; name: string } }) {
   const [params] = useSearchParams();
   const destination = new URLSearchParams({ view: 'prepare', dataset: dataset.id, document: doc.id, baseVersion: String(dataset.version) });
   if (params.get('preparation') && params.get('run')) {
@@ -361,9 +372,7 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
   const estimate = live && live.completed < live.total ? live.remaining_seconds ?? 0 : 0;
   const [estimateAt, setEstimateAt] = useState(Date.now);
   useEffect(() => setEstimateAt(Date.now()), [estimate]);
-  // The training page's back link opens the Training runs tab.
-  const [params] = useSearchParams();
-  const [detailTab, setDetailTab] = useState(params.get('details') ?? '');
+  const [detailTab, setDetailTab] = useDatasetTab();
   const previousStatus = useRef(run.status);
   useEffect(() => {
     if (previousStatus.current !== run.status && run.status === 'failed') setDetailTab('issues');
@@ -372,25 +381,10 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
   const [dataset, setDataset] = useState<PreparationDataset | null>(null);
   const [datasetError, setDatasetError] = useState('');
   const [datasetAttempt, setDatasetAttempt] = useState(0);
-  const [latestDataset, setLatestDataset] = useState<PreparationDataset | null>(null);
-  const [showLatestContents, setShowLatestContents] = useState(false);
-  const [documentError, setDocumentError] = useState('');
-  const [documentNotice, setDocumentNotice] = useState('');
-  const [documentBusy, setDocumentBusy] = useState('');
-  const [removal, setRemoval] = useState<{ dataset: PreparationDataset; document: PreparationDataset['documents'][number] } | null>(null);
-  const documentPending = useRef(false);
-  const removalDialog = useRef<HTMLDialogElement>(null);
-  const removalCancel = useRef<HTMLButtonElement>(null);
-  const { preparationRun, adopting, adoptionError } = useFineTuningRunner();
-  const removalBlocked = active(run) || !!preparationRun && active(preparationRun) || adopting || !!adoptionError;
+  const [updatedContents, setUpdatedContents] = useState<PreparationDataset | null>(null);
   const datasetID = run.prepared_dataset_id ?? run.target_dataset_id;
   const datasetVersion = run.prepared_dataset_version ?? run.base_version ?? 0;
   const trainings = useDatasetTrainings(datasetID, visible);
-  const contents = showLatestContents ? latestDataset : dataset;
-  // Contributions retain addition order. Protect the latest addition, not the
-  // document belonging to whichever historical run the user has opened.
-  const latestPublication = publication(latestDataset?.documents.at(-1));
-
   // The opened run owns the snapshot shown here, not later additions to the dataset.
   useEffect(() => {
     if (!visible || !datasetID) return;
@@ -407,75 +401,7 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
     return () => controller.abort();
   }, [visible, datasetID, run.status, datasetVersion, datasetAttempt]);
 
-  useEffect(() => {
-    setLatestDataset(null);
-    setShowLatestContents(false);
-    setRemoval(null);
-    setDocumentError('');
-    setDocumentNotice('');
-    if (!visible || !datasetID) return;
-    const controller = new AbortController();
-    api.preparationDataset(datasetID, controller.signal).then((next) => {
-      if (!controller.signal.aborted) setLatestDataset(next);
-    }, (err) => {
-      if (!controller.signal.aborted) setDocumentError(message(err, 'Could not load the latest dataset.'));
-    });
-    return () => controller.abort();
-  }, [visible, datasetID, run.status, datasetVersion]);
-
-  useEffect(() => {
-    if (removal && visible) {
-      removalDialog.current?.showModal();
-      removalCancel.current?.focus();
-    } else removalDialog.current?.close();
-  }, [removal, visible]);
-
-  const checkDocument = async (documentID?: string) => {
-    if (!datasetID || documentPending.current || removalBlocked) return;
-    documentPending.current = true;
-    setDocumentBusy('check');
-    setDocumentError('');
-    setDocumentNotice('');
-    try {
-      const next = await api.preparationDataset(datasetID);
-      setLatestDataset(next);
-      if (!documentID || next.version !== contents?.version) {
-        setShowLatestContents(true);
-        setDocumentNotice(`Showing the latest dataset contents, version ${next.version}. Review the documents before removing one.`);
-        return;
-      }
-      const document = next.documents.find((doc) => doc.id === documentID);
-      if (!document || publication(document) === publication(next.documents.at(-1))) {
-        setDocumentError('This document is no longer removable. Refresh the dataset before trying again.');
-        return;
-      }
-      setRemoval({ dataset: next, document });
-    } catch (err) {
-      setDocumentError(message(err, 'Could not check the latest dataset.'));
-    } finally {
-      documentPending.current = false;
-      setDocumentBusy('');
-    }
-  };
-
-  const removeDocument = async () => {
-    if (!removal || documentPending.current || removalBlocked) return;
-    documentPending.current = true;
-    setDocumentBusy('remove');
-    setDocumentError('');
-    try {
-      const updated = await api.removePreparationDocument(removal.dataset.id, removal.document.id, removal.dataset.version);
-      setLatestDataset(updated);
-      setShowLatestContents(true);
-      setDocumentNotice(`Removed ${removal.document.name} from the latest dataset. Saved as version ${updated.version} with ${records(updated.record_count)}. No new run was started.`);
-    } catch (err) {
-      setDocumentError(`${message(err, 'Could not confirm removal.')} Refresh the dataset before trying again.`);
-    } finally {
-      setRemoval(null);
-      documentPending.current = false;
-      setDocumentBusy('');
-    }
-  };
+  useEffect(() => setUpdatedContents(null), [visible, datasetID, run.status, datasetVersion]);
 
   // Retries of an unanswered request reuse its ID so the server can deduplicate it.
   async function act(name: string, request: () => Promise<unknown>, success: string, ids?: Map<string, string>, key?: string) {
@@ -575,6 +501,7 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
   const sample = run.preview?.records.length === 20 ? run.preview.processing_seconds ?? 0 : 0;
   const goal = finishing ? 0 : settings?.max_questions ?? 0;
   const pace = run.processing && active(run) && !checking && !finishing && !saving ? processingPace(run.processing, goal) : null;
+  const awaitingPace = state === 'running' && run.step === 'preview' && run.processing && run.processing.verified_records < 20 && (!goal || goal >= 20);
   const showPace = sample > 0 && (state === 'review' || (state === 'running' && run.step === 'generate' && !saving));
   const timing = run.processing ? processingTime(run, now)
     : state !== 'running' || showPace || saving ? ''
@@ -610,9 +537,9 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
 
   const grouped = (run.source_count ?? 1) > 1;
   const added = run.added_records ?? dataset?.documents.reduce((sum, doc) => publication(doc) === run.run_id ? sum + doc.record_count : sum, 0);
-  const docRows = [...(contents?.documents ?? []).map((doc) => ({ ...doc, note: ready && publication(doc) === run.run_id ? 'added' : '' })),
-    ...(active(run) && run.source_document && !run.extend_document_id ? [{ id: 'this-run', name: run.source_document, record_count: -1, page_start: settings?.page_start ?? 0, page_end: settings?.page_end ?? 0, note: 'adding' }] : [])];
-  const documentCount = docRows.length + (active(run) && run.source_document ? (run.source_count ?? 1) - 1 : 0);
+  const contents = updatedContents ?? dataset;
+  const pending = pendingDocuments(run);
+  const documentCount = (contents?.documents.length ?? 0) + pending.length;
   const issues = runIssues(run);
   const openIssues = () => { setDetailTab('issues'); document.getElementById('run-tab-issues')?.focus(); };
   const tabs: [string, string][] = [
@@ -633,7 +560,7 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
   const recordsNeeded = Math.max(0, 20 - run.dataset_record_count);
   // Training stays with the opened run's snapshot.
   const trainVersion = datasetVersion;
-  const trainPath = datasetID && trainVersion ? setupPath(datasetID, trainVersion, { preparation: run.workflow_id, run: run.run_id }) : '/fine-tuning';
+  const trainPath = datasetID && trainVersion ? setupPath(datasetID, trainVersion, { preparation: run.workflow_id, run: run.run_id, details: shownTab }) : '/fine-tuning';
   const trainingAction = (ready ? versionReady : trainable) && !trainings.loading && !trainings.error && !trainings.runs.some(active)
     ? <Link className="btn btn-primary run-train" to={trainPath}>{trainings.runs.length ? 'Retrain' : 'Start training'}</Link>
     : null;
@@ -671,6 +598,7 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
           <h3 id="run-card-title" tabIndex={-1}>{title}</h3>
           <p className="prep-copy">{copy}</p>
           {run.processing && active(run) && <p className="live-count">Records: <strong>{run.processing.verified_records}{goal > 0 && ` of ${goal}`}</strong></p>}
+          {awaitingPace && <p className="prep-copy">Estimate available after 20 verified records.</p>}
           {pace && <p className="prep-copy">About {pace.perHour} records/hour{pace.toGoal && ` · ${pace.toGoal} to goal`}</p>}
           {!run.processing && showPace && <p className="prep-copy">
             First 20 verified in {timeLeft(sample * 1000)}. About {Math.max(1, Math.round(20 * 3600 / sample))} records/hour{goal > 20 ? `, or ${timeLeft(sample * 1000 * goal / 20)} for ${goal} records` : ''}.
@@ -705,46 +633,8 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
       <RunActivity key={runKey(run)} run={run} now={now} />
       <DetailTabs tabs={tabs} shown={shownTab} onSelect={setDetailTab}>
           {shownTab === 'issues' && <RunIssues key={runKey(run)} run={run} issues={issues} />}
-          {shownTab === 'dataset' && (!datasetID ? <p className="prep-copy">This run has no dataset.</p> : datasetError && !dataset ? <p className="prep-warning" role="alert">Could not load the dataset: {datasetError} <button className="prep-inline-link" type="button" onClick={() => setDatasetAttempt((value) => value + 1)}>Try again</button></p> : !dataset ? <p className="prep-copy" role="status">Loading the dataset…</p> : <>
-            <div className="ds-documents-heading">
-              <h4>Dataset contents{showLatestContents && <span className="prep-sub">· version {contents?.version}</span>}</h4>
-              {addDocuments}
-            </div>
-            {showLatestContents && contents?.version !== datasetVersion && <p className="prep-copy">This run’s summary and training links still refer to version {datasetVersion}.</p>}
-            {documentNotice && <p className="prep-notice" role="status">{documentNotice}</p>}
-            {documentBusy === 'check' && <p className="prep-copy" role="status">Checking the latest dataset…</p>}
-            {documentError && <div className="prep-load-error" role="alert"><span>{documentError}</span><button className="btn btn-secondary" type="button" disabled={!!documentBusy || removalBlocked} onClick={() => void checkDocument()}>Refresh dataset</button></div>}
-            <div className="catalog-table-wrap prep-table-wrap"><table className="catalog-table prep-table ds-table">
-              <caption className="prep-sr-only">Documents in {dataset.name}</caption>
-              <thead><tr><th scope="col">Source documents ({documentCount})</th><th scope="col">Pages</th><th scope="col">Records</th><th scope="col" className="prep-row-action">Actions</th></tr></thead>
-              <tbody>
-                {docRows.map((doc) => <tr key={doc.id} className={doc.note ? 'ds-this-run' : undefined}>
-                  <td><span className="prep-main">{doc.name}</span></td>
-                  <td data-label="Pages">{grouped && doc.note === 'adding' ? '—' : pages(doc.page_start, doc.page_end)}</td>
-                  <td data-label="Records">{doc.record_count < 0 ? '—' : doc.record_count}</td>
-                  <td data-label="Actions"><div className="ds-document-actions">
-                    {doc.note === 'added' ? <span className="ds-tag">Added by this run</span> : doc.note === 'adding' ? <span className="ds-tag ds-tag-pending">Being added by this run</span> : null}
-                    {active(run) && doc.id === run.extend_document_id ? <span className="ds-tag ds-tag-pending">Adding records</span>
-                      : doc.note !== 'adding' && latestDataset && latestDataset.version === contents?.version && <GenerateMore dataset={latestDataset} doc={doc} />}
-                    {!active(run) && latestPublication && publication(doc) !== latestPublication && latestDataset?.documents.some((item) => item.id === doc.id) && <button className="btn btn-danger ds-remove" type="button" aria-label={`Remove ${doc.name} from dataset`} disabled={!!documentBusy || removalBlocked} onClick={() => void checkDocument(doc.id)}>Remove</button>}
-                  </div></td>
-                </tr>)}
-                {!docRows.length && <tr><td colSpan={4}><div className="empty-state"><h3>No documents yet</h3><p>Add documents to build this dataset.</p></div></td></tr>}
-              </tbody>
-            </table></div>
-            <p className="prep-copy">Deleting a preparation run from the Dashboard also deletes the dataset version it created. Other dataset versions and their records are kept.</p>
-          </>)}
-          <dialog ref={removalDialog} className="run-delete-dialog document-remove-dialog" aria-labelledby="document-remove-title" aria-describedby="document-remove-copy" onCancel={(event) => { event.preventDefault(); if (!documentPending.current) setRemoval(null); }}>
-            {removal && <div className="run-delete-body">
-              <h2 id="document-remove-title">Remove {removal.document.name}?</h2>
-              <p id="document-remove-copy">Its {records(removal.document.record_count)} will be removed from the next version of {removal.dataset.name}, based on version {removal.dataset.version}.</p>
-              <p>Original files, previous dataset versions, and existing adapters are retained unchanged.</p>
-              <div className="run-delete-actions">
-                <button ref={removalCancel} className="btn btn-secondary" type="button" disabled={!!documentBusy} onClick={() => setRemoval(null)}>Cancel</button>
-                <button className="btn btn-danger" type="button" disabled={!!documentBusy || removalBlocked} onClick={() => void removeDocument()}>{documentBusy === 'remove' ? 'Removing…' : 'Remove document & records'}</button>
-              </div>
-            </div>}
-          </dialog>
+          {shownTab === 'dataset' && (!datasetID ? <p className="prep-copy">This run has no dataset.</p> : datasetError && !contents ? <p className="prep-warning" role="alert">Could not load the dataset: {datasetError} <button className="prep-inline-link" type="button" onClick={() => setDatasetAttempt((value) => value + 1)}>Try again</button></p> : !contents ? <p className="prep-copy" role="status">Loading the dataset…</p> :
+            <DatasetContents dataset={contents} run={run} pending={pending} onLatest={setUpdatedContents} />)}
           {shownTab === 'trainings' && <DatasetTrainings runs={trainings.runs} error={trainings.error} loading={trainings.loading} trainPath={trainingAction ? undefined : trainPath} trainingReady={!!trainVersion && !!(ready ? versionReady : dataset?.training_ready)} onDeleted={trainings.refresh} />}
           {shownTab === 'steps' && <ol className="run-timeline">{tl.map((item, at) => <li key={item.name} className={`run-step run-step-${item.state} fine-step-${item.state === 'stopped' ? 'failed' : item.state === 'review' || item.state === 'paused' ? 'running' : item.state}`}>
             <span className="fine-step-marker" aria-hidden="true">{item.state === 'pending' ? at + 1 : stepGlyphs[item.state]}</span>
@@ -783,12 +673,172 @@ export function PreparationRunView({ run: snapshot, visible, onRefresh }: { run:
               <textarea id={`prep-${field}-${index}`} className="form-input" required readOnly={!reviewable(run) || busy === 'review'} aria-invalid={!record[field].trim()} aria-describedby={!record[field].trim() ? `prep-${field}-${index}-error` : undefined} value={record[field]} onChange={(event) => { const next = reviewRecords.map((item) => ({ ...item })); next[index][field] = event.target.value; setDraft(next); }} />
               {!record[field].trim() && <p id={`prep-${field}-${index}-error`} className="prep-field-error">Enter a nonblank {fieldLabel(field).toLowerCase()}.</p>}
             </div>)}
-            <details><summary>Source evidence</summary><p>{record.evidence}</p></details>
+            <details>
+              <summary>Source evidence</summary>
+              {grouped && run.preview?.source_names?.[record.source_document] && <strong>{run.preview.source_names[record.source_document]}</strong>}
+              <p>{record.evidence}</p>
+            </details>
           </article>)}</div>
         </div>
         <footer className="prep-review-footer">
           <span className={reviewError ? 'prep-field-error' : 'prep-copy'} role="status">{reviewError || (!validReview ? `Complete each ${fieldLabel('prompt').toLowerCase()} and ${fieldLabel('target').toLowerCase()} to continue.` : draft ? 'Unsent edits · closing keeps your changes' : reviewable(run) ? 'Accepting continues preparation, not training.' : 'Read-only examples')}</span>
         </footer>
+      </div>}
+    </dialog>
+  </>;
+}
+
+function pendingDocuments(run: TrainingRun) {
+  if (!active(run) || run.extend_document_id) return [];
+  // Catalog-only observations can have the count without the upload names.
+  const count = run.source_count || (run.source_document ? 1 : 0);
+  return Array.from({ length: count }, (_, i) => run.source_documents?.[i] || (count === 1 && run.source_document) || `Document ${i + 1}`);
+}
+
+export function DatasetContents({ dataset, run, pending = [], onLatest, notice = '' }: {
+  dataset: PreparationDataset;
+  run?: TrainingRun;
+  pending?: string[];
+  onLatest: (next: PreparationDataset, notice: string) => void;
+  notice?: string;
+}) {
+  const running = !!run && active(run);
+  const datasetID = dataset.id;
+  const datasetVersion = dataset.version;
+  const [latestDataset, setLatestDataset] = useState<PreparationDataset | null>(null);
+  const [documentError, setDocumentError] = useState('');
+  const [documentNotice, setDocumentNotice] = useState(notice);
+  const [documentBusy, setDocumentBusy] = useState('');
+  const [removal, setRemoval] = useState<{ dataset: PreparationDataset; document: PreparationDataset['documents'][number] } | null>(null);
+  const documentPending = useRef(false);
+  const removalDialog = useRef<HTMLDialogElement>(null);
+  const removalCancel = useRef<HTMLButtonElement>(null);
+  const { preparationRun, adopting, adoptionError } = useFineTuningRunner();
+  const removalBlocked = running || !!preparationRun && active(preparationRun) || adopting || !!adoptionError;
+  // Contributions retain addition order. Protect the latest addition, not the
+  // document belonging to whichever historical run the user has opened.
+  const latestPublication = publication(latestDataset?.documents.at(-1));
+  const current = latestDataset?.version === datasetVersion;
+  const runVersion = run?.prepared_dataset_version ?? run?.base_version;
+  const showVersion = !!runVersion && runVersion !== datasetVersion;
+  const documentCount = dataset.documents.length + pending.length;
+
+  useEffect(() => {
+    setLatestDataset(null);
+    setRemoval(null);
+    setDocumentError('');
+    const controller = new AbortController();
+    api.preparationDataset(datasetID, controller.signal).then((next) => {
+      if (!controller.signal.aborted) setLatestDataset(next);
+    }, (err) => {
+      if (!controller.signal.aborted) setDocumentError(message(err, 'Could not load the latest dataset.'));
+    });
+    return () => controller.abort();
+  }, [datasetID, run?.status]);
+
+  useEffect(() => {
+    if (removal) {
+      removalDialog.current?.showModal();
+      removalCancel.current?.focus();
+    } else removalDialog.current?.close();
+  }, [removal]);
+
+  function showLatest(next: PreparationDataset, text: string) {
+    if (!removalDialog.current) return;
+    setLatestDataset(next);
+    setDocumentNotice(text);
+    onLatest(next, text);
+  }
+
+  const checkDocument = async (documentID?: string) => {
+    if (!datasetID || documentPending.current || removalBlocked) return;
+    documentPending.current = true;
+    setDocumentBusy('check');
+    setDocumentError('');
+    setDocumentNotice('');
+    try {
+      const next = await api.preparationDataset(datasetID);
+      if (!documentID || next.version !== datasetVersion) {
+        showLatest(next, `Showing the latest dataset contents, version ${next.version}. Review the documents before removing one.`);
+        return;
+      }
+      const document = next.documents.find((doc) => doc.id === documentID);
+      if (!document || publication(document) === publication(next.documents.at(-1))) {
+        setDocumentError('This document is no longer removable. Refresh the dataset before trying again.');
+        return;
+      }
+      setRemoval({ dataset: next, document });
+    } catch (err) {
+      setDocumentError(message(err, 'Could not check the latest dataset.'));
+    } finally {
+      documentPending.current = false;
+      setDocumentBusy('');
+    }
+  };
+
+  const removeDocument = async () => {
+    if (!removal || documentPending.current || removalBlocked) return;
+    documentPending.current = true;
+    setDocumentBusy('remove');
+    setDocumentError('');
+    try {
+      const updated = await api.removePreparationDocument(removal.dataset.id, removal.document.id, removal.dataset.version);
+      showLatest(updated, `Removed ${removal.document.name} from the latest dataset. Saved as version ${updated.version} with ${records(updated.record_count)}. No new run was started.`);
+    } catch (err) {
+      setDocumentError(`${message(err, 'Could not confirm removal.')} Refresh the dataset before trying again.`);
+    } finally {
+      setRemoval(null);
+      documentPending.current = false;
+      setDocumentBusy('');
+    }
+  };
+
+  return <>
+    <div className="ds-documents-heading">
+      <h4>Dataset contents{showVersion && <span className="prep-sub">· version {datasetVersion}</span>}</h4>
+      <AddDocuments datasetID={datasetID} running={running} />
+    </div>
+    {showVersion && <p className="prep-copy">This run’s summary and training links still refer to version {runVersion}.</p>}
+    {documentNotice && <p className="prep-notice" role="status">{documentNotice}</p>}
+    {documentBusy === 'check' && <p className="prep-copy" role="status">Checking the latest dataset…</p>}
+    {documentError && <div className="prep-load-error" role="alert"><span>{documentError}</span><button className="btn btn-secondary" type="button" disabled={!!documentBusy || removalBlocked} onClick={() => void checkDocument()}>Refresh dataset</button></div>}
+    <div className="catalog-table-wrap prep-table-wrap"><table className="catalog-table prep-table ds-table">
+      <caption className="prep-sr-only">Documents in {dataset.name}</caption>
+      <thead><tr><th scope="col">Source documents ({documentCount})</th><th scope="col">Pages</th><th scope="col">Records</th><th scope="col" className="prep-row-action">Actions</th></tr></thead>
+      <tbody>
+        {dataset.documents.map((doc) => {
+          const added = !!run?.prepared_dataset_version && publication(doc) === run.run_id;
+          return <tr key={doc.id} className={added ? 'ds-this-run' : undefined}>
+            <td><span className="prep-main">{doc.name}</span></td>
+            <td data-label="Pages">{pages(doc.page_start, doc.page_end)}</td>
+            <td data-label="Records">{doc.record_count}</td>
+            <td data-label="Actions"><div className="ds-document-actions">
+              {added && <span className="ds-tag">Added by this run</span>}
+              {running && doc.id === run.extend_document_id ? <span className="ds-tag ds-tag-pending">Adding records</span>
+                : current && <GenerateMore dataset={dataset} doc={doc} />}
+              {!running && current && latestPublication && publication(doc) !== latestPublication && <button className="btn btn-danger ds-remove" type="button" aria-label={`Remove ${doc.name} from dataset`} disabled={!!documentBusy || removalBlocked} onClick={() => void checkDocument(doc.id)}>Remove</button>}
+            </div></td>
+          </tr>;
+        })}
+        {pending.map((name, i) => <tr key={`pending-${i}`} className="ds-this-run">
+          <td><span className="prep-main">{name}</span></td>
+          <td data-label="Pages">{pending.length > 1 ? '—' : pages(run?.settings?.page_start, run?.settings?.page_end)}</td>
+          <td data-label="Records">—</td>
+          <td data-label="Actions"><span className="ds-tag ds-tag-pending">Being added by this run</span></td>
+        </tr>)}
+        {!documentCount && <tr><td colSpan={4}><div className="empty-state"><h3>No documents yet</h3><p>Add documents to build this dataset.</p></div></td></tr>}
+      </tbody>
+    </table></div>
+    {run && <p className="prep-copy">Deleting a preparation run from the Dashboard also deletes the dataset version it created. Other dataset versions and their records are kept.</p>}
+    <dialog ref={removalDialog} className="run-delete-dialog document-remove-dialog" aria-labelledby="document-remove-title" aria-describedby="document-remove-copy" onCancel={(event) => { event.preventDefault(); if (!documentPending.current) setRemoval(null); }}>
+      {removal && <div className="run-delete-body">
+        <h2 id="document-remove-title">Remove {removal.document.name}?</h2>
+        <p id="document-remove-copy">Its {records(removal.document.record_count)} will be removed from the next version of {removal.dataset.name}, based on version {removal.dataset.version}.</p>
+        <p>Original files, previous dataset versions, and existing adapters are retained unchanged.</p>
+        <div className="run-delete-actions">
+          <button ref={removalCancel} className="btn btn-secondary" type="button" disabled={!!documentBusy} onClick={() => setRemoval(null)}>Cancel</button>
+          <button className="btn btn-danger" type="button" disabled={!!documentBusy || removalBlocked} onClick={() => void removeDocument()}>{documentBusy === 'remove' ? 'Removing…' : 'Remove document & records'}</button>
+        </div>
       </div>}
     </dialog>
   </>;

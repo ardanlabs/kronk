@@ -1519,6 +1519,7 @@ export interface PreparationDataset {
 // The confirmation uses the exact deletion scope and revision from the server.
 export interface RunDeletionPreview {
   revision: string;
+  after_stop_revision?: string;
   dataset_id?: string;
   dataset_version?: number;
   deletes_dataset: boolean;
@@ -1604,6 +1605,7 @@ export interface TrainingRun {
   target_dataset_name?: string;
   base_version?: number;
   source_document?: string;
+  source_documents?: string[];
   source_count?: number;
   extend_document_id?: string;
   added_records?: number;
@@ -1639,7 +1641,7 @@ export interface TrainingRun {
   stages: TrainingStage[];
   progress?: { stage: string; step: string; completed: number; total: number; remaining_seconds?: number; message?: string; updated_at?: string };
   checkpoint?: { id: string; name: string; stage: string; step?: string };
-  preview?: { records: TrainingPreviewRecord[]; warnings?: string[]; processing_seconds?: number };
+  preview?: { records: TrainingPreviewRecord[]; source_names?: Record<string, string>; warnings?: string[]; processing_seconds?: number };
 }
 
 export interface TrainingEvaluation {

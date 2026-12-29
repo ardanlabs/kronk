@@ -140,6 +140,7 @@ type DeletionSnapshot struct {
 // DeletionPreview is the exact, metadata-only scope a user must confirm.
 type DeletionPreview struct {
 	Revision              string              `json:"revision"`
+	AfterStopRevision     string              `json:"after_stop_revision,omitempty"`
 	DatasetID             string              `json:"dataset_id,omitempty"`
 	DatasetVersion        int                 `json:"dataset_version,omitempty"`
 	DeletesDataset        bool                `json:"deletes_dataset"`
@@ -215,10 +216,6 @@ func (j *Job) previewDeletion(ctx context.Context, e tmprl.Execution) (DeletionP
 			result.Snapshots = append(result.Snapshots, DeletionSnapshot{Version: version.Version, RemovedRecords: info.Dataset.TrainingRecords, SHA256: info.SHA256, Delete: true})
 		}
 	}
-	selectedStatus := tmprl.Status(entry.Attempt.ExecutionStatus.String)
-	if !selectedStatus.Terminal() && selectedStatus != tmprl.StatusPaused || len(entry.Pending) != 0 {
-		result.Blockers = append(result.Blockers, "Stop the selected run and settle its pending actions before deleting it.")
-	}
 	if result.DatasetID != "" {
 		{
 			entries, err := j.cfg.MoxieDB.DatasetExecutions(ctx, result.DatasetID)
@@ -268,6 +265,15 @@ func (j *Job) previewDeletion(ctx context.Context, e tmprl.Execution) (DeletionP
 	slices.SortFunc(result.Executions, func(a, b DeletionExecution) int {
 		return strings.Compare(a.WorkflowID+"/"+a.RunID, b.WorkflowID+"/"+b.RunID)
 	})
+	status := tmprl.Status(entry.Attempt.ExecutionStatus.String)
+	if !status.Terminal() && status != tmprl.StatusPaused || len(entry.Pending) != 0 {
+		// Only the selected run may be cancelled. Pin the exact scope the user
+		// saw so a concurrent publication still requires a fresh confirmation.
+		if status != "" && len(entry.Pending) == 0 && len(result.Blockers) == 0 {
+			result.AfterStopRevision = requestDigest(result)
+		}
+		result.Blockers = append(result.Blockers, "Stop the selected run and settle its pending actions before deleting it.")
+	}
 	result.Revision = requestDigest(result)
 	return result, nil
 }

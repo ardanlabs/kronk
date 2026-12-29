@@ -117,6 +117,16 @@ export function result(run: Run): Result | null {
 export const setupPath = (dataset: string, version: number, back: Record<string, string> = {}) =>
   `/fine-tuning?${new URLSearchParams({ view: 'train', dataset, version: String(version), ...back })}`;
 
+// A training row can belong to an older version than the page listing it.
+function detailsPath(run: Run, params: URLSearchParams) {
+  const preparation = params.get('preparation');
+  const runID = params.get('run');
+  const origin = preparation && runID
+    ? new URLSearchParams({ fromPreparation: preparation, fromRun: runID })
+    : new URLSearchParams({ fromDataset: params.get('dataset') ?? '', fromVersion: params.get('version') ?? '' });
+  return `${trainingPath(run)}&${origin}`;
+}
+
 // liveProgress is the training step's progress while the worker reports it.
 function liveProgress(run: Run) {
   const progress = run.progress;
@@ -210,6 +220,7 @@ export function useDatasetTrainings(datasetID: string | undefined, visible: bool
 // DatasetTrainings is the Training runs tab of a dataset's page: every training of
 // the dataset, newest first, 10 per page like the dashboard.
 export function DatasetTrainings({ runs, error, loading, trainPath, trainingReady, onDeleted }: { runs: Run[]; error: string; loading: boolean; trainPath?: string; trainingReady: boolean; onDeleted: () => void }) {
+  const [params] = useSearchParams();
   const [page, setPage] = useState(0);
   const [notice, setNotice] = useState('');
   const pages = Math.max(1, Math.ceil(runs.length / 10));
@@ -232,12 +243,12 @@ export function DatasetTrainings({ runs, error, loading, trainPath, trainingRead
       <thead><tr><th scope="col">Version</th><th scope="col">Status</th><th scope="col">Step</th><th scope="col">Result</th><th scope="col">Date created</th><th scope="col"><span className="prep-sr-only">Training details</span></th></tr></thead>
       <tbody>
         {rows.map((run) => <tr key={runKey(run)}>
-          <td><Link className="prep-run-link" to={trainingPath(run)}>{run.training_dataset_version ? `Version ${run.training_dataset_version}` : 'Version —'}</Link><span className="prep-sub">{baseModelName}</span></td>
+          <td><Link className="prep-run-link" to={detailsPath(run, params)}>{run.training_dataset_version ? `Version ${run.training_dataset_version}` : 'Version —'}</Link><span className="prep-sub">{baseModelName}</span></td>
           <td data-label="Status"><Badge run={run} />{run.state_stale && active(run) && <span className="prep-sub prep-stale-tag">Last known status</span>}</td>
           <td data-label="Step"><TrainingStepCell run={run} /></td>
           <td data-label="Result"><ResultCell run={run} /></td>
           <td data-label="Date created">{date(run.started_at)}</td>
-          <td className="prep-row-action"><div className="run-row-actions"><Link className="btn btn-secondary" aria-label={`Details of training on version ${run.training_dataset_version ?? ''}, created ${date(run.started_at)}`} to={trainingPath(run)}>Details</Link><DeleteRunButton run={run} onDeleted={() => { setPage(0); setNotice('Training run and its artifacts deleted. The dataset is unchanged.'); onDeleted(); document.getElementById('run-tab-trainings')?.focus(); }} /></div></td>
+          <td className="prep-row-action"><div className="run-row-actions"><Link className="btn btn-secondary" aria-label={`Details of training on version ${run.training_dataset_version ?? ''}, created ${date(run.started_at)}`} to={detailsPath(run, params)}>Details</Link><DeleteRunButton run={run} onDeleted={() => { setPage(0); setNotice('Training run and its artifacts deleted. The dataset is unchanged.'); onDeleted(); document.getElementById('run-tab-trainings')?.focus(); }} /></div></td>
         </tr>)}
       </tbody>
     </table></div>}
@@ -299,9 +310,10 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
 
   const preparation = params.get('preparation');
   const runID = params.get('run');
-  const preparationPath = preparation && runID ? `/fine-tuning?${new URLSearchParams({ preparation, run: runID })}` : '';
-  const back = preparationPath ? { to: `${preparationPath}&details=trainings`, label: `${dataset?.name ?? 'Dataset'} · training runs` }
-    : params.has('fromVersion') ? { to: `/fine-tuning?${new URLSearchParams({ view: 'dataset', dataset: datasetID, version: String(version) })}`, label: 'Dataset' }
+  const details = params.get('details') ?? (preparation ? 'trainings' : 'dataset');
+  const label = details === 'trainings' ? `${dataset?.name ?? 'Dataset'} · training runs` : 'Dataset';
+  const back = preparation && runID ? { to: `/fine-tuning?${new URLSearchParams({ preparation, run: runID, details })}`, label }
+    : params.has('fromVersion') ? { to: `/fine-tuning?${new URLSearchParams({ view: 'dataset', dataset: datasetID, version: String(version), details })}`, label }
     : params.get('training') && params.get('run') ? { to: `/fine-tuning?${new URLSearchParams({ training: params.get('training')!, run: params.get('run')! })}`, label: 'Training run' }
       : { to: '/fine-tuning', label: 'Dashboard' };
   const compareVersion = previous && dataset?.versions?.includes(previous) ? previous : undefined;
@@ -349,7 +361,7 @@ export function TrainingSetup({ visible }: { visible: boolean }) {
     if (!ready || !dataset) return;
     setAttempted(true);
     const run = await startDatasetTraining(training, { id: dataset.id, version, compare_version: compareVersion });
-    if (run) navigate(trainingPath(run));
+    if (run) navigate(detailsPath(run, params));
   };
 
   return <>
@@ -427,7 +439,7 @@ export function TrainingRunScreen({ workflowID, runID, visible }: { workflowID: 
   const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState<{ text: string; missing: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [source, setSource] = useState<Run | null>(null);
+  const [params] = useSearchParams();
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -453,21 +465,18 @@ export function TrainingRunScreen({ workflowID, runID, visible }: { workflowID: 
     return () => { controller.abort(); clearTimeout(timer); };
   }, [visible, workflowID, runID, attempt, selectRun]);
 
-  // Back goes to the dataset's Training runs tab, on its newest preparation run's page.
-  const datasetID = run?.training_dataset_id;
-  useEffect(() => {
-    if (!visible || !datasetID) return;
-    const controller = new AbortController();
-    api.trainingRuns('', controller.signal, '', { mode: 'preparation', targetDatasetID: datasetID, pageSize: 1 })
-      .then((page) => setSource(page.runs?.[0] ?? null), () => {});
-    return () => controller.abort();
-  }, [visible, datasetID]);
+  const preparation = params.get('fromPreparation');
+  const fromRun = params.get('fromRun');
+  const dataset = params.get('fromDataset');
+  const version = params.get('fromVersion');
+  const source = preparation && fromRun ? new URLSearchParams({ preparation, run: fromRun, details: 'trainings' })
+    : version && dataset ? new URLSearchParams({ view: 'dataset', dataset, version, details: 'trainings' }) : null;
 
   useEffect(() => { if (visible) (run ? document.getElementById('train-card-title') : heading.current)?.focus(); }, [visible, !!run]);
 
   const refresh = () => setAttempt((value) => value + 1);
   return <>
-    <Link className="prep-back" to={source ? `/fine-tuning?${new URLSearchParams({ preparation: source.workflow_id, run: source.run_id, details: 'trainings' })}` : '/fine-tuning'}>← {source && run ? `${trainedOn(run)} · training runs` : 'Dashboard'}</Link>
+    <Link className="prep-back" to={source ? `/fine-tuning?${source}` : '/fine-tuning'}>← {source ? `${run ? trainedOn(run) : 'Dataset'} · training runs` : 'Dashboard'}</Link>
     {run ? <>
       {error && <p className="prep-warning" role="status">Could not refresh this run: {error.text} {error.missing ? 'Showing the last loaded status; automatic refresh has stopped.' : 'Retrying automatically.'} <button className="prep-inline-link" type="button" onClick={refresh}>{error.missing ? 'Retry' : 'Retry again'}</button></p>}
       <TrainingRunView key={runKey(run)} run={run} visible={visible} onRefresh={refresh} />

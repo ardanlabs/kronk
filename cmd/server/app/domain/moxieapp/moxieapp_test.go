@@ -1561,6 +1561,12 @@ func reviewAPI(t *testing.T, c *mocks.Client) (*web.App, *tmprl.Run[training.Req
 			{Prompt: "When does the ferry leave?", Target: "The ferry leaves at noon.", Evidence: "The ferry leaves at noon.", SourceDocument: "upload-source"},
 		}}},
 	}
+	mockPreviewRun(t, c, state)
+	return api, state
+}
+
+func mockPreviewRun(t *testing.T, c *mocks.Client, state *tmprl.Run[training.Request, training.Artifacts]) {
+	t.Helper()
 	c.On("DescribeWorkflowExecution", mock.Anything, "training-example", "run-2").Return(
 		func(context.Context, string, string) *workflowservice.DescribeWorkflowExecutionResponse {
 			payload, err := converter.GetDefaultDataConverter().ToPayload(state)
@@ -1580,7 +1586,6 @@ func reviewAPI(t *testing.T, c *mocks.Client) (*web.App, *tmprl.Run[training.Req
 	history := new(mocks.HistoryEventIterator)
 	history.On("HasNext").Return(false)
 	c.On("GetWorkflowHistory", mock.Anything, "training-example", "run-2", false, enumspb.HISTORY_EVENT_FILTER_TYPE_ALL_EVENT).Return(history)
-	return api, state
 }
 
 func TestContinuePreview(t *testing.T) {
@@ -2358,6 +2363,58 @@ func TestCreatePreparation(t *testing.T) {
 			if step := stage.Steps[k]; step.Name != name || step.Status != "queued" || !step.StartedAt.IsZero() {
 				t.Errorf("%s step %d: %+v", stage.Name, k, step)
 			}
+		}
+	}
+}
+
+func TestGroupedPreparationSourceNames(t *testing.T) {
+	c := new(mocks.Client)
+	api, store := testAPI(t, c)
+	first, err := store.Put(t.Context(), uploads.Input{Name: "ports.md"}, strings.NewReader("Harbor schedule"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.Put(t.Context(), uploads.Input{Name: "boats.txt"}, strings.NewReader("Ferry departures"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/training/datasets", strings.NewReader(`{"name":"Harbor"}`)))
+	var dataset moxieapp.Dataset
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &dataset) != nil {
+		t.Fatalf("create dataset: %d %s", w.Code, w.Body)
+	}
+	workflow := new(mocks.WorkflowRun)
+	workflow.On("GetID").Return("grouped")
+	workflow.On("GetRunID").Return("run-grouped")
+	c.On("ExecuteWorkflow", mock.Anything, mock.Anything, "moxie.training.Job", mock.Anything).Return(workflow, nil)
+	body := fmt.Sprintf(`{"id":"grouped","preparation_only":true,"prepare":{"dataset_id":%q,"additional_sources":[{"dataset_id":%q}],"target_dataset_id":%q,"base_version":%d,"model":"catalog/qwen","goal":"question_answer"}}`, first.ID, second.ID, dataset.ID, dataset.Version)
+	w = httptest.NewRecorder()
+	api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/training/runs", strings.NewReader(body)))
+	var got moxieapp.Run
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.SourceCount != 2 || got.SourceDocument != "2 documents" || !reflect.DeepEqual(got.SourceDocuments, []string{"ports.md", "boats.txt"}) {
+		t.Fatalf("grouped preparation: %d %s", w.Code, w.Body)
+	}
+
+	state := &tmprl.Run[training.Request, training.Artifacts]{
+		Status: tmprl.StatusWaiting, Stage: "preparation", Step: "preview",
+		Request: training.Request{PreparationOnly: true, Prepare: &preparation.PreparationRequest{
+			DatasetID: first.ID, AdditionalSources: []preparation.Source{{DatasetID: second.ID}},
+		}},
+		Artifacts: training.Artifacts{Preview: &preparation.PreparationResult{Preview: []optimization.Record{
+			{SourceDocument: second.ID}, {SourceDocument: first.ID}, {SourceDocument: second.ID},
+		}}},
+	}
+	mockPreviewRun(t, c, state)
+	w = httptest.NewRecorder()
+	api.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, statePath, nil))
+	var run moxieapp.Run
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &run) != nil || len(run.Preview.Records) != 3 {
+		t.Fatalf("grouped preview: %d %s", w.Code, w.Body)
+	}
+	for i, want := range []string{"boats.txt", "ports.md", "boats.txt"} {
+		if name := run.Preview.SourceNames[run.Preview.Records[i].SourceDocument]; name != want {
+			t.Errorf("example %d: got %q, want %q", i+1, name, want)
 		}
 	}
 }

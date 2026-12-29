@@ -430,7 +430,7 @@ func (t *pausedTrainer) Train(ctx context.Context, input optimization.TrainingJo
 }
 
 func TestCatalogTrainingControlsRecoverLostReceipt(t *testing.T) {
-	for _, action := range []string{"resume", "delete", "file-only"} {
+	for _, action := range []string{"resume", "delete", "cancel-delete", "file-only"} {
 		t.Run(action, func(t *testing.T) { testCatalogTrainingControls(t, action) })
 	}
 }
@@ -483,6 +483,24 @@ func testCatalogTrainingControls(t *testing.T, action string) {
 	case <-compute.entered:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
+	}
+	if action == "cancel-delete" {
+		awaitStatus(t, ctx, j, run.Execution, func(s job.State) bool { return s.Status == tmprl.StatusRunning })
+		preview, err := j.PreviewDeletion(ctx, run.Execution)
+		if err != nil || preview.AfterStopRevision == "" {
+			t.Fatalf("active deletion preview: %+v %v", preview, err)
+		}
+		if _, err := j.DeleteRun(ctx, run.Execution, preview.AfterStopRevision); !errors.Is(err, tmprl.ErrControlConflict) {
+			t.Fatalf("active deletion was not blocked: %v", err)
+		}
+		if err := j.Stop(ctx, run.Execution); err != nil {
+			t.Fatal(err)
+		}
+		awaitStatus(t, ctx, j, run.Execution, func(s job.State) bool { return s.Status == tmprl.StatusStopped })
+		if _, err := j.DeleteRun(ctx, run.Execution, preview.AfterStopRevision); err != nil {
+			t.Fatal(err)
+		}
+		return
 	}
 	pause := tmprl.ControlRequest{RequestID: "pause", Action: "pause"}
 	if _, err := j.PreparationControl(ctx, run.Execution, pause); !errors.Is(err, tmprl.ErrControlConflict) {

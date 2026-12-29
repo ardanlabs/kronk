@@ -242,6 +242,7 @@ type Run struct {
 	TargetDatasetName      string          `json:"target_dataset_name,omitzero"`
 	BaseVersion            int             `json:"base_version,omitzero"`
 	SourceDocument         string          `json:"source_document,omitzero"`
+	SourceDocuments        []string        `json:"source_documents,omitempty"`
 	SourceCount            int             `json:"source_count,omitzero"`
 	ExtendDocumentID       string          `json:"extend_document_id,omitempty"`
 	AddedRecords           int             `json:"added_records,omitempty"`
@@ -512,9 +513,10 @@ type Checkpoint struct {
 
 // Preview contains saved examples and verification warnings for user review.
 type Preview struct {
-	Records           []PreviewRecord `json:"records"`
-	Warnings          []string        `json:"warnings,omitzero"`
-	ProcessingSeconds float64         `json:"processing_seconds,omitempty"`
+	Records           []PreviewRecord   `json:"records"`
+	SourceNames       map[string]string `json:"source_names,omitempty"`
+	Warnings          []string          `json:"warnings,omitzero"`
+	ProcessingSeconds float64           `json:"processing_seconds,omitempty"`
 }
 
 // PreviewRecord exposes editable text and its retained source association.
@@ -683,6 +685,7 @@ func toAppRun(run datasets.State) Run {
 		PreparedDatasetID: run.PreparedDatasetID, PreparedDatasetVersion: run.PreparedDatasetVersion,
 		TargetDatasetID: run.TargetDatasetID, TargetDatasetName: run.TargetDatasetName,
 		BaseVersion: run.BaseVersion, SourceDocument: run.SourceDocument, SourceCount: run.SourceCount,
+		SourceDocuments:  run.SourceDocuments,
 		ExtendDocumentID: run.ExtendDocumentID, AddedRecords: run.AddedRecords,
 		FailedSource: run.FailedSource, FailedDocument: run.FailedDocument,
 	}
@@ -759,7 +762,10 @@ func toAppRun(run datasets.State) Run {
 		}
 	}
 	if preview := run.Artifacts.Preview; preview != nil {
-		result.Preview = Preview{Records: make([]PreviewRecord, len(preview.Preview)), Warnings: slices.Clone(preview.Warnings), ProcessingSeconds: preview.ProcessingTime.Seconds()}
+		result.Preview = Preview{
+			Records: make([]PreviewRecord, len(preview.Preview)), SourceNames: run.PreviewSourceNames,
+			Warnings: slices.Clone(preview.Warnings), ProcessingSeconds: preview.ProcessingTime.Seconds(),
+		}
 		for i, record := range preview.Preview {
 			result.Preview.Records[i] = PreviewRecord{
 				Prompt: record.Prompt, Target: record.Target,

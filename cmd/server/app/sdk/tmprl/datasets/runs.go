@@ -39,12 +39,14 @@ type State struct {
 	PreparedDatasetVersion int
 	// Run identity known without the live request: the dataset it adds to or,
 	// for training, trains on; that dataset's version; and the uploaded source document.
-	TargetDatasetID   string
-	TargetDatasetName string
-	BaseVersion       int
-	SourceUploadID    string
-	SourceCount       int
-	SourceDocument    string
+	TargetDatasetID    string
+	TargetDatasetName  string
+	BaseVersion        int
+	SourceUploadID     string
+	SourceCount        int
+	SourceDocument     string
+	SourceDocuments    []string          // Ordered names for a live grouped preparation.
+	PreviewSourceNames map[string]string // Filenames by upload ID for grouped evidence.
 }
 
 // PendingAction reports requested work separately from confirmed execution.
@@ -424,14 +426,34 @@ func (s *Service) label(ctx context.Context, state *State) {
 	}
 	if state.SourceCount > 1 {
 		state.SourceDocument = fmt.Sprintf("%d documents", state.SourceCount)
+		if prepare := state.Request.Prepare; prepare != nil && state.ClosedAt.IsZero() && s.uploads != nil {
+			state.SourceDocuments = make([]string, state.SourceCount)
+			state.SourceDocuments[0] = s.uploadName(ctx, prepare.DatasetID)
+			for i, source := range prepare.AdditionalSources {
+				state.SourceDocuments[i+1] = s.uploadName(ctx, source.DatasetID)
+			}
+		}
+		if preview := state.Artifacts.Preview; preview != nil && s.uploads != nil {
+			state.PreviewSourceNames = make(map[string]string)
+			for _, record := range preview.Preview {
+				id := record.SourceDocument
+				if _, seen := state.PreviewSourceNames[id]; !seen && id != "" {
+					state.PreviewSourceNames[id] = s.uploadName(ctx, id)
+				}
+			}
+		}
 		return
 	}
 	if id := state.SourceUploadID; id != "" && s.uploads != nil {
-		state.SourceDocument = s.name("upload/"+id, func() (string, error) {
-			file, err := s.uploads.Get(ctx, id)
-			return file.Name, err
-		})
+		state.SourceDocument = s.uploadName(ctx, id)
 	}
+}
+
+func (s *Service) uploadName(ctx context.Context, id string) string {
+	return s.name("upload/"+id, func() (string, error) {
+		file, err := s.uploads.Get(ctx, id)
+		return file.Name, err
+	})
 }
 
 func (s *Service) name(key string, lookup func() (string, error)) string {

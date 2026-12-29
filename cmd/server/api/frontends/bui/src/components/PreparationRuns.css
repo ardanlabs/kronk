@@ -62,6 +62,7 @@
 .prep-records { display: grid; gap: 10px; }
 .prep-qa { display: grid; gap: 8px; background: var(--color-gray-50); border: 1px solid var(--color-gray-200); border-radius: 8px; padding: 14px; font-size: 14px; }
 .prep-qa details { color: var(--color-gray-600); font-size: 12px; }
+.prep-qa details strong { display: block; margin: 10px 0 4px; font-size: 14px; color: var(--color-gray-900); }
 .prep-qa summary { cursor: pointer; font-weight: 600; }
 .prep-qa textarea { min-height: 84px; resize: vertical; }
 .prep-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 16px 20px; }
