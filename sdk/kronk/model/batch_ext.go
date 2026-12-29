@@ -31,6 +31,7 @@ type extendedBatch struct {
 	native   llama.BatchExt
 	capacity int
 	entries  []extendedBatchEntry
+	row      batchRowArgs
 
 	// Direct media is always last. The native batch owns these rows and
 	// the rendered prefix, so processing must not clear and rebuild it.
@@ -53,12 +54,20 @@ func newExtendedBatchCapacity(ctx llama.Context, entryCapacity int) (*extendedBa
 
 	capacity := int(llama.NBatch(ctx))
 	entryCapacity = min(max(entryCapacity, 0), capacity)
-	return &extendedBatch{
+	b := &extendedBatch{
 		ctx:      ctx,
 		native:   native,
 		capacity: capacity,
 		entries:  make([]extendedBatchEntry, 0, entryCapacity),
-	}, nil
+	}
+
+	// Only owned batches pin position memory for the uintptr argument.
+	// Borrowed MTP mirror batches continue to use the yzma wrappers.
+	if batchExtAddTokenAddr != 0 && batchExtSetPosAddr != 0 {
+		b.row.pos = new([4]llama.Pos)
+		b.row.pin.Pin(b.row.pos)
+	}
+	return b, nil
 }
 
 func (b *extendedBatch) free() error {
@@ -67,6 +76,8 @@ func (b *extendedBatch) free() error {
 	}
 
 	err := llama.BatchExtFree(b.native)
+	b.row.pin.Unpin()
+	b.row.pos = nil
 	b.native = 0
 	b.ctx = 0
 	b.entries = nil
@@ -267,7 +278,7 @@ func (b *extendedBatch) renderEntry(entry extendedBatchEntry) (int32, error) {
 
 	switch {
 	case entry.hasToken:
-		idx, err = llama.BatchExtAddToken(b.native, entry.sequenceID, entry.token)
+		idx, err = b.nativeAddToken(entry.sequenceID, entry.token)
 	case len(entry.embedding) > 0:
 		idx, err = llama.BatchExtAddEmbd(b.native, entry.sequenceID, entry.embedding, entry.embdWidth)
 	default:
@@ -287,7 +298,7 @@ func (b *extendedBatch) renderEntry(entry extendedBatchEntry) (int32, error) {
 			return idx, err
 		}
 	}
-	if err := llama.BatchExtSetPos(b.native, idx, entry.positions[:entry.positionCount]...); err != nil {
+	if err := b.nativeSetPos(idx, entry.positions[:entry.positionCount]); err != nil {
 		return idx, err
 	}
 	if entry.poolSpan != 0 {
