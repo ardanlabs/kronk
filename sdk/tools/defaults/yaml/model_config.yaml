@@ -215,7 +215,7 @@ models:
     chat-template-kwargs:
       preserve_thinking: true
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
       reasoning_effort: low
 
@@ -225,7 +225,7 @@ models:
     nseq-max: 1
     context-window: 131072
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
       reasoning_effort: low
 
@@ -235,7 +235,7 @@ models:
     nseq-max: 1
     context-window: 131072
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
       reasoning_effort: low
 
@@ -246,7 +246,7 @@ models:
     chat-template-kwargs:
       preserve_thinking: true
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
       reasoning_effort: low
 
@@ -259,7 +259,7 @@ models:
       preserve_thinking: true
     sampling-parameters:
       enable_thinking: true
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
 
   # nseq-max: 1  ~49GB VRAM
@@ -270,7 +270,7 @@ models:
     chat-template-kwargs:
       preserve_thinking: true
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
 
   # nseq-max: 1  ~43GB VRAM
@@ -281,7 +281,7 @@ models:
     chat-template-kwargs:
       preserve_thinking: true
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
 
   # nseq-max: 1  ~45GB VRAM
@@ -292,7 +292,7 @@ models:
     chat-template-kwargs:
       preserve_thinking: true
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
 
   # nseq-max: 1  ~33GB VRAM
@@ -301,14 +301,14 @@ models:
     nseq-max: 1
     context-window: 131072
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
 
   # nseq-max: 1  ~9GB VRAM
   ornith-ai/Ornith-1.5-9B-Q4_K_M/AGENT:
     context-window: 65536
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 8192
       temperature: 1
       top_k: 20
@@ -318,7 +318,7 @@ models:
   mradermacher/Qwopus3.5-4B-Coder.Q8_0/AGENT:
     context-window: 65536
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 8192
       temperature: 1
       top_k: 20
