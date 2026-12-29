@@ -13,6 +13,7 @@ import (
 //   - <tool_call>…</tool_call>     tool-call envelope (also <|tool_call>/<tool_call|>)
 type stateMachine struct {
 	status parsers.Channel
+	spark  bool
 
 	specialMarkers map[string]bool
 	tokenMode      bool
@@ -251,11 +252,11 @@ func (sm *stateMachine) consumeToolContent(content string) parsers.Result {
 	buffered := sm.toolCallBuf.String()
 	closeAt, closer := firstGLMCloser(buffered, previous)
 	if closeAt == -1 {
-		sm.updateToolCallDeltas(buffered, previous)
+		sm.updateToolCallDeltas(buffered, previous, false)
 		return parsers.Result{}
 	}
 
-	sm.updateToolCallDeltas(buffered[:closeAt], previous)
+	sm.updateToolCallDeltas(buffered[:closeAt], previous, true)
 	body := strings.Trim(buffered[:closeAt], "\n")
 	complete := body + "\n"
 	if strings.TrimSpace(body) == "" {
@@ -329,13 +330,16 @@ func (sm *stateMachine) ToolCallDeltas() []parsers.ResponseToolCallDelta {
 // StartedToolCalls returns all tool-call identities emitted for this request.
 func (sm *stateMachine) StartedToolCalls() []parsers.ResponseToolCallDelta { return sm.startedCalls }
 
-func (sm *stateMachine) updateToolCallDeltas(body string, previous int) {
+func (sm *stateMachine) updateToolCallDeltas(body string, previous int, closed bool) {
 	if sm.foundKey {
 		return
 	}
 	at := newMarkerIndex(body, "<arg_key>", previous)
 	if at == -1 {
-		return
+		if !sm.spark || !closed || !sparkBareName.MatchString(strings.TrimSpace(body)) {
+			return
+		}
+		at = len(body)
 	}
 	sm.foundKey = true
 	name := strings.TrimSpace(body[:at])

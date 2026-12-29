@@ -5159,6 +5159,7 @@ Lowest    Kronk baseline`}</code></pre>
           <p>Use <code>sampling-parameters</code> for supported model defaults and <code>chat-template-kwargs</code> for template defaults. Send request-only controls such as <code>adaptive_p_target</code>, <code>stream</code>, <code>stop</code>, <code>logprobs</code>, and <code>imc_ignore</code> in the request body. See <a href="https://www.kronkai.com/manual#37-advanced-features">Chapter 3 §3.7</a> for configuration examples.</p>
           <h4 id="zero-and-omission-have-different-meanings">Zero and omission have different meanings</h4>
           <p>Omit a field to inherit its default. In model configuration, zero often means unset. For example, <code>temperature: 0</code> in <code>sampling-parameters</code> allows the model's recommendation or the baseline to apply. To request greedy generation, send <code>"temperature": 0</code> in the request itself.</p>
+          <p>To disable top-k filtering by default, set <code>top_k: -1</code> in <code>sampling-parameters</code>. In YAML, <code>top_k: 0</code> inherits the model default. In a request, <code>"top_k": 0</code> disables the filter for that request.</p>
           <table className="flags-table">
             <thead>
               <tr>
@@ -5523,6 +5524,7 @@ Lowest    Kronk baseline`}</code></pre>
             <li>Strict Mistral templates that support only <code>none</code> and <code>high</code> treat other nonempty efforts as <code>high</code>.</li>
             <li>NemoChonk Nano accepts <code>low</code>, <code>high</code> (default), and <code>max</code>. Its template cannot disable thinking. Kronk maps <code>none</code> and <code>minimal</code> to <code>low</code>, <code>xhigh</code> to <code>max</code>, and other unsupported efforts such as <code>medium</code> to <code>high</code>.</li>
             <li>Beam treats <code>none</code> as <code>minimal</code>.</li>
+            <li>Spark-X2.6-4B defaults to thinking enabled. Its template accepts only <code>high</code> (default) and <code>low</code> for <code>reasoning_effort</code> while thinking is on. Send <code>"enable_thinking": false</code> to turn thinking off.</li>
             <li>Muse Glimmer defaults to <code>high</code>. To request a lower reasoning strength, send <code>"chat_template_kwargs": &#123;"reasoning_strength": "low"&#125;</code>. The embedded template does not read <code>reasoning_effort</code> or <code>enable_thinking</code>.</li>
             <li>Kimi K3/K3.1 uses <code>thinking</code> and <code>thinking_effort</code> in <code>chat_template_kwargs</code>. It defaults to thinking enabled and effort <code>max</code>. Supported efforts are <code>low</code>, <code>high</code>, and <code>max</code>. Kronk does not translate <code>enable_thinking</code> or <code>reasoning_effort</code> into these variables. To disable thinking, even for structured output, send <code>"chat_template_kwargs": &#123;"thinking": false&#125;</code>.</li>
           </ul>

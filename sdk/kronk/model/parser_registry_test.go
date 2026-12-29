@@ -198,6 +198,39 @@ func TestSelectParser_BuiltinPrecedence(t *testing.T) {
 	}
 }
 
+func TestBuiltinParser_SparkToolCalls(t *testing.T) {
+	withCleanRegistry(t)
+	p := selectParser(Fingerprint{Architecture: "spark2_5", ChatTemplate: "<|Bot|><tool_call><arg_key><arg_value></tool_call>"})
+	sm := p.NewStateMachine()
+	stream := sm.(ToolCallDeltaStreamer)
+	tools := []D{
+		{"type": "function", "function": D{"name": "get_time"}},
+		{"type": "function", "function": D{"name": "lookup", "parameters": D{"properties": D{"number": D{"type": "integer"}}}}},
+	}
+
+	var buf strings.Builder
+	for _, piece := range []string{"<tool_call>get_time</tool_", "call><tool_call>lookup<arg_", "key>number</arg_key><arg_value>73</arg_value></tool_call>"} {
+		r, _ := sm.(TokenStateMachine).ClassifyToken(piece, false)
+		buf.WriteString(r.Content)
+	}
+
+	calls := p.(ToolCallSchemaParser).ToolCallWithSchema(t.Context(), nil, buf.String(), tools)
+	if len(calls) != 2 || calls[0].Function.Name != "get_time" || !reflect.DeepEqual(calls[0].Function.Arguments, ToolCallArguments{}) ||
+		calls[1].Function.Name != "lookup" || calls[1].Function.Arguments["number"] != json.Number("73") {
+		t.Fatalf("calls: got %+v, want get_time({}) then lookup with integer 73", calls)
+	}
+	starts := stream.ToolCallDeltas()
+	if len(starts) != 2 || starts[0].Index != 0 || starts[0].Function.Name != "get_time" || starts[1].Index != 1 || starts[1].Function.Name != "lookup" {
+		t.Errorf("stream: got %+v, want get_time then lookup", starts)
+	}
+	sm.Reset()
+	sm.Classify("<tool_call>get_time")
+	r := sm.(StateMachineFlusher).Flush()
+	if invalid := p.ToolCall(t.Context(), nil, r.Content); len(invalid) != 1 || invalid[0].Status == 0 || len(stream.StartedToolCalls()) != 0 {
+		t.Errorf("unclosed call: got %+v, want failure without a tool start", invalid)
+	}
+}
+
 func TestBuiltinParser_PublicToolSchema(t *testing.T) {
 	withCleanRegistry(t)
 	parser := selectParser(Fingerprint{Architecture: "qwen3"})

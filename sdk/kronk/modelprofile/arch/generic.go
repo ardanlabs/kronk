@@ -77,6 +77,9 @@ func Generic(metadata Metadata) modelprofile.Profile {
 	if arch == "glm4moe" {
 		profile.ComputeKind = modelprofile.ComputeGLM4MoE
 	}
+	if arch == "spark2_5" {
+		profile.ComputeKind = modelprofile.ComputeSpark
+	}
 	if arch == "gpt-oss" {
 		profile.ComputeKind = modelprofile.ComputeGPTOSS
 		// b11513 alternates SWA on even blocks and full attention on odd
@@ -93,7 +96,7 @@ func Generic(metadata Metadata) modelprofile.Profile {
 	// Missing output.weight alone is not sufficient (for example, BERT).
 	switch strings.ToLower(arch) {
 	case "aion", "llama", "qwen2", "qwen3", "qwen3moe", "qwen35", "qwen35moe",
-		"gemma", "gemma2", "gemma3", "gemma4", "gemma-embedding", "phi3":
+		"gemma", "gemma2", "gemma3", "gemma4", "gemma-embedding", "phi3", "spark2_5":
 		profile.TiedOutputFallback = true
 	}
 

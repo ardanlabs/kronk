@@ -1301,6 +1301,33 @@ func TestCalculateWeightPlacement(t *testing.T) {
 	}
 }
 
+func TestSparkMemory(t *testing.T) {
+	metadata := map[string]string{
+		"general.architecture": "spark2_5", "spark2_5.block_count": "4", "spark2_5.embedding_length": "2560",
+		"spark2_5.attention.head_count": "16", "spark2_5.attention.head_count_kv": "4",
+		"spark2_5.attention.key_length": "256", "spark2_5.attention.value_length": "256",
+		"spark2_5.attention.sliding_window": "512", "spark2_5.attention.sliding_window_pattern": "[true true true false]",
+	}
+	data := deepseek41Header(t, metadata, []gguf.TensorInfo{{Name: "token_embd.weight", Dims: []int64{2560, 128}}})
+	r, err := FromBytes(data, 1<<30, Config{ContextWindow: 8192, Slots: 1, NUBatch: 512, BytesPerElement: 2, ComputeBackend: "metal"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The input embedding stays on the host and doubles as the GPU output.
+	if r.ModelWeightsGPU != 1<<30 || r.ModelWeightsCPU != 2560*128*4 {
+		t.Errorf("weights: got GPU/CPU %d/%d, want 1 GiB and the host embedding", r.ModelWeightsGPU, r.ModelWeightsCPU)
+	}
+	// One full layer and three sliding layers, each with four F16 K/V heads.
+	if want := int64((8192 + 3*(512+512)) * 4 * 256 * 2 * 2); r.SlotMemory != want {
+		t.Errorf("slot memory: got %d, want %d", r.SlotMemory, want)
+	}
+	// The 8 MiB full and 1 MiB sliding masks coexist on both devices.
+	// Metal also reserves 32 MiB for the largest layer's K/V scratch.
+	if r.ComputeMemory.WorkspaceCPU != (9+20)<<20 || r.ComputeMemory.WorkspaceGPU != (9+32+40)<<20 || r.Input.OutputRows != 1 {
+		t.Errorf("workspace: got %+v and %d rows, want 29 MiB host, 81 MiB GPU and one row", r.ComputeMemory, r.Input.OutputRows)
+	}
+}
+
 func TestCalculateBERTOutputPlacement(t *testing.T) {
 	weights := gguf.CategorizeWeights([]gguf.TensorInfo{
 		{Name: "token_embd.weight", Bytes: 200},

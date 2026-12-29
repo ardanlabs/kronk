@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"regexp"
 	"strings"
 
 	"uuid"
@@ -21,13 +22,21 @@ func decodeTokenText(content string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(content, "\x00l", "<"), "\x000", "\x00")
 }
 
+// A bare name must consume the whole frame. In particular, a partial tag or
+// the closing marker retained by Flush for a truncated call is not a name.
+var sparkBareName = regexp.MustCompile(`^[a-zA-Z0-9_.:-]+$`)
+
 // parseGLM parses GLM-style tool calls with <arg_key>/<arg_value> tags.
 // Format: get_weather<arg_key>location</arg_key><arg_value>NYC</arg_value>
-func parseGLM(content string) []parsers.ResponseToolCall {
+func (p Parser) parseGLM(content string) []parsers.ResponseToolCall {
 	body, encoded := strings.CutPrefix(strings.TrimSpace(content), tokenToolPrefix)
 	var toolCalls []parsers.ResponseToolCall
 	// No name, key or value may borrow a delimiter from a sibling.
 	for frame := range strings.SplitSeq(body, tokenToolPrefix) {
+		if name := strings.TrimSpace(frame); p.spark && sparkBareName.MatchString(name) {
+			toolCalls = append(toolCalls, newGLMToolCall(name, parsers.ToolCallArguments{}))
+			continue
+		}
 		calls := parseGLMFrame(frame, content, encoded)
 		if calls[0].Status != 0 {
 			return calls
