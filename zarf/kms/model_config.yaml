@@ -207,6 +207,16 @@ kms:
   insecure-logging: true
 
 models:
+  # nseq-max: 1  ~68GB VRAM
+  # nseq-max: 2  ~72GB VRAM
+  ggml-org/NemoChonk-Nano-95B-A7B-Preview-MXFP4/AGENT:
+    nseq-max: 1
+    context-window: 262144
+    sampling-parameters:
+      max_reasoning_tokens: 8192
+      max_tokens: 16384
+      reasoning_effort: low
+
   # nseq-max: 1  ~53GB VRAM
   # nseq-max: 2  ~57GB VRAM
   unsloth/Qwen4-35B-A3B-UD-Q8_K_XL/AGENT:
@@ -215,17 +225,7 @@ models:
     chat-template-kwargs:
       preserve_thinking: true
     sampling-parameters:
-      max_reasoning_tokens: 2048
-      max_tokens: 16384
-      reasoning_effort: low
-
-  # nseq-max: 1  ~68GB VRAM
-  # nseq-max: 2  ~72GB VRAM
-  ggml-org/NemoChonk-Nano-95B-A7B-Preview-MXFP4/AGENT:
-    nseq-max: 1
-    context-window: 262144
-    sampling-parameters:
-      max_reasoning_tokens: 1024
+      max_reasoning_tokens: 8192
       max_tokens: 16384
       reasoning_effort: low
 
@@ -237,7 +237,7 @@ models:
     chat-template-kwargs:
       reasoning_strength: low
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
 
   # nseq-max: 1  ~41GB VRAM
@@ -246,7 +246,7 @@ models:
     nseq-max: 1
     context-window: 131072
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
       reasoning_effort: low
 
@@ -257,7 +257,7 @@ models:
     chat-template-kwargs:
       preserve_thinking: true
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
       reasoning_effort: low
 
@@ -270,7 +270,7 @@ models:
       preserve_thinking: true
     sampling-parameters:
       enable_thinking: true
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
 
   # nseq-max: 1  ~49GB VRAM
@@ -281,7 +281,7 @@ models:
     chat-template-kwargs:
       preserve_thinking: true
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
 
   # nseq-max: 1  ~43GB VRAM
@@ -292,7 +292,7 @@ models:
     chat-template-kwargs:
       preserve_thinking: true
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
 
   # nseq-max: 1  ~45GB VRAM
@@ -303,7 +303,7 @@ models:
     chat-template-kwargs:
       preserve_thinking: true
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
 
   # nseq-max: 1  ~33GB VRAM
@@ -312,14 +312,14 @@ models:
     nseq-max: 1
     context-window: 131072
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 16384
 
   # nseq-max: 1  ~9GB VRAM
   ornith-ai/Ornith-1.5-9B-Q4_K_M/AGENT:
     context-window: 65536
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 8192
       temperature: 1
       top_k: 20
@@ -329,7 +329,7 @@ models:
   mradermacher/Qwopus3.5-4B-Coder.Q8_0/AGENT:
     context-window: 65536
     sampling-parameters:
-      max_reasoning_tokens: 2048
+      max_reasoning_tokens: 8192
       max_tokens: 8192
       temperature: 1
       top_k: 20
