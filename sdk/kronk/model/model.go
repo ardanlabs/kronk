@@ -155,7 +155,7 @@ func (s *imcPrefix) logicalPosition() int {
 //     inside the TARGET GGUF (Qwen3.5 / Qwen3.6 architecture qwen35). The
 //     llama_model pointer is SHARED with the target — there is no extra
 //     file. The MTP head takes (token_id, pre_norm_hidden_state) per
-//     position, so every target llama_decode must be mirrored into the
+//     position, so every target decode must be mirrored into the
 //     draft context using NextN host rows or borrowed device-row references.
 //     Internal MTP owns these resources; core only borrows their handles.
 //

@@ -453,10 +453,7 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 	}
 
 	if !job.imcCacheHit {
-		// Non-IMC mode: clear the slot's sequence. Held under decodeMu to
-		// serialize with the batch engine's llama.Decode and IMC decode
-		// paths, matching the lock discipline used elsewhere in this file
-		// for target-context KV mutations.
+		// Serialize the sequence clear with shared batches and IMC replay.
 		e.model.decodeMu.Lock()
 		err := clearNativeSequence(e.model.mem, s.seqID)
 		e.model.decodeMu.Unlock()

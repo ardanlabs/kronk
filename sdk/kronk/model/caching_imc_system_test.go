@@ -90,9 +90,7 @@ func TestIMCSystemCacheCanceledReplacement(t *testing.T) {
 
 	tokens := []llama.Token{42}
 	for _, lctx := range []llama.Context{target.lctx, draft} {
-		if code, err := llama.Decode(lctx, llama.BatchGetOne(tokens)); err != nil || code != 0 {
-			t.Fatalf("decode: got (%d, %v), want (0, nil)", code, err)
-		}
+		decodeTestToken(t, lctx, tokens[0], 0, 0)
 	}
 	if err := llama.Synchronize(draft); err != nil {
 		t.Fatal(err)

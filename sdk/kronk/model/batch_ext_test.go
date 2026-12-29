@@ -7,6 +7,28 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
+// decodeTestToken requests an independent output row for each sequence.
+func decodeTestToken(t *testing.T, ctx llama.Context, token llama.Token, pos llama.Pos, seqIDs ...llama.SeqId) {
+	t.Helper()
+	batch, err := newExtendedBatchCapacity(ctx, len(seqIDs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := batch.free(); err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, seq := range seqIDs {
+		if _, err := batch.addToken(token, pos, []llama.SeqId{seq}, extendedBatchOutputLogits); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, err := batch.process(llama.ProcessTypeDecode); err != nil || code != 0 {
+		t.Fatalf("decode: got (%d, %v), want (0, nil)", code, err)
+	}
+}
+
 func TestExtendedBatchTracksEntriesAndRollback(t *testing.T) {
 	batch := extendedBatch{capacity: 4}
 	sequenceIDs := []llama.SeqId{2, 5}

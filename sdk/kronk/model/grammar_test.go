@@ -62,20 +62,7 @@ func TestGrammarSlotIsolationNative(t *testing.T) {
 	}
 
 	// Give each slot an independent output row in the same target decode.
-	batch := llama.BatchInit(2, 0, 1)
-	defer func() {
-		if err := llama.BatchFree(batch); err != nil {
-			t.Error(err)
-		}
-	}()
-	for seq := range 2 {
-		if err := batch.Add(42, 0, []llama.SeqId{llama.SeqId(seq)}, true); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if code, err := llama.Decode(m.lctx, batch); err != nil || code != 0 {
-		t.Fatalf("decode: got (%d, %v), want (0, nil)", code, err)
-	}
+	decodeTestToken(t, m.lctx, 42, 0, 0, 1)
 	start(failed, 999999)
 	start(neighbor, 42)
 	if token, err := failed.grammarSampler.sampleWithGrammar(0, failed.sampler, 0, nil); token != llama.TokenNull || err == nil {
@@ -94,16 +81,12 @@ func TestGrammarSlotIsolationNative(t *testing.T) {
 	// is suppressed. The separate first-token path must stop before accept too.
 	start(failed, 43)
 	m.suppressTokens = []llama.Token{43}
-	if code, err := llama.Decode(m.lctx, llama.BatchGetOne([]llama.Token{42})); err != nil || code != 0 {
-		t.Fatalf("decode: got (%d, %v), want (0, nil)", code, err)
-	}
+	decodeTestToken(t, m.lctx, 42, 1, 0)
 	if e.sampleFirstToken(failed, nil) || !errors.Is(failed.finishErr, ErrInvalidRequest) || llama.PerfSampler(failed.sampler).NSample != 0 {
 		t.Fatalf("suppressed grammar: got err=%v samples=%d, want invalid request and no samples", failed.finishErr, llama.PerfSampler(failed.sampler).NSample)
 	}
 	start(failed, 42)
-	if code, err := llama.Decode(m.lctx, llama.BatchGetOne([]llama.Token{42})); err != nil || code != 0 {
-		t.Fatalf("decode: got (%d, %v), want (0, nil)", code, err)
-	}
+	decodeTestToken(t, m.lctx, 42, 2, 0)
 	if got := e.sampleSlotToken(failed, -1); got != 42 || !failed.active || failed.finishErr != nil {
 		t.Fatalf("reused slot: got token=%d active=%t err=%v, want 42, active, nil", got, failed.active, failed.finishErr)
 	}

@@ -67,9 +67,8 @@ type batchEngine struct {
 	// successful submission, before speculative synchronization and sampling.
 	stagedGeneration []stagedSlotProgress
 	stagedText       []stagedTextPrefill
-	textBatch        llama.Batch // Lazily allocated for output-free text prefill.
 
-	// Isolated media and IMC replay with draft handoff share this batch.
+	// Isolated media and IMC replay share this batch.
 	// Neither stages rows in the shared generation batch.
 	mropeBatch *extendedBatch
 }
@@ -179,12 +178,6 @@ func (e *batchEngine) cleanupSamplers() {
 
 // freeBatch frees the batch buffer. Called from Model.Unload.
 func (e *batchEngine) freeBatch() {
-	if e.textBatch.Token != nil {
-		if err := llama.BatchFree(e.textBatch); err != nil {
-			e.model.log(context.Background(), "batch-engine", "status", "free-text-batch", "err", err)
-		}
-		e.textBatch = llama.Batch{}
-	}
 	_ = e.batch.free()
 	_ = e.mropeBatch.free()
 }
@@ -342,7 +335,7 @@ func (e *batchEngine) beginBatch() {
 func (e *batchEngine) admitBatch(buf []byte) bool {
 	// A slot released after this point is quarantined until the next iteration
 	// so two requests can never contribute rows for the same stable seqID to
-	// one llama.Decode.
+	// one target batch.
 	e.batchAssembling = true
 
 	// Bind queued jobs to every available slot before advancing IMC
@@ -641,19 +634,7 @@ func (e *batchEngine) decodeBatch(ctx context.Context, stagedMedia *stagedMediaC
 	// when no logits were requested.
 	released := slices.Contains(e.batchReleased, true)
 	deferCompletion := e.model.draft == nil && e.batch.outputFreeText() && !released
-	e.model.pendingDecode = true
-	var ret int32
-	var err error
-	if deferCompletion {
-		ret, err = e.decodeTextBatch()
-	} else {
-		ret, err = e.batch.process(llama.ProcessTypeDecode)
-	}
-	// A failed decode may also leave earlier submissions or partial work in
-	// flight. Complete it before diagnostics and sequence cleanup.
-	if err != nil || ret != 0 || !deferCompletion {
-		err = errors.Join(err, e.model.synchronizeDecode())
-	}
+	ret, err := e.model.processTargetBatch(e.batch, deferCompletion)
 	e.targetDecode = 0
 	if !nativeStarted.IsZero() {
 		e.targetDecode = time.Since(nativeStarted)

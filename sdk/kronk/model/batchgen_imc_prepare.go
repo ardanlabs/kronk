@@ -418,46 +418,26 @@ func (e *batchEngine) decodeTokensIntoCache(s *slot, tokens []llama.Token, start
 	m := e.model
 	m.log(ctx, "cache", "status", "decoding tokens into cache", "seq", s.seqID, "tokens", len(tokens), "start_pos", start, "nbatch", e.batch.capacity)
 
-	var err error
-	if m.draft != nil || (s.job.imcMediaAnchorAdvance && s.job.imcSessionUseMRoPE) {
-		err = e.decodeIMCExtendedText(s, tokens, start)
-	} else {
-		err = e.decodeIMCPlainText(s, tokens, start)
-	}
-	if err != nil {
+	deferCompletion := m.draft == nil && !(s.job.imcMediaAnchorAdvance && s.job.imcSessionUseMRoPE)
+	if err := e.decodeIMCText(s, tokens, start, deferCompletion); err != nil {
 		return fmt.Errorf("imc: failed to decode extension tokens at pos %d: %w", start, err)
 	}
 	m.log(ctx, "cache", "status", "finished (decoding tokens into cache)", "seq", s.seqID, "tokens", len(tokens), "nbatch", e.batch.capacity)
 	return nil
 }
 
-func (e *batchEngine) decodeIMCPlainText(s *slot, tokens []llama.Token, start int) error {
-	if err := e.resetTextBatch(); err != nil {
-		return err
-	}
-	for i, token := range tokens {
-		if err := e.textBatch.Add(token, llama.Pos(start+i), s.seqIDs, false); err != nil {
-			return fmt.Errorf("add extension token at pos %d: %w", start+i, err)
-		}
-	}
-
-	// Output-free text may remain in flight until the next state boundary.
-	m := e.model
-	m.decodeMu.Lock()
-	defer m.decodeMu.Unlock()
-	m.pendingDecode = true
-	ret, err := llama.Decode(m.lctx, e.textBatch)
-	if err != nil || ret != 0 {
-		return decodeError(ret, errors.Join(err, m.synchronizeDecode()))
-	}
-	return nil
-}
-
-func (e *batchEngine) decodeIMCExtendedText(s *slot, tokens []llama.Token, start int) error {
+func (e *batchEngine) decodeIMCText(s *slot, tokens []llama.Token, start int, deferCompletion bool) error {
 	if err := stageMRoPEText(e.mropeBatch, tokens, llama.Pos(start), s.seqIDs, extendedBatchOutputNone); err != nil {
 		return fmt.Errorf("stage IMC text: %w", err)
 	}
 	e.model.decodeMu.Lock()
 	defer e.model.decodeMu.Unlock()
-	return e.processPrefillBatch(s, llama.Pos(start+len(tokens)), false)
+	if !deferCompletion {
+		return e.processPrefillBatch(s, llama.Pos(start+len(tokens)), false)
+	}
+	ret, err := e.model.processTargetBatch(e.mropeBatch, true)
+	if err != nil || ret != 0 {
+		return decodeError(ret, err)
+	}
+	return nil
 }

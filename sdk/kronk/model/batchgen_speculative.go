@@ -166,7 +166,7 @@ func (e *batchEngine) generateClassicDraft(s *slot, nDraft int) (classicengine.G
 	}
 
 	// Register the sampler on the draft context for backend (GPU-side)
-	// sampling. This enables llama_decode to produce sampled candidates
+	// sampling. This enables llama_process to produce sampled candidates
 	// and probabilities as part of the compute graph, making them
 	// available via GetSampledCandidatesIth / GetSampledProbsIth.
 	// Only re-register when the sampler or seqID changes.
