@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1343,6 +1344,98 @@ func (j *Job) optimize(step optimization.StepHandler) tmprl.StepHandler[Request,
 }
 
 // =============================================================================
+
+// DocumentSource resolves an immutable contribution, not a client-supplied path.
+// A nil file means the user must reconnect the original bytes.
+func (j *Job) DocumentSource(ctx context.Context, id string, version int, documentID string) (datasetstore.DocumentInfo, *uploads.File, error) {
+	var info datasetstore.DocumentInfo
+	dataset, err := j.dataset(ctx, id, 0)
+	if err != nil {
+		return info, nil, err
+	}
+	if version != dataset.Version {
+		return info, nil, datasetstore.ErrDatasetConflict
+	}
+	snapshot, err := j.cfg.Datasets.Inspect(ctx, id, version)
+	if err != nil {
+		return info, nil, err
+	}
+	for _, item := range snapshot.Documents {
+		if item.Document.ID == documentID {
+			info = item
+			break
+		}
+	}
+	if info.Document.ID == "" {
+		return info, nil, datasetstore.ErrDatasetNotFound
+	}
+	// Earlier snapshots predate saved form defaults. Use their original
+	// submission when the SQL catalog still has it.
+	if info.Model == "" && j.cfg.MoxieDB != nil {
+		entries, err := j.cfg.MoxieDB.DatasetExecutions(ctx, id)
+		if err != nil {
+			return info, nil, err
+		}
+		for _, entry := range entries {
+			if entry.Attempt.RunID.String != cmp.Or(info.Document.PublicationID, documentID) {
+				continue
+			}
+			intent, err := j.cfg.MoxieDB.GetIntent(ctx, entry.Attempt.AttemptID+"/submit")
+			var command submitCommand
+			if err == nil && json.Unmarshal(intent.Payload, &command) == nil && command.Submission.Request.Prepare != nil {
+				p := command.Submission.Request.Prepare
+				info.Model, info.Goal = p.Model, string(p.Goal)
+			}
+			break
+		}
+	}
+	file, err := j.cfg.Uploads.Get(ctx, info.UploadID)
+	if err == nil && file.SHA256 == info.SHA256 {
+		return info, &file, nil
+	}
+	if err != nil && !errors.Is(err, uploads.ErrNotFound) && !errors.Is(err, uploads.ErrInvalidArgument) {
+		return info, nil, err
+	}
+	file = uploads.File{ID: info.UploadID, Name: info.Document.Name, Format: strings.ToLower(filepath.Ext(info.Document.Name)), SHA256: info.SHA256}
+	data, err := j.documentExtraction(ctx, id, info.Document, file)
+	if err != nil || data == nil {
+		return info, nil, err
+	}
+	return info, &file, nil
+}
+
+// A grouped publication stores source 1 at the root and source N under
+// source-N. Document IDs retain their original ordinal even after removal.
+func (j *Job) documentExtraction(ctx context.Context, id string, doc datasetstore.Document, source uploads.File) ([]byte, error) {
+	runID := cmp.Or(doc.PublicationID, doc.ID)
+	if !tmprl.ValidName(runID) {
+		return nil, datasetstore.ErrDatasetConflict
+	}
+	name := "extraction.json"
+	if doc.PublicationID != "" {
+		index, err := strconv.Atoi(strings.TrimPrefix(doc.ID, runID+"-"))
+		if err != nil || index < 1 {
+			return nil, datasetstore.ErrDatasetConflict
+		}
+		name = fmt.Sprintf("source-%d/extraction.json", index+1)
+	}
+	file, err := j.openRunFile(ctx, tmprl.Execution{RunID: runID}, Request{Prepare: &preparation.PreparationRequest{TargetDatasetID: id}}, "preparation", name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	data, err := io.ReadAll(tmprl.ContextReader{Context: ctx, Reader: file})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := extract.Decode(data, j.cfg.Extractor, source, providers.DocumentOptions{PageStart: doc.PageStart, PageEnd: doc.PageEnd}); err != nil {
+		return nil, nil // Incompatible cache: use the upload or ask to reconnect.
+	}
+	return data, nil
+}
 
 // dataset resolves SQL-published versions before opening immutable files.
 func (j *Job) dataset(ctx context.Context, id string, version int) (datasetstore.Dataset, error) {

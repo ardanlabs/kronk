@@ -1896,6 +1896,107 @@ func TestOldCheckpointRequiresFreshPreparation(t *testing.T) {
 	}
 }
 
+func TestSameDocumentCoverageAfterResume(t *testing.T) {
+	input, state := evaluationInput(t)
+	p := input.Preparation
+	p.Input.Request.ExtendDocumentID = "original"
+	if err := input.Workspace.Remove(checkpoint.File); err != nil {
+		t.Fatal(err)
+	}
+	initial, _, err := checkpoint.Load(t.Context(), input, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.Fingerprint = initial.Fingerprint
+	state.Records = state.Records[:20]
+	state.Verified, state.EvaluationNext = 20, 0
+	if err := tmprl.WriteJSON(input.Workspace, checkpoint.File, state); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nineteen alternate phrasings precede the only new fact. Both pools
+	// are already at the maximum, not merely the minimum for this dataset.
+	newFact := state.Records[19].FactID
+	for i := range 20 {
+		r := state.Records[i%19]
+		r.Prompt, r.UserApproved = fmt.Sprintf("Earlier wording %d?", i), false
+		p.DatasetRecords = append(p.DatasetRecords, r)
+	}
+	for i := range training.MaximumTestQuestions {
+		r := p.DatasetRecords[i%20]
+		r.Prompt, r.IndependentPrompt = fmt.Sprintf("Earlier test %d?", i), true
+		p.DatasetRecords = append(p.DatasetRecords, r)
+		if i < training.MaximumTestQuestions/2 {
+			r.Prompt = fmt.Sprintf("Earlier validation %d?", i)
+			r.IndependentPrompt, r.ValidationPrompt = false, true
+			p.DatasetRecords = append(p.DatasetRecords, r)
+		}
+	}
+	base := slices.Clone(p.DatasetRecords)
+	p.Budget, err = preparation.OpenBudget(input.Workspace, time.Minute, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generated, verified := 0, 0
+	p.Completer = completionFunc(func(_ context.Context, req providers.CompletionRequest) (providers.Completion, error) {
+		if req.EnableThinking {
+			verified++
+			return providers.Completion{Content: `{"record_1":"pass"}`}, nil
+		}
+		generated++
+		return providers.Completion{Content: fmt.Sprintf(`{"record_1":"Which opening hour applies to the harbor in question %d?"}`, generated)}, nil
+	})
+	step := generate.Step{Verify: verify.Batch}
+	input.SafePoint = func(context.Context, string) error {
+		if verified == 1 {
+			p.Budget.Limit = p.Budget.Used
+			return p.Budget.Save()
+		}
+		return nil
+	}
+	if _, err := step.Execute(t.Context(), input); !errors.Is(err, preparation.ErrTimeLimit) {
+		t.Fatalf("expected suspension before test generation: %v", err)
+	}
+	reopen(t, &input)
+	input.SafePoint = nil
+	p.Budget, err = preparation.ReadBudget(input.Workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	charged := p.Budget.Used
+	p.Budget.Limit += time.Minute
+	if err := p.Budget.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // Resume, then replay the completed checkpoint.
+		if _, err := step.Execute(t.Context(), input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if generated != 2 || verified != 2 || charged <= 0 || p.Budget.Used <= charged || p.Budget.Evaluation != p.Budget.Used {
+		t.Fatalf("generated %d, verified %d, prior charge %v, budget %+v", generated, verified, charged, p.Budget)
+	}
+	added := training.ContributionRecords(base, savedState(t, input).Records)
+	if len(added) != 22 || !slices.Equal(base, p.DatasetRecords) {
+		t.Fatal("extension lost verified records or modified the prior version")
+	}
+	split, err := training.Split(slices.Concat(base, added))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(split.Train) != 40 || len(split.Validation) != training.MaximumTestQuestions/2 || len(split.Test) != training.MaximumTestQuestions {
+		t.Fatalf("unexpected split sizes %d/%d/%d", len(split.Train), len(split.Validation), len(split.Test))
+	}
+	for _, rows := range [][]training.Record{split.Validation, split.Test} {
+		if !slices.ContainsFunc(rows, func(r training.Record) bool { return r.FactID == newFact }) || !slices.ContainsFunc(rows, func(r training.Record) bool { return slices.Contains(base, r) }) {
+			t.Fatal("split must retain both old and new questions")
+		}
+	}
+	if err := training.ValidateRecords(slices.Concat(split.Train, split.Validation, split.Test)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestEvaluationReplacementAfterResume(t *testing.T) {
 	for _, losses := range []int{1, 4, 5} {
 		t.Run(fmt.Sprintf("%d truncated test questions", losses), func(t *testing.T) {
