@@ -19,7 +19,7 @@ func (m *Model) recordNativeMemory(ctx context.Context, estimate *vram.Result) {
 		args = append(args, "estimated_block_count", estimate.Input.BlockCount,
 			"estimated_vram_bytes", estimate.TotalVRAM, "estimated_slot_bytes", estimate.SlotMemory,
 			"estimated_lazy_table_bytes", estimate.LazyTableBytes, "estimated_lazy_resident_bytes", estimate.LazyResidentBytes,
-			"estimated_moe_cache_bytes", estimate.MoECacheBytes)
+			"estimated_moe_cache_bytes", estimate.MoECacheBytes, "estimated_moe_cache_host_bytes", estimate.MoECacheHostBytes)
 	}
 	m.log(ctx, "model-memory", args...)
 
@@ -36,6 +36,9 @@ func appendWeightObservations(args []any, mdl llama.Model) []any {
 	}
 	if layers, err := llama.ModelNLayerOffload(mdl); err == nil {
 		args = append(args, "placement_layers", layers)
+	}
+	if size, ok := modelMoECacheHostExpertsSize(mdl); ok {
+		args = append(args, "moe_cache_host_experts_bytes", size)
 	}
 	return args
 }

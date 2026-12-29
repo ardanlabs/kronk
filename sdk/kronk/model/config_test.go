@@ -110,6 +110,29 @@ func TestMoEStagingDeviceSelection(t *testing.T) {
 	}
 }
 
+func TestMoECacheHostSize(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		gpu, host int64
+		wantErr   bool
+	}{
+		{"disabled", 0, 0, false},
+		{"independent budgets", 1 << 30, 5 << 30, false},
+		{"negative", 1 << 30, -1, true},
+		{"missing GPU cache", 0, 1 << 30, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := NewConfig(WithModelFiles([]string{"dummy.gguf"}), WithMoE(&MoEConfig{
+				PtrCacheSize: &tt.gpu, PtrCacheHostSize: &tt.host,
+			}))
+			err := validateConfig(t.Context(), cfg, func(context.Context, string, ...any) {})
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("validateConfig: got %v, wantErr %t", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestMoECacheCPUShare(t *testing.T) {
 	for _, tt := range []struct {
 		name    string

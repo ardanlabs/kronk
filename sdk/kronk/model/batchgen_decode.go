@@ -22,29 +22,16 @@ func (b *extendedBatch) outputFreeText() bool {
 	return len(b.entries) > 0
 }
 
-// The batch loop owns these writable arrays across plain prefill and IMC
-// replay. Batch.Add fills them in Go without per-token native calls.
-func (e *batchEngine) resetTextBatch() error {
-	if e.textBatch.Token == nil {
-		e.textBatch = llama.BatchInit(int32(e.batch.capacity), 0, 1)
+// processTargetBatch submits a batch under decodeMu. Only output-free text
+// can defer completion. On failure, finish earlier submissions and any partial
+// work before the caller inspects or clears sequence state.
+func (m *Model) processTargetBatch(batch *extendedBatch, deferCompletion bool) (int32, error) {
+	m.pendingDecode = true
+	ret, err := batch.process(llama.ProcessTypeDecode)
+	if err != nil || ret != 0 || !deferCompletion {
+		err = errors.Join(err, m.synchronizeDecode())
 	}
-	if err := e.textBatch.Clear(); err != nil {
-		return fmt.Errorf("clear text batch: %w", err)
-	}
-	return nil
-}
-
-func (e *batchEngine) decodeTextBatch() (int32, error) {
-	if err := e.resetTextBatch(); err != nil {
-		return 0, err
-	}
-	for i := range e.batch.entries {
-		row := &e.batch.entries[i]
-		if err := e.textBatch.Add(row.token, row.positions[0], []llama.SeqId{row.sequenceID}, false); err != nil {
-			return 0, fmt.Errorf("stage text batch row %d: %w", i, err)
-		}
-	}
-	return llama.Decode(e.batch.ctx, e.textBatch)
+	return ret, err
 }
 
 // synchronizeDecode completes submitted target work. The caller holds decodeMu.
@@ -158,9 +145,7 @@ func (e *batchEngine) processPrefillBatch(s *slot, nextPosition llama.Pos, nonCa
 		llama.SetCausalAttn(e.model.lctx, false)
 		defer llama.SetCausalAttn(e.model.lctx, wasCausal)
 	}
-	e.model.pendingDecode = true
-	ret, err := e.mropeBatch.process(llama.ProcessTypeDecode)
-	err = errors.Join(err, e.model.synchronizeDecode())
+	ret, err := e.model.processTargetBatch(e.mropeBatch, false)
 	if err != nil || ret != 0 {
 		return decodeError(ret, err)
 	}

@@ -211,6 +211,22 @@
                         "context": 65536,
                         "output": 8192
                     }
+                },
+                "XHToken/Spark-X2.6-4B-Q8_0/AGENT": {
+                    "name": "Spark X2.6 4B Q8_0",
+                    "capabilities": {
+                        "tools": true,
+                        "input": [
+                            "text"
+                        ],
+                        "output": [
+                            "text"
+                        ]
+                    },
+                    "limit": {
+                        "context": 131072,
+                        "output": 16384
+                    }
                 }
             }
         }

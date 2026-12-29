@@ -27,7 +27,7 @@ func TestParseGLM_Single(t *testing.T) {
 }
 
 func TestParseGLM_Multiline(t *testing.T) {
-	calls := parseGLM("skill\n<arg_key>name</arg_key>\n<arg_value>writing-go</arg_value>")
+	calls := Parser{}.ToolCall(t.Context(), nil, "skill\n<arg_key>name</arg_key>\n<arg_value>writing-go</arg_value>")
 	if len(calls) != 1 || calls[0].Status != 0 {
 		t.Fatalf("tool calls: got %+v, want one successful call", calls)
 	}
@@ -40,9 +40,9 @@ func TestParseGLM_Multiline(t *testing.T) {
 }
 
 func TestParseGLM_MultipleArgs(t *testing.T) {
-	calls := parseGLM(
-		"get_weather" +
-			"<arg_key>city</arg_key><arg_value>NYC</arg_value>" +
+	calls := Parser{}.ToolCall(t.Context(), nil,
+		"get_weather"+
+			"<arg_key>city</arg_key><arg_value>NYC</arg_value>"+
 			"<arg_key>units</arg_key><arg_value>C</arg_value>")
 	if len(calls) != 1 {
 		t.Fatalf("got %d calls, want 1", len(calls))
@@ -97,7 +97,7 @@ func TestToolCallWithSchema(t *testing.T) {
 }
 
 func TestParseGLM_StructuralWhitespace(t *testing.T) {
-	calls := parseGLM("get_weather<arg_key>city</arg_key> \t\n<arg_value>NYC</arg_value> \r\n<arg_key>units</arg_key><arg_value>C</arg_value>")
+	calls := Parser{}.ToolCall(t.Context(), nil, "get_weather<arg_key>city</arg_key> \t\n<arg_value>NYC</arg_value> \r\n<arg_key>units</arg_key><arg_value>C</arg_value>")
 	if len(calls) != 1 || calls[0].Status != 0 {
 		t.Fatalf("tool calls: got %+v, want one successful call", calls)
 	}
@@ -126,7 +126,7 @@ func TestParseGLM_RejectsMalformedOutputAtomically(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			calls := parseGLM(tt.content)
+			calls := Parser{}.ToolCall(t.Context(), nil, tt.content)
 			if len(calls) != 1 {
 				t.Fatalf("tool calls: got %d, want 1 failed call", len(calls))
 			}
@@ -144,7 +144,7 @@ func TestParseGLM_RejectsMalformedOutputAtomically(t *testing.T) {
 }
 
 func TestParseGLM_BackToBackCalls(t *testing.T) {
-	calls := parseGLM("first<arg_key>value</arg_key><arg_value>x</arg_value>\n" +
+	calls := Parser{}.ToolCall(t.Context(), nil, "first<arg_key>value</arg_key><arg_value>x</arg_value>\n"+
 		"second<arg_key>value</arg_key><arg_value>y</arg_value>")
 	if len(calls) != 2 {
 		t.Fatalf("tool calls: got %d, want 2", len(calls))

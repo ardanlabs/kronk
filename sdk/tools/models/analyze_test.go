@@ -417,6 +417,19 @@ func TestAnalyzeModelMoE(t *testing.T) {
 	if a.Model.MoE.ExpertUsedCount != 8 {
 		t.Errorf("ExpertUsedCount = %d, want 8", a.Model.MoE.ExpertUsedCount)
 	}
+
+	devs.SystemRAMBytes = 32 << 30
+	cfg := ModelConfig{MoE: &model.MoEConfig{Mode: model.MoEModeExpertsCPU, PtrCacheSize: new(int64(1 << 30))}}
+	for _, host := range []int64{0, 32 << 30} {
+		cfg.MoE.PtrCacheHostSize = new(host)
+		analysis, err := AnalyzeWithConfig(info, devs, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := analysis.Recommended.Fits, host == 0; got != want {
+			t.Errorf("host cache %d: got fits %t, want %t", host, got, want)
+		}
+	}
 }
 
 func TestAnalyzeModelSlidingWindow(t *testing.T) {

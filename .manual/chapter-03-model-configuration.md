@@ -511,8 +511,27 @@ unsloth/Qwen3.6-35B-A3B-UD-Q4_K_M:
   moe:
     mode: experts_cpu
     cache-size: 1073741824 # 1 GiB of additional GPU expert-cache capacity
+    cache-host-size: 2147483648 # Optional 2 GiB of host RAM
     cache-cpu-share: 0.25 # Compute a fraction of misses on CPU once full
 ```
+
+Leave `moe.cache-host-size` unset or zero for full GPU placement. For models
+larger than available RAM, a positive value adds a host cache between the GPU
+cache and the memory-mapped model files. It requires a positive `moe.cache-size`.
+A GPU cache miss can then reuse an expert from RAM instead of reading it from
+disk. Layers with pinned experts or experts that fit entirely in the GPU cache
+skip the host cache. The native runtime may allocate less than requested.
+
+The VRAM calculator and pool count the requested host bytes once per MoE
+target, across all slots and GPUs. This increases the system RAM estimate or
+the unified-memory footprint without increasing per-GPU VRAM. AutoTune checks
+that a configured host cache fits but never enables one automatically.
+
+For `POST /v1/kronk/models/vram`, pass `moe_cache_host_size` in bytes with a
+positive `moe_cache_size`. When the GPU cache is enabled for a local model,
+omitting the host size uses the model's configured value. Pass `0` to disable
+it for the estimate. The response reports reserved host bytes in
+`moe_cache_host_bytes` when nonzero.
 
 The optional `moe.cache-cpu-share` is a finite fraction from 0 to 1. Once an
 active expert cache fills, this fraction of eligible cache misses is computed
@@ -1143,6 +1162,7 @@ their own queue and concurrency settings.
 | `image-batch-token-capacity`                                                                             | Reserve no extra space for images.                        |
 | `prefill-batch-size`, `prefill-batch-size-while-generating`, `physical-batch-size`, `image-token-budget` | Invalid. Omit the key for automatic behavior.             |
 | `moe.cache-size`                                                                                         | Leave the GPU expert cache disabled by default.           |
+| `moe.cache-host-size`                                                                                    | Leave the host expert cache disabled.                     |
 | Adapter `scale`                                                                                          | Disable that adapter's contribution. Omission uses `1.0`. |
 
 #### Model entry keys
@@ -1177,6 +1197,7 @@ refer to nested YAML fields. Hardware-dependent defaults follow
 | `moe.mode`                                                                | `auto`, `experts_cpu`, `experts_gpu`, `keep_top_n`, `custom`                              | Routed-expert placement; explicit tensor overrides take precedence                                                            |
 | `moe.keep-experts-top-n`                                                  | Non-negative layer count                                                                  | Required for `keep_top_n`; highest-numbered expert layers eligible for GPU placement                                          |
 | `moe.cache-size`                                                          | Non-negative byte count                                                                   | Additional experimental GPU expert-cache budget                                                                               |
+| `moe.cache-host-size`                                                     | Non-negative byte count, default `0`; positive values require `moe.cache-size` > 0         | Optional host RAM for memory-mapped experts missed by the GPU cache                                                           |
 | `moe.cache-cpu-share`                                                     | Finite fraction from `0` (default) to `1`                                                 | Share of eligible misses handled by CPU after the expert cache fills                                                          |
 | `tensor-buft-overrides`                                                   | CPU-placement patterns                                                                    | Advanced tensor placement overriding `moe.mode`                                                                               |
 | `lazy-mode`                                                               | `auto`, `off`, `on`                                                                       | On-demand reading of eligible tensors; default `auto`                                                                         |

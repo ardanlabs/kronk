@@ -99,6 +99,8 @@ func selectMemoryPolicy(input Input) memoryPolicy {
 		policy.compute = qwen35ComputeMemory
 	case input.ComputeKind == modelprofile.ComputeGPTOSS:
 		policy.compute = gptossComputeMemory
+	case input.ComputeKind == modelprofile.ComputeSpark:
+		policy.compute = sparkComputeMemory
 	case input.ComputeKind == modelprofile.ComputeMistral3:
 		policy.compute = mistral3ComputeMemory
 	case input.ComputeKind == modelprofile.ComputeLFM2:

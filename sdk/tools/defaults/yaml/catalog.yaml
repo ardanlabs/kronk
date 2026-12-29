@@ -16,6 +16,24 @@ models:
       endpoint: embeddings
       embedding: true
     resolved_at: 2026-07-30T01:18:25.141492Z
+  XHToken/Spark-X2.6-4B-Q8_0:
+    provider: XHToken
+    family: Spark-X2.6-4B-GGUF
+    revision: main
+    files:
+      - Spark-X2.6-4B-Q8_0.gguf
+    file_sizes:
+      - 4375021824
+    draft_checked: true
+    model_type: Dense
+    architecture: spark2_5
+    sequence_processing: Attention-only
+    capabilities:
+      endpoint: chat_completion
+      streaming: true
+      reasoning: true
+      tooling: true
+    resolved_at: 2026-12-29T15:53:59.599186Z
   chaoliangUNSW/Jev-Style-0.8B-Decision-v3-Q8_0:
     provider: chaoliangUNSW
     family: Jev-Style-0.8B-Decision-v3-GGUF

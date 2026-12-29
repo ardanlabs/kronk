@@ -109,6 +109,7 @@ func TestComputeKindNumericWireValues(t *testing.T) {
 		modelprofile.ComputeKokoroBackbone, modelprofile.ComputeKokoroDecoder,
 		modelprofile.ComputeTinyVocaBackbone, modelprofile.ComputeTinyVocaDecoder,
 		modelprofile.ComputeInkling, modelprofile.ComputeClefOmni, modelprofile.ComputeNemoChonk,
+		modelprofile.ComputeSpark,
 	}
 	for index, member := range members {
 		if member.Value() != uint8(index) || !modelprofile.MustParseComputeKind(uint8(index)).Equal(member) {

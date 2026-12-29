@@ -702,6 +702,11 @@ type MoEConfig struct {
 	// Original host weights remain resident. Ignored for non-MoE models.
 	PtrCacheSize *int64 `yaml:"cache-size,omitempty"`
 
+	// PtrCacheHostSize sets the experimental host RAM budget in bytes per
+	// context for memory-mapped experts missed by the GPU cache. A positive
+	// budget requires a positive PtrCacheSize. Unset or zero disables it.
+	PtrCacheHostSize *int64 `yaml:"cache-host-size,omitempty"`
+
 	// PtrCacheCPUShare sets the experimental fraction of GPU expert-cache misses
 	// computed on CPU instead of uploaded once the cache is full. Values must be
 	// finite and between 0 and 1. Unset or zero uploads all misses. This does not
@@ -719,6 +724,14 @@ func (cfg Config) MoECacheSize() int64 {
 		return 0
 	}
 	return *cfg.PtrMoE.PtrCacheSize
+}
+
+// MoECacheHostSize returns the requested host expert-cache budget in bytes.
+func (cfg Config) MoECacheHostSize() int64 {
+	if cfg.PtrMoE == nil || cfg.PtrMoE.PtrCacheHostSize == nil {
+		return 0
+	}
+	return *cfg.PtrMoE.PtrCacheHostSize
 }
 
 // MoECacheCPUShare returns the fraction of expert-cache misses computed on CPU.

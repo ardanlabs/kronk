@@ -67,6 +67,10 @@ unset. For example, `temperature: 0` in `sampling-parameters` allows the model's
 recommendation or the baseline to apply. To request greedy generation, send
 `"temperature": 0` in the request itself.
 
+To disable top-k filtering by default, set `top_k: -1` in `sampling-parameters`.
+In YAML, `top_k: 0` inherits the model default. In a request, `"top_k": 0`
+disables the filter for that request.
+
 | Request field set to `0`                                     | Effect                                                                                                     |
 | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | `temperature`                                                | Select the most likely remaining token.                                                                    |
@@ -294,6 +298,9 @@ Model-specific examples:
   cannot disable thinking. Kronk maps `none` and `minimal` to `low`, `xhigh`
   to `max`, and other unsupported efforts such as `medium` to `high`.
 - Beam treats `none` as `minimal`.
+- Spark-X2.6-4B defaults to thinking enabled. Its template accepts only
+  `high` (default) and `low` for `reasoning_effort` while thinking is on.
+  Send `"enable_thinking": false` to turn thinking off.
 - Muse Glimmer defaults to `high`. To request a lower reasoning strength,
   send `"chat_template_kwargs": {"reasoning_strength": "low"}`. The embedded
   template does not read `reasoning_effort` or `enable_thinking`.

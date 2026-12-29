@@ -82,6 +82,14 @@ func Diff(qs []Question, f source.Facts, a *Answers, existing map[string]any) ([
 
 	out = fixContext(f, a, existing, out)
 
+	// Disabling the GPU cache hides its host budget. Don't leave an orphaned
+	// host cache in the file when editing an existing configuration.
+	if old, had := existing["moe.cache-host-size"]; had && slices.ContainsFunc(out, func(c configfile.Change) bool {
+		return c.Key == "moe.cache-size" && (c.Del || c.New == 0)
+	}) {
+		out = append(out, configfile.Change{Key: "moe.cache-host-size", Old: old, Del: true})
+	}
+
 	if q, ok := a.ByKey["speculation"]; ok && a.Applies(f, q) {
 		spec := a.Value(q.Key)
 		switch {

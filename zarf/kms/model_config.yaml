@@ -335,6 +335,18 @@ models:
       top_k: 20
       top_p: 0.95
 
+  # nseq-max: 1  ~11GB VRAM
+  XHToken/Spark-X2.6-4B-Q8_0/AGENT:
+    nseq-max: 1
+    context-window: 131072
+    sampling-parameters:
+      max_reasoning_tokens: 8192
+      max_tokens: 16384
+      reasoning_effort: low
+      temperature: 1
+      top_k: -1  # Disable top-k. Zero inherits the model default in YAML.
+      top_p: 0.95
+
 bucky-models:
   # Two independent states let the server process two audio requests at once.
   tiny.en:

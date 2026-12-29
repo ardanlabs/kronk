@@ -347,6 +347,8 @@ var (
 	ComputeClefOmni = newComputeKind(24)
 	// ComputeNemoChonk identifies NemoChonk's GDP and indexed MQA workspaces.
 	ComputeNemoChonk = newComputeKind(25)
+	// ComputeSpark identifies Spark's dense full and sliding-window workspaces.
+	ComputeSpark = newComputeKind(26)
 )
 
 func newComputeKind(value uint8) ComputeKind {

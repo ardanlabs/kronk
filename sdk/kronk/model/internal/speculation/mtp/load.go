@@ -3,8 +3,6 @@ package mtp
 import (
 	"context"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/applog"
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speculation"
@@ -32,16 +30,16 @@ type LoadRequest struct {
 func (b Backend) Load(ctx context.Context, log applog.Logger, req LoadRequest) (*Resources, error) {
 	event := "draft-model-mtp"
 	prefix := "init-mtp"
-	nLayers := 0
+	var nLayers int32
 	switch {
 	case b.sharedKV:
 		event, prefix = "draft-model-mtp-shared", "mtp-shared-init"
 	case b.artifact == speculation.MTPArtifactCompanion:
 		event, prefix = "draft-model-mtp-separate", "mtp-separate-init"
 	default:
-		nLayers = nextNLayers(req.TargetModel)
-		if nLayers == 0 {
-			log(ctx, event, "status", "auto-detect-skipped", "backend", b.Name(), "reason", "no nextn_predict_layers metadata in target GGUF")
+		nLayers = llama.ModelNLayerNextN(req.TargetModel)
+		if nLayers <= 0 {
+			log(ctx, event, "status", "auto-detect-skipped", "backend", b.Name(), "reason", "target model has no NextN layers")
 			return nil, nil
 		}
 	}
@@ -173,30 +171,10 @@ func (b Backend) validateDimensions(target, draft llama.Model) (int, error) {
 	return nEmbd, nil
 }
 
-// nextNLayers reads the architecture-independent native metadata signal.
-func nextNLayers(model llama.Model) int {
-	for i := range llama.ModelMetaCount(model) {
-		key, ok := llama.ModelMetaKeyByIndex(model, i)
-		if !ok || !strings.Contains(key, "nextn_predict_layers") {
-			continue
-		}
-		raw, ok := llama.ModelMetaValStrByIndex(model, i)
-		if !ok {
-			continue
-		}
-		n, err := strconv.Atoi(strings.TrimSpace(raw))
-		if err != nil || n < 0 {
-			return 0
-		}
-		return n
-	}
-	return 0
-}
-
 // Only own-KV single-head models can borrow device rows. Unsupported symbols,
 // allocations, events, placement or widths leave host synchronization intact.
 func (r *Resources) enableDeviceRows(ctx context.Context, log applog.Logger) {
-	if !yzmaspec.DeviceRowsAvailable() || nextNLayers(r.Model) != 1 {
+	if !yzmaspec.DeviceRowsAvailable() || llama.ModelNLayerNextN(r.Model) != 1 {
 		return
 	}
 	if !yzmaspec.SetEmbeddingsNextNDev(r.target, true) {

@@ -66,7 +66,7 @@ func TestParser_FrameBoundaries(t *testing.T) {
 		a, _ := classify("<tool_call>" + first + "</tool_call>")
 		b, _ := classify("<tool_call>" + second + "</tool_call>")
 		starts := sm.StartedToolCalls()
-		calls := parseGLM(a.Content + b.Content)
+		calls := Parser{}.ToolCall(t.Context(), nil, a.Content+b.Content)
 		if len(starts) != 2 || starts[0].Function.Name != "first" || starts[1].Function.Name != "second" || len(calls) != 1 || calls[0].Status != 2 || calls[0].Function.Name != "" || calls[0].Raw != first+"\n"+second+"\n" {
 			t.Fatalf("token mode %t: got starts %+v and calls %+v, want two starts and atomic failure", tokenMode, starts, calls)
 		}

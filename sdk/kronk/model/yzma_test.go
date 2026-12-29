@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,6 +61,56 @@ func TestYzmaWideNextN(t *testing.T) {
 	}
 	if got, want := llama.ModelNEmbdNextN(mdl), width*int32(streams); got != want {
 		t.Errorf("NextN width: got %d, want %d", got, want)
+	}
+}
+
+func TestYzmaBatchRows(t *testing.T) {
+	if testing.Short() {
+		t.Skip("model inference skipped in short mode")
+	}
+	m := newSequenceTestModel(t, installedTestModel(t, "KRONK_TEST_MODEL", "Qwen3-0.6B-Q8_0.gguf"))
+	batch, err := newExtendedBatch(m.lctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := batch.free(); err != nil {
+			t.Error(err)
+		}
+	})
+	add := func(seq llama.SeqId, token llama.Token, pos llama.Pos) {
+		t.Helper()
+		if _, err := batch.addToken(token, pos, []llama.SeqId{seq}, extendedBatchOutputLogits); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Preserve native errors and reuse the batch after a partial render.
+	add(1, 42, 0)
+	add(llama.SeqId(llama.NSeqMax(m.lctx)), 43, 1)
+	if err := batch.render(); !errors.Is(err, llama.ErrBatchExtInvalidSeqID) {
+		t.Fatalf("out-of-range sequence: got %v, want ErrBatchExtInvalidSeqID", err)
+	}
+	batch.clear()
+	add(0, llama.Token(llama.VocabNTokens(m.vocab)), 0)
+	if err := batch.render(); !errors.Is(err, llama.ErrBatchExtInvalidToken) {
+		t.Fatalf("out-of-range token: got %v, want ErrBatchExtInvalidToken", err)
+	}
+
+	batch.clear()
+	add(1, 42, 0)
+	add(1, 43, 1)
+	add(0, 44, 0)
+	if rc, err := batch.process(llama.ProcessTypeDecode); err != nil || rc != 0 {
+		t.Fatalf("decode: got %d, %v, want 0, nil", rc, err)
+	}
+	if err := llama.Synchronize(m.lctx); err != nil {
+		t.Fatal(err)
+	}
+	for seq, want := range []llama.Pos{0, 1} {
+		if got, err := llama.MemorySeqPosMax(m.mem, llama.SeqId(seq)); err != nil || got != want {
+			t.Errorf("sequence %d: got position %d, %v, want %d, nil", seq, got, err, want)
+		}
 	}
 }
 

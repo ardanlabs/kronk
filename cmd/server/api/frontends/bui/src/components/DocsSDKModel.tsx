@@ -62,7 +62,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>func InitYzmaWorkarounds(path string) error</code>
               </pre>
-              <p className="doc-description">InitYzmaWorkarounds initializes temporary bindings not yet available in yzma.</p>
+              <p className="doc-description">InitYzmaWorkarounds borrows the library held open by llama.Load and closes only the temporary lookup handle.</p>
             </div>
 
             <div className="doc-section" id="func-recurrentstatecopies">
@@ -943,6 +943,11 @@ export default function DocsSDKModel() {
 	// context, shared across GPUs. Zero uses llama.cpp's default (disabled).
 	// Original host weights remain resident. Ignored for non-MoE models.
 	PtrCacheSize *int64 \`yaml:"cache-size,omitempty"\`
+
+	// PtrCacheHostSize sets the experimental host RAM budget in bytes per
+	// context for memory-mapped experts missed by the GPU cache. A positive
+	// budget requires a positive PtrCacheSize. Unset or zero disables it.
+	PtrCacheHostSize *int64 \`yaml:"cache-host-size,omitempty"\`
 
 	// PtrCacheCPUShare sets the experimental fraction of GPU expert-cache misses
 	// computed on CPU instead of uploaded once the cache is full. Values must be
@@ -1850,6 +1855,14 @@ export default function DocsSDKModel() {
                 <code>func (cfg Config) MoECacheCPUShare() float32</code>
               </pre>
               <p className="doc-description">MoECacheCPUShare returns the fraction of expert-cache misses computed on CPU. Unset or zero uploads all misses; the cache must be full before sharing starts.</p>
+            </div>
+
+            <div className="doc-section" id="method-config-moecachehostsize">
+              <h4>Config.MoECacheHostSize</h4>
+              <pre className="code-block">
+                <code>func (cfg Config) MoECacheHostSize() int64</code>
+              </pre>
+              <p className="doc-description">MoECacheHostSize returns the requested host expert-cache budget in bytes.</p>
             </div>
 
             <div className="doc-section" id="method-config-moecachesize">
@@ -3630,6 +3643,7 @@ export default function DocsSDKModel() {
                 <li><a href="#method-config-kvcacheoffload">Config.KVCacheOffload</a></li>
                 <li><a href="#method-config-maingpu">Config.MainGPU</a></li>
                 <li><a href="#method-config-moecachecpushare">Config.MoECacheCPUShare</a></li>
+                <li><a href="#method-config-moecachehostsize">Config.MoECacheHostSize</a></li>
                 <li><a href="#method-config-moecachesize">Config.MoECacheSize</a></li>
                 <li><a href="#method-config-ngpulayers">Config.NGpuLayers</a></li>
                 <li><a href="#method-config-nseqmax">Config.NSeqMax</a></li>

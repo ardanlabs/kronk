@@ -1,6 +1,7 @@
 package vram_test
 
 import (
+	"math"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
@@ -49,6 +50,51 @@ func TestMoECacheBudget(t *testing.T) {
 				t.Fatal("cache budget was omitted from fit assessment")
 			}
 		})
+	}
+}
+
+func TestMoEHostCacheBudget(t *testing.T) {
+	input := vram.Input{
+		ModelSizeBytes: 4 << 30, BlockCount: 2, ContextWindow: 16,
+		HeadCountKV: 1, KeyLength: 8, ValueLength: 8, BytesPerElement: 2,
+		Slots: 3, ComputeContexts: 2, WeightLoading: vram.WeightLoading{MoEStagingBytes: 128 << 20},
+		MoE: &gguf.MoEInfo{IsMoE: true}, MoECacheSize: 1 << 30,
+	}
+	base := vram.Calculate(input)
+	const host = 5 << 30
+	input.MoECacheHostSize = host
+	result := vram.Calculate(input)
+	if result.MoECacheHostBytes != host || result.TotalSystemRAMEst-base.TotalSystemRAMEst != host || result.UnifiedFootprint()-base.UnifiedFootprint() != host {
+		t.Fatalf("host cache: got %d, RAM delta %d, unified delta %d, want %d", result.MoECacheHostBytes, result.TotalSystemRAMEst-base.TotalSystemRAMEst, result.UnifiedFootprint()-base.UnifiedFootprint(), host)
+	}
+	if result.TotalVRAM != base.TotalVRAM || result.ComputeBufferCPU != base.ComputeBufferCPU || result.ModelWeightsCPU != base.ModelWeightsCPU {
+		t.Fatal("host cache changed VRAM, host workspace, or model weights")
+	}
+	for _, unified := range []bool{false, true} {
+		capacity := base.TotalSystemRAMEst + host
+		if unified {
+			capacity = base.UnifiedFootprint() + host
+		}
+		limits := vram.FitConstraints{UnifiedMemory: unified, CombinedFreeBytes: base.TotalVRAM, SystemRAMBytes: capacity, Threshold: 1}
+		if !vram.AssessFit(result, limits).Fits {
+			t.Errorf("unified=%t: rejected exact fit", unified)
+		}
+		limits.SystemRAMBytes--
+		if vram.AssessFit(result, limits).Fits {
+			t.Errorf("unified=%t: accepted one byte short", unified)
+		}
+	}
+	input.MoECacheHostSize = math.MaxInt64
+	if huge := vram.Calculate(input); huge.TotalSystemRAMEst < host || huge.UnifiedFootprint() < host {
+		t.Fatal("host budget overflowed the memory estimate")
+	}
+	input.MoECacheSize = 0
+	if got := vram.Calculate(input).MoECacheHostBytes; got != 0 {
+		t.Errorf("without GPU cache: got %d host bytes, want 0", got)
+	}
+	input.MoECacheSize, input.MoE = 1<<30, nil
+	if got := vram.Calculate(input).MoECacheHostBytes; got != 0 {
+		t.Errorf("dense model: got %d host bytes, want 0", got)
 	}
 }
 

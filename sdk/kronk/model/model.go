@@ -155,7 +155,7 @@ func (s *imcPrefix) logicalPosition() int {
 //     inside the TARGET GGUF (Qwen3.5 / Qwen3.6 architecture qwen35). The
 //     llama_model pointer is SHARED with the target — there is no extra
 //     file. The MTP head takes (token_id, pre_norm_hidden_state) per
-//     position, so every target llama_decode must be mirrored into the
+//     position, so every target decode must be mirrored into the
 //     draft context using NextN host rows or borrowed device-row references.
 //     Internal MTP owns these resources; core only borrows their handles.
 //
@@ -444,6 +444,7 @@ func (m *Model) configureRuntime(ctx context.Context) error {
 		case !m.modelInfo.profile.MoE.IsMoE:
 			moe := *cfg.PtrMoE
 			moe.PtrCacheSize = nil
+			moe.PtrCacheHostSize = nil
 			cfg.PtrMoE = &moe
 		case cfg.PtrSplitMode != nil && *cfg.PtrSplitMode == SplitModeTensor:
 			return fmt.Errorf("validate-config: moe cache-size does not support tensor parallelism")
@@ -1790,6 +1791,7 @@ func calculateVRAMDiag(cfg Config, mi ModelInfo) (*vram.Result, string) {
 		NUBatch:                int64(cfg.EffectiveNUBatch()),
 		ExpertLayersOnGPU:      cfg.ExpertLayersOnGPU(),
 		MoECacheSize:           cfg.MoECacheSize(),
+		MoECacheHostSize:       cfg.MoECacheHostSize(),
 		GPULayers:              int64(cfg.NGpuLayers()),
 		KVCacheOnCPU:           cfg.PtrOffloadKQV != nil && !*cfg.PtrOffloadKQV,
 		KVCacheOffload:         cfg.KVCacheOffload().Enabled,

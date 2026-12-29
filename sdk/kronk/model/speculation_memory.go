@@ -47,6 +47,7 @@ func CompanionMemory(cfg Config, target vram.Config) (vram.Result, error) {
 	target.RecurrentStateCopies = 1
 	target.EmbeddedMTPStateCopies = 1
 	target.MoECacheSize = 0
+	target.MoECacheHostSize = 0
 	target.KVCacheOffload = false
 	target.MTPContext = false
 

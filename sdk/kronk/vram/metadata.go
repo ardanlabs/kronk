@@ -275,6 +275,7 @@ func inputFromProfile(profile modelprofile.Profile, shards [][]gguf.TensorInfo, 
 		GPULayers:                   cfg.GPULayers,
 		ExpertLayersOnGPU:           cfg.ExpertLayersOnGPU,
 		MoECacheSize:                cfg.MoECacheSize,
+		MoECacheHostSize:            cfg.MoECacheHostSize,
 		KVCacheOnCPU:                cfg.KVCacheOnCPU,
 		KVCacheOffload:              cfg.KVCacheOffload,
 		SWAFull:                     cfg.SWAFull,
@@ -331,7 +332,7 @@ func (input *Input) applyGenerationRows() {
 	case modelprofile.ComputeQwen35, modelprofile.ComputeGPTOSS,
 		modelprofile.ComputeMistral3, modelprofile.ComputeLFM2,
 		modelprofile.ComputeGLM4MoE, modelprofile.ComputeGemma3, modelprofile.ComputeLlama,
-		modelprofile.ComputeDeepSeek41, modelprofile.ComputeNemoChonk:
+		modelprofile.ComputeDeepSeek41, modelprofile.ComputeNemoChonk, modelprofile.ComputeSpark:
 		// One current row plus rollback rows per slot. Own-KV MTP
 		// emits only one row per slot.
 		input.OutputRows = max(input.Slots, 1)

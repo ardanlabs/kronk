@@ -517,6 +517,12 @@ and extra passes that reuse weights. It does not tell you how many layers
 reside on the GPU. A drafter with separate weights reports its own
 `placement_layers` in `context-memory`.
 
+`moe_cache_host_experts_bytes` reports how many bytes of CPU-resident experts
+the GPU cache could use, including their scales. Only GPU-assigned layers with
+all experts in readable CPU buffers qualify. Shared experts count once. Dense
+models, full GPU placement and repacked CPU weights (`CPU_REPACK`) contribute
+zero. The count measures neither the configured cache budget nor occupancy.
+
 Available fields vary by model and backend. A missing value does not mean
 zero. Do not subtract potential savings from the [pool reservation](#1525-model-pool-and-memory-budgets).
 Use OS and GPU monitoring tools to measure actual usage under load.

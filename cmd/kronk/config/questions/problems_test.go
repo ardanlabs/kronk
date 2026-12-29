@@ -16,6 +16,7 @@ func TestProblems(t *testing.T) {
 		"shares per GPU":            {map[string]any{"devices": []any{"CUDA0", "CUDA1"}, "tensor-split": []any{1.0}}, "one per GPU"},
 		"projector twice":           {map[string]any{"proj-device": "CUDA1", "proj-on-cpu": true}, "projector"},
 		"keep top N without N":      {map[string]any{"moe.mode": "keep_top_n"}, "number of layers"},
+		"tensor with expert cache":  {map[string]any{"moe.cache-size": 1073741824, "split-mode": "tensor"}, "tensor parallelism"},
 	} {
 		got := problemsFor(t, tt.flat)
 		if len(got) != 1 || !strings.Contains(got[0], tt.want) {

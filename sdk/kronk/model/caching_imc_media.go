@@ -227,7 +227,7 @@ func (e *batchEngine) advanceIMCMediaChunk(p *imcMediaPreparation, s *slot) (boo
 			n = min(n, p.systemBoundaryTokens-p.position)
 		}
 		if n > 0 {
-			if err := e.decodeIMCExtendedText(s, p.textRemaining[:n], p.position); err != nil {
+			if err := e.decodeIMCText(s, p.textRemaining[:n], p.position, false); err != nil {
 				return false, fmt.Errorf("imc-media-cache: text chunk %d: %w", p.chunkIdx, err)
 			}
 			p.position += n

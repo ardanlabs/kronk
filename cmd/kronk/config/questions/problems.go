@@ -55,5 +55,9 @@ func Problems(mc models.ModelConfig) []string {
 		out = append(out, "Keeping the top N layers' experts on the GPU needs the number of layers.")
 	}
 
+	if mc.PtrSplitMode != nil && *mc.PtrSplitMode == model.SplitModeTensor && mc.ToKronkConfig().MoECacheSize() > 0 {
+		out = append(out, "The GPU expert cache can't run with tensor parallelism. Change the split mode or disable the cache.")
+	}
+
 	return out
 }

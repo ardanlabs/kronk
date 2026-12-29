@@ -327,6 +327,7 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 		tiedOutput:          profile.TiedOutputFallback,
 		expertLayers:        runtimeCfg.ExpertLayersOnGPU(),
 		moeCacheBytes:       runtimeCfg.MoECacheSize(),
+		moeCacheHostBytes:   runtimeCfg.MoECacheHostSize(),
 		blockCount:          blockCount,
 		headCountKV:         headCountKV,
 		keyLength:           keyLength,
@@ -438,6 +439,7 @@ type profileInput struct {
 	tiedOutput          bool
 	expertLayers        int64
 	moeCacheBytes       int64
+	moeCacheHostBytes   int64
 	blockCount          int64
 	headCountKV         int64
 	keyLength           int64
@@ -760,6 +762,7 @@ func calculateProfile(p profileInput, contextWindow, slots int64) vram.Result {
 		TiedOutputFallback:          p.tiedOutput,
 		ExpertLayersOnGPU:           p.expertLayers,
 		MoECacheSize:                p.moeCacheBytes,
+		MoECacheHostSize:            p.moeCacheHostBytes,
 		ContextWindow:               contextWindow,
 		BlockCount:                  p.blockCount,
 		HeadCountKV:                 headCountKV,

@@ -323,6 +323,15 @@ func (a *app) calculateVRAM(ctx context.Context, r *http.Request) web.Encoder {
 		return errs.Errorf(errs.InvalidArgument, "moe_cache_size must be >= 0")
 	}
 
+	if req.MoECacheHostSize != nil {
+		if *req.MoECacheHostSize < 0 {
+			return errs.Errorf(errs.InvalidArgument, "moe_cache_host_size must be >= 0")
+		}
+		if *req.MoECacheHostSize > 0 && req.MoECacheSize == 0 {
+			return errs.Errorf(errs.InvalidArgument, "moe_cache_host_size requires moe_cache_size > 0")
+		}
+	}
+
 	if share := req.MoECacheCPUShare; math.IsNaN(float64(share)) || math.IsInf(float64(share), 0) || share < 0 || share > 1 {
 		return errs.Errorf(errs.InvalidArgument, "moe_cache_cpu_share must be finite and between 0 and 1")
 	}
@@ -361,10 +370,14 @@ func (a *app) calculateVRAM(ctx context.Context, r *http.Request) web.Encoder {
 		GPULayers:         req.GPULayers,
 		ExpertLayersOnGPU: req.ExpertLayersOnGPU,
 		MoECacheSize:      req.MoECacheSize,
+		MoECacheHostSize:  kronkConfig.MoECacheHostSize(),
 		KVCacheOnCPU:      req.KVCacheOnCPU,
 		KVUnified:         kronkConfig.KVCacheMode() == model.KVCacheShared,
 		KVCacheOffload:    kronkConfig.KVCacheOffload().Enabled,
 		SWAFull:           swaFull,
+	}
+	if req.MoECacheHostSize != nil {
+		cfg.MoECacheHostSize = *req.MoECacheHostSize
 	}
 
 	v, err := a.computeVRAM(ctx, req, cfg)

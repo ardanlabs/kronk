@@ -66,7 +66,7 @@ func (e *batchEngine) logDecodeError(ctx context.Context, ret int32, err error) 
 	)
 }
 
-// decodeError returns a human-readable error message for llama_decode return codes.
+// decodeError translates llama_process decode results into request errors.
 // Return codes from llama.cpp:
 //
 //	0  - success
