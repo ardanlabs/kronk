@@ -559,6 +559,11 @@ func TestValidateConfig(t *testing.T) {
 			WithModelFiles([]string{"dummy.gguf"}),
 			WithQueueDepth(-1),
 		), true},
+		{"persistent storage requires portable IMC checkpoints", NewConfig(
+			WithModelFiles([]string{"dummy.gguf"}),
+			WithIMCRAMCopy(false),
+			WithStorage(StorageConfig{Store: &imcTestStorage{}}),
+		), true},
 		{"negative IMC session capacity is invalid", NewConfig(
 			WithModelFiles([]string{"dummy.gguf"}),
 			WithIMCSessionCapacity(-1),

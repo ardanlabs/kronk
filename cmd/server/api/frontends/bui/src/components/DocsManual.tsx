@@ -1328,6 +1328,11 @@ models:
                 <td>Admitted request layers: <code>1</code> allows slot occupants only; <code>2</code> adds one waiting layer</td>
               </tr>
               <tr>
+                <td><code>imc-ram-copy</code></td>
+                <td>Boolean, default <code>true</code></td>
+                <td>Save IMC checkpoints in host RAM. Set to <code>false</code> for slot-only text reuse.</td>
+              </tr>
+              <tr>
                 <td><code>imc-session-capacity</code></td>
                 <td><code>0</code> or at least <code>nseq-max × queue-depth</code></td>
                 <td>Maximum reusable conversations; defaults to the admission limit</td>
@@ -1981,6 +1986,11 @@ models:
                 <td>Set to <code>false</code> to disable IMC for the model.</td>
               </tr>
               <tr>
+                <td><code>imc-ram-copy</code></td>
+                <td><code>true</code></td>
+                <td>Set to <code>false</code> to reuse only compatible text history still in an idle slot.</td>
+              </tr>
+              <tr>
                 <td><code>cache-min-tokens</code></td>
                 <td><code>100</code></td>
                 <td>Minimum reusable text prompt length. Zero or negative values select the default.</td>
@@ -1993,6 +2003,10 @@ models:
             </tbody>
           </table>
           <p>The text minimum applies to the reusable portion of the formatted prompt, excluding material needed only to begin the next response. A text request below the minimum still runs but does not create or reuse an IMC session. The minimum also applies separately to system prompts and rollback points.</p>
+          <h4 id="slot-only-reuse">Slot-only reuse</h4>
+          <p>For a text conversation that normally stays on one slot, keep <code>incremental-cache: true</code> and set <code>imc-ram-copy: false</code> under the model ID (<code>model.WithIMCRAMCopy(false)</code> in the SDK). This avoids copying the growing conversation to host RAM each turn. A slot can still hold a reasoning recovery point. The setting does not change where the live KV cache resides.</p>
+          <p>Keep the default if conversations take turns on the same slot, even on a single-slot server. When no available slot can resume the prompt, Kronk processes it from the beginning. This can also happen if a client omits reasoning from the previous reply.</p>
+          <p>Slot-only mode keeps no portable sessions, separate System entries or rollback points. Increasing <code>imc-session-capacity</code> cannot extend reuse. Media and <code>imc_readonly</code> requests run without cache reuse. The SDK rejects <code>WithStorage</code> with a configured store in this mode.</p>
           <h4 id="what-survives-a-restart">What survives a restart</h4>
           <p>The model server keeps its built-in cache in RAM. Unloading the model or restarting the server clears that history. There is no model YAML setting for durable IMC storage.</p>
           <p>Applications that embed the SDK can supply persistent storage in addition to the working RAM cache. With a durable store, a later request can recover compatible conversation history after a model unload or process restart. Unloading a model does not delete the application's saved records. Separate System entries and rollback points remain RAM-only.</p>
@@ -3175,6 +3189,7 @@ curl -sS http://localhost:11435/v1/pool/budget`}</code></pre>
             </tbody>
           </table>
           <p>Explicit percentages from 1 through 100 reserve 256 MiB per separately budgeted GPU and subtract five percentage points from the RAM percentage, with a floor of zero. Values above 100 are invalid. Unified-memory systems such as Apple Silicon share host memory. On multi-GPU systems each device's assigned share must fit its own budget. Free space on another GPU cannot cover an oversized share.</p>
+          <p>Before reserving memory, the server runs AutoTune. For each dedicated GPU, AutoTune uses the smaller of the pool budget and the VRAM free at server startup. If you leave <code>budget-percent</code> at its default and let AutoTune choose either <code>context-window</code> or <code>nseq-max</code>, it uses at most 85% of that startup free VRAM. Set <code>budget-percent</code> to a positive value or set both model sizes to positive values to remove the extra 85% cap. Neither option bypasses the pool's reservation checks.</p>
           <p>Estimates include model weights, context, and runtime memory. Actual allocations can differ. A CUDA or ROCm load can still fail if it leaves too little free memory. On Metal and Vulkan, live memory checks are advisory. See <a href="https://www.kronkai.com/manual#36-memory-planning-and-quantization">Chapter 3 §3.6</a> for sizing and <a href="#811-diagnosing-server-and-resource-problems">§8.11</a> for errors.</p>
           <h3 id="85-model-configuration-files">8.5 Model Configuration Files</h3>
           <p>Kronk creates the default <code>~/.kronk/models/model_config.yaml</code> on first use and preserves edits across upgrades. Use version 2 for server settings under <code>kms</code> and model overrides under <code>models</code>, <code>bucky-models</code>, and <code>malina-models</code>. Version 1 files containing only <code>kms</code> and <code>models</code> remain supported.</p>
@@ -6810,6 +6825,8 @@ fi`}</code></pre>
           <p>A reservation counts against the budget even while the model is loading. During loading or unloading, the reservations and loaded model list can temporarily differ. <strong>Unload</strong> is disabled while a model is loading or has active streams. Unloading releases the model from memory and keeps the files for the next request.</p>
           <h4 id="1352-slots">13.5.2 Slots</h4>
           <p>A slot is idle when available for a request. An occupied slot can be processing the prompt (prefill) or generating the answer. Check request age, progress, and context usage to see which phase is taking time and how many requests are active together.</p>
+          <p><strong>TTFT</strong> measures time from the start of the model request to the first sampled token, including preparation and queue time. <strong>Prefill tok/s</strong> counts only uncached prompt tokens over the time from slot assignment to that first token, including cache restores. <strong>TPS</strong> measures output tokens per second after the first token, including reasoning. A dash means the measurement is unavailable. TTFT and prefill appear at the first token, TPS at the second.</p>
+          <p><strong>Recent requests</strong> shows the last 10 successful requests for each loaded model, newest first, even when a request finishes between screen refreshes. Compare <strong>Total</strong> with TTFT and both rates to spot slow steps in a tool loop. The list includes all clients and slots, not just one conversation. Unloading the model clears it.</p>
           <p>Models on disk alone have no live slots. Embedding and reranking models do not use generation slots, so they can appear in <strong>Running</strong> without appearing here. See <a href="https://www.kronkai.com/manual#chapter-4-batch-processing">Chapter 4</a>.</p>
           <h4 id="1353-imc-sessions">13.5.3 IMC Sessions</h4>
           <p>Filter by loaded model and choose the view that matches your question:</p>
@@ -8599,7 +8616,7 @@ kronk model list`}</code></pre>
           <p>Check the first <code>auto-tune</code> error in the <a href="https://www.kronkai.com/manual#156-logging">server logs</a>. The next step depends on what failed:</p>
           <ul>
             <li><code>no GPU available for offload</code>: If you expected a GPU, check the selected library and detected devices with <code>kronk diagnose --no-bench</code>. For CPU execution, <a href="https://www.kronkai.com/manual#24-libraries">select the CPU library</a> and set <code>ngpu-layers: -1</code> for the model. Choosing a smaller model alone does not change its placement.</li>
-            <li><code>does not fit</code>: Compare the reported context, slots and cache types with your model settings. Remove an unnecessary <code>context-window</code> override or reduce <code>nseq-max</code> first. Both options preserve cache precision. If the weights alone exceed VRAM, choose a smaller model or explicitly configure <a href="https://www.kronkai.com/manual#34-gpu-and-memory-placement">partial offload</a>.</li>
+            <li><code>does not fit</code>: Compare the estimate with the limit in the error. The <a href="https://www.kronkai.com/manual#84-model-pool-and-resource-budgets">AutoTune limit</a> can be lower than the reservation budget shown by <code>/v1/pool/budget</code>. Remove an unnecessary <code>context-window</code> override or reduce <code>nseq-max</code> first. Both options preserve cache precision. If the weights alone exceed VRAM, choose a smaller model or explicitly configure <a href="https://www.kronkai.com/manual#34-gpu-and-memory-placement">partial offload</a>.</li>
           </ul>
           <p>Restart the server after editing <code>model_config.yaml</code> and retry the same request. <a href="https://www.kronkai.com/manual#32-automatic-tuning">AutoTune</a> keeps explicit settings, so retrying an unchanged configuration against the same budget will produce the same rejection.</p>
           <h4 id="http-429-for-insufficient-memory-or-503-because-the-pool-is-busy">HTTP 429 for insufficient memory or 503 because the pool is busy</h4>

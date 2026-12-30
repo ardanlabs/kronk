@@ -30,7 +30,7 @@ type imcBenchmark struct {
 	deferred bool
 }
 
-func newIMCBenchmark(b testing.TB, measureSnapshot bool) *imcBenchmark {
+func newIMCBenchmark(b testing.TB, measureSnapshot bool, overrides ...model.Option) *imcBenchmark {
 	b.Helper()
 	if testing.Short() {
 		b.Skip("model inference skipped in short mode")
@@ -71,7 +71,7 @@ func newIMCBenchmark(b testing.TB, measureSnapshot bool) *imcBenchmark {
 	if measureSnapshot {
 		opts = append(opts, model.WithLog(log))
 	}
-	krn, err := kronk.New(opts...)
+	krn, err := kronk.New(append(opts, overrides...)...)
 	if err != nil {
 		b.Fatal(err)
 	}

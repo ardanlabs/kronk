@@ -615,6 +615,9 @@ func TestModelConfigAdmissionAndQueue(t *testing.T) {
 	if got := kronkCfg.QueueDepth(); got != 2 {
 		t.Errorf("QueueDepth() = %d, want 2", got)
 	}
+	if !kronkCfg.IMCRAMCopy() {
+		t.Error("IMCRAMCopy() should default to true")
+	}
 	if got := kronkCfg.IMCSessionCapacity(); got != 8 {
 		t.Errorf("IMCSessionCapacity() = %d, want 8", got)
 	}
@@ -640,6 +643,7 @@ func TestModelConfigAdmissionAndQueue(t *testing.T) {
 	overrideSessions := 10
 	MergeModelConfig(&cfg, ModelConfig{
 		PtrAdmissionTimeout:                &overrideTimeout,
+		PtrIMCRAMCopy:                      new(false),
 		PtrIMCSessionCapacity:              &overrideSessions,
 		PtrPrefillBatchSize:                &overridePrefillBatchSize,
 		PtrPrefillBatchSizeWhileGenerating: new(256),
@@ -669,6 +673,9 @@ func TestModelConfigAdmissionAndQueue(t *testing.T) {
 	var decoded ModelConfig
 	if err := yaml.Unmarshal(encoded, &decoded); err != nil {
 		t.Fatal(err)
+	}
+	if decoded.ToKronkConfig().IMCRAMCopy() {
+		t.Error("merged round-trip lost explicit imc-ram-copy: false")
 	}
 	if got := decoded.ToKronkConfig().PrefillBatchSizeWhileGenerating(); got != 256 {
 		t.Errorf("merged round-trip contention limit: got %d, want 256", got)

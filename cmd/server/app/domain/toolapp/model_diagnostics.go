@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/ardanlabs/kronk/sdk/kronk/model"
 	"github.com/ardanlabs/kronk/sdk/pool"
 )
 
@@ -108,6 +109,32 @@ type BatchGenerationContribution struct {
 	Mode   string `json:"mode"`
 }
 
+// BatchRequestPerformance reports first-token latency and token rates.
+type BatchRequestPerformance struct {
+	TTFTMS     float64 `json:"ttft_ms"`
+	PrefillTPS float64 `json:"prefill_tps"`
+	TPS        float64 `json:"tps"`
+}
+
+func toBatchRequestPerformance(perf model.BatchRequestPerformance) BatchRequestPerformance {
+	return BatchRequestPerformance{
+		TTFTMS:     float64(perf.TTFT) / float64(time.Millisecond),
+		PrefillTPS: perf.PrefillTPS,
+		TPS:        perf.TPS,
+	}
+}
+
+// BatchCompletedRequest reports one successful request for a loaded model.
+type BatchCompletedRequest struct {
+	SlotID          int       `json:"slot_id"`
+	RequestID       string    `json:"request_id"`
+	CompletedAt     time.Time `json:"completed_at"`
+	DurationMS      float64   `json:"duration_ms"`
+	UncachedTokens  int       `json:"uncached_tokens"`
+	GeneratedTokens int       `json:"generated_tokens"`
+	BatchRequestPerformance
+}
+
 // BatchSlotDetail describes one generation slot at the latest batch-loop
 // boundary.
 type BatchSlotDetail struct {
@@ -126,6 +153,7 @@ type BatchSlotDetail struct {
 	IMCPreparedTokens       int    `json:"imc_prepared_tokens"`
 	IMCTotalTokens          int    `json:"imc_total_tokens"`
 	IMCPreparationRemaining int    `json:"imc_preparation_remaining"`
+	BatchRequestPerformance
 }
 
 // BatchEngineDetail describes one loaded model's generation scheduler.
@@ -152,6 +180,7 @@ type BatchEngineDetail struct {
 	TotalRows               int                           `json:"total_rows"`
 	GenerationContributions []BatchGenerationContribution `json:"generation_contributions"`
 	Slots                   []BatchSlotDetail             `json:"slots"`
+	RecentRequests          []BatchCompletedRequest       `json:"recent_requests"`
 }
 
 // BatchEngineSlotsResponse is the latest scheduler state for loaded generation
@@ -190,6 +219,7 @@ func toBatchEngineSnapshots(snapshots []pool.BatchEngineDetail) BatchEngineSlots
 			TotalRows:               snapshot.TotalRows,
 			GenerationContributions: make([]BatchGenerationContribution, len(snapshot.GenerationContributions)),
 			Slots:                   make([]BatchSlotDetail, len(snapshot.Slots)),
+			RecentRequests:          make([]BatchCompletedRequest, len(snapshot.RecentRequests)),
 		}
 
 		for j, contribution := range snapshot.GenerationContributions {
@@ -217,6 +247,19 @@ func toBatchEngineSnapshots(snapshots []pool.BatchEngineDetail) BatchEngineSlots
 				IMCPreparedTokens:       slot.IMCPreparedTokens,
 				IMCTotalTokens:          slot.IMCTotalTokens,
 				IMCPreparationRemaining: slot.IMCPreparationRemaining,
+				BatchRequestPerformance: toBatchRequestPerformance(slot.BatchRequestPerformance),
+			}
+		}
+
+		for j, req := range snapshot.RecentRequests {
+			detail.RecentRequests[j] = BatchCompletedRequest{
+				SlotID:                  req.SlotID,
+				RequestID:               req.RequestID,
+				CompletedAt:             req.CompletedAt,
+				DurationMS:              float64(req.Duration) / float64(time.Millisecond),
+				UncachedTokens:          req.UncachedTokens,
+				GeneratedTokens:         req.GeneratedTokens,
+				BatchRequestPerformance: toBatchRequestPerformance(req.BatchRequestPerformance),
 			}
 		}
 

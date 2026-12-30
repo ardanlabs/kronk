@@ -98,7 +98,22 @@ export interface BatchGenerationContribution {
   mode: string;
 }
 
-export interface BatchSlotDetail {
+export interface BatchRequestPerformance {
+  ttft_ms: number;
+  prefill_tps: number;
+  tps: number;
+}
+
+export interface BatchCompletedRequest extends BatchRequestPerformance {
+  slot_id: number;
+  request_id: string;
+  completed_at: string;
+  duration_ms: number;
+  uncached_tokens: number;
+  generated_tokens: number;
+}
+
+export interface BatchSlotDetail extends BatchRequestPerformance {
   id: number;
   phase: 'idle' | 'starting' | 'imc-restore' | 'prefill-imc' | 'prefill' | 'media-prefill' | 'generation';
   request_id: string;
@@ -139,6 +154,7 @@ export interface BatchEngineDetail {
   total_rows: number;
   generation_contributions: BatchGenerationContribution[];
   slots: BatchSlotDetail[];
+  recent_requests: BatchCompletedRequest[];
 }
 
 export type BatchEngineSlotsResponse = BatchEngineDetail[];

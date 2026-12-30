@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../services/api';
-import type { BatchEngineDetail, BatchEngineSlotsResponse, BatchSlotDetail } from '../types';
+import type { BatchEngineDetail, BatchEngineSlotsResponse, BatchRequestPerformance, BatchSlotDetail } from '../types';
 import { formatModelID } from '../lib/format';
 import { labelWithTip } from './ParamTooltips';
 
@@ -24,32 +24,51 @@ function nextSlot(model: BatchEngineDetail, eligible: number[] | null | undefine
 
 function formatAge(ms: number): string {
   if (ms <= 0) return '—';
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  if (ms < 1) return '<1 ms';
+  if (ms < 100) return `${ms.toFixed(1)} ms`;
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(2)}s`;
   const minutes = Math.floor(ms / 60_000);
   return `${minutes}m ${Math.floor((ms % 60_000) / 1000)}s`;
 }
 
-function stage1Progress(slot: BatchSlotDetail): string {
-  return slot.phase === 'imc-restore' ? 'Restoring session state' : '—';
+function PerformanceHeaders() {
+  return (
+    <>
+      <th className="slot-number">{labelWithTip('TTFT', 'slotTTFT')}</th>
+      <th className="slot-number">{labelWithTip('Prefill tok/s', 'slotPrefillTPS')}</th>
+      <th className="slot-number">{labelWithTip('TPS', 'slotTPS')}</th>
+    </>
+  );
 }
 
-function stage2Progress(slot: BatchSlotDetail): string {
+function PerformanceCells({ request }: { request: BatchRequestPerformance }) {
+  return (
+    <>
+      <td className="slot-number">{formatAge(request.ttft_ms)}</td>
+      <td className="slot-number">{request.prefill_tps > 0 ? request.prefill_tps.toLocaleString(undefined, { maximumFractionDigits: 1 }) : '—'}</td>
+      <td className="slot-number">{request.tps > 0 ? request.tps.toFixed(1) : '—'}</td>
+    </>
+  );
+}
+
+function progress(slot: BatchSlotDetail): string {
+  if (slot.phase === 'imc-restore') return 'Restoring session state';
   if (slot.phase === 'prefill-imc') {
     return `${slot.imc_prepared_tokens.toLocaleString()} / ${slot.imc_total_tokens.toLocaleString()} · IMC extension`;
   }
-  if (slot.phase !== 'prefill') return '—';
-  const complete = slot.prefilled_tokens;
-  const total = complete + slot.prefill_remaining;
-  return `${complete.toLocaleString()} / ${total.toLocaleString()}${slot.prefill_owner ? ' (owner)' : ''}`;
-}
-
-function requestLabel(slot: BatchSlotDetail): string {
-  return slot.request_id.replace(/^chatcmpl-/, '') || '—';
-}
-
-function generationLabel(slot: BatchSlotDetail): string {
+  if (slot.phase === 'prefill') {
+    const complete = slot.prefilled_tokens;
+    const total = complete + slot.prefill_remaining;
+    return `${complete.toLocaleString()} / ${total.toLocaleString()}${slot.prefill_owner ? ' (owner)' : ''}`;
+  }
   if (!slot.generation_mode) return '—';
-  return `${slot.generated_tokens.toLocaleString()} tokens · ${slot.generation_mode} · ${slot.generation_rows} rows`;
+  const rows = slot.generation_rows === 1 ? '1 row' : `${slot.generation_rows} rows`;
+  return `${slot.generated_tokens.toLocaleString()} tokens · ${slot.generation_mode} · ${rows}`;
+}
+
+function requestLabel(id: string) {
+  return <code className="slot-request-id" title={id || undefined}>{id.replace(/^chatcmpl-/, '') || '—'}</code>;
 }
 
 function phaseLabel(phase: BatchSlotDetail['phase']): string {
@@ -105,11 +124,10 @@ function ModelSlots({ model }: { model: BatchEngineDetail }) {
               <th>{labelWithTip('Slot', 'slotID')}</th>
               <th>{labelWithTip('Phase', 'slotPhase')}</th>
               <th>{labelWithTip('Request', 'slotRequest')}</th>
-              <th>{labelWithTip('Age', 'slotAge')}</th>
-              <th>{labelWithTip('Stage 1 · restore', 'slotIMCProgress')}</th>
-              <th>{labelWithTip('Stage 2 · decode', 'slotPrefillProgress')}</th>
-              <th>{labelWithTip('Generation', 'slotGeneration')}</th>
-              <th style={{ textAlign: 'right' }}>{labelWithTip('Past', 'slotPastTokens')}</th>
+              <th className="slot-number">{labelWithTip('Age', 'slotAge')}</th>
+              <PerformanceHeaders />
+              <th>{labelWithTip('Progress', 'slotProgress')}</th>
+              <th className="slot-number">{labelWithTip('Past', 'slotPastTokens')}</th>
             </tr>
           </thead>
           <tbody>
@@ -117,17 +135,50 @@ function ModelSlots({ model }: { model: BatchEngineDetail }) {
               <tr key={slot.id} className={slot.prefill_owner ? 'slot-prefill-owner' : undefined}>
                 <td><strong>{slot.id}</strong></td>
                 <td><span className={`slot-phase slot-phase-${slot.phase}`}>{phaseLabel(slot.phase)}</span></td>
-                <td><code className="slot-request-id" title={slot.request_id || undefined}>{requestLabel(slot)}</code></td>
-                <td className="slot-request-age">{formatAge(slot.request_age_ms)}</td>
-                <td>{stage1Progress(slot)}</td>
-                <td>{stage2Progress(slot)}</td>
-                <td>{generationLabel(slot)}</td>
-                <td style={{ textAlign: 'right' }}>{slot.past_tokens.toLocaleString()}</td>
+                <td>{requestLabel(slot.request_id)}</td>
+                <td className="slot-number">{formatAge(slot.request_age_ms)}</td>
+                <PerformanceCells request={slot} />
+                <td>{progress(slot)}</td>
+                <td className="slot-number">{slot.past_tokens.toLocaleString()}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+
+      {model.recent_requests.length > 0 && (
+        <>
+          <h4>Recent requests <span className="slot-iteration">· Last 10 successful requests across all slots</span></h4>
+          <div className="table-container">
+            <table className="slots-table">
+              <thead>
+                <tr>
+                  <th>{labelWithTip('Slot', 'slotID')}</th>
+                  <th>{labelWithTip('Finished', 'slotCompleted')}</th>
+                  <th>{labelWithTip('Request', 'slotRequest')}</th>
+                  <th className="slot-number">{labelWithTip('Total', 'slotDuration')}</th>
+                  <PerformanceHeaders />
+                  <th className="slot-number">{labelWithTip('Uncached', 'slotUncached')}</th>
+                  <th className="slot-number">{labelWithTip('Output', 'slotOutput')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {model.recent_requests.map((req) => (
+                  <tr key={req.request_id}>
+                    <td><strong>{req.slot_id}</strong></td>
+                    <td><time dateTime={req.completed_at} title={new Date(req.completed_at).toLocaleString()}>{new Date(req.completed_at).toLocaleTimeString()}</time></td>
+                    <td>{requestLabel(req.request_id)}</td>
+                    <td className="slot-number">{formatAge(req.duration_ms)}</td>
+                    <PerformanceCells request={req} />
+                    <td className="slot-number">{req.uncached_tokens.toLocaleString()}</td>
+                    <td className="slot-number">{req.generated_tokens.toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
     </div>
   );
 }

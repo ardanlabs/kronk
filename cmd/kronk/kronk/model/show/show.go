@@ -103,6 +103,7 @@ func printWeb(mi toolapp.ModelInfoResponse) {
 		fmt.Printf("KV Cache Layout:   %s\n", mi.ModelConfig.KVCacheMode)
 		printKVCacheOffload(mi.ModelConfig.KVCacheOffload)
 		fmt.Printf("Incremental Cache:   %s\n", formatBoolPtr(mi.ModelConfig.PtrIncrementalCache))
+		fmt.Printf("IMC RAM Copy:      %s\n", formatBoolPtr(mi.ModelConfig.PtrIMCRAMCopy))
 		if mi.ModelConfig.RopeScaling.String() != "none" {
 			fmt.Printf("RoPE Scaling:      %s\n", mi.ModelConfig.RopeScaling)
 			fmt.Printf("YaRN Orig Ctx:     %v\n", formatIntPtr(mi.ModelConfig.PtrYarnOrigCtx))
@@ -159,6 +160,7 @@ func printLocal(fi models.FileInfo, mi models.ModelInfo, rmc models.ModelConfig)
 	fmt.Printf("KV Cache Layout:   %s\n", cfg.KVCacheMode())
 	printKVCacheOffload(cfg.KVCacheOffload())
 	fmt.Printf("Incremental Cache:   %s\n", formatBoolPtr(rmc.PtrIncrementalCache))
+	fmt.Printf("IMC RAM Copy:      %s\n", formatBoolPtr(rmc.PtrIMCRAMCopy))
 	if rmc.RopeScaling.String() != "none" {
 		fmt.Printf("RoPE Scaling:      %s\n", rmc.RopeScaling)
 		fmt.Printf("YaRN Orig Ctx:     %v\n", formatIntPtr(rmc.PtrYarnOrigCtx))

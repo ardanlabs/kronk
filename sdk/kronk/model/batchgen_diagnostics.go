@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -34,6 +35,26 @@ func formatGenerationContributions(rows []BatchGenerationContribution) string {
 	return b.String()
 }
 
+// BatchRequestPerformance reports queue-inclusive first-token latency, uncached
+// prompt tokens per second in the slot, and output tokens per second after the
+// first token. Zero indicates a measurement is not yet available.
+type BatchRequestPerformance struct {
+	TTFT       time.Duration
+	PrefillTPS float64
+	TPS        float64
+}
+
+// BatchCompletedRequest describes a successfully delivered generation request.
+type BatchCompletedRequest struct {
+	SlotID          int
+	RequestID       string
+	CompletedAt     time.Time
+	Duration        time.Duration
+	UncachedTokens  int
+	GeneratedTokens int
+	BatchRequestPerformance
+}
+
 // BatchSlotSnapshot describes one generation slot at a batch-loop boundary.
 type BatchSlotSnapshot struct {
 	ID                      int
@@ -52,6 +73,7 @@ type BatchSlotSnapshot struct {
 	IMCTotalTokens          int
 	IMCPreparationRemaining int
 	SpeculativeRollbacks    map[string]uint64
+	BatchRequestPerformance
 }
 
 // BatchEngineSnapshot describes the latest immutable scheduler state published
@@ -78,7 +100,40 @@ type BatchEngineSnapshot struct {
 	TotalRows               int
 	GenerationContributions []BatchGenerationContribution
 	Slots                   []BatchSlotSnapshot
+	RecentRequests          []BatchCompletedRequest // Last 10 successful requests, newest first.
 	SpeculativeRollbacks    map[string]uint64
+}
+
+func (s *slot) requestPerformance(tps float64) BatchRequestPerformance {
+	var perf BatchRequestPerformance
+	if s.startTime.IsZero() {
+		return perf
+	}
+	if !s.job.requestStart.IsZero() {
+		perf.TTFT = s.startTime.Sub(s.job.requestStart)
+	}
+	if s.ttft > 0 {
+		perf.PrefillTPS = float64(max(s.nPrompt-s.reusedPromptTokens, 0)) / s.ttft.Seconds()
+	}
+	perf.TPS = tps
+	return perf
+}
+
+func (e *batchEngine) recordCompletedRequest(s *slot, usage Usage, now time.Time) {
+	// Published snapshots share this immutable slice until the next completion.
+	const limit = 10
+	recent := make([]BatchCompletedRequest, min(len(e.diagnosticRecent)+1, limit))
+	recent[0] = BatchCompletedRequest{
+		SlotID:                  s.id,
+		RequestID:               s.job.id,
+		CompletedAt:             now,
+		Duration:                now.Sub(s.job.requestStart),
+		UncachedTokens:          max(s.nPrompt-s.reusedPromptTokens, 0),
+		GeneratedTokens:         usage.CompletionTokens,
+		BatchRequestPerformance: s.requestPerformance(usage.TokensPerSecond),
+	}
+	copy(recent[1:], e.diagnosticRecent)
+	e.diagnosticRecent = recent
 }
 
 func (e *batchEngine) publishDiagnostics(force bool) {
@@ -106,6 +161,7 @@ func (e *batchEngine) publishDiagnostics(force bool) {
 		TotalRows:               e.batch.len(),
 		GenerationContributions: append([]BatchGenerationContribution(nil), e.diagnosticGeneration...),
 		Slots:                   make([]BatchSlotSnapshot, len(e.slots)),
+		RecentRequests:          e.diagnosticRecent,
 		SpeculativeRollbacks:    maps.Clone(e.specTargetRollbacks),
 	}
 	snapshot.PrefillRows = max(snapshot.TotalRows-snapshot.GenerationRows, 0)
@@ -151,6 +207,7 @@ func (e *batchEngine) slotSnapshot(now time.Time, s *slot) BatchSlotSnapshot {
 	if !s.job.requestStart.IsZero() {
 		snapshot.RequestAge = now.Sub(s.job.requestStart)
 	}
+	snapshot.BatchRequestPerformance = s.requestPerformance(generationTPS(snapshot.GeneratedTokens, now.Sub(s.startTime)))
 
 	switch {
 	case s.delivery != nil:
@@ -229,6 +286,7 @@ func (m *Model) BatchEngineSnapshot() (BatchEngineSnapshot, bool) {
 	result.EligibleIMCSlots = append([]int(nil), snapshot.EligibleIMCSlots...)
 	result.GenerationContributions = append([]BatchGenerationContribution(nil), snapshot.GenerationContributions...)
 	result.Slots = append([]BatchSlotSnapshot(nil), snapshot.Slots...)
+	result.RecentRequests = slices.Clone(snapshot.RecentRequests)
 	result.SpeculativeRollbacks = maps.Clone(snapshot.SpeculativeRollbacks)
 
 	for i := range result.Slots {

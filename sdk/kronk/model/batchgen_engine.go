@@ -61,6 +61,7 @@ type batchEngine struct {
 	diagnosticIMCSelected     int
 	diagnosticGenerationRows  int
 	diagnosticGeneration      []BatchGenerationContribution
+	diagnosticRecent          []BatchCompletedRequest
 	diagnosticLastPublished   time.Time
 
 	// Reused across iterations; ordinary progress is applied only after a

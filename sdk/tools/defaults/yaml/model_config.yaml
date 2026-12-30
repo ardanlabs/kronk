@@ -102,6 +102,7 @@ version: 2
 #     tensor-split: [1.0]                       # Per-device tensor split for the draft model
 #
 #   flash-attention: auto                       # Flash Attention: enabled, disabled, auto (default: auto)
+#   imc-ram-copy: true                          # Save portable IMC checkpoints in RAM; false for slot-only text reuse
 #   imc-session-capacity: 8                     # Reusable IMC identities (default: nseq-max * queue-depth)
 #   incremental-cache: true                     # Incremental message caching (IMC) for agentic workflows (default: true)
 #   insecure-logging: false                     # Log potentially sensitive data like message content (debug only)

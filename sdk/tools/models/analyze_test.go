@@ -2,6 +2,8 @@ package models
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/gguf"
@@ -1029,6 +1031,9 @@ func TestAutoTunePhysicalBatchFit(t *testing.T) {
 			if tt.wantContext == 0 {
 				if !errors.Is(err, resman.ErrNoCapacity) {
 					t.Fatalf("got %v, want ErrNoCapacity", err)
+				}
+				if want := fmt.Sprintf("VRAM budget[%d bytes]", budget.GPUBytes); !strings.Contains(err.Error(), want) {
+					t.Errorf("fit error: got %v, want %s", err, want)
 				}
 				return
 			}

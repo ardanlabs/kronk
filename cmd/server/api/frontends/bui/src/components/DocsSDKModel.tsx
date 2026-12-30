@@ -62,7 +62,7 @@ export default function DocsSDKModel() {
               <pre className="code-block">
                 <code>func InitYzmaWorkarounds(path string) error</code>
               </pre>
-              <p className="doc-description">InitYzmaWorkarounds borrows the library held open by llama.Load and closes only the temporary lookup handle.</p>
+              <p className="doc-description">InitYzmaWorkarounds initializes temporary bindings not yet available in yzma.</p>
             </div>
 
             <div className="doc-section" id="func-recurrentstatecopies">
@@ -342,6 +342,22 @@ export default function DocsSDKModel() {
               <p className="doc-description">ArtifactVerificationRecorder persists a newly produced verification record. The model package does not prescribe where or how the record is stored.</p>
             </div>
 
+            <div className="doc-section" id="type-batchcompletedrequest">
+              <h4>BatchCompletedRequest</h4>
+              <pre className="code-block">
+                <code>{`type BatchCompletedRequest struct {
+	SlotID          int
+	RequestID       string
+	CompletedAt     time.Time
+	Duration        time.Duration
+	UncachedTokens  int
+	GeneratedTokens int
+	BatchRequestPerformance
+}`}</code>
+              </pre>
+              <p className="doc-description">BatchCompletedRequest describes a successfully delivered generation request.</p>
+            </div>
+
             <div className="doc-section" id="type-batchenginesnapshot">
               <h4>BatchEngineSnapshot</h4>
               <pre className="code-block">
@@ -367,6 +383,7 @@ export default function DocsSDKModel() {
 	TotalRows               int
 	GenerationContributions []BatchGenerationContribution
 	Slots                   []BatchSlotSnapshot
+	RecentRequests          []BatchCompletedRequest // Last 10 successful requests, newest first.
 	SpeculativeRollbacks    map[string]uint64
 }`}</code>
               </pre>
@@ -383,6 +400,18 @@ export default function DocsSDKModel() {
 }`}</code>
               </pre>
               <p className="doc-description">BatchGenerationContribution describes one slot's generation rows in the latest logical batch.</p>
+            </div>
+
+            <div className="doc-section" id="type-batchrequestperformance">
+              <h4>BatchRequestPerformance</h4>
+              <pre className="code-block">
+                <code>{`type BatchRequestPerformance struct {
+	TTFT       time.Duration
+	PrefillTPS float64
+	TPS        float64
+}`}</code>
+              </pre>
+              <p className="doc-description">BatchRequestPerformance reports queue-inclusive first-token latency, uncached prompt tokens per second in the slot, and output tokens per second after the first token. Zero indicates a measurement is not yet available.</p>
             </div>
 
             <div className="doc-section" id="type-batchslotsnapshot">
@@ -405,6 +434,7 @@ export default function DocsSDKModel() {
 	IMCTotalTokens          int
 	IMCPreparationRemaining int
 	SpeculativeRollbacks    map[string]uint64
+	BatchRequestPerformance
 }`}</code>
               </pre>
               <p className="doc-description">BatchSlotSnapshot describes one generation slot at a batch-loop boundary.</p>
@@ -483,6 +513,7 @@ export default function DocsSDKModel() {
 	PtrDraftModel                      *DraftModelConfig
 	Devices                            []string // Device names for model execution (e.g., ["CUDA0", "CUDA1"])
 	PtrFlashAttention                  *FlashAttentionType
+	PtrIMCRAMCopy                      *bool
 	PtrIMCSessionCapacity              *int
 	PtrImageBatchTokenCapacity         *int
 	PtrImageTokenBudget                *int
@@ -553,6 +584,7 @@ export default function DocsSDKModel() {
               <p className="doc-description">PtrSpeech optionally overrides speech generation limits. Nil uses speech defaults; providing it does not select or enable the speech runtime.</p>
               <p className="doc-description">Devices is a list of device names to use for model execution. When multiple devices are specified, the model is distributed across them according to the SplitMode and TensorSplit configuration. Device names can be obtained from the output of llama-bench --list-devices (e.g., "CUDA0", "CUDA1", "Metal"). When empty, the default device selection is used.</p>
               <p className="doc-description">PtrFlashAttention controls Flash Attention mode. Flash Attention reduces memory usage and speeds up attention computation, especially for large context windows. When nil, FlashAttentionAuto is used so llama.cpp can decide whether the active backend supports it. Set to FlashAttentionEnabled to force it on, or FlashAttentionDisabled to force it off.</p>
+              <p className="doc-description">IMCRAMCopy keeps portable IMC checkpoints in host RAM by default. Disable it to reuse only compatible text sequences still held by idle slots.</p>
               <p className="doc-description">IMCSessionCapacity sets the number of reusable IMC session identities. When left unset or set to 0, generation models default to NSeqMax * QueueDepth. An explicit value must be at least that large so every admitted generation request can reserve a session.</p>
               <p className="doc-description">IncrementalCache enables Incremental Message Caching (IMC) for agentic workflows. It caches all messages except the last one (which triggers generation) and extends the cache incrementally on each turn. This is ideal for agents like Cline or OpenCode where conversations grow monotonically. The cache is rebuilt from scratch when the message prefix changes (new thread).</p>
               <p className="doc-description">InsecureLogging enables logging of potentially sensitive data such as message content. This should only be enabled for debugging purposes in non-production environments.</p>
@@ -1787,6 +1819,14 @@ export default function DocsSDKModel() {
                 <code>func (cfg Config) GenerationBatchSizes(generationRowsPerSlot int, singlePhysicalBatch bool) (int, int)</code>
               </pre>
               <p className="doc-description">GenerationBatchSizes derives native batch capacities for both memory planning and runtime configuration. Requests do not change the logical generation reserve. MTP defaults to one physical batch including rollback rows unless a physical capacity is requested. A zero row count selects the configured/default MTP reserve when singlePhysicalBatch is true. Unrepresentable capacities return zero for both sizes.</p>
+            </div>
+
+            <div className="doc-section" id="method-config-imcramcopy">
+              <h4>Config.IMCRAMCopy</h4>
+              <pre className="code-block">
+                <code>func (cfg Config) IMCRAMCopy() bool</code>
+              </pre>
+              <p className="doc-description">IMCRAMCopy reports whether IMC can save portable checkpoints.</p>
             </div>
 
             <div className="doc-section" id="method-config-imcsessioncapacity">
@@ -3523,8 +3563,10 @@ export default function DocsSDKModel() {
                 <li><a href="#type-artifactintegrity">ArtifactIntegrity</a></li>
                 <li><a href="#type-artifactverification">ArtifactVerification</a></li>
                 <li><a href="#type-artifactverificationrecorder">ArtifactVerificationRecorder</a></li>
+                <li><a href="#type-batchcompletedrequest">BatchCompletedRequest</a></li>
                 <li><a href="#type-batchenginesnapshot">BatchEngineSnapshot</a></li>
                 <li><a href="#type-batchgenerationcontribution">BatchGenerationContribution</a></li>
+                <li><a href="#type-batchrequestperformance">BatchRequestPerformance</a></li>
                 <li><a href="#type-batchslotsnapshot">BatchSlotSnapshot</a></li>
                 <li><a href="#type-channel">Channel</a></li>
                 <li><a href="#type-chatresponse">ChatResponse</a></li>
@@ -3634,6 +3676,7 @@ export default function DocsSDKModel() {
                 <li><a href="#method-config-expertlayersongpu">Config.ExpertLayersOnGPU</a></li>
                 <li><a href="#method-config-flashattention">Config.FlashAttention</a></li>
                 <li><a href="#method-config-generationbatchsizes">Config.GenerationBatchSizes</a></li>
+                <li><a href="#method-config-imcramcopy">Config.IMCRAMCopy</a></li>
                 <li><a href="#method-config-imcsessioncapacity">Config.IMCSessionCapacity</a></li>
                 <li><a href="#method-config-imagebatchtokencapacity">Config.ImageBatchTokenCapacity</a></li>
                 <li><a href="#method-config-imagetokenbudget">Config.ImageTokenBudget</a></li>

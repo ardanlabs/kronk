@@ -285,13 +285,16 @@ func (e *batchEngine) finishSlotCache(s *slot, inputMessages int) {
 	}
 }
 
+func generationTPS(outputTokens int, elapsed time.Duration) float64 {
+	if elapsed <= 0 || outputTokens <= 1 {
+		return 0
+	}
+	return float64(outputTokens-1) / elapsed.Seconds()
+}
+
 func (e *batchEngine) slotUsage(s *slot, elapsed time.Duration) Usage {
 	outputTokens := s.reasonTokens + s.completionTokens
 	totalTokens := s.nPrompt + outputTokens
-	var tokensPerSecond float64
-	if elapsed.Seconds() > 0 && outputTokens > 1 {
-		tokensPerSecond = float64(outputTokens-1) / elapsed.Seconds()
-	}
 
 	usage := Usage{
 		PromptTokens: s.nPrompt,
@@ -303,7 +306,7 @@ func (e *batchEngine) slotUsage(s *slot, elapsed time.Duration) Usage {
 			ReasoningTokens: s.reasonTokens,
 		},
 		TotalTokens:         totalTokens,
-		TokensPerSecond:     tokensPerSecond,
+		TokensPerSecond:     generationTPS(outputTokens, elapsed),
 		TimeToFirstTokenMS:  float64(s.ttft.Microseconds()) / 1000.0,
 		DraftTokens:         s.specDraftedTotal,
 		DraftAcceptedTokens: s.specAcceptedTotal,
@@ -568,12 +571,14 @@ func (e *batchEngine) recordDelivery(s *slot, result slotResult, deliveryErr err
 	metrics.AddChatCompletionsUsage(e.model.modelInfo.ID, s.nPrompt, s.reasonTokens, s.completionTokens, usage.CompletionTokens, usage.TotalTokens, usage.TokensPerSecond)
 	metrics.AddChatRequest(e.model.modelInfo.ID, "ok")
 	if !s.job.requestStart.IsZero() {
+		now := time.Now()
+		e.recordCompletedRequest(s, usage, now)
 		// Publish first-token latency only after the response succeeds. The
 		// decode clock starts at the first sampled token, before generation.
 		if !s.startTime.IsZero() {
 			metrics.AddRequestTTFT(e.model.modelInfo.ID, s.startTime.Sub(s.job.requestStart))
 		}
-		metrics.ObserveChatRequestDuration(e.model.modelInfo.ID, "", time.Since(s.job.requestStart))
+		metrics.ObserveChatRequestDuration(e.model.modelInfo.ID, "", now.Sub(s.job.requestStart))
 	}
 }
 

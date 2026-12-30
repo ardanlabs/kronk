@@ -350,6 +350,7 @@ type ModelConfig struct {
 	Devices                            []string                  `yaml:"devices,omitempty"`
 	DraftModel                         *DraftModelConfig         `yaml:"draft-model,omitempty"`
 	FlashAttention                     *model.FlashAttentionType `yaml:"flash-attention,omitempty"`
+	PtrIMCRAMCopy                      *bool                     `yaml:"imc-ram-copy,omitempty"`
 	PtrIMCSessionCapacity              *int                      `yaml:"imc-session-capacity,omitempty"`
 	PtrImageBatchTokenCapacity         *int                      `yaml:"image-batch-token-capacity,omitempty"`
 	PtrImageTokenBudget                *int                      `yaml:"image-token-budget,omitempty"`
@@ -427,6 +428,7 @@ func (mc ModelConfig) ToKronkConfig() model.Config {
 		DefaultParams:                      mc.Sampling.toParams(),
 		Devices:                            mc.Devices,
 		PtrFlashAttention:                  mc.FlashAttention,
+		PtrIMCRAMCopy:                      mc.PtrIMCRAMCopy,
 		PtrIMCSessionCapacity:              mc.PtrIMCSessionCapacity,
 		PtrImageBatchTokenCapacity:         mc.PtrImageBatchTokenCapacity,
 		PtrImageTokenBudget:                mc.PtrImageTokenBudget,

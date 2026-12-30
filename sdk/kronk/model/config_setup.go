@@ -31,6 +31,9 @@ func validateConfig(ctx context.Context, cfg Config, log applog.Logger) error {
 		if cfg.PtrIncrementalCache != nil && !cfg.IncrementalCache() {
 			return fmt.Errorf("validate-config: storage requires incremental caching")
 		}
+		if !cfg.IMCRAMCopy() {
+			return fmt.Errorf("validate-config: storage requires IMC RAM copies")
+		}
 		if cfg.Storage.Timeout < 0 || cfg.Storage.MaxBytes < 0 {
 			return fmt.Errorf("validate-config: storage limits must not be negative")
 		}

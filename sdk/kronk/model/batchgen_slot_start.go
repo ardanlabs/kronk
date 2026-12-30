@@ -114,7 +114,7 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 	// Create sampler and speculative RNG state for this request.
 	s.samplingSeeds = seeds
 	s.specRNG = specRNG
-	s.sampler = e.model.toSampler(job.ctx, job.params, seeds)
+	s.sampler, s.topK = e.model.toSampler(job.ctx, job.params, seeds)
 
 	// Answer grammars do not constrain function-call syntax or arguments.
 	// Required and explicitly selected tools produce calls, not answer text.
@@ -290,10 +290,17 @@ func (e *batchEngine) continueStartSlot(s *slot, job *chatJob, buf []byte) {
 			e.model.log(job.ctx, "start-slot", "status", "imc-resident-hit", "execution_source", "resident",
 				"slot", s.id, "seq", s.seqID, "reused_input_tokens", residentPosition,
 				"input_tokens_to_decode", len(job.samplerPromptTokens)-residentPosition,
-				"fallback_position", job.imcRestorePosition, "stable_position", job.imcNewTotalCached,
+				"fallback_position", job.imcRestorePosition, "stable_position", len(job.imcNewCachedTokens),
 				"target_restore_calls", 0, "draft_restore_calls", 0, "target_restore_bytes_avoided", restoreLength)
 		case job.imcTokenPlan:
 			e.logResidentMiss(s, match, residentReason, fallbackSource)
+		}
+
+		// A slot-only plan has nothing to restore or publish. Ordinary prefill
+		// handles the unmatched suffix, or the full prompt on a miss.
+		if job.imcSession == nil {
+			job.tailTokens = job.samplerPromptTokens[cacheIdx:]
+			break
 		}
 
 		var kvState []byte

@@ -18,8 +18,7 @@ func TestAutoTuneBudgetUsesStartupAvailability(t *testing.T) {
 			},
 			RAMBytes: 1_000,
 		},
-		BudgetPercent: 100,
-		HeadroomBytes: -1,
+		HeadroomBytes: 450, // Only CUDA0's pool budget is below startup free memory.
 	})
 	if err != nil {
 		t.Fatalf("resman.New: %v", err)
@@ -42,6 +41,10 @@ func TestAutoTuneBudgetUsesStartupAvailability(t *testing.T) {
 			"reordered":    {PtrSplitMode: new(model.SplitModeNone), Devices: []string{"CUDA1", "CUDA0"}, PtrMainGPU: new(1)},
 			"equal-split":  {TensorSplit: []float32{0.5, 0.5}},
 			"device-split": {Devices: []string{"CUDA0", "CUDA1"}, TensorSplit: []float32{0.5, 0.5}},
+			"fixed":        {Devices: []string{"CUDA0"}, PtrContextWindow: new(262144), PtrNSeqMax: new(6)},
+			"fixed-second": {Devices: []string{"CUDA1"}, PtrContextWindow: new(262144), PtrNSeqMax: new(6)},
+			"context-only": {Devices: []string{"CUDA0"}, PtrContextWindow: new(262144)},
+			"slots-only":   {Devices: []string{"CUDA0"}, PtrNSeqMax: new(6)},
 		},
 	}
 
@@ -57,6 +60,10 @@ func TestAutoTuneBudgetUsesStartupAvailability(t *testing.T) {
 		{name: "main GPU indexes selection", modelID: "reordered", wantGPUBytes: 510},
 		{name: "automatic devices with equal split", modelID: "equal-split", wantGPUBytes: 1_020},
 		{name: "selected devices with equal split", modelID: "device-split", wantGPUBytes: 1_020},
+		{name: "fixed sizing respects pool budget", modelID: "fixed", wantGPUBytes: 550},
+		{name: "fixed sizing respects startup free memory", modelID: "fixed-second", wantGPUBytes: 1_000},
+		{name: "automatic slots keep margin", modelID: "context-only", wantGPUBytes: 510},
+		{name: "automatic context keeps margin", modelID: "slots-only", wantGPUBytes: 510},
 	}
 
 	for _, tt := range tests {
@@ -78,6 +85,29 @@ func TestAutoTuneBudgetUsesStartupAvailability(t *testing.T) {
 	resident := l.autoTuneBudget("unselected")
 	if resident.GPUBytes != empty.GPUBytes || resident.SystemRAMBytes != empty.SystemRAMBytes {
 		t.Errorf("resident budget: got gpu=%d ram=%d, want gpu=%d ram=%d", resident.GPUBytes, resident.SystemRAMBytes, empty.GPUBytes, empty.SystemRAMBytes)
+	}
+}
+
+func TestAutoTuneExplicitBudget(t *testing.T) {
+	startup := devices.Devices{Devices: []devices.DeviceInfo{
+		{Name: "GPU0", Type: "gpu_cuda", FreeBytes: 950, TotalBytes: 1_000},
+	}}
+	for _, tt := range []struct {
+		percent int
+		want    int64
+	}{
+		{80, 800},
+		{90, 900}, // Explicit 90 differs from the default even during automatic sizing.
+		{100, 950},
+	} {
+		rm, err := resman.New(resman.Config{Snapshot: resman.FromDevices(startup), BudgetPercent: tt.percent, HeadroomBytes: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := Llama{resman: rm, startupDevices: startup}
+		if got := l.autoTuneBudget("unselected").GPUBytes; got != tt.want {
+			t.Errorf("budget-percent %d: got %d, want %d", tt.percent, got, tt.want)
+		}
 	}
 }
 

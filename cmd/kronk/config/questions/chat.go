@@ -471,6 +471,16 @@ func Chat() []Question {
 			show:    always,
 		},
 		{
+			Key: "imc-ram-copy", Group: gThroughput, Kind: kindBool, generation: true,
+			Title:   "Keep a copy of conversations in RAM?",
+			About:   "A RAM copy lets a conversation resume after another request takes its slot.",
+			Tip:     "Choose no to save memory when text conversations stay on their slots. A miss rereads the full prompt.",
+			Options: yesNo,
+			Def:     text("yes"),
+			Same:    "true",
+			show:    func(_ source.Facts, a *Answers) bool { return a.Value("incremental-cache") != "false" },
+		},
+		{
 			Key: "cache-min-tokens", Group: gThroughput, Kind: kindInt, min: 0, generation: true,
 			Title: "Minimum prompt size before caching (tokens)?",
 			About: "Shorter prompts aren't cached: caching them costs more than it saves.",
@@ -482,7 +492,9 @@ func Chat() []Question {
 			Title: "How many conversations to keep cached?",
 			About: "At least one per admitted request: requests at the same time × (1 + requests waiting per slot).",
 			Def:   text("one per admitted request"),
-			show:  func(_ source.Facts, a *Answers) bool { return a.Value("incremental-cache") != "false" },
+			show: func(_ source.Facts, a *Answers) bool {
+				return a.Value("incremental-cache") != "false" && a.Value("imc-ram-copy") != "false"
+			},
 		},
 
 		// Features

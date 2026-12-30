@@ -260,8 +260,10 @@ The next step depends on what failed:
   execution, [select the CPU library](https://www.kronkai.com/manual#24-libraries)
   and set `ngpu-layers: -1` for the model. Choosing a smaller model alone
   does not change its placement.
-- `does not fit`: Compare the reported context, slots and cache types with
-  your model settings. Remove an unnecessary `context-window` override or
+- `does not fit`: Compare the estimate with the limit in the error. The
+  [AutoTune limit](https://www.kronkai.com/manual#84-model-pool-and-resource-budgets)
+  can be lower than the reservation budget shown by `/v1/pool/budget`.
+  Remove an unnecessary `context-window` override or
   reduce `nseq-max` first. Both options preserve cache precision. If the
   weights alone exceed VRAM, choose a smaller model or explicitly configure
   [partial offload](https://www.kronkai.com/manual#34-gpu-and-memory-placement).

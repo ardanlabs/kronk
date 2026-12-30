@@ -319,10 +319,12 @@ func TestAcquireDuringUnload(t *testing.T) {
 		ttl       time.Duration
 		full      bool
 		closed    bool
+		draining  bool
 		unloadErr error
 	}{
 		{name: "invalidate"},
 		{name: "closed handle", closed: true},
+		{name: "closed handle draining", closed: true, draining: true},
 		{name: "closed handle unload failed", closed: true, unloadErr: errors.New("unload failed")},
 		{name: "expired", ttl: time.Second},
 		{name: "at item cap", full: true},
@@ -344,6 +346,9 @@ func TestAcquireDuringUnload(t *testing.T) {
 				switch {
 				case tt.closed:
 					old.closed.Store(true)
+					if tt.draining {
+						old.activeStreams.Store(1)
+					}
 				case tt.ttl > 0:
 					synctest.Sleep(tt.ttl)
 				default:
@@ -372,6 +377,12 @@ func TestAcquireDuringUnload(t *testing.T) {
 				synctest.Wait()
 				if len(results) != 1 || pl.prepareCalls != items {
 					t.Errorf("before release: got %d results and %d preparations, want only the cancellation and %d preparations", len(results), pl.prepareCalls, items)
+				}
+				if tt.draining {
+					if old.unloadCalls.Load() != 0 {
+						t.Error("unloaded handle while still active")
+					}
+					old.activeStreams.Store(0)
 				}
 				close(old.releaseUnload)
 				if got := <-results; !errors.Is(got.err, context.Canceled) {

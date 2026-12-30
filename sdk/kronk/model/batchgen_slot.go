@@ -146,7 +146,8 @@ type slotRequest struct {
 	// -------------------------------------------------------------------------
 	// Sampling
 
-	sampler        llama.Sampler   // Token sampler with temperature, top-p, etc.
+	sampler        llama.Sampler // Token sampler with temperature, top-p, etc.
+	topK           topKPrefilter
 	grammarSampler *grammarSampler // Grammar-constrained sampler (separate from chain)
 	reasoning      *reasoningBudget
 	sampled        llama.Token // Most recently sampled token

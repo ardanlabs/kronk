@@ -1230,15 +1230,32 @@ tr.selected:hover td {
     background: color-mix(in srgb, var(--color-orange) 6%, transparent);
 }
 
-.slot-request-id {
-    display: inline-block;
-    white-space: nowrap;
-    vertical-align: middle;
+.slots-table th,
+.slots-table td {
+    padding: 10px;
+    font-variant-numeric: tabular-nums;
 }
 
-.slot-request-age {
+.slots-table th,
+.slots-table .slot-number {
     white-space: nowrap;
-    font-variant-numeric: tabular-nums;
+}
+
+.slots-table .slot-number {
+    text-align: right;
+}
+
+.slot-model-card h4 {
+    margin-bottom: 12px;
+}
+
+.slot-request-id {
+    display: inline-block;
+    max-width: 12ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: middle;
 }
 
 .imc-table-groups th {

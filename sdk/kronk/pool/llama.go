@@ -786,6 +786,10 @@ func (l *Llama) autoTuneBudgetFor(cfg model.Config) models.AutoTuneBudget {
 		}
 	}
 
+	// On dedicated GPUs, apply the tuning margin only when the pool budget
+	// is implicit and AutoTune chooses the window or slot count.
+	autoSize := cfg.ContextWindow() <= 0 || cfg.NSeqMax() <= 0
+	useMargin := autoSize && !l.resman.HasExplicitBudget()
 	availableDevices := make([]resman.DeviceUsage, 0, len(devicesInUse))
 	deviceBudgets := make([]int64, 0, len(devicesInUse))
 	for _, device := range devicesInUse {
@@ -796,7 +800,11 @@ func (l *Llama) autoTuneBudgetFor(cfg model.Config) models.AutoTuneBudget {
 			continue
 		}
 
-		startupBudget := int64(float64(l.startupDevices.Devices[startup].FreeBytes) * models.AutoTuneBudgetPercent / 100)
+		gpu := l.startupDevices.Devices[startup]
+		startupBudget := int64(gpu.FreeBytes)
+		if useMargin || gpu.UsesUnifiedMemory() {
+			startupBudget = int64(float64(gpu.FreeBytes) * models.AutoTuneBudgetPercent / 100)
+		}
 		availableDevices = append(availableDevices, device)
 		deviceBudgets = append(deviceBudgets, min(startupBudget, device.BudgetBytes))
 	}

@@ -208,6 +208,9 @@ type AdapterConfig struct {
 // whether the active backend supports it. Set to FlashAttentionEnabled to force
 // it on, or FlashAttentionDisabled to force it off.
 //
+// IMCRAMCopy keeps portable IMC checkpoints in host RAM by default. Disable
+// it to reuse only compatible text sequences still held by idle slots.
+//
 // IMCSessionCapacity sets the number of reusable IMC session identities. When
 // left unset or set to 0, generation models default to NSeqMax * QueueDepth.
 // An explicit value must be at least that large so every admitted generation
@@ -426,6 +429,7 @@ type Config struct {
 	PtrDraftModel                      *DraftModelConfig
 	Devices                            []string // Device names for model execution (e.g., ["CUDA0", "CUDA1"])
 	PtrFlashAttention                  *FlashAttentionType
+	PtrIMCRAMCopy                      *bool
 	PtrIMCSessionCapacity              *int
 	PtrImageBatchTokenCapacity         *int
 	PtrImageTokenBudget                *int
@@ -493,6 +497,9 @@ func (cfg Config) SpeechMaxFrames() int {
 	}
 	return cfg.PtrSpeech.MaxFrames
 }
+
+// IMCRAMCopy reports whether IMC can save portable checkpoints.
+func (cfg Config) IMCRAMCopy() bool { return boolOr(cfg.PtrIMCRAMCopy, true) }
 
 func (cfg Config) QueueDepth() int         { return intOr(cfg.PtrQueueDepth, 0) }
 func (cfg Config) IMCSessionCapacity() int { return intOr(cfg.PtrIMCSessionCapacity, 0) }
@@ -641,10 +648,10 @@ func (cfg Config) String() string {
 		physicalBatch = fmt.Sprintf("%d", cfg.BatchBaseSize())
 	}
 
-	return fmt.Sprintf("\nPrefillBatchSizeWhileGenerating[%d]\nPhysicalBatchSize[%s]\nActivationType[%s]", cfg.PrefillBatchSizeWhileGenerating(), physicalBatch, cfg.ActivationType()) + fmt.Sprintf("\nAdapters[%v]\nAdmissionTimeout[%s]\nAutoTune[%t]\nCacheMinTokens[%s]\nCacheTypeK[%s]\nCacheTypeV[%s]\nContextWindow[%s]\nDefaultParams[%s]\nDecisionProtocol[%s]\nChatTemplateKwargs[%s]\nDevices[%v]\nFlashAttention[%s]\nIMCSessionCapacity[%d]\nIncrementalCache[%s]\nInsecureLogging[%s]\nJinjaFile[%s]\nLazyMode[%s]\nLoadMode[%s]\nMainGPU[%s]\nMoE[%s]\nModelFiles[%v]\nNGpuLayers[%s]\nNSeqMax[%s]\nNThreads[%s]\nNThreadsBatch[%s]\nPrefillBatchSize[%s]\nEffectiveNBatch[%d]\nEffectiveNUBatch[%d]\nNUMA[%s]\nOffloadKQV[%s]\nOpOffload[%s]\nProjFile[%s]\nDrafterFile[%s]\nProjOnCPU[%s]\nProjDevice[%s]\nQueueDepth[%d]\nRopeFreqBase[%s]\nRopeFreqScale[%s]\nRopeScaling[%s]\nSpeculation[%s]\nSplitMode[%s]\nSWAFull[%s]\nTensorBuftOverrides[%v]\nTensorSplit[%v]\nYarnAttnFactor[%s]\nYarnBetaFast[%s]\nYarnBetaSlow[%s]\nYarnExtFactor[%s]\nYarnOrigCtx[%s]\nDraftModel[%v]\n",
+	return fmt.Sprintf("\nPrefillBatchSizeWhileGenerating[%d]\nPhysicalBatchSize[%s]\nActivationType[%s]", cfg.PrefillBatchSizeWhileGenerating(), physicalBatch, cfg.ActivationType()) + fmt.Sprintf("\nAdapters[%v]\nAdmissionTimeout[%s]\nAutoTune[%t]\nCacheMinTokens[%s]\nCacheTypeK[%s]\nCacheTypeV[%s]\nContextWindow[%s]\nDefaultParams[%s]\nDecisionProtocol[%s]\nChatTemplateKwargs[%s]\nDevices[%v]\nFlashAttention[%s]\nIMCRAMCopy[%t]\nIMCSessionCapacity[%d]\nIncrementalCache[%s]\nInsecureLogging[%s]\nJinjaFile[%s]\nLazyMode[%s]\nLoadMode[%s]\nMainGPU[%s]\nMoE[%s]\nModelFiles[%v]\nNGpuLayers[%s]\nNSeqMax[%s]\nNThreads[%s]\nNThreadsBatch[%s]\nPrefillBatchSize[%s]\nEffectiveNBatch[%d]\nEffectiveNUBatch[%d]\nNUMA[%s]\nOffloadKQV[%s]\nOpOffload[%s]\nProjFile[%s]\nDrafterFile[%s]\nProjOnCPU[%s]\nProjDevice[%s]\nQueueDepth[%d]\nRopeFreqBase[%s]\nRopeFreqScale[%s]\nRopeScaling[%s]\nSpeculation[%s]\nSplitMode[%s]\nSWAFull[%s]\nTensorBuftOverrides[%v]\nTensorSplit[%v]\nYarnAttnFactor[%s]\nYarnBetaFast[%s]\nYarnBetaSlow[%s]\nYarnExtFactor[%s]\nYarnOrigCtx[%s]\nDraftModel[%v]\n",
 		cfg.Adapters, formatDurationPtr(cfg.PtrAdmissionTimeout), cfg.AutoTune, formatIntPtr(cfg.PtrCacheMinTokens), cfg.CacheTypeK, cfg.CacheTypeV,
 		formatIntPtr(cfg.PtrContextWindow), cfg.DefaultParams.String(), cfg.DecisionProtocol, chatTemplateKwargsSummary(cfg.ChatTemplateKwargs), cfg.Devices, cfg.FlashAttention(),
-		cfg.IMCSessionCapacity(), formatBoolPtr(cfg.PtrIncrementalCache), formatBoolPtr(cfg.PtrInsecureLogging), cfg.JinjaFile,
+		cfg.IMCRAMCopy(), cfg.IMCSessionCapacity(), formatBoolPtr(cfg.PtrIncrementalCache), formatBoolPtr(cfg.PtrInsecureLogging), cfg.JinjaFile,
 		cfg.LazyMode, cfg.LoadMode, formatIntPtr(cfg.PtrMainGPU), formatMoEPtr(cfg.PtrMoE), cfg.ModelFiles,
 		formatIntPtr(cfg.PtrNGpuLayers), formatIntPtr(cfg.PtrNSeqMax), formatIntPtr(cfg.PtrNThreads), formatIntPtr(cfg.PtrNThreadsBatch), formatIntPtr(cfg.PtrPrefillBatchSize), cfg.EffectiveNBatch(), cfg.EffectiveNUBatch(),
 		cfg.NUMA,
@@ -852,6 +859,11 @@ func WithSpeech(v *SpeechConfig) Option { return func(c *Config) { c.PtrSpeech =
 func WithFlashAttention(v FlashAttentionType) Option {
 	return func(c *Config) { c.PtrFlashAttention = new(v) }
 }
+
+// WithIMCRAMCopy controls portable IMC checkpoints (default true). With false,
+// a slot miss requires fresh prefill and persistent storage is unavailable.
+func WithIMCRAMCopy(v bool) Option { return func(c *Config) { c.PtrIMCRAMCopy = new(v) } }
+
 func WithIMCSessionCapacity(v int) Option {
 	return func(c *Config) { c.PtrIMCSessionCapacity = new(v) }
 }

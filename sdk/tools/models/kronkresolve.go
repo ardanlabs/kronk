@@ -345,7 +345,7 @@ func autoTuneWithConfigAndBudget(info ModelInfo, devs devices.Devices, constrain
 		if !analysis.System.SupportsGPUOffload && rec.NGPULayers != -1 {
 			return ModelConfig{}, fmt.Errorf("auto-tune: no GPU available for offload; select a GPU or set ngpu-layers: -1 for CPU execution: %w", resman.ErrNoCapacity)
 		}
-		return ModelConfig{}, fmt.Errorf("auto-tune: context[%d] slots[%d] cache[%s/%s] estimated VRAM[%d bytes] does not fit; reduce context or concurrency, or explicitly choose a smaller cache or partial offload: %w", rec.ContextWindow, rec.NSeqMax, rec.CacheTypeK, rec.CacheTypeV, rec.EstimatedVRAMBytes, resman.ErrNoCapacity)
+		return ModelConfig{}, fmt.Errorf("auto-tune: context[%d] slots[%d] cache[%s/%s] %s; reduce context or concurrency, or explicitly choose a smaller cache or partial offload: %w", rec.ContextWindow, rec.NSeqMax, rec.CacheTypeK, rec.CacheTypeV, rec.Reason, resman.ErrNoCapacity)
 	}
 
 	var cfg ModelConfig
@@ -487,6 +487,9 @@ func MergeModelConfig(dst *ModelConfig, src ModelConfig) {
 	}
 	if src.PtrNSeqMax != nil {
 		dst.PtrNSeqMax = src.PtrNSeqMax
+	}
+	if src.PtrIMCRAMCopy != nil {
+		dst.PtrIMCRAMCopy = src.PtrIMCRAMCopy
 	}
 	if src.PtrIMCSessionCapacity != nil {
 		dst.PtrIMCSessionCapacity = src.PtrIMCSessionCapacity

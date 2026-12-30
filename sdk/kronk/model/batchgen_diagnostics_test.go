@@ -43,6 +43,11 @@ func TestBatchEngineSnapshotPublishesSlotAndSelectorState(t *testing.T) {
 				active:              true,
 				job:                 &chatJob{id: "generation-request", requestStart: now.Add(-time.Second)},
 				prefillDone:         true,
+				startTime:           now.Add(-500 * time.Millisecond),
+				ttft:                200 * time.Millisecond,
+				nPrompt:             600,
+				reusedPromptTokens:  520,
+				reasonTokens:        4,
 				completionTokens:    7,
 				specTargetRollbacks: map[string]uint64{"attention-suffix": 3},
 			},
@@ -95,6 +100,14 @@ func TestBatchEngineSnapshotPublishesSlotAndSelectorState(t *testing.T) {
 		t.Errorf("slot 2 = phase %q, rows %d; want generation, 1",
 			got.Slots[2].Phase, got.Slots[2].GenerationRows)
 	}
+	if got.Slots[1].BatchRequestPerformance != (BatchRequestPerformance{}) {
+		t.Errorf("before first token: got %+v, want no rates", got.Slots[1].BatchRequestPerformance)
+	}
+	gen := got.Slots[2]
+	wantTPS := 10 / (gen.RequestAge - 500*time.Millisecond).Seconds()
+	if gen.TTFT != 500*time.Millisecond || gen.PrefillTPS != 400 || gen.TPS != wantTPS {
+		t.Errorf("generation: got %+v, want TTFT 500ms, prefill 400, TPS %v", gen.BatchRequestPerformance, wantTPS)
+	}
 	if got.Slots[3].Phase != "imc-restore" {
 		t.Errorf("slot 3 phase = %q, want imc-restore", got.Slots[3].Phase)
 	}
@@ -121,9 +134,27 @@ func TestBatchEngineSnapshotPublishesSlotAndSelectorState(t *testing.T) {
 		t.Errorf("published rollback counts mutated: got engine %v, slot %v; want 7, 3",
 			again.SpeculativeRollbacks, again.Slots[2].SpeculativeRollbacks)
 	}
+	for i := range 11 {
+		e.recordCompletedRequest(e.slots[2], Usage{CompletionTokens: 11, TokensPerSecond: 20}, now.Add(time.Duration(i)*time.Second))
+	}
 	e.slots[2].reset()
 	e.publishDiagnostics(true)
 	completed, _ := m.BatchEngineSnapshot()
+	if completed.Slots[2].BatchRequestPerformance != (BatchRequestPerformance{}) {
+		t.Errorf("idle slot retained performance: %+v", completed.Slots[2].BatchRequestPerformance)
+	}
+	recent := completed.RecentRequests
+	if len(recent) != 10 || recent[0].Duration != 11*time.Second || recent[9].Duration != 2*time.Second {
+		t.Fatalf("recent requests: got %+v, want last 10 newest first", recent)
+	}
+	if recent[0].RequestID != "generation-request" || recent[0].UncachedTokens != 80 || recent[0].TPS != 20 {
+		t.Errorf("latest request: got %+v, want generation-request, 80 uncached, 20 TPS", recent[0])
+	}
+	recent[0].TPS = 0
+	again, _ = m.BatchEngineSnapshot()
+	if again.RecentRequests[0].TPS != 20 {
+		t.Errorf("snapshot mutation changed stored TPS: got %v, want 20", again.RecentRequests[0].TPS)
+	}
 	if completed.SpeculativeRollbacks["attention-suffix"] != 8 || len(completed.Slots[2].SpeculativeRollbacks) != 0 {
 		t.Errorf("completed rollback counts: got engine %v, slot %v; want 8, empty",
 			completed.SpeculativeRollbacks, completed.Slots[2].SpeculativeRollbacks)
