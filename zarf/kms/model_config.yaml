@@ -206,9 +206,11 @@ kms:
   download:
     enabled: true
 
+# VRAM estimates use Apple Silicon unified memory at each model's context
+# window, rounded up to the next GiB. Models are sorted by one-slot usage.
 models:
-  # nseq-max: 1  ~68GB VRAM
-  # nseq-max: 2  ~72GB VRAM
+  # nseq-max: 1  ~68 GiB VRAM
+  # nseq-max: 2  ~71 GiB VRAM
   ggml-org/NemoChonk-Nano-95B-A7B-Preview-MXFP4/AGENT:
     nseq-max: 1
     context-window: 262144
@@ -217,40 +219,8 @@ models:
       max_tokens: 16384
       reasoning_effort: low
 
-  # nseq-max: 1  ~53GB VRAM
-  # nseq-max: 2  ~57GB VRAM
-  unsloth/Qwen4-35B-A3B-UD-Q8_K_XL/AGENT:
-    nseq-max: 1
-    context-window: 262144
-    chat-template-kwargs:
-      preserve_thinking: true
-    sampling-parameters:
-      max_reasoning_tokens: 8192
-      max_tokens: 16384
-      reasoning_effort: low
-
-  # nseq-max: 1  ~48GB VRAM
-  # nseq-max: 2  ~52GB VRAM
-  unsloth/Muse-Glimmer-1.5-30B-Q8_0/AGENT:
-    nseq-max: 1
-    context-window: 262144
-    chat-template-kwargs:
-      reasoning_strength: low
-    sampling-parameters:
-      max_reasoning_tokens: 8192
-      max_tokens: 16384
-
-  # nseq-max: 1  ~41GB VRAM
-  # nseq-max: 2  ~46GB VRAM
-  unsloth/Inkling-2-Mini-UD-Q8_K_XL/AGENT:
-    nseq-max: 1
-    context-window: 131072
-    sampling-parameters:
-      max_reasoning_tokens: 8192
-      max_tokens: 16384
-      reasoning_effort: low
-
-  # nseq-max: 1  ~65GB VRAM
+  # nseq-max: 1  ~65 GiB VRAM
+  # nseq-max: 2  ~70 GiB VRAM
   unsloth/Qwen3.8-Flash-Next-UD-Q2_K_XL/AGENT:
     nseq-max: 1
     context-window: 131072
@@ -261,8 +231,76 @@ models:
       max_tokens: 16384
       reasoning_effort: low
 
-  # nseq-max: 1  ~38GB VRAM
-  # nseq-max: 2  ~41GB VRAM
+  # nseq-max: 1  ~60 GiB VRAM
+  # nseq-max: 2  ~69 GiB VRAM
+  unsloth/Qwen4-35B-A3B-UD-Q8_K_XL/AGENT:
+    nseq-max: 1
+    context-window: 262144
+    chat-template-kwargs:
+      preserve_thinking: true
+    sampling-parameters:
+      max_reasoning_tokens: 8192
+      max_tokens: 16384
+      reasoning_effort: low
+
+  # nseq-max: 1  ~49 GiB VRAM
+  # nseq-max: 2  ~56 GiB VRAM
+  ornith-ai/Ornith-1.5-35B-Q8_0/AGENT:
+    nseq-max: 1
+    context-window: 262144
+    chat-template-kwargs:
+      preserve_thinking: true
+    sampling-parameters:
+      max_reasoning_tokens: 8192
+      max_tokens: 16384
+
+  # nseq-max: 1  ~45 GiB VRAM
+  # nseq-max: 2  ~48 GiB VRAM
+  unsloth/mtp-Qwen3.6-35B-A3B-UD-Q8_K_XL/AGENT:
+    nseq-max: 1
+    context-window: 131072
+    chat-template-kwargs:
+      preserve_thinking: true
+    sampling-parameters:
+      max_reasoning_tokens: 8192
+      max_tokens: 16384
+
+  # nseq-max: 1  ~44 GiB VRAM
+  # nseq-max: 2  ~49 GiB VRAM
+  unsloth/Muse-Glimmer-1.5-30B-Q8_0/AGENT:
+    nseq-max: 1
+    context-window: 262144
+    draft-model:
+      ndraft: 5
+    chat-template-kwargs:
+      reasoning_strength: low
+    sampling-parameters:
+      max_reasoning_tokens: 8192
+      max_tokens: 16384
+
+  # nseq-max: 1  ~44 GiB VRAM
+  # nseq-max: 2  ~49 GiB VRAM
+  unsloth/Inkling-2-Mini-UD-Q8_K_XL/AGENT:
+    nseq-max: 1
+    context-window: 131072
+    sampling-parameters:
+      max_reasoning_tokens: 8192
+      max_tokens: 16384
+      reasoning_effort: low
+
+  # nseq-max: 1  ~42 GiB VRAM
+  # nseq-max: 2  ~52 GiB VRAM
+  ukisai/Swift-Qwen3.8-27B-Q8_0/AGENT:
+    nseq-max: 1
+    context-window: 131072
+    chat-template-kwargs:
+      preserve_thinking: true
+    sampling-parameters:
+      max_reasoning_tokens: 8192
+      max_tokens: 16384
+
+  # nseq-max: 1  ~38 GiB VRAM
+  # nseq-max: 2  ~41 GiB VRAM
   unsloth/gemma-4-26B-A4B-it-UD-Q8_K_XL/AGENT:
     nseq-max: 1
     context-window: 131072
@@ -273,41 +311,8 @@ models:
       max_reasoning_tokens: 8192
       max_tokens: 16384
 
-  # nseq-max: 1  ~49GB VRAM
-  # nseq-max: 2  ~56GB VRAM
-  ornith-ai/Ornith-1.5-35B-Q8_0/AGENT:
-    nseq-max: 1
-    context-window: 262144
-    chat-template-kwargs:
-      preserve_thinking: true
-    sampling-parameters:
-      max_reasoning_tokens: 8192
-      max_tokens: 16384
-
-  # nseq-max: 1  ~43GB VRAM
-  # nseq-max: 2  ~53GB VRAM
-  ukisai/Swift-Qwen3.8-27B-Q8_0/AGENT:
-    nseq-max: 1
-    context-window: 131072
-    chat-template-kwargs:
-      preserve_thinking: true
-    sampling-parameters:
-      max_reasoning_tokens: 8192
-      max_tokens: 16384
-
-  # nseq-max: 1  ~45GB VRAM
-  # nseq-max: 2  ~48GB VRAM
-  unsloth/mtp-Qwen3.6-35B-A3B-UD-Q8_K_XL/AGENT:
-    nseq-max: 1
-    context-window: 131072
-    chat-template-kwargs:
-      preserve_thinking: true
-    sampling-parameters:
-      max_reasoning_tokens: 8192
-      max_tokens: 16384
-
-  # nseq-max: 1  ~33GB VRAM
-  # nseq-max: 2  ~43GB VRAM
+  # nseq-max: 1  ~32 GiB VRAM
+  # nseq-max: 2  ~42 GiB VRAM
   unsloth/Qwen3.8-27B-UD-Q4_K_XL/AGENT:
     nseq-max: 1
     context-window: 131072
@@ -315,7 +320,8 @@ models:
       max_reasoning_tokens: 8192
       max_tokens: 16384
 
-  # nseq-max: 1  ~9GB VRAM
+  # nseq-max: 1  ~12 GiB VRAM
+  # nseq-max: 2  ~15 GiB VRAM
   ornith-ai/Ornith-1.5-9B-Q4_K_M/AGENT:
     context-window: 65536
     sampling-parameters:
@@ -325,17 +331,8 @@ models:
       top_k: 20
       top_p: 0.95
 
-  # nseq-max: 1  ~7GB VRAM
-  mradermacher/Qwopus3.5-4B-Coder.Q8_0/AGENT:
-    context-window: 65536
-    sampling-parameters:
-      max_reasoning_tokens: 8192
-      max_tokens: 8192
-      temperature: 1
-      top_k: 20
-      top_p: 0.95
-
-  # nseq-max: 1  ~11GB VRAM
+  # nseq-max: 1  ~12 GiB VRAM
+  # nseq-max: 2  ~17 GiB VRAM
   XHToken/Spark-X2.6-4B-Q8_0/AGENT:
     nseq-max: 1
     context-window: 131072
@@ -345,6 +342,17 @@ models:
       reasoning_effort: low
       temperature: 1
       top_k: -1 # Disable top-k. Zero inherits the model default in YAML.
+      top_p: 0.95
+
+  # nseq-max: 1  ~11 GiB VRAM
+  # nseq-max: 2  ~14 GiB VRAM
+  mradermacher/Qwopus3.5-4B-Coder.Q8_0/AGENT:
+    context-window: 65536
+    sampling-parameters:
+      max_reasoning_tokens: 8192
+      max_tokens: 8192
+      temperature: 1
+      top_k: 20
       top_p: 0.95
 
 bucky-models:

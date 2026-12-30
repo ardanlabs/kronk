@@ -236,7 +236,7 @@ token, including cache restores. **TPS** measures output tokens per second
 after the first token, including reasoning. A dash means the measurement is
 unavailable. TTFT and prefill appear at the first token, TPS at the second.
 
-**Recent requests** shows the last 10 successful requests for each loaded
+**Recent requests** shows the last 5 successful requests for each loaded
 model, newest first, even when a request finishes between screen refreshes.
 Compare **Total** with TTFT and both rates to spot slow steps in a tool loop.
 The list includes all clients and slots, not just one conversation. Unloading

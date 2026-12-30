@@ -148,7 +148,7 @@ function ModelSlots({ model }: { model: BatchEngineDetail }) {
 
       {model.recent_requests.length > 0 && (
         <>
-          <h4>Recent requests <span className="slot-iteration">· Last 10 successful requests across all slots</span></h4>
+          <h4>Recent requests <span className="slot-iteration">· Last 5 successful requests across all slots</span></h4>
           <div className="table-container">
             <table className="slots-table">
               <thead>

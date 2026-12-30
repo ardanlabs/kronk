@@ -134,7 +134,7 @@ func TestBatchEngineSnapshotPublishesSlotAndSelectorState(t *testing.T) {
 		t.Errorf("published rollback counts mutated: got engine %v, slot %v; want 7, 3",
 			again.SpeculativeRollbacks, again.Slots[2].SpeculativeRollbacks)
 	}
-	for i := range 11 {
+	for i := range 6 {
 		e.recordCompletedRequest(e.slots[2], Usage{CompletionTokens: 11, TokensPerSecond: 20}, now.Add(time.Duration(i)*time.Second))
 	}
 	e.slots[2].reset()
@@ -144,8 +144,8 @@ func TestBatchEngineSnapshotPublishesSlotAndSelectorState(t *testing.T) {
 		t.Errorf("idle slot retained performance: %+v", completed.Slots[2].BatchRequestPerformance)
 	}
 	recent := completed.RecentRequests
-	if len(recent) != 10 || recent[0].Duration != 11*time.Second || recent[9].Duration != 2*time.Second {
-		t.Fatalf("recent requests: got %+v, want last 10 newest first", recent)
+	if len(recent) != 5 || recent[0].Duration != 6*time.Second || recent[4].Duration != 2*time.Second {
+		t.Fatalf("recent requests: got %+v, want last 5 newest first", recent)
 	}
 	if recent[0].RequestID != "generation-request" || recent[0].UncachedTokens != 80 || recent[0].TPS != 20 {
 		t.Errorf("latest request: got %+v, want generation-request, 80 uncached, 20 TPS", recent[0])
