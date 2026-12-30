@@ -80,7 +80,7 @@ func TestNativeRepeatWindow(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			p := Params{RepeatLastN: tt.window, RepeatPenalty: 1, PresencePenalty: 1, TopK: 1, TopP: 1, Temperature: 1}
-			chain := m.toSampler(t.Context(), p, samplingSeeds{})
+			chain, _ := m.toSampler(t.Context(), p, samplingSeeds{})
 			defer llama.SamplerFree(chain)
 			primeSampler(chain, tt.prompt, p)
 			if got := drawSamplerToken(t, chain); got != tt.want {
@@ -100,10 +100,10 @@ func TestNativeAdaptivePSelector(t *testing.T) {
 	llama.SamplerChainAdd(reference, llama.SamplerInitTempExt(p.Temperature, 0, 1))
 	llama.SamplerChainAdd(reference, llama.SamplerInitAdaptiveP(p.AdaptivePTarget, p.AdaptivePDecay, seeds.targetAdaptiveP))
 
-	first := m.toSampler(t.Context(), p, seeds)
+	first, _ := m.toSampler(t.Context(), p, seeds)
 	defer llama.SamplerFree(first)
 	seeds.targetDist = 99
-	second := m.toSampler(t.Context(), p, seeds)
+	second, _ := m.toSampler(t.Context(), p, seeds)
 	defer llama.SamplerFree(second)
 	for i := range 64 {
 		want := drawSamplerToken(t, reference)

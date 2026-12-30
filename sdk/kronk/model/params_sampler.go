@@ -10,7 +10,7 @@ import (
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
-func (m *Model) toSampler(ctx context.Context, p Params, seeds samplingSeeds) llama.Sampler {
+func (m *Model) toSampler(ctx context.Context, p Params, seeds samplingSeeds) (llama.Sampler, topKPrefilter) {
 	sampler := llama.SamplerChainInit(llama.SamplerChainDefaultParams())
 
 	var order int
@@ -50,6 +50,14 @@ func (m *Model) toSampler(ctx context.Context, p Params, seeds samplingSeeds) ll
 		m.log(ctx, "sampler-chain", "order", order, "sampler", "dry", "multiplier", fmt.Sprintf("%.2f", p.DryMultiplier), "base", fmt.Sprintf("%.2f", p.DryBase), "allowed_len", p.DryAllowedLen, "penalty_last_n", p.DryPenaltyLast)
 	}
 
+	// Raw logits can only be filtered when top-k is first in the chain.
+	var filter topKPrefilter
+	if order == 0 && p.TopK > 0 && p.TopK <= maxPrefilterK {
+		if n := llama.VocabNTokens(m.vocab); p.TopK < n {
+			filter = topKPrefilter{k: int(p.TopK), nVocab: int(n)}
+		}
+	}
+
 	order++
 	llama.SamplerChainAdd(sampler, llama.SamplerInitTopK(p.TopK))
 	m.log(ctx, "sampler-chain", "order", order, "sampler", "top-k", "k", p.TopK)
@@ -76,13 +84,13 @@ func (m *Model) toSampler(ctx context.Context, p Params, seeds samplingSeeds) ll
 	if p.AdaptivePTarget > 0 {
 		llama.SamplerChainAdd(sampler, llama.SamplerInitAdaptiveP(p.AdaptivePTarget, p.AdaptivePDecay, seeds.targetAdaptiveP))
 		m.log(ctx, "sampler-chain", "order", order, "sampler", "adaptive-p", "target", fmt.Sprintf("%.2f", p.AdaptivePTarget), "decay", fmt.Sprintf("%.2f", p.AdaptivePDecay))
-		return sampler
+		return sampler, filter
 	}
 
 	llama.SamplerChainAdd(sampler, llama.SamplerInitDist(seeds.targetDist))
 	m.log(ctx, "sampler-chain", "order", order, "sampler", "dist")
 
-	return sampler
+	return sampler, filter
 }
 
 func penaltiesEnabled(p Params) bool {

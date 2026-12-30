@@ -49,15 +49,20 @@ func (e *batchEngine) sampleSlotToken(s *slot, iBatch int32) llama.Token {
 		llama.SamplerAccept(s.sampler, token)
 		return token
 	}
-	if s.grammarActive() {
-		token, err := s.grammarSampler.sampleWithGrammar(e.model.lctx, s.sampler, iBatch, e.model.suppressTokens)
-		if err != nil {
-			e.finishSlot(s, err)
-			return llama.TokenNull
-		}
-		return token
+
+	var token llama.Token
+	var err error
+	switch {
+	case s.grammarActive():
+		token, err = s.grammarSampler.sampleWithGrammar(e.model.lctx, s.sampler, iBatch, e.model.suppressTokens)
+	default:
+		token, err = s.topK.sample(s.sampler, e.model.lctx, iBatch)
 	}
-	return llama.SamplerSample(s.sampler, e.model.lctx, iBatch)
+	if err != nil {
+		e.finishSlot(s, err)
+		return llama.TokenNull
+	}
+	return token
 }
 
 func (s *slot) grammarActive() bool {
@@ -69,7 +74,7 @@ func (s *slot) grammarActive() bool {
 
 // handleSampledToken processes a sampled token through the full pipeline:
 // logprobs extraction, grammar acceptance, EOG check, state machine, streaming,
-// and token counting. SamplerSample already accepts the selected token on the
+// and token counting. sampleSlotToken already accepts the selected token on the
 // main sampler. Used by both processSlotToken and sampleFirstToken.
 func (e *batchEngine) handleSampledToken(s *slot, token llama.Token, iBatch int32, buf []byte) {
 	e.handleToken(s, token, iBatch, buf, true, false, nil)

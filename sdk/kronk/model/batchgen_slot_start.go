@@ -114,7 +114,7 @@ func (e *batchEngine) startSlot(s *slot, job *chatJob, buf []byte) {
 	// Create sampler and speculative RNG state for this request.
 	s.samplingSeeds = seeds
 	s.specRNG = specRNG
-	s.sampler = e.model.toSampler(job.ctx, job.params, seeds)
+	s.sampler, s.topK = e.model.toSampler(job.ctx, job.params, seeds)
 
 	// Answer grammars do not constrain function-call syntax or arguments.
 	// Required and explicitly selected tools produce calls, not answer text.
