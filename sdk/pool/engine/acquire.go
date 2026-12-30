@@ -84,35 +84,43 @@ func (c *Pool[H]) Acquire(ctx context.Context, req loader.LoadRequest) (H, error
 		}
 
 		// Snapshot the ticket before checking the cache so a restoration
-		// between the two can't leave us waiting on a fresh ticket. A read
-		// spanning TTL expiry can refresh the entry after a miss without
-		// triggering eviction, so recheck even if the ticket stays open.
+		// between the two can't leave us waiting on a fresh ticket.
 		var timeout, recheck <-chan time.Time
+		var busy bool
 		for {
 			t := c.ticket(req.Key)
-			if h, exists := c.cache.GetIfPresent(req.Key); exists {
-				if handleReady(h) {
-					return h, nil
-				}
-				// Only this flight can replace the key. Retire the closed
-				// handle here so a late waiter cannot evict its replacement.
-				if err := c.InvalidateSync(loadCtx, req.Key); err != nil {
-					return zero, fmt.Errorf("acquire: retire closed handle: %w", err)
-				}
-				break
+			h, exists := c.cache.GetIfPresent(req.Key)
+			if exists && handleReady(h) {
+				return h, nil
+			}
+
+			// Only this flight can replace the key. Let active calls drain
+			// before retiring the closed handle, then wait on its ticket.
+			retiring := exists && !busy && h.ActiveStreams() == 0
+			if retiring {
+				t = c.invalidate(req.Key)
+				recheck = nil
 			}
 			if t == nil {
 				break
 			}
 			if timeout == nil {
 				timeout = time.After(maxEvictionWait)
-				if c.ttl > 0 {
-					recheck = time.Tick(10 * time.Millisecond)
-				}
+			}
+			// Neither the last active call returning nor a concurrent TTL
+			// refresh closes the ticket, so recheck those cases periodically.
+			if !retiring && recheck == nil && (exists || c.ttl > 0) {
+				recheck = time.Tick(10 * time.Millisecond)
 			}
 			select {
 			case <-t.done:
+				// The final idle check can race admission. Wait a tick before retrying.
+				busy = errors.Is(t.err, ErrModelInUse)
+				if retiring && t.err != nil && !busy {
+					return zero, fmt.Errorf("acquire: retire closed handle: %w", t.err)
+				}
 			case <-recheck:
+				busy = false
 			case <-c.loadsCtx.Done():
 				return zero, ErrPoolClosed
 			case <-timeout:
