@@ -37,7 +37,7 @@ func appendWeightObservations(args []any, mdl llama.Model) []any {
 	if layers, err := llama.ModelNLayerOffload(mdl); err == nil {
 		args = append(args, "placement_layers", layers)
 	}
-	if size, ok := modelMoECacheHostExpertsSize(mdl); ok {
+	if size, err := llama.ModelMoECacheHostExpertsSize(mdl); err == nil {
 		args = append(args, "moe_cache_host_experts_bytes", size)
 	}
 	return args
