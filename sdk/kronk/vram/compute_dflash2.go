@@ -10,6 +10,7 @@ import (
 
 type dflash2Input struct {
 	BlockSize    int64 // Anchor plus effective proposals, bounded by training.
+	TrainedBlock int64 // Native draft graph threshold, independent of ndraft.
 	DeviceRows   bool  // Native row references require ascending layer order.
 	FeatureWidth int64 // Concatenated target extraction width.
 	SelectorRank int64 // Selector codebook embedding width.
@@ -75,7 +76,8 @@ func configureDFlash2(input *Input, metadata map[string]string, tensors []gguf.T
 		block = min(block, input.OutputRows/slots)
 	}
 	input.dflash2 = dflash2Input{
-		BlockSize: block, FeatureWidth: int64(len(layers)) * width,
+		BlockSize: block, TrainedBlock: values["dflash.block_size"],
+		FeatureWidth: int64(len(layers)) * width,
 		DeviceRows:   slices.IsSorted(layers),
 		SelectorRank: rank, SelectorTopK: topK,
 		ConvKernel: values["dflash.conv_kernel_size"],
@@ -93,17 +95,7 @@ func configureDFlash2(input *Input, metadata map[string]string, tensors []gguf.T
 // graph allowances. The ordinary cache policy sizes its independent per-layer KV.
 func dflash2ComputeMemory(input Input) ComputeMemory {
 	batch := companionBatch(input)
-	physical := input.NUBatch
-	if physical <= 0 {
-		physical = DefaultNUBatch
-	}
-	// The loader raises the physical capacity to hold a whole proposal block.
-	physical = min(batch, max(physical, input.dflash2.BlockSize))
-	graph := input
-	graph.NUBatch = physical
-	// llama.cpp treats DFlash as an encoder and reserves graph outputs for
-	// the full microbatch, independently of the host logits limit.
-	graph.OutputRows = physical
+	graph := companionGraph(input, input.dflash2.TrainedBlock)
 	memory := llamaComputeMemory(graph)
 	width, features := input.EmbeddingLength, input.dflash2.FeatureWidth
 	block, slots, topK := input.dflash2.BlockSize, max(input.Slots, 1), input.dflash2.SelectorTopK
@@ -126,9 +118,11 @@ func dflash2ComputeMemory(input Input) ComputeMemory {
 	memory.WorkspaceCPU += host
 	// Heuristic liveness allowance: feature fusion, borrowed padded projection,
 	// selector codebook gathers/scores, and dynamic convolution intermediates.
-	memory.WorkspaceGPU += 4*physical*features + 8*physical*input.VocabularySize
-	memory.WorkspaceGPU += 8*physical*input.dflash2.SelectorRank*topK + 4*physical*topK*(topK+1)
-	memory.WorkspaceGPU += 8*physical*input.dflash2.ConvWidth + 16*physical*width*min(input.dflash2.ConvKernel, block)
+	outputs := graph.OutputRows
+	taps := min(input.dflash2.ConvKernel, max(block, outputs/slots))
+	memory.WorkspaceGPU += 4*graph.NUBatch*features + 8*outputs*input.VocabularySize
+	memory.WorkspaceGPU += 8*outputs*input.dflash2.SelectorRank*topK + 4*outputs*topK*(topK+1)
+	memory.WorkspaceGPU += 8*outputs*input.dflash2.ConvWidth + 16*outputs*width*taps
 	if input.GPULayers == -1 {
 		memory.WorkspaceCPU += memory.WorkspaceGPU + memory.RuntimeAllowanceGPU
 		memory.WorkspaceGPU, memory.RuntimeAllowanceGPU = 0, 0

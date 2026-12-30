@@ -50,14 +50,29 @@ func TestDSparkFromFiles(t *testing.T) {
 	if gpu.SlotMemory == 0 || gpu.SlotMemory != genericCache(in).SlotMemory {
 		t.Errorf("independent KV: got %d, want %d", gpu.SlotMemory, genericCache(in).SlotMemory)
 	}
+	// Thirteen tokens round up to five per slot, still a draft block.
+	in.NUBatch = 15
 	base := llamaComputeMemory(in)
 	wantHost := int64(8*97*9216 + 4*97*2304 + 4*8*2304 + 28*200058 + 8*3126 + 16*97*3 + 4*3*7*2304 + 3*(4*2304+8) + 4*24*200058)
 	if got := gpu.ComputeMemory.WorkspaceCPU - base.WorkspaceCPU; got != wantHost {
 		t.Errorf("host allocations: got %d, want %d", got, wantHost)
 	}
 	// Graph allowance must exceed even the padded borrowed projection's rows.
-	if got := gpu.ComputeMemory.WorkspaceGPU - base.WorkspaceGPU - 4*97*9216; got < 4*13*201024 {
-		t.Errorf("padded projection allowance: got %d, want >= %d", got, 4*13*201024)
+	if got := gpu.ComputeMemory.WorkspaceGPU - base.WorkspaceGPU - 4*97*9216; got < 4*15*201024 {
+		t.Errorf("padded projection allowance: got %d, want >= %d", got, 4*15*201024)
+	}
+	// Beyond the trained block, feature storage grows with the microbatch
+	// but the Markov head and projection stop at eight rows per slot.
+	large := cfg
+	large.NUBatch = 48
+	prefill, err := FromFiles([]string{path}, large)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := prefill.ComputeMemory.WorkspaceGPU - gpu.ComputeMemory.WorkspaceGPU
+	got -= llamaComputeMemory(prefill.Input).WorkspaceGPU - base.WorkspaceGPU
+	if want := int64(33*4*9216 + 9*8*(2304+200058)); got != want {
+		t.Errorf("feature and draft head growth: got %d, want %d", got, want)
 	}
 	if gpu.UnifiedFootprint() <= int64(len(data))+gpu.SlotMemory+wantHost {
 		t.Error("footprint omitted compute or synchronized buffers")
@@ -86,7 +101,7 @@ func TestDSparkFromFiles(t *testing.T) {
 
 func TestDSparkAllocationAxes(t *testing.T) {
 	input := Input{Architecture: "dflash", EmbeddingLength: 2304, VocabularySize: 200058,
-		ContextWindow: 4096, Slots: 3, NBatch: 97, NUBatch: 13,
+		ContextWindow: 4096, Slots: 3, NBatch: 97, NUBatch: 12,
 		dspark: dsparkInput{BlockSize: 8, FeatureWidth: 9216}, OutputRows: 24}
 	base := dsparkComputeMemory(input)
 	input.dspark.DeviceRows = true

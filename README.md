@@ -101,7 +101,7 @@ Here are some of the known compatible versions:
 
 | kronk  | yzma    | llama.cpp | bucky  | whisper.cpp | malina | stable-diffusion.cpp |
 | ------ | ------- | --------- | ------ | ----------- | ------ | -------------------- |
-| 1.33.6 | 14c7247 | b13753    | v1.1.7 | v1.9.6      | v1.2.9 | master-1288-addada6  |
+| 1.33.6 | 4a60d4b | b13837    | v1.1.7 | v1.9.6      | v1.2.9 | master-1288-addada6  |
 | 1.33.5 | 14a5981 | b13695    | v1.1.7 | v1.9.6      | v1.2.9 | master-1288-addada6  |
 | 1.33.4 | 9ad828d | b13107    | v1.1.7 | v1.9.6      | v1.2.7 | master-1218-1f84309  |
 | 1.33.3 | fb277bd | b12675    | v1.1.7 | v1.9.6      | v1.2.5 | master-1122-3b12781  |
