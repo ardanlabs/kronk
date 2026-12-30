@@ -229,6 +229,19 @@ processing the prompt (prefill) or generating the answer. Check request age,
 progress, and context usage to see which phase is taking time and how many
 requests are active together.
 
+**TTFT** measures time from the start of the model request to the first
+sampled token, including preparation and queue time. **Prefill tok/s** counts
+only uncached prompt tokens over the time from slot assignment to that first
+token, including cache restores. **TPS** measures output tokens per second
+after the first token, including reasoning. A dash means the measurement is
+unavailable. TTFT and prefill appear at the first token, TPS at the second.
+
+**Recent requests** shows the last 10 successful requests for each loaded
+model, newest first, even when a request finishes between screen refreshes.
+Compare **Total** with TTFT and both rates to spot slow steps in a tool loop.
+The list includes all clients and slots, not just one conversation. Unloading
+the model clears it.
+
 Models on disk alone have no live slots. Embedding and reranking models
 do not use generation slots, so they can appear in **Running** without
 appearing here. See [Chapter 4](https://www.kronkai.com/manual#chapter-4-batch-processing).

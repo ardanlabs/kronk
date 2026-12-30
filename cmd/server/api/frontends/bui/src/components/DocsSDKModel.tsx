@@ -342,6 +342,22 @@ export default function DocsSDKModel() {
               <p className="doc-description">ArtifactVerificationRecorder persists a newly produced verification record. The model package does not prescribe where or how the record is stored.</p>
             </div>
 
+            <div className="doc-section" id="type-batchcompletedrequest">
+              <h4>BatchCompletedRequest</h4>
+              <pre className="code-block">
+                <code>{`type BatchCompletedRequest struct {
+	SlotID          int
+	RequestID       string
+	CompletedAt     time.Time
+	Duration        time.Duration
+	UncachedTokens  int
+	GeneratedTokens int
+	BatchRequestPerformance
+}`}</code>
+              </pre>
+              <p className="doc-description">BatchCompletedRequest describes a successfully delivered generation request.</p>
+            </div>
+
             <div className="doc-section" id="type-batchenginesnapshot">
               <h4>BatchEngineSnapshot</h4>
               <pre className="code-block">
@@ -367,6 +383,7 @@ export default function DocsSDKModel() {
 	TotalRows               int
 	GenerationContributions []BatchGenerationContribution
 	Slots                   []BatchSlotSnapshot
+	RecentRequests          []BatchCompletedRequest // Last 10 successful requests, newest first.
 	SpeculativeRollbacks    map[string]uint64
 }`}</code>
               </pre>
@@ -383,6 +400,18 @@ export default function DocsSDKModel() {
 }`}</code>
               </pre>
               <p className="doc-description">BatchGenerationContribution describes one slot's generation rows in the latest logical batch.</p>
+            </div>
+
+            <div className="doc-section" id="type-batchrequestperformance">
+              <h4>BatchRequestPerformance</h4>
+              <pre className="code-block">
+                <code>{`type BatchRequestPerformance struct {
+	TTFT       time.Duration
+	PrefillTPS float64
+	TPS        float64
+}`}</code>
+              </pre>
+              <p className="doc-description">BatchRequestPerformance reports queue-inclusive first-token latency, uncached prompt tokens per second in the slot, and output tokens per second after the first token. Zero indicates a measurement is not yet available.</p>
             </div>
 
             <div className="doc-section" id="type-batchslotsnapshot">
@@ -405,6 +434,7 @@ export default function DocsSDKModel() {
 	IMCTotalTokens          int
 	IMCPreparationRemaining int
 	SpeculativeRollbacks    map[string]uint64
+	BatchRequestPerformance
 }`}</code>
               </pre>
               <p className="doc-description">BatchSlotSnapshot describes one generation slot at a batch-loop boundary.</p>
@@ -3533,8 +3563,10 @@ export default function DocsSDKModel() {
                 <li><a href="#type-artifactintegrity">ArtifactIntegrity</a></li>
                 <li><a href="#type-artifactverification">ArtifactVerification</a></li>
                 <li><a href="#type-artifactverificationrecorder">ArtifactVerificationRecorder</a></li>
+                <li><a href="#type-batchcompletedrequest">BatchCompletedRequest</a></li>
                 <li><a href="#type-batchenginesnapshot">BatchEngineSnapshot</a></li>
                 <li><a href="#type-batchgenerationcontribution">BatchGenerationContribution</a></li>
+                <li><a href="#type-batchrequestperformance">BatchRequestPerformance</a></li>
                 <li><a href="#type-batchslotsnapshot">BatchSlotSnapshot</a></li>
                 <li><a href="#type-channel">Channel</a></li>
                 <li><a href="#type-chatresponse">ChatResponse</a></li>
