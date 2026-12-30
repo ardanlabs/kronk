@@ -115,6 +115,12 @@ func (m *Manager) gpuBudget(shared bool) (percent int, margin int64) {
 	return percent, margin
 }
 
+// HasExplicitBudget reports whether the caller supplied a positive budget
+// percentage, even when it equals the default.
+func (m *Manager) HasExplicitBudget() bool {
+	return !m.defaultGPU
+}
+
 // GPURequiredFree returns the minimum free memory for a live GPU memory report.
 func (m *Manager) GPURequiredFree(d devices.DeviceInfo) uint64 {
 	percent, margin := m.gpuBudget(d.UsesUnifiedMemory())

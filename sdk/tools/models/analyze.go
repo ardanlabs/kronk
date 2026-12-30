@@ -1,6 +1,7 @@
 package models
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -587,7 +588,7 @@ search:
 				p.batchConfig.PtrPhysicalBatchSize = new(int(batch))
 			}
 			rec.PhysicalBatchSize = batch
-			if profileFits(p, calculateProfile(p, bucket, rec.NSeqMax)) {
+			if checkProfileFit(p, calculateProfile(p, bucket, rec.NSeqMax)) == nil {
 				bestCtx = bucket
 				break search
 			}
@@ -601,7 +602,7 @@ search:
 	if overrideConcurrency > 0 && p.nSeqMax == nil {
 		rec.NSeqMax = 1
 		for slots := int64(8); slots > 1; slots-- {
-			if profileFits(p, calculateProfile(p, bestCtx, slots)) {
+			if checkProfileFit(p, calculateProfile(p, bestCtx, slots)) == nil {
 				rec.NSeqMax = slots
 				break
 			}
@@ -617,35 +618,52 @@ search:
 	// KV-placement, and layer-placement calculator as admission planning.
 	result := calculateProfile(p, bestCtx, rec.NSeqMax)
 	rec.EstimatedVRAMBytes = result.TotalVRAM
-	rec.Fits = profileFits(p, result)
+	if err := checkProfileFit(p, result); err != nil {
+		rec.Reason = err.Error()
+		return rec
+	}
 
-	// Build a human-readable reason.
-	rec.Reason = buildReason(name, rec)
+	rec.Fits = true
+	switch name {
+	case "balanced":
+		rec.Reason = "Good default for chat and API serving"
+	case "max_context":
+		rec.Reason = "Maximizes context window with single slot"
+	case "max_concurrency":
+		rec.Reason = "Maximizes concurrent requests with smaller context"
+	}
 
 	return rec
 }
 
-func profileFits(p profileInput, result vram.Result) bool {
+func checkProfileFit(p profileInput, result vram.Result) error {
 	usesGPU := p.nGpuLayers == nil || *p.nGpuLayers != -1
 	if usesGPU && !p.hasGPU {
-		return false
+		return errors.New("no GPU available for offload")
 	}
 	if p.unifiedMemory {
+		limit := p.gpuBudget
 		if !usesGPU {
-			return p.ramBudget <= 0 || result.UnifiedFootprint() <= p.ramBudget
+			limit = p.ramBudget
 		}
-		return result.UnifiedFootprint() <= p.gpuBudget
+		if size := result.UnifiedFootprint(); (usesGPU || limit > 0) && size > limit {
+			return fmt.Errorf("estimated unified memory[%d bytes] does not fit unified memory budget[%d bytes]", size, limit)
+		}
+		return nil
 	}
 
 	if usesGPU && result.TotalVRAM > p.gpuBudget {
-		return false
+		return fmt.Errorf("estimated VRAM[%d bytes] does not fit VRAM budget[%d bytes]", result.TotalVRAM, p.gpuBudget)
 	}
 
 	ram := result.TotalSystemRAMEst
 	if !usesGPU {
 		ram += result.TotalVRAM
 	}
-	return p.ramBudget <= 0 || ram <= p.ramBudget
+	if p.ramBudget > 0 && ram > p.ramBudget {
+		return fmt.Errorf("estimated RAM[%d bytes] does not fit RAM budget[%d bytes]", ram, p.ramBudget)
+	}
+	return nil
 }
 
 func analysisDevices(devs devices.Devices, selected []string) devices.Devices {
@@ -814,25 +832,6 @@ func profileVTransposed(p profileInput) bool {
 		return *p.flashAttention == model.FlashAttentionDisabled
 	}
 	return !p.hasGPU
-}
-
-func buildReason(name string, rec RuntimeRecommendation) string {
-	var parts []string
-
-	switch name {
-	case "balanced":
-		parts = append(parts, "Good default for chat and API serving")
-	case "max_context":
-		parts = append(parts, "Maximizes context window with single slot")
-	case "max_concurrency":
-		parts = append(parts, "Maximizes concurrent requests with smaller context")
-	}
-
-	if !rec.Fits {
-		parts = append(parts, "WARNING: requested placement unavailable or exceeds memory budget")
-	}
-
-	return strings.Join(parts, "; ")
 }
 
 // =============================================================================

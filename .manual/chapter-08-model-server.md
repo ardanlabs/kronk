@@ -359,6 +359,14 @@ such as Apple Silicon share host memory. On multi-GPU systems each device's
 assigned share must fit its own budget. Free space on another GPU cannot
 cover an oversized share.
 
+Before reserving memory, the server runs AutoTune. For each dedicated GPU,
+AutoTune uses the smaller of the pool budget and the VRAM free at server
+startup. If you leave `budget-percent` at its default and let AutoTune
+choose either `context-window` or `nseq-max`, it uses at most 85% of that
+startup free VRAM. Set `budget-percent` to a positive value or set both
+model sizes to positive values to remove the extra 85% cap. Neither option
+bypasses the pool's reservation checks.
+
 Estimates include model weights, context, and runtime memory. Actual
 allocations can differ. A CUDA or ROCm load can still fail if it leaves too
 little free memory. On Metal and Vulkan, live memory checks are advisory.
