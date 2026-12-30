@@ -893,7 +893,7 @@ func initGenerationRuntime(ctx context.Context, m *Model, nSlots int, plan inter
 	// concurrency stays capped at nSlots.
 	// Sessions retain their KV state in RAM so any session can run on any free
 	// slot. Checkpoint buffers are allocated lazily on first use.
-	if m.cfg.IncrementalCache() {
+	if m.cfg.IncrementalCache() && m.cfg.IMCRAMCopy() {
 		nSessions := m.cfg.IMCSessionCapacity()
 		m.imcSessions = make([]*imcSession, nSessions)
 		m.imcSystemCaches = make([]*imcSystemCache, nSessions)

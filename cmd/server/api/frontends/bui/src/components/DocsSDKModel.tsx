@@ -483,6 +483,7 @@ export default function DocsSDKModel() {
 	PtrDraftModel                      *DraftModelConfig
 	Devices                            []string // Device names for model execution (e.g., ["CUDA0", "CUDA1"])
 	PtrFlashAttention                  *FlashAttentionType
+	PtrIMCRAMCopy                      *bool
 	PtrIMCSessionCapacity              *int
 	PtrImageBatchTokenCapacity         *int
 	PtrImageTokenBudget                *int
@@ -553,6 +554,7 @@ export default function DocsSDKModel() {
               <p className="doc-description">PtrSpeech optionally overrides speech generation limits. Nil uses speech defaults; providing it does not select or enable the speech runtime.</p>
               <p className="doc-description">Devices is a list of device names to use for model execution. When multiple devices are specified, the model is distributed across them according to the SplitMode and TensorSplit configuration. Device names can be obtained from the output of llama-bench --list-devices (e.g., "CUDA0", "CUDA1", "Metal"). When empty, the default device selection is used.</p>
               <p className="doc-description">PtrFlashAttention controls Flash Attention mode. Flash Attention reduces memory usage and speeds up attention computation, especially for large context windows. When nil, FlashAttentionAuto is used so llama.cpp can decide whether the active backend supports it. Set to FlashAttentionEnabled to force it on, or FlashAttentionDisabled to force it off.</p>
+              <p className="doc-description">IMCRAMCopy keeps portable IMC checkpoints in host RAM by default. Disable it to reuse only compatible text sequences still held by idle slots.</p>
               <p className="doc-description">IMCSessionCapacity sets the number of reusable IMC session identities. When left unset or set to 0, generation models default to NSeqMax * QueueDepth. An explicit value must be at least that large so every admitted generation request can reserve a session.</p>
               <p className="doc-description">IncrementalCache enables Incremental Message Caching (IMC) for agentic workflows. It caches all messages except the last one (which triggers generation) and extends the cache incrementally on each turn. This is ideal for agents like Cline or OpenCode where conversations grow monotonically. The cache is rebuilt from scratch when the message prefix changes (new thread).</p>
               <p className="doc-description">InsecureLogging enables logging of potentially sensitive data such as message content. This should only be enabled for debugging purposes in non-production environments.</p>
@@ -1787,6 +1789,14 @@ export default function DocsSDKModel() {
                 <code>func (cfg Config) GenerationBatchSizes(generationRowsPerSlot int, singlePhysicalBatch bool) (int, int)</code>
               </pre>
               <p className="doc-description">GenerationBatchSizes derives native batch capacities for both memory planning and runtime configuration. Requests do not change the logical generation reserve. MTP defaults to one physical batch including rollback rows unless a physical capacity is requested. A zero row count selects the configured/default MTP reserve when singlePhysicalBatch is true. Unrepresentable capacities return zero for both sizes.</p>
+            </div>
+
+            <div className="doc-section" id="method-config-imcramcopy">
+              <h4>Config.IMCRAMCopy</h4>
+              <pre className="code-block">
+                <code>func (cfg Config) IMCRAMCopy() bool</code>
+              </pre>
+              <p className="doc-description">IMCRAMCopy reports whether IMC can save portable checkpoints.</p>
             </div>
 
             <div className="doc-section" id="method-config-imcsessioncapacity">
@@ -3634,6 +3644,7 @@ export default function DocsSDKModel() {
                 <li><a href="#method-config-expertlayersongpu">Config.ExpertLayersOnGPU</a></li>
                 <li><a href="#method-config-flashattention">Config.FlashAttention</a></li>
                 <li><a href="#method-config-generationbatchsizes">Config.GenerationBatchSizes</a></li>
+                <li><a href="#method-config-imcramcopy">Config.IMCRAMCopy</a></li>
                 <li><a href="#method-config-imcsessioncapacity">Config.IMCSessionCapacity</a></li>
                 <li><a href="#method-config-imagebatchtokencapacity">Config.ImageBatchTokenCapacity</a></li>
                 <li><a href="#method-config-imagetokenbudget">Config.ImageTokenBudget</a></li>

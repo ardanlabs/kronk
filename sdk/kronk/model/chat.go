@@ -361,7 +361,7 @@ func (m *Model) prepareCacheAndPrompt(ctx context.Context, d D, object string, r
 	// IMC caches through media messages using the mtmd pipeline —
 	// images and audio remain in the KV cache across requests.
 	cachingEnabled := !params.IMCIgnore && m.cfg.IncrementalCache() &&
-		(object == ObjectChatText || (object == ObjectChatMedia && m.projFile != "" && !params.IMCReadOnly))
+		(object == ObjectChatText || (object == ObjectChatMedia && m.projFile != "" && !params.IMCReadOnly && m.cfg.IMCRAMCopy()))
 
 	if cachingEnabled {
 		actualPrompt, actualMedia, err := m.createPrompt(ctx, d)
@@ -479,7 +479,7 @@ func (m *Model) submitToBatchEngine(ctx context.Context, ch chan ChatResponse, i
 		imcSessionUseMRoPE: cache.imcSession != nil && cache.imcSession.cache.useMRoPE,
 		imcPhysicalCached:  cache.imcExpectedTokens,
 		imcSessionID:       cache.imcSessionID,
-		imcCacheHit:        reserved,
+		imcCacheHit:        reserved || len(cache.imcNewCachedTokens) > 0,
 		imcRestorePosition: cache.cacheIdx,
 
 		imcExpectation:          cache.imcExpectation,

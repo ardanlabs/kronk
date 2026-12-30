@@ -348,6 +348,7 @@ func toModelInfo(fi models.FileInfo, mi models.ModelInfo, rmc models.ModelConfig
 			MoE:                                toAppMoEConfig(rmc.MoE),
 			PtrSWAFull:                         rmc.PtrSWAFull,
 			PtrIncrementalCache:                rmc.PtrIncrementalCache,
+			PtrIMCRAMCopy:                      rmc.PtrIMCRAMCopy,
 			PtrCacheMinTokens:                  rmc.PtrCacheMinTokens,
 			RopeScaling:                        rmc.RopeScaling,
 			PtrRopeFreqBase:                    rmc.PtrRopeFreqBase,

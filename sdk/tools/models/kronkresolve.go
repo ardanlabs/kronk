@@ -488,6 +488,9 @@ func MergeModelConfig(dst *ModelConfig, src ModelConfig) {
 	if src.PtrNSeqMax != nil {
 		dst.PtrNSeqMax = src.PtrNSeqMax
 	}
+	if src.PtrIMCRAMCopy != nil {
+		dst.PtrIMCRAMCopy = src.PtrIMCRAMCopy
+	}
 	if src.PtrIMCSessionCapacity != nil {
 		dst.PtrIMCSessionCapacity = src.PtrIMCSessionCapacity
 	}

@@ -195,6 +195,7 @@ type ModelConfig struct {
 	MoE                                *MoEConfig               `json:"moe,omitempty"`
 	PtrSWAFull                         *bool                    `json:"swa-full"`
 	PtrIncrementalCache                *bool                    `json:"incremental-cache"`
+	PtrIMCRAMCopy                      *bool                    `json:"imc-ram-copy,omitempty"`
 	PtrCacheMinTokens                  *int                     `json:"cache-min-tokens"`
 	Sampling                           SamplingConfig           `json:"sampling-parameters"`
 	RopeScaling                        model.RopeScalingType    `json:"rope-scaling-type"`

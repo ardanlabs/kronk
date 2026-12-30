@@ -14,6 +14,9 @@ import (
 // imcSystemTokens renders the same system-only candidate for text and media
 // requests. Each planner must verify it against its complete stable rendering.
 func (m *Model) imcSystemTokens(ctx context.Context, stableD D) []llama.Token {
+	if !m.cfg.IMCRAMCopy() {
+		return nil
+	}
 	messages := dMessages(stableD)
 	systemMessages := 0
 	for systemMessages < len(messages) {

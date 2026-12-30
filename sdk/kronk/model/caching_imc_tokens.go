@@ -36,6 +36,15 @@ func (m *Model) processIMCTokenPlan(ctx context.Context, d D, actual, stable, sy
 	result.imcTokenPlan = true
 	result.imcTailTokens = actual
 
+	// Without a portable checkpoint the slot alone decides how much can be
+	// reused. Keep the full prompt as the fallback until it verifies a match.
+	if !m.cfg.IMCRAMCopy() && targetLen >= m.cfg.CacheMinTokens() {
+		result.imcNewCachedTokens = actual[:targetLen:targetLen]
+		result.imcSessionID = -1
+		result.imcMatchKind = "resident-only"
+		return result
+	}
+
 	if targetLen < m.cfg.CacheMinTokens() || len(m.imcSessions) == 0 {
 		m.log(ctx, "imc", "status", "plan-ready", "cache_mode", "token-v2", "session_format", "token-v2",
 			"match_kind", "rebuild", "reusable_tokens", 0, "extension_tokens", 0, "tail_tokens", len(actual),

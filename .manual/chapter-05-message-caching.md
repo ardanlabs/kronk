@@ -287,6 +287,7 @@ up to four requests and running two at a time.
 | Setting                | Default                        | Behavior                                                                                           |
 | ---------------------- | ------------------------------ | -------------------------------------------------------------------------------------------------- |
 | `incremental-cache`    | `true` for ordinary generation | Set to `false` to disable IMC for the model.                                                       |
+| `imc-ram-copy`         | `true`                         | Set to `false` to reuse only compatible text history still in an idle slot.                        |
 | `cache-min-tokens`     | `100`                          | Minimum reusable text prompt length. Zero or negative values select the default.                   |
 | `imc-session-capacity` | Admission limit                | Omit or set to `0` to use the default. A positive value must be at least `nseq-max × queue-depth`. |
 
@@ -294,6 +295,24 @@ The text minimum applies to the reusable portion of the formatted prompt,
 excluding material needed only to begin the next response. A text request
 below the minimum still runs but does not create or reuse an IMC session.
 The minimum also applies separately to system prompts and rollback points.
+
+#### Slot-only reuse
+
+For a text conversation that normally stays on one slot, keep
+`incremental-cache: true` and set `imc-ram-copy: false` under the model ID
+(`model.WithIMCRAMCopy(false)` in the SDK). This avoids copying the growing
+conversation to host RAM each turn. A slot can still hold a reasoning
+recovery point. The setting does not change where the live KV cache resides.
+
+Keep the default if conversations take turns on the same slot, even on a
+single-slot server. When no available slot can resume the prompt, Kronk
+processes it from the beginning. This can also happen if a client omits
+reasoning from the previous reply.
+
+Slot-only mode keeps no portable sessions, separate System entries or
+rollback points. Increasing `imc-session-capacity` cannot extend reuse.
+Media and `imc_readonly` requests run without cache reuse. The SDK rejects
+`WithStorage` with a configured store in this mode.
 
 #### What survives a restart
 

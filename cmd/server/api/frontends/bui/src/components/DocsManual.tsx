@@ -1328,6 +1328,11 @@ models:
                 <td>Admitted request layers: <code>1</code> allows slot occupants only; <code>2</code> adds one waiting layer</td>
               </tr>
               <tr>
+                <td><code>imc-ram-copy</code></td>
+                <td>Boolean, default <code>true</code></td>
+                <td>Save IMC checkpoints in host RAM. Set to <code>false</code> for slot-only text reuse.</td>
+              </tr>
+              <tr>
                 <td><code>imc-session-capacity</code></td>
                 <td><code>0</code> or at least <code>nseq-max × queue-depth</code></td>
                 <td>Maximum reusable conversations; defaults to the admission limit</td>
@@ -1981,6 +1986,11 @@ models:
                 <td>Set to <code>false</code> to disable IMC for the model.</td>
               </tr>
               <tr>
+                <td><code>imc-ram-copy</code></td>
+                <td><code>true</code></td>
+                <td>Set to <code>false</code> to reuse only compatible text history still in an idle slot.</td>
+              </tr>
+              <tr>
                 <td><code>cache-min-tokens</code></td>
                 <td><code>100</code></td>
                 <td>Minimum reusable text prompt length. Zero or negative values select the default.</td>
@@ -1993,6 +2003,10 @@ models:
             </tbody>
           </table>
           <p>The text minimum applies to the reusable portion of the formatted prompt, excluding material needed only to begin the next response. A text request below the minimum still runs but does not create or reuse an IMC session. The minimum also applies separately to system prompts and rollback points.</p>
+          <h4 id="slot-only-reuse">Slot-only reuse</h4>
+          <p>For a text conversation that normally stays on one slot, keep <code>incremental-cache: true</code> and set <code>imc-ram-copy: false</code> under the model ID (<code>model.WithIMCRAMCopy(false)</code> in the SDK). This avoids copying the growing conversation to host RAM each turn. A slot can still hold a reasoning recovery point. The setting does not change where the live KV cache resides.</p>
+          <p>Keep the default if conversations take turns on the same slot, even on a single-slot server. When no available slot can resume the prompt, Kronk processes it from the beginning. This can also happen if a client omits reasoning from the previous reply.</p>
+          <p>Slot-only mode keeps no portable sessions, separate System entries or rollback points. Increasing <code>imc-session-capacity</code> cannot extend reuse. Media and <code>imc_readonly</code> requests run without cache reuse. The SDK rejects <code>WithStorage</code> with a configured store in this mode.</p>
           <h4 id="what-survives-a-restart">What survives a restart</h4>
           <p>The model server keeps its built-in cache in RAM. Unloading the model or restarting the server clears that history. There is no model YAML setting for durable IMC storage.</p>
           <p>Applications that embed the SDK can supply persistent storage in addition to the working RAM cache. With a durable store, a later request can recover compatible conversation history after a model unload or process restart. Unloading a model does not delete the application's saved records. Separate System entries and rollback points remain RAM-only.</p>
