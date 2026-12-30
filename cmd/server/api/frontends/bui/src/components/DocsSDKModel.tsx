@@ -383,7 +383,7 @@ export default function DocsSDKModel() {
 	TotalRows               int
 	GenerationContributions []BatchGenerationContribution
 	Slots                   []BatchSlotSnapshot
-	RecentRequests          []BatchCompletedRequest // Last 10 successful requests, newest first.
+	RecentRequests          []BatchCompletedRequest // Last 5 successful requests, newest first.
 	SpeculativeRollbacks    map[string]uint64
 }`}</code>
               </pre>

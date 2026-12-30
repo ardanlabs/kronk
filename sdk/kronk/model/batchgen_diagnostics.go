@@ -100,7 +100,7 @@ type BatchEngineSnapshot struct {
 	TotalRows               int
 	GenerationContributions []BatchGenerationContribution
 	Slots                   []BatchSlotSnapshot
-	RecentRequests          []BatchCompletedRequest // Last 10 successful requests, newest first.
+	RecentRequests          []BatchCompletedRequest // Last 5 successful requests, newest first.
 	SpeculativeRollbacks    map[string]uint64
 }
 
@@ -121,7 +121,7 @@ func (s *slot) requestPerformance(tps float64) BatchRequestPerformance {
 
 func (e *batchEngine) recordCompletedRequest(s *slot, usage Usage, now time.Time) {
 	// Published snapshots share this immutable slice until the next completion.
-	const limit = 10
+	const limit = 5
 	recent := make([]BatchCompletedRequest, min(len(e.diagnosticRecent)+1, limit))
 	recent[0] = BatchCompletedRequest{
 		SlotID:                  s.id,
