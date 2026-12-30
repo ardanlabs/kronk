@@ -59,17 +59,32 @@ func companionBatch(input Input) int64 {
 	return DefaultNUBatch
 }
 
-// dsparkComputeMemory separates allocation-shaped host storage from unmeasured
-// graph allowances. KV uses the ordinary independent per-layer cache policy.
-func dsparkComputeMemory(input Input) ComputeMemory {
-	batch := companionBatch(input)
+// companionGraph sizes the native reservation without changing host output
+// limits. llama.cpp rounds tokens across slots. A graph that fits a trained
+// block per slot keeps every row, even with a smaller proposal limit. Larger
+// graphs slice logits and reserve the draft head separately within that limit.
+func companionGraph(input Input, trainedBlock int64) Input {
 	physical := input.NUBatch
 	if physical <= 0 {
 		physical = DefaultNUBatch
 	}
-	physical = min(physical, batch)
-	graph := input
-	graph.NUBatch = physical
+	// Only the DFlash2 loader raises the minimum to an unsplit proposal block.
+	slots := max(input.Slots, 1)
+	physical = min(max(physical, input.dflash2.BlockSize), companionBatch(input), max(input.ContextWindow, 1)*slots)
+	perSlot := (physical + slots - 1) / slots
+	input.NUBatch = perSlot * slots
+	input.OutputRows = min(input.OutputRows, physical)
+	if perSlot <= trainedBlock {
+		input.OutputRows = input.NUBatch
+	}
+	return input
+}
+
+// dsparkComputeMemory separates allocation-shaped host storage from unmeasured
+// graph allowances. KV uses the ordinary independent per-layer cache policy.
+func dsparkComputeMemory(input Input) ComputeMemory {
+	batch := companionBatch(input)
+	graph := companionGraph(input, input.dspark.BlockSize)
 	memory := llamaComputeMemory(graph)
 	width, features := input.EmbeddingLength, input.dspark.FeatureWidth
 	rows := min(input.OutputRows, batch)
@@ -101,7 +116,7 @@ func dsparkComputeMemory(input Input) ComputeMemory {
 	// scratch. Two public-vocab logits slabs are a HEURISTIC allowance, not
 	// an exact padded-row formula (the qualified pair has 201024 vs 200058
 	// rows). This covers its padded head without charging the borrowed weights.
-	memory.WorkspaceGPU += 4*physical*features + 8*physical*width + 8*physical*input.VocabularySize
+	memory.WorkspaceGPU += 4*graph.NUBatch*features + 8*graph.OutputRows*(width+input.VocabularySize)
 	if input.GPULayers == -1 {
 		memory.WorkspaceCPU += memory.WorkspaceGPU + memory.RuntimeAllowanceGPU
 		memory.WorkspaceGPU, memory.RuntimeAllowanceGPU = 0, 0

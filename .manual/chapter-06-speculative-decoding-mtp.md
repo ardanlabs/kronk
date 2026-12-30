@@ -160,11 +160,16 @@ cannot read that buffer, Kronk copies features through host memory instead.
 the server with `LLAMA_DFLASH_DEV=0` to force host copies. Unset it and
 restart the server to restore automatic selection.
 
-DFlash2 needs its own KV cache. With the default `ndraft: 3`, Kronk estimates
-up to four output rows per slot: the current token and three proposals.
-Lowering `ndraft` reduces proposal storage, but the native graph still needs
-space for a full microbatch. The estimate counts target feature storage once
-on unified memory and keeps an allowance for host fallback.
+DFlash2 and DSpark each need their own KV cache. With the default `ndraft: 3`,
+DFlash2 reserves up to four output rows per slot: the current token and three
+proposals. DSpark uses the companion's trained block size instead. The logical
+batch size limits the total number of output rows.
+
+Lowering `ndraft` can reduce DFlash2's memory estimate for logits and proposal
+selection. Small microbatches that fit a trained block per slot still need
+space for every row after rounding up to equal slot sizes. Attention and
+feature buffers still scale with the microbatch. Kronk counts target feature
+storage once on unified memory and keeps an allowance for host fallback.
 
 ### 6.4 Configuring Speculative Decoding
 
