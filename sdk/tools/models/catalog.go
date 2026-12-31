@@ -1027,7 +1027,7 @@ func (r *Resolver) discoverCompanions(ctx context.Context, entry CatalogEntry, l
 	}
 
 	if recoverMMProj {
-		if mmproj := pickF16Mmproj(proj, target); mmproj != "" {
+		if mmproj := pickMMProj(proj, target); mmproj != "" {
 			entry.MMProj = localProjName(entry.Family, mmproj, entry.Files)
 			entry.MMProjOrig = mmproj
 			entry.MMProjSize = r.companionSize(entry, entry.MMProj)

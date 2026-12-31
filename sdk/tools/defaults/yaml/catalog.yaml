@@ -107,8 +107,8 @@ models:
     file_sizes:
       - 27820099264
     mmproj: mmproj-Inkling-2-Mini-Q8_0.gguf
-    mmproj_orig: mmproj-Inkling-2-Mini-BF16.gguf
-    mmproj_size: 641805984
+    mmproj_orig: mmproj-Inkling-2-Mini-Q8_0.gguf
+    mmproj_size: 345910944
     draft:
       method: dflash2
       file: dflash2-Inkling-2-Mini-Q8_0.gguf
@@ -242,8 +242,8 @@ models:
     file_sizes:
       - 18973872288
     mmproj: mmproj-OpenJev-Q4_K_M.gguf
-    mmproj_orig: mmproj-OpenJev-BF16.gguf
-    mmproj_size: 931146112
+    mmproj_orig: mmproj-OpenJev-Q8_0.gguf
+    mmproj_size: 629247232
     draft_checked: true
     model_type: Dense
     architecture: qwen35
@@ -624,8 +624,8 @@ models:
     file_sizes:
       - 29612982336
     mmproj: mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf
-    mmproj_orig: mmproj-Muse-Glimmer-1.5-30B-BF16.gguf
-    mmproj_size: 3852786720
+    mmproj_orig: mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf
+    mmproj_size: 2055298080
     draft:
       method: dflash2
       file: dflash2-Muse-Glimmer-1.5-30B-Q8_0.gguf
