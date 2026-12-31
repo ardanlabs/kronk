@@ -320,6 +320,19 @@ models:
       max_reasoning_tokens: 8192
       max_tokens: 16384
 
+  # nseq-max: 1  ~30 GiB VRAM
+  # nseq-max: 2  ~35 GiB VRAM
+  unsloth/Muse-Glimmer-1.5-30B-UD-Q4_K_XL/AGENT:
+    nseq-max: 1
+    context-window: 262144
+    draft-model:
+      ndraft: 5
+    chat-template-kwargs:
+      reasoning_strength: low
+    sampling-parameters:
+      max_reasoning_tokens: 8192
+      max_tokens: 16384
+
   # nseq-max: 1  ~12 GiB VRAM
   # nseq-max: 2  ~15 GiB VRAM
   ornith-ai/Ornith-1.5-9B-Q4_K_M/AGENT:
