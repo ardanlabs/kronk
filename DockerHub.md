@@ -46,14 +46,15 @@ Models download automatically on first use.
 | `latest-vulkan` | Vulkan (works on AMD, Intel, NVIDIA)              | `linux/amd64`, `linux/arm64` |
 | `latest-all`    | CPU, CUDA and Vulkan                              | `linux/amd64`, `linux/arm64` |
 
-ROCm builds are paused because llama.cpp b13837 lacks an Ubuntu ROCm bundle.
+ROCm builds are paused because llama.cpp b13875 lacks an Ubuntu ROCm bundle.
 The `latest-rocm` tag may still point to an older release. Use `latest-vulkan`
 for AMD GPUs until ROCm builds resume.
 
-Standard images use Ubuntu 26.04, providing glibc 2.43 for Malina's Linux
-amd64 CPU/Vulkan bundles. This is a container userspace requirement, not a
-requirement to upgrade the host distribution. GPU images still require
-compatible host drivers. The optional Jetson build retains its L4T base.
+Standard images use Ubuntu 26.04, providing glibc 2.43 inside the container.
+On Linux amd64, `latest-cuda` and `latest-all` include Malina's CUDA 12
+image generation runtime, with Vulkan and CPU fallbacks. GPU images still
+require compatible host drivers. Malina has no Linux arm64 bundle. The
+optional Jetson build retains its L4T base.
 
 **Tag scheme:**
 

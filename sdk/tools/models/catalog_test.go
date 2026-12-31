@@ -622,20 +622,19 @@ func TestSelectFiles_Split(t *testing.T) {
 }
 
 func TestSelectFiles_MmprojFallsBackWhenNoF16(t *testing.T) {
-	// mradermacher and similar quantizers publish only quantized mmproj
-	// variants. Falling back to the highest-quality available quant lets
-	// these models work end-to-end instead of silently disabling media
-	// support.
+	// Prefer Q8 even when BF16 and Q4 are beside the model.
 	siblings := []string{
 		"Qwen-Q4_K_M.gguf",
-		"mmproj-Q8_0.gguf",
+		"mmproj-BF16.gguf",
+		"mmproj-Q4_K_M.gguf",
+		"vision/mmproj-Q8_0.gguf",
 	}
 	_, mmproj, _, ok := selectFiles(siblings, "", "Qwen-Q4_K_M")
 	if !ok {
 		t.Fatal("expected match")
 	}
-	if mmproj != "mmproj-Q8_0.gguf" {
-		t.Errorf("mmproj = %q, want mmproj-Q8_0.gguf (F16 absent — best quant fallback)", mmproj)
+	if mmproj != "vision/mmproj-Q8_0.gguf" {
+		t.Errorf("mmproj = %q, want vision/mmproj-Q8_0.gguf", mmproj)
 	}
 }
 

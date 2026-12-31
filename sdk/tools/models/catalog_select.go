@@ -63,7 +63,7 @@ func extractQuantTag(modelID string) string {
 	return tag
 }
 
-// selectFiles picks the GGUF model files (and optional F16 mmproj) that
+// selectFiles picks the GGUF model files (and optional mmproj) that
 // match a requested modelID from a list of repo-relative sibling paths.
 //
 // Matching rules:
@@ -74,9 +74,7 @@ func extractQuantTag(modelID string) string {
 //     part is returned.
 //   - No quant in input: try "<modelID>-UD-Q4_K_M" first, then
 //     "<modelID>-Q4_K_M".
-//   - mmproj: pick a sibling matching mmproj*F16*.gguf for the chosen
-//     model; preferred in this order: same directory + matching base id,
-//     same directory, any matching F16 mmproj, any F16 mmproj.
+//   - mmproj: prefer F16, then quantized projections (see pickMMProj).
 //   - draft: pick a matching MTP companion, or a matching DFlash2/DSpark
 //     companion when no MTP companion matches (see pickDraftCompanion).
 //
@@ -106,7 +104,7 @@ func selectFiles(siblings []string, repo, modelID string) (files []string, mmpro
 	}
 	sort.Strings(files)
 
-	mmproj = pickF16Mmproj(proj, target)
+	mmproj = pickMMProj(proj, target)
 	draft = pickDraftCompanion(drafts, repo, files)
 
 	return files, mmproj, draft, true
@@ -123,7 +121,7 @@ func mtpStandaloneContext(repo, modelID string) bool {
 	return repoMatchesRenameRule(repo) || modelIDCarriesRenameMarker(modelID)
 }
 
-// selectFilesByTag picks the GGUF model files (and optional F16 mmproj)
+// selectFilesByTag picks the GGUF model files (and optional mmproj)
 // from siblings whose model id (basename minus .gguf and any split
 // suffix) ends with "-<tag>" or ".<tag>" (case-insensitive). The
 // separator requirement prevents partial-tag matches — e.g. tag "Q4_K_M"
@@ -163,7 +161,7 @@ func selectFilesByTag(siblings []string, repo, tag string) (files []string, mmpr
 	}
 	sort.Strings(files)
 
-	mmproj = pickF16Mmproj(proj, target)
+	mmproj = pickMMProj(proj, target)
 	draft = pickDraftCompanion(drafts, repo, files)
 
 	return files, mmproj, draft, true
@@ -516,57 +514,25 @@ func collectSplitParts(gguf []string, target string) []string {
 	return parts
 }
 
-// pickF16Mmproj returns the best mmproj sibling for the chosen model,
-// or "" when none is suitable.
-//
-// Selection policy (in priority order):
-//
-//  1. F16 in the same directory as the model file.
-//  2. F16 anywhere in the repo.
-//  3. Highest-quality non-F16 quant (Q8, Q6, Q5, Q4, BF16, others) in the
-//     same directory as the model file.
-//  4. Highest-quality non-F16 quant anywhere in the repo.
-//
-// F16 is preferred because the projection runs at full precision in many
-// templates and quantization can degrade vision/audio embedding quality.
-// Falling back to a quantized projection is necessary because some
-// community quantizers (mradermacher etc.) only publish quantized
-// mmprojs — refusing them entirely leaves the model unable to process
-// media at all.
-func pickF16Mmproj(proj []string, target string) string {
-	if len(proj) == 0 {
-		return ""
-	}
-
+// pickMMProj prefers F16, then Q8 and lower quantizations. Use BF16 only
+// as a last resort. Prefer the model's directory within each precision.
+func pickMMProj(proj []string, target string) string {
 	tDir := dirSlash(target)
 
-	var f16, others []string
+	var best string
+	var bestScore int
 	for _, p := range proj {
-		base := path.Base(p)
-		if f16Re.MatchString(base) {
-			f16 = append(f16, p)
-			continue
+		score := mmprojQuantScore(path.Base(p))
+		if dirSlash(p) == tDir {
+			score++
 		}
-		others = append(others, p)
+
+		if best == "" || score > bestScore {
+			best, bestScore = p, score
+		}
 	}
 
-	if pick := pickBestInDir(f16, tDir); pick != "" {
-		return pick
-	}
-	if len(f16) > 0 {
-		sort.Strings(f16)
-		return f16[0]
-	}
-
-	if pick := pickBestInDir(rankNonF16(others), tDir); pick != "" {
-		return pick
-	}
-	if len(others) > 0 {
-		sorted := rankNonF16(others)
-		return sorted[0]
-	}
-
-	return ""
+	return best
 }
 
 // pickBestInDir returns the first candidate whose directory matches dir,
@@ -580,24 +546,14 @@ func pickBestInDir(candidates []string, dir string) string {
 	return ""
 }
 
-// rankNonF16 returns mmproj candidates in best-to-worst quant order.
-// Used as the fallback when no F16 projection is published.
-func rankNonF16(candidates []string) []string {
-	out := append([]string(nil), candidates...)
-	sort.SliceStable(out, func(i, j int) bool {
-		return mmprojQuantScore(path.Base(out[i])) > mmprojQuantScore(path.Base(out[j]))
-	})
-	return out
-}
-
-// mmprojQuantScore returns a higher value for higher-precision mmproj
-// quantization, so callers can rank candidates without enumerating the
-// full quant set. Unknown / unparseable quant tags get the lowest score.
+// mmprojQuantScore leaves room for a same-directory tie breaker.
 func mmprojQuantScore(base string) int {
 	b := strings.ToLower(base)
 	switch {
-	case strings.Contains(b, "bf16"):
+	case f16Re.MatchString(base):
 		return 90
+	case strings.Contains(b, "bf16"):
+		return 0
 	case strings.Contains(b, "q8"):
 		return 80
 	case strings.Contains(b, "q6"):
@@ -611,7 +567,7 @@ func mmprojQuantScore(base string) int {
 	case strings.Contains(b, "q2"):
 		return 20
 	}
-	return 0
+	return 10
 }
 
 // dirSlash returns the directory portion of a slash-separated path

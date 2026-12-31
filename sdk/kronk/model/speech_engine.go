@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/speech"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
 	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
+	"github.com/ardanlabs/kronk/sdk/tools/devices"
 	"github.com/hybridgroup/yzma/pkg/llama"
 	"github.com/hybridgroup/yzma/pkg/mtmd"
 )
@@ -178,6 +180,18 @@ func initSpeechRuntime(ctx context.Context, m *Model) (err error) {
 	switch {
 	case profile.ComputeKind == modelprofile.ComputeQwen3TTSBackbone && info.Type == mtmd.GenAudioTypeQwen3TTS:
 		engine.adapter = &speech.Qwen3TTS{}
+
+		// Vulkan's radix top-k returns candidates in arbitrary order (llama.cpp
+		// #36316). The Qwen decoder sorts before its seeded draw only for
+		// top-p < 1. Use the closest float32 below one to minimize truncation.
+		vulkan := (cfg.PtrProjOnCPU == nil || !*cfg.PtrProjOnCPU) && devices.Backend() == "vulkan"
+		if m.projDevice != 0 {
+			vulkan = devices.ClassifyDeviceType(m.projDevice) == "gpu_vulkan"
+		}
+		if vulkan {
+			input.TopP = math.Nextafter32(1, 0)
+		}
+
 	case profile.ComputeKind == modelprofile.ComputeChatterboxTurboBackbone && info.Type == mtmd.GenAudioTypeChatterbox:
 		engine.adapter = &speech.ChatterboxTurbo{}
 	case profile.ComputeKind == modelprofile.ComputeKokoroBackbone && info.Type == mtmd.GenAudioTypeKokoro:

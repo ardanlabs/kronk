@@ -1,6 +1,6 @@
 {
     "$schema": "https://opencode.ai/config.json",
-    "model": "kronk/unsloth/Muse-Glimmer-1.5-30B-Q8_0/AGENT",
+    "model": "kronk/unsloth/Muse-Glimmer-1.5-30B-UD-Q4_K_XL/AGENT",
     "providers": {
         "kronk": {
             "package": "@opencode/ai/providers/openai-compatible",
@@ -9,6 +9,23 @@
                 "baseURL": "http://127.0.0.1:11435/v1"
             },
             "models": {
+                "unsloth/Muse-Glimmer-1.5-30B-UD-Q4_K_XL/AGENT": {
+                    "name": "Muse Glimmer 1.5 30B UD-Q4_K_XL",
+                    "capabilities": {
+                        "tools": true,
+                        "input": [
+                            "text",
+                            "image"
+                        ],
+                        "output": [
+                            "text"
+                        ]
+                    },
+                    "limit": {
+                        "context": 262144,
+                        "output": 16384
+                    }
+                },
                 "unsloth/Muse-Glimmer-1.5-30B-Q8_0/AGENT": {
                     "name": "Muse Glimmer 1.5 30B Q8_0",
                     "capabilities": {

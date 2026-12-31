@@ -261,7 +261,7 @@ curl --fail http://127.0.0.1:11435/v1/liveness`}</code></pre>
 kronk --help`}</code></pre>
           <p>Use <code>kronk &lt;command&gt; --help</code> for the current command and flag reference rather than relying on copied CLI output.</p>
           <h3 id="23-container-quick-start">2.3 Container Quick Start</h3>
-          <p>Release images are published to GHCR and Docker Hub. Each image contains the Kronk executable, BUI, ffmpeg, and native llama.cpp and whisper.cpp libraries. Linux amd64 images also include stable-diffusion.cpp libraries for Malina; arm64 images do not. The tag identifies the llama.cpp backend, not a guarantee that every inference engine uses that backend: ROCm images use Vulkan for transcription, and CUDA images provide Vulkan or CPU for image generation.</p>
+          <p>Release images are published to GHCR and Docker Hub. Each image contains the Kronk executable, BUI, ffmpeg, and native llama.cpp and whisper.cpp libraries. Linux amd64 images also include stable-diffusion.cpp libraries for Malina; arm64 images do not. On amd64, <code>latest-cuda</code> and <code>latest-all</code> include Malina's CUDA 12 runtime for image generation. If the NVIDIA driver or GPU is incompatible, Malina tries Vulkan, then CPU.</p>
           <table className="flags-table">
             <thead>
               <tr>
@@ -293,7 +293,7 @@ kronk --help`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>ROCm builds are paused because llama.cpp b13837 lacks an Ubuntu ROCm bundle. The <code>latest-rocm</code> tag may still point to an older release. Use <code>latest-vulkan</code> for AMD GPUs until ROCm builds resume.</p>
+          <p>ROCm builds are paused because llama.cpp b13875 lacks an Ubuntu ROCm bundle. The <code>latest-rocm</code> tag may still point to an older release. Use <code>latest-vulkan</code> for AMD GPUs until ROCm builds resume.</p>
           <p>Versioned tags use the form <code>vX.Y.Z-&lt;variant&gt;</code>. Pin a versioned tag for a reproducible deployment; <code>latest-*</code> tags move when a release is published.</p>
           <p><strong>Local CPU container</strong></p>
           <p>This command binds the service only to the local machine and persists all state in a named volume:</p>
@@ -379,8 +379,8 @@ sudo chown -R 10001:10001 /srv/kronk`}</code></pre>
           <p>The default location is:</p>
           <pre className="code-block"><code className="language-text">{`~/.kronk/libraries/<os>/<arch>/<processor>/`}</code></pre>
           <p>Examples include <code>darwin/arm64/metal</code> and <code>linux/amd64/cuda</code>. You can install several bundles side by side. Installing one does not make it the default.</p>
-          <p>The llama.cpp b13837 release has no Linux ROCm bundle. For AMD GPUs on Linux amd64, set <code>KRONK_PROCESSOR=vulkan</code> for installation and startup or use the <code>latest-vulkan</code> container. Windows amd64 still has a ROCm bundle.</p>
-          <p>On macOS, llama.cpp b13837 provides one Apple Silicon archive for both CPU and Metal. On an Intel Mac, use the CLI with a remote Kronk server or supply a compatible local build as described below.</p>
+          <p>The llama.cpp b13875 release has no Linux ROCm bundle. For AMD GPUs on Linux amd64, set <code>KRONK_PROCESSOR=vulkan</code> for installation and startup or use the <code>latest-vulkan</code> container. Windows amd64 still has a ROCm bundle.</p>
+          <p>On macOS, llama.cpp b13875 provides one Apple Silicon archive for both CPU and Metal. On an Intel Mac, use the CLI with a remote Kronk server or supply a compatible local build as described below.</p>
           <p>Automatic selection favors a supported accelerator. CUDA 13 requires compute capability 7.5 or newer on every visible NVIDIA GPU. If any GPU is too old or <code>CUDA_VISIBLE_DEVICES</code> hides them all, Kronk prefers a supported ROCm or Vulkan runtime and otherwise selects CPU. If detection is inconclusive, Kronk retains CUDA.</p>
           <p>If the preferred accelerator bundle reports no device, the server can switch to another installed bundle of the same llama.cpp version that reports a working accelerator. It does not download alternatives or guarantee CPU fallback. Check the startup logs for the preferred and selected processors and the reason for the selection.</p>
           <p><code>KRONK_ARCH</code> and <code>KRONK_OS</code> select the bundle's target architecture and operating system. Set <code>KRONK_PROCESSOR</code> when automatic backend selection is not appropriate, such as deliberately running CPU inference on a GPU host. An explicit processor or library path disables the server's automatic runtime substitution; setting only the architecture or operating system does not.</p>
@@ -407,12 +407,12 @@ KRONK_PROCESSOR=cpu kronk server start --api-host=127.0.0.1:11435`}</code></pre>
           <p>Prefer the pinned build. <code>--upgrade</code> opts into the latest published llama.cpp build, which may be incompatible with the installed Kronk release:</p>
           <pre className="code-block"><code className="language-shell">{`kronk libs --local --upgrade`}</code></pre>
           <p>Use <code>kronk libs --help</code> for explicit version selection, cross-platform bundle installation, and removal. The compatibility matrix is kept in the repository <a href="https://github.com/ardanlabs/kronk#project-status">README</a>. Native backend environment settings and their restart requirements are covered in <a href="https://www.kronkai.com/manual#native-backend-environment-settings">Chapter 3</a>.</p>
-          <p>The 1.33.6 release candidate pins llama.cpp b13837. The b13695 bundle from Kronk 1.33.5 is incompatible with these bindings and can crash during model loading. Stop the server, install the matching bundle with the new CLI while online, then restart the server:</p>
+          <p>The 1.33.6 release candidate pins llama.cpp b13875. The b13695 bundle from Kronk 1.33.5 is incompatible with these bindings and can crash during model loading. Stop the server, install the matching bundle with the new CLI while online, then restart the server:</p>
           <pre className="code-block"><code className="language-shell">{`kronk libs --local \\
-  --version=b13837@sha256:e9f4ab8c089d9af16eac8cf9e4bdacbfac5ce3d5101c204f5f20ab4cf27277bd`}</code></pre>
+  --version=b13875@sha256:757626f3617364689dc66d4f043676d8499c603bbb9fbc29d7101850eb2ef307`}</code></pre>
           <p>Remove any conflicting <code>KRONK_LIB_VERSION</code> or automatic upgrade setting before restarting. For other Kronk releases, use their matching native version.</p>
           <h5>Remote GPUs with RPC</h5>
-          <p>If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers alongside Kronk's native runtime. b13837 uses RPC protocol 12 and cannot connect to protocol 11 servers. Use b13837 on both ends. This does not change Kronk's HTTP API or affect inference using only local CPUs/GPUs.</p>
+          <p>If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers alongside Kronk's native runtime. b13875 uses RPC protocol 12 and cannot connect to protocol 11 servers. Use b13875 on both ends. This does not change Kronk's HTTP API or affect inference using only local CPUs/GPUs.</p>
           <p>Check that your local bundle includes the RPC backend and the remote host has the RPC server. Availability varies by build. On Linux, check dependencies with <code>ldd /path/to/libggml-rpc.so</code>. On Debian/Ubuntu, install <code>libgomp1</code> for OpenMP. RDMA builds also require <code>libibverbs1</code>, <code>librdmacm1</code>, and compatible hardware, drivers, and networking. TCP-only builds do not need the RDMA packages.</p>
           <h4 id="openvino-preview-bundles">OpenVINO preview bundles</h4>
           <p>OpenVINO targets Intel CPUs, GPUs, and NPUs on Linux amd64 and Windows amd64. For AMD GPUs use ROCm or Vulkan. For NVIDIA GPUs use CUDA.</p>
@@ -436,16 +436,16 @@ kronk server start`}</code></pre>
           <p>Keep loaded GGUF files available and unchanged until you unload the model. On Linux and Windows GPUs, OpenVINO can release host memory and later read the files again. Set <code>GGML_OPENVINO_RELEASE_WEIGHTS=0</code> to retain those weights in RAM.</p>
           <p>On Linux and Windows, <code>GGML_OPENVINO_MEMORY_OPTIMIZE=1</code> can use temporary disk space during CPU or GPU model loading and compilation. Allow more free space than the model size on a writable disk. Use <code>GGML_OPENVINO_COMPILE_MEM_SPILL_DIR</code> to choose the directory or <code>GGML_OPENVINO_COMPILE_MEM_SPILL=0</code> to avoid these writes at the cost of potentially higher RAM use. Windows does not support the fractional RAM limit available on Linux 5.4 and newer.</p>
           <h5>Reusing compiled models after an upgrade</h5>
-          <p>Before starting b13837, unset <code>GGML_OPENVINO_REQUANT_KQUANT</code> if you set it to <code>q4_sym128</code> or <code>q4_sym128_all</code>. Either value now aborts startup. Remove <code>GGML_OPENVINO_DISABLE_FUSED_RECURRENCE</code> as well. OpenVINO now ignores it.</p>
+          <p>Before starting b13875, unset <code>GGML_OPENVINO_REQUANT_KQUANT</code> if you set it to <code>q4_sym128</code> or <code>q4_sym128_all</code>. Either value now aborts startup. Remove <code>GGML_OPENVINO_DISABLE_FUSED_RECURRENCE</code> as well. OpenVINO now ignores it.</p>
           <p>Set <code>GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR</code> to reuse compiled models across starts. <code>GGML_OPENVINO_CACHE_DIR</code> controls a separate plugin cache. Neither cache stores conversation history or requires clearing Kronk's IMC.</p>
-          <p>With b13837, keep the same cache directory across upgrades. OpenVINO creates a subdirectory for each combination of OpenVINO runtime and llama.cpp OpenVINO backend version. Older entries stay on disk. After an upgrade, run each workload once with <code>GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY=0</code> on CPU or GPU, or <code>GGML_OPENVINO_SELF_CONTAINED_MMAP=0</code> on NPU. For example, on an Intel NPU running Linux, stop the server and run:</p>
+          <p>With b13875, keep the same cache directory across upgrades. OpenVINO creates a subdirectory for each combination of OpenVINO runtime and llama.cpp OpenVINO backend version. Older entries stay on disk. After an upgrade, run each workload once with <code>GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY=0</code> on CPU or GPU, or <code>GGML_OPENVINO_SELF_CONTAINED_MMAP=0</code> on NPU. For example, on an Intel NPU running Linux, stop the server and run:</p>
           <pre className="code-block"><code className="language-shell">{`KRONK_PROCESSOR=openvino \\
 GGML_OPENVINO_DEVICE=NPU \\
 GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR="$HOME/.cache/kronk/openvino" \\
 GGML_OPENVINO_SELF_CONTAINED_MMAP=0 \\
 kronk server start`}</code></pre>
           <p>Keep the same model, device, context size, cache directory, and compilation settings on later starts. Once the cache is ready, you can restore cache-only mode on CPU or GPU, or set <code>GGML_OPENVINO_SELF_CONTAINED_MMAP=1</code> on NPU to reduce peak RAM use. Both modes fail if a required entry is missing. Set the corresponding variable back to <code>0</code> to rebuild.</p>
-          <p>For other device-specific settings and restrictions, see the <a href="https://github.com/ggml-org/llama.cpp/blob/b13837/docs/backend/OPENVINO.md">OpenVINO guide for b13837</a>.</p>
+          <p>For other device-specific settings and restrictions, see the <a href="https://github.com/ggml-org/llama.cpp/blob/b13875/docs/backend/OPENVINO.md">OpenVINO guide for b13875</a>.</p>
           <h4 id="bucky-and-malina-libraries">Bucky and Malina libraries</h4>
           <p>Speech-to-text and image generation use separate bundles. To install them explicitly without a running server:</p>
           <pre className="code-block"><code className="language-shell">{`kronk bucky libs --local
@@ -9283,7 +9283,7 @@ kronk malina libs --list-installs --local`}</code></pre>
               <tr>
                 <td><code>linux</code></td>
                 <td><code>amd64</code></td>
-                <td><code>cpu</code>, <code>vulkan</code>, <code>rocm</code></td>
+                <td><code>cpu</code>, <code>cuda</code>, <code>vulkan</code>, <code>rocm</code></td>
               </tr>
               <tr>
                 <td><code>windows</code></td>
@@ -9292,7 +9292,10 @@ kronk malina libs --list-installs --local`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>The macOS choices share a Metal-capable archive. Selecting <code>cpu</code> does not force CPU execution. The Linux archives target Ubuntu 24.04. Other systems need compatible system libraries, even for CPU execution. GPU builds also need compatible drivers and runtimes. There is no Linux CUDA archive in this release.</p>
+          <p>The macOS choices share a Metal-capable archive. Selecting <code>cpu</code> does not force CPU execution. On Ubuntu, use <strong>26.04 or newer</strong>. Although the Linux archives were built on Ubuntu 24.04, its glibc can crash when Malina loads GGML alongside other engines. Other Linux distributions need compatible system libraries. Vulkan needs the Vulkan loader and ROCm needs hipBLAS and hipBLASLt.</p>
+          <p>On Linux amd64, the CUDA bundle includes the CUDA 12.8 runtime and cuBLAS. Install an NVIDIA driver first. To prefer CUDA, run:</p>
+          <pre className="code-block"><code className="language-shell">{`KRONK_PROCESSOR=cuda kronk malina libs --local`}</code></pre>
+          <p>Check that the reported path ends in <code>linux/amd64/cuda</code>. Automatic selection requires <code>nvidia-smi</code> to report CUDA 12.8 or newer and compute capability 5.0 or higher for all visible GPUs. Otherwise Kronk tries Vulkan, then CPU. An explicit <code>--install</code> downloads the named bundle without testing the GPU.</p>
           <p>To install for a specific platform, supply all three values. For example:</p>
           <pre className="code-block"><code className="language-shell">{`kronk malina libs --local --install --os=darwin --arch=arm64 --processor=metal`}</code></pre>
           <p>Use <code>--remove-install</code> instead of <code>--install</code> with the same three values to remove a managed installation you no longer use.</p>
@@ -9319,8 +9322,8 @@ kronk malina libs --list-installs --local`}</code></pre>
             </tbody>
           </table>
           <p>For a server override, specify the installation directory, not its parent. An empty directory can receive a new installation. Kronk treats a nonempty directory without <code>version.json</code> as read-only. Default verification requires managed metadata. The local install command uses the data root, so check that the server actually selects the directory you installed.</p>
-          <p><strong>Upgrades and offline use.</strong> Malina v1.2.9 uses <code>master-1288-addada6</code>. Run <code>kronk malina libs --local</code> after upgrading Kronk, then restart the server. The default install replaces a different managed release, even a numerically newer one. Install the matching runtime and models before going offline. <code>--upgrade</code> and <code>--version</code> select downloads, but cannot make an incompatible release loadable. Kronk checks the recorded release and manifest digest before loading, even when file verification is disabled.</p>
-          <p>The GGML backend ABI changed from 3 to 4. If you manage your own directory, replace or rebuild the entire library set at the pinned revision, including backend libraries. Kronk cannot identify unmarked builds or update them for you. Older Metal builds can crash when running Wan S2V.</p>
+          <p><strong>Upgrades and offline use.</strong> Malina v1.3.1 uses <code>master-1352-400a530</code>. Stop the server, run <code>kronk malina libs --local</code> with the new CLI, then restart. The default install replaces a different managed release, even a numerically newer one. Install the matching runtime and models before going offline. <code>--upgrade</code> and <code>--version</code> select downloads, but cannot make an incompatible release loadable. Kronk checks the recorded release and manifest digest before loading, even when file verification is disabled.</p>
+          <p>If you manage your own directory, replace or rebuild the entire library set at the pinned revision, including GGML and its backends. Do not mix releases even if the main library loads. Kronk cannot identify or update unmarked builds. Older Metal builds can crash when running Wan S2V.</p>
           <h3 id="193-manage-model-bundles">19.3 Manage Model Bundles</h3>
           <p>The catalog lists available bundles, file counts, licenses, access restrictions and descriptions. The installed list shows sizes and local paths.</p>
           <pre className="code-block"><code className="language-shell">{`kronk malina model catalog --local
@@ -9422,7 +9425,7 @@ malina-models:
             </tbody>
           </table>
           <p>In this example a fourth request can wait up to three minutes <strong>to enter</strong> the queue. Even with <code>queue-depth: 0</code>, callers can wait for admission. The separate <code>--inference-timeout</code> (default <code>60m</code>) covers the entire POST, including waits and generation.</p>
-          <p>Download size is not a RAM or VRAM estimate. Start with one slot. The server normally retains up to ten models per backend with no idle expiry. The backends share a memory budget, but Malina can evict only its own idle models. An idle language model can still prevent an image model from loading. See <a href="https://www.kronkai.com/manual#84-model-pool-and-resource-budgets">Model Pool and Resource Budgets</a>.</p>
+          <p>Start with one slot. For each context, Kronk reserves the installed model file sizes plus 2 GiB for execution. Actual memory use depends on the request. The server normally retains up to ten models per backend with no idle expiry. The backends share a memory budget, but Malina can evict only its own idle models. An idle language model can still prevent an image model from loading. See <a href="https://www.kronkai.com/manual#84-model-pool-and-resource-budgets">Model Pool and Resource Budgets</a>.</p>
           <h3 id="195-browser-ui">19.5 Browser UI</h3>
           <ol>
             <li>Open <code>http://localhost:11435/admin/</code>. Check <strong>Malina → Libs → Manage</strong> and <strong>Malina → Models → List</strong>. Choose <strong>Pull</strong> if the model is missing.</li>
@@ -9710,6 +9713,7 @@ return model.SaveAVI("sailboat.avi", video.Frames, video.FPS, 90)`}</code></pre>
 })`}</code></pre>
           <p>On success, <code>result.Image</code> and <code>result.GenerationInfo</code> remain valid after the call. <code>malina.NewUpscaler</code> accepts ESRGAN weights only.</p>
           <p><strong>SDK loading and attention.</strong> <code>model.WithPreloadModels(true)</code> loads generic generation components during construction without sampling. It does not force GPU placement. Dedicated workflows such as AnimateDiff and ADetailer still load on execution. Batched CFG now defaults to enabled on Metal too. Use <code>model.WithBatchedCFG(false)</code> to disable it. <code>model.WithAttentionType</code> accepts <code>auto</code>, <code>flash</code>, <code>off</code> or per-module settings such as <code>auto,diffusion=sage2,vae=off</code>. Sage variants, INT8, Sol and Spark require a compatible diffusion backend. Leave the type empty to retain legacy Flash and Sage flags.</p>
+          <p>Kronk leaves segmented execution on automatic. The SDK and server do not expose native dry runs, forced segmentation or the <code>strength_as_noise_level</code> and <code>force_first_sigma</code> sampling options. For image-to-image generation, <code>Strength</code> controls the fraction of the sampling schedule to use.</p>
           <p>For direct SDK use, set <code>Steps</code> and <code>CFGScale</code> explicitly to match the table. Both Klein bundles use <code>DiffusionModelPath</code>, <code>LLMPath</code> and <code>VAEPath</code>. Supply <code>RefImages</code> for editing and leave <code>InitImage</code> unset. For Mage-Flow, set <code>DiffusionModelPath</code>, <code>LLMPath</code> and <code>VAEPath</code>. For editing, also set <code>LLMVisionPath</code> and supply <code>RefImages</code> instead of <code>InitImage</code>. For MiniT2I, set <code>DiffusionModelPath</code> and point <code>T5XXLPath</code> at FLAN-T5 Large. Leave <code>VAEPath</code> empty. Kronk does not expose embedded media metadata inspection.</p>
           <p>The server does not accept masks, multiple reference uploads, video inputs or arbitrary generation scripts. A prompt containing a path or URL does not upload an image. Use the multipart edit endpoint. For SDK-specific options, see the Malina and Malina Model references in the browser's SDK documentation. The SDK is experimental and its interface may change.</p>
           <h3 id="199-troubleshooting">19.9 Troubleshooting</h3>

@@ -2,27 +2,10 @@ package model
 
 import (
 	"math"
-	"slices"
 	"testing"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
-
-func TestTopKLogits(t *testing.T) {
-	// Ties at the threshold stay out. The second block changes the threshold
-	// twice and the partial final block contains the largest logit.
-	logits := []float32{3, 1, 0, 1, 1, 0, 0, 0, 1, 1, 2, 2, 4, 3, 0, 1, 1, 1, 5}
-	want := []llama.TokenData{{Id: 0, Logit: 3}, {Id: 1, Logit: 1}, {Id: 10, Logit: 2}, {Id: 12, Logit: 4}, {Id: 18, Logit: 5}}
-	got := topKLogits(logits, 2, nil)
-	if !slices.Equal(got, want) {
-		t.Fatalf("candidates: got %v, want %v", got, want)
-	}
-
-	logits[5] = float32(math.NaN())
-	if got := topKLogits(logits, 2, got); got != nil {
-		t.Errorf("NaN in skipped block: got %v, want native fallback", got)
-	}
-}
 
 func TestTopKSamplingMatchesNative(t *testing.T) {
 	if testing.Short() {
@@ -51,6 +34,15 @@ func TestTopKSamplingMatchesNative(t *testing.T) {
 			t.Fatalf("draw %d: got %d, err %v, want %d", i, got, err, want)
 		}
 	}
+
+	// A NaN makes yzma return an empty slice backed by the previous draw's
+	// storage. Use the full vocabulary even when the slice is non-nil.
+	logits[115] = float32(math.NaN())
+	want := llama.SamplerSample(reference, m.lctx, 0)
+	if got, err := filter.sample(chain, m.lctx, 0); err != nil || got != want {
+		t.Fatalf("NaN fallback: got %d, err %v, want %d", got, err, want)
+	}
+	logits[115] = 0
 
 	// With suppression before top-k, prefiltering raw logits would discard
 	// token 13 before the native chain could suppress token 7.

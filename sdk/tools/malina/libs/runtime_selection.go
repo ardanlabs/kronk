@@ -20,7 +20,7 @@ type detectOptions struct {
 }
 
 type runtimeProbes struct {
-	cuda   func(context.Context, string, string) bool
+	cuda   func(context.Context, string) bool
 	vulkan func(context.Context) bool
 }
 
@@ -53,7 +53,7 @@ func selectRuntime(ctx context.Context, arch string, opSys string, preferred str
 		}
 
 	case "cuda":
-		if IsSupported(arch, opSys, preferred) && probes.cuda(ctx, arch, opSys) {
+		if IsSupported(arch, opSys, preferred) && probes.cuda(ctx, opSys) {
 			return preferred, "CUDA host and driver are compatible", true
 		}
 
@@ -96,7 +96,7 @@ type cudaDevice struct {
 
 var cudaVersionRE = regexp.MustCompile(`CUDA Version:\s*([^[:space:]|]+)`)
 
-func hasCompatibleCUDA(ctx context.Context, arch string, opSys string) bool {
+func hasCompatibleCUDA(ctx context.Context, opSys string) bool {
 	pctx, cancel := context.WithTimeout(ctx, hostProbeTimeout)
 	defer cancel()
 
@@ -110,10 +110,10 @@ func hasCompatibleCUDA(ctx context.Context, arch string, opSys string) bool {
 	}
 
 	visible, filtered := os.LookupEnv("CUDA_VISIBLE_DEVICES")
-	return compatibleCUDAOutput(string(devicesOut), string(versionOut), visible, filtered, arch, opSys)
+	return compatibleCUDAOutput(string(devicesOut), string(versionOut), visible, filtered, opSys)
 }
 
-func compatibleCUDAOutput(devicesOutput string, versionOutput string, visible string, filtered bool, arch string, opSys string) bool {
+func compatibleCUDAOutput(devicesOutput string, versionOutput string, visible string, filtered bool, opSys string) bool {
 	match := cudaVersionRE.FindStringSubmatch(versionOutput)
 	if len(match) != 2 {
 		return false
@@ -122,13 +122,11 @@ func compatibleCUDAOutput(devicesOutput string, versionOutput string, visible st
 	if err != nil {
 		return false
 	}
-	minimumVersion := majorMinor{major: 12, minor: 9}
-	minimumCapability := majorMinor{major: 8, minor: 6}
+	// The Linux amd64 archive bundles CUDA 12.8 and targets SM 50 and up.
+	minimumVersion := majorMinor{major: 12, minor: 8}
+	minimumCapability := majorMinor{major: 5}
 	if opSys == "windows" {
 		minimumVersion = majorMinor{major: 12, minor: 4}
-		minimumCapability = majorMinor{major: 5, minor: 0}
-	} else if arch == "arm64" {
-		minimumCapability = majorMinor{major: 8, minor: 7}
 	}
 	if !version.atLeast(minimumVersion) {
 		return false

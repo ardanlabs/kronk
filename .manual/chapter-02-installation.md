@@ -233,9 +233,9 @@ than relying on copied CLI output.
 Release images are published to GHCR and Docker Hub. Each image contains the
 Kronk executable, BUI, ffmpeg, and native llama.cpp and whisper.cpp libraries.
 Linux amd64 images also include stable-diffusion.cpp libraries for Malina;
-arm64 images do not. The tag identifies the llama.cpp backend, not a guarantee
-that every inference engine uses that backend: ROCm images use Vulkan for
-transcription, and CUDA images provide Vulkan or CPU for image generation.
+arm64 images do not. On amd64, `latest-cuda` and `latest-all` include
+Malina's CUDA 12 runtime for image generation. If the NVIDIA driver or GPU
+is incompatible, Malina tries Vulkan, then CPU.
 
 | Tag                      | Intended hardware                              | Published platforms          |
 | ------------------------ | ---------------------------------------------- | ---------------------------- |
@@ -244,7 +244,7 @@ transcription, and CUDA images provide Vulkan or CPU for image generation.
 | `latest-vulkan`          | AMD, NVIDIA, or Intel through Vulkan           | `linux/amd64`, `linux/arm64` |
 | `latest-all`             | CPU, CUDA and Vulkan                           | `linux/amd64`, `linux/arm64` |
 
-ROCm builds are paused because llama.cpp b13837 lacks an Ubuntu ROCm bundle.
+ROCm builds are paused because llama.cpp b13875 lacks an Ubuntu ROCm bundle.
 The `latest-rocm` tag may still point to an older release. Use `latest-vulkan`
 for AMD GPUs until ROCm builds resume.
 
@@ -446,11 +446,11 @@ The default location is:
 Examples include `darwin/arm64/metal` and `linux/amd64/cuda`. You can install
 several bundles side by side. Installing one does not make it the default.
 
-The llama.cpp b13837 release has no Linux ROCm bundle. For AMD GPUs on Linux
+The llama.cpp b13875 release has no Linux ROCm bundle. For AMD GPUs on Linux
 amd64, set `KRONK_PROCESSOR=vulkan` for installation and startup or use the
 `latest-vulkan` container. Windows amd64 still has a ROCm bundle.
 
-On macOS, llama.cpp b13837 provides one Apple Silicon archive for both CPU
+On macOS, llama.cpp b13875 provides one Apple Silicon archive for both CPU
 and Metal. On an Intel Mac, use the CLI with a remote Kronk server or supply
 a compatible local build as described below.
 
@@ -547,14 +547,14 @@ installation, and removal. The compatibility matrix is kept in the repository
 environment settings and their restart requirements are covered in
 [Chapter 3](https://www.kronkai.com/manual#native-backend-environment-settings).
 
-The 1.33.6 release candidate pins llama.cpp b13837. The b13695 bundle from
+The 1.33.6 release candidate pins llama.cpp b13875. The b13695 bundle from
 Kronk 1.33.5 is incompatible with these bindings and can crash during model
 loading. Stop the server, install the matching bundle with the new CLI while
 online, then restart the server:
 
 ```shell
 kronk libs --local \
-  --version=b13837@sha256:e9f4ab8c089d9af16eac8cf9e4bdacbfac5ce3d5101c204f5f20ab4cf27277bd
+  --version=b13875@sha256:757626f3617364689dc66d4f043676d8499c603bbb9fbc29d7101850eb2ef307
 ```
 
 Remove any conflicting `KRONK_LIB_VERSION` or automatic upgrade setting before
@@ -563,8 +563,8 @@ restarting. For other Kronk releases, use their matching native version.
 ##### Remote GPUs with RPC
 
 If you use remote GPUs through llama.cpp RPC, upgrade the remote RPC servers
-alongside Kronk's native runtime. b13837 uses RPC protocol 12 and cannot connect
-to protocol 11 servers. Use b13837 on both ends. This does not change Kronk's
+alongside Kronk's native runtime. b13875 uses RPC protocol 12 and cannot connect
+to protocol 11 servers. Use b13875 on both ends. This does not change Kronk's
 HTTP API or affect inference using only local CPUs/GPUs.
 
 Check that your local bundle includes the RPC backend and the remote host has
@@ -631,7 +631,7 @@ the fractional RAM limit available on Linux 5.4 and newer.
 
 ##### Reusing compiled models after an upgrade
 
-Before starting b13837, unset `GGML_OPENVINO_REQUANT_KQUANT` if you set it
+Before starting b13875, unset `GGML_OPENVINO_REQUANT_KQUANT` if you set it
 to `q4_sym128` or `q4_sym128_all`. Either value now aborts startup. Remove
 `GGML_OPENVINO_DISABLE_FUSED_RECURRENCE` as well. OpenVINO now ignores it.
 
@@ -639,7 +639,7 @@ Set `GGML_OPENVINO_COMPILED_MODEL_CACHE_DIR` to reuse compiled models across
 starts. `GGML_OPENVINO_CACHE_DIR` controls a separate plugin cache. Neither
 cache stores conversation history or requires clearing Kronk's IMC.
 
-With b13837, keep the same cache directory across upgrades. OpenVINO creates
+With b13875, keep the same cache directory across upgrades. OpenVINO creates
 a subdirectory for each combination of OpenVINO runtime and llama.cpp
 OpenVINO backend version. Older entries stay on disk. After an upgrade,
 run each workload once with `GGML_OPENVINO_COMPILED_MODEL_CACHE_ONLY=0`
@@ -661,7 +661,7 @@ reduce peak RAM use. Both modes fail if a required entry is missing. Set the
 corresponding variable back to `0` to rebuild.
 
 For other device-specific settings and restrictions, see the
-[OpenVINO guide for b13837](https://github.com/ggml-org/llama.cpp/blob/b13837/docs/backend/OPENVINO.md).
+[OpenVINO guide for b13875](https://github.com/ggml-org/llama.cpp/blob/b13875/docs/backend/OPENVINO.md).
 
 #### Bucky and Malina libraries
 
