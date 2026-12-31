@@ -34,6 +34,7 @@ func TestSupportsTensorParallel(t *testing.T) {
 		{"unsupported JAIS architecture", "jais", false},
 		{"unsupported REFACT architecture", "refact", false},
 		{"unsupported Hy4 Flash architecture", "hy_v4_flash", false},
+		{"unsupported HY4 DFly2 architecture", "hy_v4_next_dfly", false},
 		{"unsupported RAON architecture", "raon1", false},
 		{"mixed-case Hy4 Flash architecture", "HY_V4_FLASH", false},
 	}

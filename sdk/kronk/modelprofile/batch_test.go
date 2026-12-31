@@ -21,6 +21,7 @@ func TestResolveBatchInputMixing(t *testing.T) {
 		{name: "Granite Switch uses GGUF name", architecture: "graniteswitch", want: modelprofile.BatchInputMixingUnsupported},
 		{name: "Eagle 3 excluded upstream", architecture: "eagle3", want: modelprofile.BatchInputMixingUnsupported},
 		{name: "DFlash excluded upstream", architecture: "dflash", want: modelprofile.BatchInputMixingUnsupported},
+		{name: "HY4 DFly2 excluded upstream", architecture: "hy_v4_next_dfly", want: modelprofile.BatchInputMixingUnsupported},
 		{name: "Gemma 4 assistant excluded upstream", architecture: "gemma4-assistant", want: modelprofile.BatchInputMixingUnsupported},
 		{name: "unvalidated architecture", architecture: "future-model", want: modelprofile.BatchInputMixingUnknown},
 		{name: "missing architecture", architecture: "", want: modelprofile.BatchInputMixingUnknown},
