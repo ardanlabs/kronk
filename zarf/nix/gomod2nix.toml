@@ -59,8 +59,8 @@ schema = 3
     version = "v1.15.0"
     hash = "sha256-ZbAuPKagELe3C5W5ejocTxUycwXI623ZPnKKJpYp/O4="
   [mod."github.com/ardanlabs/malina"]
-    version = "v1.3.0"
-    hash = "sha256-78R7FrNMz7ipTEvrjo5a2/xUxd/vfvJq8KfoGa+4Fmg="
+    version = "v1.3.1"
+    hash = "sha256-xhK2GrbJFY1z1+FB/oNyvcfSHEPAffV9EM+1C5n85HM="
   [mod."github.com/arl/statsviz"]
     version = "v0.8.2"
     hash = "sha256-8KmSQolXTl2aBo9bY8/dmby82ItHVHiYLRu/UNGRF8Q="

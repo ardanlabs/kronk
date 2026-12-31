@@ -101,11 +101,18 @@ Here are some of the known compatible versions:
 
 | kronk  | yzma    | llama.cpp | bucky  | whisper.cpp | malina | stable-diffusion.cpp |
 | ------ | ------- | --------- | ------ | ----------- | ------ | -------------------- |
-| 1.33.6 | v1.37.0 | b13875    | v1.1.7 | v1.9.6      | v1.2.9 | master-1288-addada6  |
+| 1.33.6 | v1.37.0 | b13875    | v1.1.7 | v1.9.6      | v1.3.1 | master-1352-400a530  |
 | 1.33.5 | 14a5981 | b13695    | v1.1.7 | v1.9.6      | v1.2.9 | master-1288-addada6  |
 | 1.33.4 | 9ad828d | b13107    | v1.1.7 | v1.9.6      | v1.2.7 | master-1218-1f84309  |
 | 1.33.3 | fb277bd | b12675    | v1.1.7 | v1.9.6      | v1.2.5 | master-1122-3b12781  |
 | 1.33.2 | 7600f25 | b12283    | v1.1.5 | v1.9.5      | v1.2.1 | master-1088-32d516c  |
+
+For Kronk 1.33.6, stop the server, run `kronk malina libs --local` with the
+new CLI and restart. Malina v1.3.1 pins
+`master-1352-400a530@sha256:ee24b751bcbb668b8b58050801a632a29bed23a40e8568b7aa20aa941f0d2ccf`.
+If you manage the libraries yourself, replace or rebuild the complete bundle.
+Mixing GGML libraries from different builds can cause ABI failures. See the
+[Malina installation guide](.manual/chapter-19-malina.md#192-install-stable-diffusion-libraries).
 
 ## Documentation and Examples
 

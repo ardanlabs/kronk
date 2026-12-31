@@ -50,8 +50,8 @@ github.com/ardanlabs/conf/v3 v3.13.0 h1:XKQXX35fFq/jencPu19xh0a6NPMT4NrpcRP/F9x7
 github.com/ardanlabs/conf/v3 v3.13.0/go.mod h1:XlL9P0quWP4m1weOVFmlezabinbZLI05niDof/+Ochk=
 github.com/ardanlabs/jinja v1.15.0 h1:ni8guV7CCFYvnneEBy+JLHBs+4gF48H1I68lEheIIVA=
 github.com/ardanlabs/jinja v1.15.0/go.mod h1:VMzH0tsq4PgTbN64PqBqqqBKZvKlhkrxHVagcB5Tj8g=
-github.com/ardanlabs/malina v1.3.0 h1:AU20/gmAtXPF/QZSD5POR2aHOJFEifHF3TWttq0vQVo=
-github.com/ardanlabs/malina v1.3.0/go.mod h1:f6PbrlpIuiAUYWqAyBJQRq1XtVVRl8y/eHGTupBzrVI=
+github.com/ardanlabs/malina v1.3.1 h1:kcMghbsCDPI0PkwK8iNbtWDfoAU+SHjFGevqyNFZ6bY=
+github.com/ardanlabs/malina v1.3.1/go.mod h1:RE7SrI6svz7YPrYB9FxCsyGqT2TOzJ5eGfsWz5UBFeM=
 github.com/arl/statsviz v0.8.2 h1:sceiee7nGyPCEFq3y25krycRqwefBJbC5xnNZjSfLiE=
 github.com/arl/statsviz v0.8.2/go.mod h1:z3rQqviSGmoVkR/09Z7ygIwWlE/1Rdslvw3azST/4rQ=
 github.com/atotto/clipboard v0.1.4 h1:EH0zSVneZPSuFR11BlR9YppQTVDbh5+16AmcJi4g1z4=

@@ -93,6 +93,7 @@ func TestDownloadReplacesIncompatibleManagedVersion(t *testing.T) {
 		"master-1171-f93d45b@sha256:8f7564514af5151ba20a04693ef3b375db9b4fdaa5a8ed4be026c200df1dadf9",
 		"master-1218-1f84309@sha256:d3e0c33435481a453881c2825e7797429603a005d42152a12ab014c33e13aa28",
 		"master-1254-25168e5@sha256:882fbc09f316fc462d89ffba0e363154014b3681f5864a40653eb5c032464fa0",
+		"master-1288-addada6@sha256:4b770134c949541f7347c6ac8564c67281ef66fb7f5f62cedc930e782e5db4a0",
 		"master-9999-fffffff",
 	} {
 		t.Run(installed, func(t *testing.T) {
@@ -189,6 +190,29 @@ func TestExplicitRuntimeSelection(t *testing.T) {
 	}
 	if got := lib.Processor(); got != "rocm" {
 		t.Errorf("Processor(): got %q, want rocm", got)
+	}
+}
+
+func TestLinuxCUDASelection(t *testing.T) {
+	for _, tt := range []struct {
+		version    string
+		capability string
+		want       string
+	}{
+		{"12.8", "5.0", "cuda"},
+		{"12.7", "8.6", "vulkan"},
+		{"12.8", "3.7", "vulkan"},
+	} {
+		probes := runtimeProbes{
+			cuda: func(_ context.Context, opSys string) bool {
+				return compatibleCUDAOutput("0, GPU-123, "+tt.capability, "CUDA Version: "+tt.version, "", false, opSys)
+			},
+			vulkan: func(context.Context) bool { return true },
+		}
+		got, _, _ := selectRuntime(t.Context(), "amd64", "linux", "cuda", probes)
+		if got != tt.want {
+			t.Errorf("CUDA %s, compute %s: got %q, want %q", tt.version, tt.capability, got, tt.want)
+		}
 	}
 }
 

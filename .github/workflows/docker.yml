@@ -226,14 +226,13 @@ jobs:
             [all]="cpu cuda cuda13 vulkan"
           )
 
-          # Malina publishes Linux amd64 cpu/vulkan/rocm bundles only.
-          # CUDA falls back to Vulkan or CPU; include both offline choices.
+          # Include Malina's offline fallbacks when the preferred GPU is unavailable.
           # The fetcher skips downloads on unsupported arm64 targets.
           declare -A MALINA_PROCESSORS=(
             [cpu]="cpu"
-            [cuda]="vulkan cpu"
+            [cuda]="cuda vulkan cpu"
             [vulkan]="vulkan cpu"
-            [all]="cpu vulkan"
+            [all]="cpu cuda vulkan"
           )
 
           # -------------------------------------------------------------------

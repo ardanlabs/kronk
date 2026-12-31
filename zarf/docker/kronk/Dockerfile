@@ -95,8 +95,8 @@
 #   :jetson  → LLAMA=cuda                 BUCKY=cuda     (local build only; not published)
 #   :all     → LLAMA=cpu cuda vulkan      BUCKY=cpu cuda cuda13 vulkan
 #
-# Malina bundles are amd64-only: cpu uses cpu, cuda/vulkan use
-# "vulkan cpu", rocm uses rocm, and all uses "cpu vulkan".
+# Malina bundles are amd64-only. CUDA images include Vulkan and CPU
+# fallbacks, and Vulkan images include the CPU fallback.
 # Set MALINA_PROCESSORS accordingly; the fetcher skips arm64.
 #
 # Default (all backends bundled, both arches):
@@ -105,7 +105,7 @@
 #       --platform linux/amd64,linux/arm64 \
 #       --build-arg LLAMA_PROCESSORS="cpu cuda vulkan" \
 #       --build-arg BUCKY_PROCESSORS="cpu cuda cuda13 vulkan" \
-#       --build-arg MALINA_PROCESSORS="cpu vulkan" \
+#       --build-arg MALINA_PROCESSORS="cpu cuda vulkan" \
 #       -f zarf/docker/kronk/Dockerfile \
 #       -t ghcr.io/ardanlabs/kronk:latest \
 #       -t ghcr.io/ardanlabs/kronk:all \
@@ -127,7 +127,7 @@
 #       --platform linux/amd64,linux/arm64 \
 #       --build-arg LLAMA_PROCESSORS="cuda" \
 #       --build-arg BUCKY_PROCESSORS="cuda cuda13" \
-#       --build-arg MALINA_PROCESSORS="vulkan cpu" \
+#       --build-arg MALINA_PROCESSORS="cuda vulkan cpu" \
 #       -t ghcr.io/ardanlabs/kronk:cuda \
 #       -f zarf/docker/kronk/Dockerfile .
 #
@@ -455,8 +455,8 @@ ARG BUCKY_PROCESSORS="cpu cuda cuda13 vulkan"
 ARG BUCKY_VERSION=""
 
 # Space-separated stable-diffusion.cpp backends. Linux bundles are amd64
-# only and publish cpu / vulkan / rocm, but no cuda bundle.
-ARG MALINA_PROCESSORS="cpu vulkan"
+# only. The CUDA 12 bundle includes its own runtime and cuBLAS.
+ARG MALINA_PROCESSORS="cpu cuda vulkan"
 
 # Empty string uses Malina's baked-in defaultVersion, matching startup.
 ARG MALINA_VERSION=""
@@ -1045,7 +1045,7 @@ COPY --from=malina-libs-fetcher /kronk/malina-libraries /kronk/malina-libraries
 
 # Check every Malina backend, including CPU/Vulkan's glibc requirements and
 # ROCm's independently versioned HIP runtime. Missing symbol versions must fail
-# the build, not only surface when a user first loads a model.
+# the build. Only the NVIDIA driver is supplied at container startup.
 RUN set -eux; \
     if [ "${TARGETARCH}" = "amd64" ]; then \
         for processor in ${MALINA_PROCESSORS}; do \
@@ -1055,6 +1055,9 @@ RUN set -eux; \
                 if ! linkage="$(LD_LIBRARY_PATH="${bundle}:${LD_LIBRARY_PATH:-}" ldd "${library}" 2>&1)"; then \
                     echo "Unable to check Malina ${library}: ${linkage}" >&2; \
                     exit 1; \
+                fi; \
+                if [ "${processor}" = cuda ]; then \
+                    linkage="$(printf '%s\n' "${linkage}" | sed '/^[[:space:]]*libcuda\.so\.1 => not found$/d')"; \
                 fi; \
                 if printf '%s\n' "${linkage}" | grep -q 'not found'; then \
                     echo "Runtime does not satisfy Malina ${library}: ${linkage}" >&2; \

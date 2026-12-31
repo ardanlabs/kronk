@@ -63,14 +63,27 @@ The default directory is `~/.kronk/malina-libraries/<os>/<arch>/<processor>/`.
 | Operating system | Architecture | Processors                         |
 | ---------------- | ------------ | ---------------------------------- |
 | `darwin` (macOS) | `arm64`      | `cpu`, `metal`                     |
-| `linux`          | `amd64`      | `cpu`, `vulkan`, `rocm`            |
+| `linux`          | `amd64`      | `cpu`, `cuda`, `vulkan`, `rocm`    |
 | `windows`        | `amd64`      | `cpu`, `cuda`, `vulkan`, `rocm`    |
 
 The macOS choices share a Metal-capable archive. Selecting `cpu` does not
-force CPU execution. The Linux archives target Ubuntu 24.04. Other systems
-need compatible system libraries, even for CPU execution. GPU builds also
-need compatible drivers and runtimes. There is no Linux CUDA archive in
-this release.
+force CPU execution. On Ubuntu, use **26.04 or newer**. Although the Linux
+archives were built on Ubuntu 24.04, its glibc can crash when Malina loads
+GGML alongside other engines. Other Linux distributions need compatible
+system libraries. Vulkan needs the Vulkan loader and ROCm needs hipBLAS
+and hipBLASLt.
+
+On Linux amd64, the CUDA bundle includes the CUDA 12.8 runtime and cuBLAS.
+Install an NVIDIA driver first. To prefer CUDA, run:
+
+```shell
+KRONK_PROCESSOR=cuda kronk malina libs --local
+```
+
+Check that the reported path ends in `linux/amd64/cuda`. Automatic selection
+requires `nvidia-smi` to report CUDA 12.8 or newer and compute capability
+5.0 or higher for all visible GPUs. Otherwise Kronk tries Vulkan, then CPU.
+An explicit `--install` downloads the named bundle without testing the GPU.
 
 To install for a specific platform, supply all three values. For example:
 
@@ -93,18 +106,18 @@ directory without `version.json` as read-only. Default verification requires
 managed metadata. The local install command uses the data root, so check
 that the server actually selects the directory you installed.
 
-**Upgrades and offline use.** Malina v1.2.9 uses `master-1288-addada6`.
-Run `kronk malina libs --local` after upgrading Kronk, then restart the
-server. The default install replaces a different managed release, even a
+**Upgrades and offline use.** Malina v1.3.1 uses `master-1352-400a530`.
+Stop the server, run `kronk malina libs --local` with the new CLI, then
+restart. The default install replaces a different managed release, even a
 numerically newer one. Install the matching runtime and models before going
 offline. `--upgrade` and `--version` select downloads, but cannot make an
 incompatible release loadable. Kronk checks the recorded release and manifest
 digest before loading, even when file verification is disabled.
 
-The GGML backend ABI changed from 3 to 4. If you manage your own directory,
-replace or rebuild the entire library set at the pinned revision, including
-backend libraries. Kronk cannot identify unmarked builds or update them for
-you. Older Metal builds can crash when running Wan S2V.
+If you manage your own directory, replace or rebuild the entire library set
+at the pinned revision, including GGML and its backends. Do not mix releases
+even if the main library loads. Kronk cannot identify or update unmarked
+builds. Older Metal builds can crash when running Wan S2V.
 
 ### 19.3 Manage Model Bundles
 
@@ -186,8 +199,9 @@ the queue. Even with `queue-depth: 0`, callers can wait for admission.
 The separate `--inference-timeout` (default `60m`) covers the entire POST,
 including waits and generation.
 
-Download size is not a RAM or VRAM estimate. Start with one slot. The
-server normally retains up to ten models per backend with no idle expiry.
+Start with one slot. For each context, Kronk reserves the installed model
+file sizes plus 2 GiB for execution. Actual memory use depends on the request.
+The server normally retains up to ten models per backend with no idle expiry.
 The backends share a memory budget, but Malina can evict only its own idle
 models. An idle language model can still prevent an image model from loading.
 See [Model Pool and Resource Budgets](https://www.kronkai.com/manual#84-model-pool-and-resource-budgets).
@@ -450,6 +464,11 @@ accepts `auto`, `flash`, `off` or per-module settings such as
 `auto,diffusion=sage2,vae=off`. Sage variants, INT8, Sol and Spark require a
 compatible diffusion backend. Leave the type empty to retain legacy Flash
 and Sage flags.
+
+Kronk leaves segmented execution on automatic. The SDK and server do not
+expose native dry runs, forced segmentation or the `strength_as_noise_level`
+and `force_first_sigma` sampling options. For image-to-image generation,
+`Strength` controls the fraction of the sampling schedule to use.
 
 For direct SDK use, set `Steps` and `CFGScale` explicitly to match the table.
 Both Klein bundles use `DiffusionModelPath`, `LLMPath` and `VAEPath`. Supply

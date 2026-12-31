@@ -233,9 +233,9 @@ than relying on copied CLI output.
 Release images are published to GHCR and Docker Hub. Each image contains the
 Kronk executable, BUI, ffmpeg, and native llama.cpp and whisper.cpp libraries.
 Linux amd64 images also include stable-diffusion.cpp libraries for Malina;
-arm64 images do not. The tag identifies the llama.cpp backend, not a guarantee
-that every inference engine uses that backend: ROCm images use Vulkan for
-transcription, and CUDA images provide Vulkan or CPU for image generation.
+arm64 images do not. On amd64, `latest-cuda` and `latest-all` include
+Malina's CUDA 12 runtime for image generation. If the NVIDIA driver or GPU
+is incompatible, Malina tries Vulkan, then CPU.
 
 | Tag                      | Intended hardware                              | Published platforms          |
 | ------------------------ | ---------------------------------------------- | ---------------------------- |

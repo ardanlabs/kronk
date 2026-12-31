@@ -261,7 +261,7 @@ curl --fail http://127.0.0.1:11435/v1/liveness`}</code></pre>
 kronk --help`}</code></pre>
           <p>Use <code>kronk &lt;command&gt; --help</code> for the current command and flag reference rather than relying on copied CLI output.</p>
           <h3 id="23-container-quick-start">2.3 Container Quick Start</h3>
-          <p>Release images are published to GHCR and Docker Hub. Each image contains the Kronk executable, BUI, ffmpeg, and native llama.cpp and whisper.cpp libraries. Linux amd64 images also include stable-diffusion.cpp libraries for Malina; arm64 images do not. The tag identifies the llama.cpp backend, not a guarantee that every inference engine uses that backend: ROCm images use Vulkan for transcription, and CUDA images provide Vulkan or CPU for image generation.</p>
+          <p>Release images are published to GHCR and Docker Hub. Each image contains the Kronk executable, BUI, ffmpeg, and native llama.cpp and whisper.cpp libraries. Linux amd64 images also include stable-diffusion.cpp libraries for Malina; arm64 images do not. On amd64, <code>latest-cuda</code> and <code>latest-all</code> include Malina's CUDA 12 runtime for image generation. If the NVIDIA driver or GPU is incompatible, Malina tries Vulkan, then CPU.</p>
           <table className="flags-table">
             <thead>
               <tr>
@@ -9283,7 +9283,7 @@ kronk malina libs --list-installs --local`}</code></pre>
               <tr>
                 <td><code>linux</code></td>
                 <td><code>amd64</code></td>
-                <td><code>cpu</code>, <code>vulkan</code>, <code>rocm</code></td>
+                <td><code>cpu</code>, <code>cuda</code>, <code>vulkan</code>, <code>rocm</code></td>
               </tr>
               <tr>
                 <td><code>windows</code></td>
@@ -9292,7 +9292,10 @@ kronk malina libs --list-installs --local`}</code></pre>
               </tr>
             </tbody>
           </table>
-          <p>The macOS choices share a Metal-capable archive. Selecting <code>cpu</code> does not force CPU execution. The Linux archives target Ubuntu 24.04. Other systems need compatible system libraries, even for CPU execution. GPU builds also need compatible drivers and runtimes. There is no Linux CUDA archive in this release.</p>
+          <p>The macOS choices share a Metal-capable archive. Selecting <code>cpu</code> does not force CPU execution. On Ubuntu, use <strong>26.04 or newer</strong>. Although the Linux archives were built on Ubuntu 24.04, its glibc can crash when Malina loads GGML alongside other engines. Other Linux distributions need compatible system libraries. Vulkan needs the Vulkan loader and ROCm needs hipBLAS and hipBLASLt.</p>
+          <p>On Linux amd64, the CUDA bundle includes the CUDA 12.8 runtime and cuBLAS. Install an NVIDIA driver first. To prefer CUDA, run:</p>
+          <pre className="code-block"><code className="language-shell">{`KRONK_PROCESSOR=cuda kronk malina libs --local`}</code></pre>
+          <p>Check that the reported path ends in <code>linux/amd64/cuda</code>. Automatic selection requires <code>nvidia-smi</code> to report CUDA 12.8 or newer and compute capability 5.0 or higher for all visible GPUs. Otherwise Kronk tries Vulkan, then CPU. An explicit <code>--install</code> downloads the named bundle without testing the GPU.</p>
           <p>To install for a specific platform, supply all three values. For example:</p>
           <pre className="code-block"><code className="language-shell">{`kronk malina libs --local --install --os=darwin --arch=arm64 --processor=metal`}</code></pre>
           <p>Use <code>--remove-install</code> instead of <code>--install</code> with the same three values to remove a managed installation you no longer use.</p>
@@ -9319,8 +9322,8 @@ kronk malina libs --list-installs --local`}</code></pre>
             </tbody>
           </table>
           <p>For a server override, specify the installation directory, not its parent. An empty directory can receive a new installation. Kronk treats a nonempty directory without <code>version.json</code> as read-only. Default verification requires managed metadata. The local install command uses the data root, so check that the server actually selects the directory you installed.</p>
-          <p><strong>Upgrades and offline use.</strong> Malina v1.2.9 uses <code>master-1288-addada6</code>. Run <code>kronk malina libs --local</code> after upgrading Kronk, then restart the server. The default install replaces a different managed release, even a numerically newer one. Install the matching runtime and models before going offline. <code>--upgrade</code> and <code>--version</code> select downloads, but cannot make an incompatible release loadable. Kronk checks the recorded release and manifest digest before loading, even when file verification is disabled.</p>
-          <p>The GGML backend ABI changed from 3 to 4. If you manage your own directory, replace or rebuild the entire library set at the pinned revision, including backend libraries. Kronk cannot identify unmarked builds or update them for you. Older Metal builds can crash when running Wan S2V.</p>
+          <p><strong>Upgrades and offline use.</strong> Malina v1.3.1 uses <code>master-1352-400a530</code>. Stop the server, run <code>kronk malina libs --local</code> with the new CLI, then restart. The default install replaces a different managed release, even a numerically newer one. Install the matching runtime and models before going offline. <code>--upgrade</code> and <code>--version</code> select downloads, but cannot make an incompatible release loadable. Kronk checks the recorded release and manifest digest before loading, even when file verification is disabled.</p>
+          <p>If you manage your own directory, replace or rebuild the entire library set at the pinned revision, including GGML and its backends. Do not mix releases even if the main library loads. Kronk cannot identify or update unmarked builds. Older Metal builds can crash when running Wan S2V.</p>
           <h3 id="193-manage-model-bundles">19.3 Manage Model Bundles</h3>
           <p>The catalog lists available bundles, file counts, licenses, access restrictions and descriptions. The installed list shows sizes and local paths.</p>
           <pre className="code-block"><code className="language-shell">{`kronk malina model catalog --local
@@ -9422,7 +9425,7 @@ malina-models:
             </tbody>
           </table>
           <p>In this example a fourth request can wait up to three minutes <strong>to enter</strong> the queue. Even with <code>queue-depth: 0</code>, callers can wait for admission. The separate <code>--inference-timeout</code> (default <code>60m</code>) covers the entire POST, including waits and generation.</p>
-          <p>Download size is not a RAM or VRAM estimate. Start with one slot. The server normally retains up to ten models per backend with no idle expiry. The backends share a memory budget, but Malina can evict only its own idle models. An idle language model can still prevent an image model from loading. See <a href="https://www.kronkai.com/manual#84-model-pool-and-resource-budgets">Model Pool and Resource Budgets</a>.</p>
+          <p>Start with one slot. For each context, Kronk reserves the installed model file sizes plus 2 GiB for execution. Actual memory use depends on the request. The server normally retains up to ten models per backend with no idle expiry. The backends share a memory budget, but Malina can evict only its own idle models. An idle language model can still prevent an image model from loading. See <a href="https://www.kronkai.com/manual#84-model-pool-and-resource-budgets">Model Pool and Resource Budgets</a>.</p>
           <h3 id="195-browser-ui">19.5 Browser UI</h3>
           <ol>
             <li>Open <code>http://localhost:11435/admin/</code>. Check <strong>Malina → Libs → Manage</strong> and <strong>Malina → Models → List</strong>. Choose <strong>Pull</strong> if the model is missing.</li>
@@ -9710,6 +9713,7 @@ return model.SaveAVI("sailboat.avi", video.Frames, video.FPS, 90)`}</code></pre>
 })`}</code></pre>
           <p>On success, <code>result.Image</code> and <code>result.GenerationInfo</code> remain valid after the call. <code>malina.NewUpscaler</code> accepts ESRGAN weights only.</p>
           <p><strong>SDK loading and attention.</strong> <code>model.WithPreloadModels(true)</code> loads generic generation components during construction without sampling. It does not force GPU placement. Dedicated workflows such as AnimateDiff and ADetailer still load on execution. Batched CFG now defaults to enabled on Metal too. Use <code>model.WithBatchedCFG(false)</code> to disable it. <code>model.WithAttentionType</code> accepts <code>auto</code>, <code>flash</code>, <code>off</code> or per-module settings such as <code>auto,diffusion=sage2,vae=off</code>. Sage variants, INT8, Sol and Spark require a compatible diffusion backend. Leave the type empty to retain legacy Flash and Sage flags.</p>
+          <p>Kronk leaves segmented execution on automatic. The SDK and server do not expose native dry runs, forced segmentation or the <code>strength_as_noise_level</code> and <code>force_first_sigma</code> sampling options. For image-to-image generation, <code>Strength</code> controls the fraction of the sampling schedule to use.</p>
           <p>For direct SDK use, set <code>Steps</code> and <code>CFGScale</code> explicitly to match the table. Both Klein bundles use <code>DiffusionModelPath</code>, <code>LLMPath</code> and <code>VAEPath</code>. Supply <code>RefImages</code> for editing and leave <code>InitImage</code> unset. For Mage-Flow, set <code>DiffusionModelPath</code>, <code>LLMPath</code> and <code>VAEPath</code>. For editing, also set <code>LLMVisionPath</code> and supply <code>RefImages</code> instead of <code>InitImage</code>. For MiniT2I, set <code>DiffusionModelPath</code> and point <code>T5XXLPath</code> at FLAN-T5 Large. Leave <code>VAEPath</code> empty. Kronk does not expose embedded media metadata inspection.</p>
           <p>The server does not accept masks, multiple reference uploads, video inputs or arbitrary generation scripts. A prompt containing a path or URL does not upload an image. Use the multipart edit endpoint. For SDK-specific options, see the Malina and Malina Model references in the browser's SDK documentation. The SDK is experimental and its interface may change.</p>
           <h3 id="199-troubleshooting">19.9 Troubleshooting</h3>

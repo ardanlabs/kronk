@@ -55,6 +55,8 @@ const (
 // FlashAttentionMode and ConvDirectMode select native on/off/auto policies,
 // optionally per module (for example, "auto,te=off"). Empty selects automatic
 // behavior while honoring legacy true attention flags; use "off" to disable.
+// Segmented execution is automatic. Contexts generate media, not dry-run
+// memory estimates.
 type Config struct {
 	ModelPath                   string
 	ClipLPath                   string
@@ -375,6 +377,7 @@ func validateConfig(cfg Config) error {
 // edge preprocessing; use NewCannyParams to enable it for a control image.
 // RefImages supplies reference conditioning for instruction-based editing,
 // distinct from InitImage's img2img starting latent and Strength.
+// Strength selects a fraction of the sampling schedule for InitImage.
 // For Mage-Flow Edit Turbo set Config.LLMVisionPath, supply at least one
 // reference, and use dimensions divisible by 16, 4 steps and CFG scale 1.
 // For distilled FLUX.2 Klein 4B use 4 steps and CFG scale 1; supply RefImages

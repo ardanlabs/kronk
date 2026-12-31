@@ -2,9 +2,8 @@
 // model contexts.
 package vram
 
-// RuntimeOverhead is the conservative transient VRAM reserve for one native
-// stable-diffusion context. It matches stable-diffusion.cpp's largest pre-load
-// auto-fit reserve: 2 GiB for diffusion and text-conditioning execution.
+// RuntimeOverhead is Kronk's fixed execution reserve per context. It matches
+// stable-diffusion.cpp's fallback for unmeasured diffusion and text encoders.
 const RuntimeOverhead int64 = 2 << 30
 
 // Config contains the parameters for VRAM calculation that are not derived
@@ -27,10 +26,9 @@ type Result struct {
 	TotalVRAM    int64
 }
 
-// Calculate computes the conservative peak VRAM requirement for a Malina
-// handle. Each native context owns a complete copy of the model weights and
-// its transient execution buffers, so both are multiplied by the context
-// count.
+// Calculate estimates the reservation before loading a Malina handle. Each
+// context is charged for the model and execution buffers. This is not a
+// measurement of peak memory for a particular generation request.
 func Calculate(input Input) Result {
 	contexts := input.Contexts
 	if contexts <= 0 {
