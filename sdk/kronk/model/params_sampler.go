@@ -52,7 +52,7 @@ func (m *Model) toSampler(ctx context.Context, p Params, seeds samplingSeeds) (l
 
 	// Raw logits can only be filtered when top-k is first in the chain.
 	var filter topKPrefilter
-	if order == 0 && p.TopK > 0 && p.TopK <= maxPrefilterK {
+	if order == 0 && p.TopK > 0 && p.TopK <= llama.MaxTopKLogits {
 		if n := llama.VocabNTokens(m.vocab); p.TopK < n {
 			filter = topKPrefilter{k: int(p.TopK), nVocab: int(n)}
 		}
