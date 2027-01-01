@@ -417,7 +417,7 @@ type transcribeFunc func(samples []float32, firstWindow bool, prompt []whisper.T
 
 type resetReq struct {
 	cfg  ResetConfig
-	done chan struct{}
+	done chan error
 }
 
 // Stream is a long-lived transcription session. It borrows one
@@ -721,7 +721,8 @@ func (s *Stream) Reset(ctx context.Context, opts ...ResetOption) error {
 		opt(&rc)
 	}
 
-	done := make(chan struct{})
+	// The worker must be able to reply even if the caller cancels.
+	done := make(chan error, 1)
 
 	select {
 	case <-s.doneC:
@@ -740,10 +741,11 @@ func (s *Stream) Reset(ctx context.Context, opts ...ResetOption) error {
 	}
 
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("reset: %w: %w", ErrStreamStopped, err)
+		}
 		return nil
-	case <-s.doneC:
-		return fmt.Errorf("reset: %w", ErrStreamStopped)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -781,12 +783,12 @@ func (s *Stream) run() {
 
 		case rr := <-s.resetC:
 			s.drainInput()
-			if err := s.doReset(rr.cfg); err != nil {
-				close(rr.done)
+			err := s.doReset(rr.cfg)
+			rr.done <- err
+			if err != nil {
 				s.emitEvent(Event{Kind: EventError, Err: err})
 				return
 			}
-			close(rr.done)
 
 		case <-heartbeat.C:
 			if err := s.process(); err != nil {

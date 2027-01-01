@@ -419,6 +419,27 @@ func TestStream_CommitOnVADSilence(t *testing.T) {
 // =============================================================================
 // Reset
 
+func TestStream_ResetFlushError(t *testing.T) {
+	fd := &fakeDecoder{err: errors.New("decode failed")}
+	cfg := StreamConfig{PartialEveryMs: -1, DisableVAD: true, EmitResetEvent: true}.withDefaults()
+	s := newStream(cfg, fd.decode, func() {})
+	defer s.Close()
+
+	if err := s.Feed(t.Context(), tone(500, 0.5)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reset(t.Context()); !errors.Is(err, ErrStreamStopped) || !errors.Is(err, fd.err) {
+		t.Errorf("Reset: got %v, want %v and %v", err, ErrStreamStopped, fd.err)
+	}
+
+	if ev := <-s.Events(); ev.Kind != EventError || !errors.Is(ev.Err, fd.err) {
+		t.Fatalf("got %v, want EventError with %v", ev, fd.err)
+	}
+	if ev, ok := <-s.Events(); ok {
+		t.Fatalf("got %v after EventError, want closed channel", ev)
+	}
+}
+
 func TestStream_ResetClearsBufferAndEmitsEvent(t *testing.T) {
 	evs := resetWithQueuedAudio(t)
 	if len(evs) != 2 || evs[0].Kind != EventFinal || evs[0].EndMs != 500 || evs[1].Kind != EventReset {
