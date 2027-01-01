@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/applog"
+	"github.com/ardanlabs/kronk/sdk/kronk/internal/drain"
 	"github.com/ardanlabs/kronk/sdk/kronk/observ/metrics"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
@@ -28,9 +29,12 @@ type batchSeqJob struct {
 	next        int
 	outputs     [][]float32
 	resultCh    chan batchSeqResult
-	once        sync.Once
 	queuedAt    time.Time
 	started     bool
+
+	mu        sync.Mutex
+	completed bool
+	active    *atomic.Int32
 }
 
 func newBatchSeqJob(ctx context.Context, items []batchSeqItem, outputWidth int) *batchSeqJob {
@@ -45,9 +49,17 @@ func newBatchSeqJob(ctx context.Context, items []batchSeqItem, outputWidth int) 
 }
 
 func (j *batchSeqJob) complete(outputs [][]float32, err error) {
-	j.once.Do(func() {
-		j.resultCh <- batchSeqResult{outputs: outputs, err: err}
-	})
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	if j.completed {
+		return
+	}
+	j.completed = true
+	if j.active != nil {
+		j.active.Add(-1)
+	}
+	j.resultCh <- batchSeqResult{outputs: outputs, err: err}
 }
 
 type batchSeqEvaluateFunc func(schedule batchSeqSchedule) (outputs [][]float32, fatal bool, err error)
@@ -257,6 +269,14 @@ func (e *batchSeqEngine) run(ctx context.Context, items []batchSeqItem, outputWi
 	case result := <-job.resultCh:
 		return result.outputs, result.err
 	case <-ctx.Done():
+		// Keep the handle busy until the owner retires this job, even if
+		// cancellation wins the race with delivery of the result.
+		job.mu.Lock()
+		if active, ok := ctx.Value(drain.ActiveStreamsKey{}).(*atomic.Int32); ok && !job.completed {
+			active.Add(1)
+			job.active = active
+		}
+		job.mu.Unlock()
 		return nil, ctx.Err()
 	case <-e.doneCh:
 		select {

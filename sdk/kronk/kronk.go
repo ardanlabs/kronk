@@ -174,7 +174,9 @@ func (krn *Kronk) ModelID() string {
 	return krn.modelInfo.ID
 }
 
-// ActiveStreams returns the number of active streams.
+// ActiveStreams counts requests using or waiting for the model. Cancelled
+// embedding and reranking requests remain active until the batch engine
+// finishes their work.
 func (krn *Kronk) ActiveStreams() int {
 	return int(krn.activeStreams.Load())
 }

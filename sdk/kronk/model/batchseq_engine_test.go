@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/applog"
+	"github.com/ardanlabs/kronk/sdk/kronk/internal/drain"
 	"github.com/hybridgroup/yzma/pkg/llama"
 )
 
@@ -690,7 +691,9 @@ func TestBatchSeqUnloadRetry(t *testing.T) {
 	})
 	m := Model{batchSeq: e, log: applog.DiscardLogger, modelInfo: ModelInfo{IsEmbedModel: true}}
 	e.start()
+	var active atomic.Int32
 	ctx, cancel := context.WithCancel(t.Context())
+	ctx = context.WithValue(ctx, drain.ActiveStreamsKey{}, &active)
 	result := make(chan error, 1)
 	go func() {
 		_, err := e.run(ctx, []batchSeqItem{{tokens: []llama.Token{1}}}, 1)
@@ -700,6 +703,9 @@ func TestBatchSeqUnloadRetry(t *testing.T) {
 	cancel()
 	if err := <-result; !errors.Is(err, context.Canceled) {
 		t.Errorf("request: got %v, want canceled", err)
+	}
+	if got := active.Load(); got != 1 {
+		t.Errorf("after caller returned: got %d active, want 1", got)
 	}
 	expired, stop := context.WithTimeout(t.Context(), 0)
 	defer stop()
@@ -712,6 +718,9 @@ func TestBatchSeqUnloadRetry(t *testing.T) {
 	close(release)
 	if err := m.Unload(t.Context()); err != nil || !e.batchFreed.Load() || m.batchSeq != nil {
 		t.Errorf("retry: got %v, want completed cleanup", err)
+	}
+	if got := active.Load(); got != 0 {
+		t.Errorf("after batch finished: got %d active, want 0", got)
 	}
 }
 
