@@ -320,8 +320,10 @@ against the individual inputs, including cancellation of one participant.
 
 One owner goroutine evaluates sequence batches on one context. Copy pooled
 outputs before the next evaluation. A cancelled caller can return while the
-owner is still running. If unload times out, retry with a fresh context;
-do not free the native batch or reopen admission in the meantime.
+owner is still running. Release admission when the caller returns, but keep
+the request in `ActiveStreams()` until the owner finishes with it. If engine
+shutdown times out, retry with a fresh context; do not free the native batch
+or reopen admission in the meantime.
 Check token IDs against the vocabulary's special-token policy independently
 of batch comparisons. A native failure may terminate the process, so catching
 a decode error and retrying is not a safe compatibility test.

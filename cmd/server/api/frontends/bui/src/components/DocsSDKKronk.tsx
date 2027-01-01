@@ -341,7 +341,7 @@ export default function DocsSDKKronk() {
               <pre className="code-block">
                 <code>func (krn *Kronk) ActiveStreams() int</code>
               </pre>
-              <p className="doc-description">ActiveStreams returns the number of active streams.</p>
+              <p className="doc-description">ActiveStreams counts requests using or waiting for the model. Cancelled embedding and reranking requests remain active until the batch engine finishes their work.</p>
             </div>
 
             <div className="doc-section" id="method-kronk-batchenginesnapshot">

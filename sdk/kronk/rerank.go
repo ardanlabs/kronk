@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/ardanlabs/kronk/sdk/kronk/internal/drain"
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
 )
 
@@ -30,6 +31,7 @@ func (krn *Kronk) Rerank(ctx context.Context, d model.D) (model.RerankResponse, 
 	}
 
 	f := func(m *model.Model) (model.RerankResponse, error) {
+		ctx := context.WithValue(ctx, drain.ActiveStreamsKey{}, &krn.activeStreams)
 		return m.Rerank(ctx, d)
 	}
 
