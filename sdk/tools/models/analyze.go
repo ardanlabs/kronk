@@ -312,12 +312,15 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 	// -------------------------------------------------------------------------
 	// Build profiles.
 	profileInput := profileInput{
+		profile:             profile,
+		metadata:            md,
 		weightLoading:       runtimeCfg.VRAMWeightLoading(devs),
 		lazyTable:           info.lazyTable,
 		architecture:        profile.Architecture,
 		noPersistentCache:   profile.NoPersistentCache,
 		decisionExecution:   modelprofile.DecisionContractFor(profile.Decision.Type).Execution,
 		computeKind:         profile.ComputeKind,
+		pleConvKernel:       profile.PLEConvKernel,
 		attention:           profile.Attention,
 		vocabSize:           vocabSize,
 		headCount:           headCount,
@@ -367,6 +370,10 @@ func analyzeModelWithConfigAndBudget(info ModelInfo, devs devices.Devices, cfg M
 			profileInput.computeBackend = backend
 			break
 		}
+	}
+	archInput := vram.Input{ComputeBackend: profileInput.computeBackend}
+	if err := archInput.ApplyArchitectureMetadata(profile, md); err != nil {
+		return Analysis{}, fmt.Errorf("model-analysis: %w", err)
 	}
 	balanced := buildProfile("balanced", profileInput, 0, 0)
 	maxCtx := buildProfile("max_context", profileInput, 1, 0)
@@ -425,10 +432,13 @@ func normalizeAnalysisConfig(cfg ModelConfig, trainingCtx int64) ModelConfig {
 // Profile building
 
 type profileInput struct {
+	profile             modelprofile.Profile
+	metadata            map[string]string
 	weightLoading       vram.WeightLoading
 	lazyTable           vram.LazyTable
 	architecture        string
 	computeKind         modelprofile.ComputeKind
+	pleConvKernel       int64
 	attention           gguf.AttentionFacts
 	computeBackend      string
 	vocabSize           int64
@@ -770,6 +780,7 @@ func calculateProfile(p profileInput, contextWindow, slots int64) vram.Result {
 		IndexerHeads:                p.attention.IndexerHeads,
 		LayerEmbeddingLength:        p.attention.LayerEmbeddingLength,
 		LayerEmbeddingRows:          p.attention.LayerEmbeddingRows,
+		PLEConvKernel:               p.pleConvKernel,
 		ComputeBackend:              p.computeBackend,
 		VocabularySize:              p.vocabSize,
 		HeadCount:                   p.headCount,
@@ -824,6 +835,7 @@ func calculateProfile(p profileInput, contextWindow, slots int64) vram.Result {
 	if plainGeneration || p.decisionExecution.Batch != modelprofile.DecisionBatchContext {
 		input.ApplyDecisionBatch(p.decisionExecution)
 	}
+	_ = input.ApplyArchitectureMetadata(p.profile, p.metadata)
 	return vram.Calculate(input)
 }
 
