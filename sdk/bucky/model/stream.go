@@ -780,6 +780,7 @@ func (s *Stream) run() {
 			s.buf = append(s.buf, samples...)
 
 		case rr := <-s.resetC:
+			s.drainInput()
 			if err := s.doReset(rr.cfg); err != nil {
 				close(rr.done)
 				s.emitEvent(Event{Kind: EventError, Err: err})
