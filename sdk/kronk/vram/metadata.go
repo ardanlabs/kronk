@@ -342,12 +342,11 @@ func (input *Input) applyGenerationRows() {
 	}
 }
 
-// configureArchitectureInput wires estimator-owned preparation without another
-// architecture registry. Companion checks remain ordered and independent.
-func configureArchitectureInput(input *Input, profile modelprofile.Profile, metadata map[string]string, tensors []gguf.TensorInfo) error {
+// ApplyArchitectureMetadata populates estimator-owned architecture fields from
+// a resolved profile and GGUF metadata so callers constructing Input directly
+// stay in sync with FromBytes and FromFiles.
+func (input *Input) ApplyArchitectureMetadata(profile modelprofile.Profile, metadata map[string]string) error {
 	switch profile.ComputeKind {
-	case modelprofile.ComputeQwen3TTSBackbone:
-		configureQwen3TTS(input, tensors)
 	case modelprofile.ComputeKokoroBackbone:
 		configureKokoro(input, profile)
 	case modelprofile.ComputeTinyVocaBackbone:
@@ -355,9 +354,19 @@ func configureArchitectureInput(input *Input, profile modelprofile.Profile, meta
 	case modelprofile.ComputeClefOmni:
 		configureClefOmni(input, profile, metadata)
 	case modelprofile.ComputeNemoChonk:
-		if err := configureNemoChonk(input, profile, metadata); err != nil {
-			return err
-		}
+		return configureNemoChonk(input, profile, metadata)
+	}
+	return nil
+}
+
+// configureArchitectureInput wires estimator-owned preparation without another
+// architecture registry. Companion checks remain ordered and independent.
+func configureArchitectureInput(input *Input, profile modelprofile.Profile, metadata map[string]string, tensors []gguf.TensorInfo) error {
+	if profile.ComputeKind == modelprofile.ComputeQwen3TTSBackbone {
+		configureQwen3TTS(input, tensors)
+	}
+	if err := input.ApplyArchitectureMetadata(profile, metadata); err != nil {
+		return err
 	}
 	if input.Speech != nil && (input.VocabularySize <= 0 || input.EmbeddingLength <= 0) {
 		return fmt.Errorf("speech requires vocabulary and embedding dimensions")

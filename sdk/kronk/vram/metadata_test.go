@@ -1,6 +1,11 @@
 package vram
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile"
+	"github.com/ardanlabs/kronk/sdk/kronk/modelprofile/arch"
+)
 
 func TestDecisionExecutionBatches(t *testing.T) {
 	for _, tt := range []struct {
@@ -116,4 +121,51 @@ func TestDecisionExecutionEstimateScope(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestApplyArchitectureMetadata(t *testing.T) {
+	t.Run("zero profile and nil metadata", func(t *testing.T) {
+		var in Input
+		if err := in.ApplyArchitectureMetadata(modelprofile.Profile{}, nil); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if in.clefOmniExpertFFNLength != 0 || in.nemoChonkFFNBytes != 0 || in.NoPersistentCache {
+			t.Errorf("zero profile mutated input: %+v", in)
+		}
+	})
+
+	t.Run("clef-omni and kokoro and tinyvoca", func(t *testing.T) {
+		md := map[string]string{
+			"general.architecture":  "clef-omni",
+			"clef-omni.block_count": "2", "clef-omni.embedding_length": "256",
+			"clef-omni.attention.head_count": "8", "clef-omni.attention.head_count_kv": "4",
+			"clef-omni.expert_count": "128", "clef-omni.expert_used_count": "8",
+			"clef-omni.feed_forward_length": "8192", "clef-omni.expert_feed_forward_length": "1024",
+		}
+		var clefIn Input
+		if err := clefIn.ApplyArchitectureMetadata(arch.Resolve(md), md); err != nil {
+			t.Fatalf("clef-omni: %v", err)
+		}
+		if clefIn.clefOmniExpertFFNLength != 1024 {
+			t.Errorf("clefOmniExpertFFNLength: got %d, want 1024", clefIn.clefOmniExpertFFNLength)
+		}
+
+		var kokoroIn Input
+		kokoroProfile := modelprofile.Profile{ComputeKind: modelprofile.ComputeKokoroBackbone, Dimensions: modelprofile.Dimensions{FeedForwardLength: 2048}}
+		if err := kokoroIn.ApplyArchitectureMetadata(kokoroProfile, nil); err != nil {
+			t.Fatalf("kokoro: %v", err)
+		}
+		if !kokoroIn.NoPersistentCache || kokoroIn.kokoro.FFNLength != 2048 {
+			t.Errorf("kokoro: got noCache=%t ffn=%d, want true/2048", kokoroIn.NoPersistentCache, kokoroIn.kokoro.FFNLength)
+		}
+
+		var tvIn Input
+		tvProfile := modelprofile.Profile{ComputeKind: modelprofile.ComputeTinyVocaBackbone, Dimensions: modelprofile.Dimensions{FeedForwardLength: 1024}}
+		if err := tvIn.ApplyArchitectureMetadata(tvProfile, nil); err != nil {
+			t.Fatalf("tinyvoca: %v", err)
+		}
+		if !tvIn.NoPersistentCache || tvIn.tinyVoca.FFNLength != 1024 {
+			t.Errorf("tinyvoca: got noCache=%t ffn=%d, want true/1024", tvIn.NoPersistentCache, tvIn.tinyVoca.FFNLength)
+		}
+	})
 }
