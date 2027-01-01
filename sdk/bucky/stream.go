@@ -19,9 +19,16 @@ func (b *Bucky) NewStream(ctx context.Context, opts ...model.StreamOption) (*mod
 		return nil, fmt.Errorf("new-stream: %w", err)
 	}
 
-	s, err := m.NewStream(ctx, b.releaseModel, opts...)
+	// Startup can fail or panic before the stream owns the permit.
+	var s *model.Stream
+	defer func() {
+		if s == nil {
+			b.releaseModel()
+		}
+	}()
+
+	s, err = m.NewStream(ctx, b.releaseModel, opts...)
 	if err != nil {
-		b.releaseModel()
 		return nil, fmt.Errorf("new-stream: %w", err)
 	}
 

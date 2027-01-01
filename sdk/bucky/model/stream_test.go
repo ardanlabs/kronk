@@ -302,6 +302,38 @@ func TestStream_FinalFlushOnClose(t *testing.T) {
 	}
 }
 
+func TestStream_FeedDuringFinalFlush(t *testing.T) {
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	decode := func([]float32, bool, []whisper.Token) (Transcription, []whisper.Token, error) {
+		close(started)
+		<-resume
+		return Transcription{}, nil, nil
+	}
+	cfg := StreamConfig{PartialEveryMs: -1, DisableVAD: true}.withDefaults()
+	s := newStream(cfg, decode, func() {})
+	chunk := tone(20, 0.5)
+	if err := s.Feed(t.Context(), chunk); err != nil {
+		t.Fatal(err)
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	<-started
+
+	// Once the final decode starts, the worker cannot consume another batch.
+	for range 32 {
+		if err := s.Feed(t.Context(), chunk); err == nil {
+			t.Error("Feed accepted audio during final flush")
+			break
+		}
+	}
+	close(resume)
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // =============================================================================
 // Emission paths
 
@@ -419,7 +451,43 @@ func TestStream_CommitOnVADSilence(t *testing.T) {
 // =============================================================================
 // Reset
 
+func TestStream_ResetFlushError(t *testing.T) {
+	fd := &fakeDecoder{err: errors.New("decode failed")}
+	cfg := StreamConfig{PartialEveryMs: -1, DisableVAD: true, EmitResetEvent: true}.withDefaults()
+	s := newStream(cfg, fd.decode, func() {})
+	defer s.Close()
+
+	if err := s.Feed(t.Context(), tone(500, 0.5)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Reset(t.Context()); !errors.Is(err, ErrStreamStopped) || !errors.Is(err, fd.err) {
+		t.Errorf("Reset: got %v, want %v and %v", err, ErrStreamStopped, fd.err)
+	}
+
+	if ev := <-s.Events(); ev.Kind != EventError || !errors.Is(ev.Err, fd.err) {
+		t.Fatalf("got %v, want EventError with %v", ev, fd.err)
+	}
+	if ev, ok := <-s.Events(); ok {
+		t.Fatalf("got %v after EventError, want closed channel", ev)
+	}
+}
+
 func TestStream_ResetClearsBufferAndEmitsEvent(t *testing.T) {
+	evs := resetWithQueuedAudio(t)
+	if len(evs) != 2 || evs[0].Kind != EventFinal || evs[0].EndMs != 500 || evs[1].Kind != EventReset {
+		t.Fatalf("got %v, want a 500 ms Final followed by Reset", evs)
+	}
+}
+
+func TestStream_ResetNoFlush(t *testing.T) {
+	evs := resetWithQueuedAudio(t, WithFlushPending(false))
+	if len(evs) != 1 || evs[0].Kind != EventReset {
+		t.Fatalf("got %v, want only Reset", evs)
+	}
+}
+
+func resetWithQueuedAudio(t *testing.T, opts ...ResetOption) []Event {
+	t.Helper()
 	fd := &fakeDecoder{text: "before"}
 	cfg := StreamConfig{
 		PartialEveryMs: -1,
@@ -430,73 +498,25 @@ func TestStream_ResetClearsBufferAndEmitsEvent(t *testing.T) {
 	}.withDefaults()
 
 	s := newStream(cfg, fd.decode, func() {})
-	defer s.Close()
 	c := newCollector(s)
 
-	if err := s.Feed(context.Background(), tone(500, 0.5)); err != nil {
-		t.Fatalf("Feed: %v", err)
-	}
-	// Let the worker pull the fed audio into its buffer.
-	time.Sleep(200 * time.Millisecond)
-
-	// Default reset flushes pending audio (one Final) then EventReset.
-	if err := s.Reset(context.Background()); err != nil {
-		t.Fatalf("Reset: %v", err)
-	}
-
-	c.waitFor(t, func(evs []Event) bool {
-		return countKind(evs, EventReset) == 1
-	})
-
-	evs := c.snapshot()
-	if countKind(evs, EventFinal) != 1 {
-		t.Fatalf("Final before reset: got %d, want 1; events=%v", countKind(evs, EventFinal), evs)
-	}
-	// Reset event must come after the flush Final.
-	lastFinal, resetIdx := -1, -1
-	for i, ev := range evs {
-		switch ev.Kind {
-		case EventFinal:
-			lastFinal = i
-		case EventReset:
-			resetIdx = i
+	// Feed a burst and reset immediately, while batches can still be queued.
+	chunk := tone(10, 0.5)
+	for range 50 {
+		if err := s.Feed(t.Context(), chunk); err != nil {
+			t.Fatalf("Feed: %v", err)
 		}
 	}
-	if resetIdx < lastFinal {
-		t.Fatalf("EventReset (%d) emitted before flush Final (%d)", resetIdx, lastFinal)
-	}
-}
-
-func TestStream_ResetNoFlush(t *testing.T) {
-	fd := &fakeDecoder{text: "x"}
-	cfg := StreamConfig{
-		PartialEveryMs: -1,
-		CommitEveryMs:  100000,
-		MaxUtteranceMs: 100000,
-		DisableVAD:     true,
-		EmitResetEvent: true,
-	}.withDefaults()
-
-	s := newStream(cfg, fd.decode, func() {})
-	defer s.Close()
-	c := newCollector(s)
-
-	if err := s.Feed(context.Background(), tone(500, 0.5)); err != nil {
-		t.Fatalf("Feed: %v", err)
-	}
-	time.Sleep(200 * time.Millisecond)
-
-	if err := s.Reset(context.Background(), WithFlushPending(false)); err != nil {
+	if err := s.Reset(t.Context(), opts...); err != nil {
 		t.Fatalf("Reset: %v", err)
 	}
 
-	c.waitFor(t, func(evs []Event) bool {
-		return countKind(evs, EventReset) == 1
-	})
-
-	if got := c.count(EventFinal); got != 0 {
-		t.Fatalf("Final with FlushPending(false): got %d, want 0", got)
+	// Close flushes any audio that crossed the reset boundary.
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
 	}
+	<-c.doneC
+	return c.snapshot()
 }
 
 // =============================================================================

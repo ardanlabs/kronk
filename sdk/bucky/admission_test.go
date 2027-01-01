@@ -4,10 +4,40 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ardanlabs/kronk/sdk/bucky/model"
 )
+
+func TestAdmissionDuringUnload(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := Bucky{
+			cfg:         model.NewConfig(model.WithAdmissionTimeout(time.Millisecond)),
+			admissionCh: make(chan struct{}, 1),
+		}
+		ctx := t.Context()
+		if _, err := b.acquireModel(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer b.releaseModel()
+
+		done := make(chan error, 1)
+		go func() { done <- b.Unload(ctx) }()
+		synctest.Wait()
+
+		if _, err := b.NewStream(ctx); !errors.Is(err, ErrModelUnavailable) {
+			t.Fatalf("during unload: got %v, want ErrModelUnavailable", err)
+		}
+		if err := <-done; !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("unload: got %v, want context deadline exceeded", err)
+		}
+		// Admission is open again, but the original call still holds the permit.
+		if _, err := b.NewStream(ctx); !errors.Is(err, ErrAdmissionTimeout) {
+			t.Fatalf("after unload timeout: got %v, want ErrAdmissionTimeout", err)
+		}
+	})
+}
 
 func TestAcquireModelCallerCancellation(t *testing.T) {
 	b := Bucky{

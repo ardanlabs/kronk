@@ -271,6 +271,34 @@ func Test_StreamReset(t *testing.T) {
 	})
 }
 
+func Test_StreamStartupPanic(t *testing.T) {
+	cfg := testlib.CfgTinyEn()
+	cfg.NSeqMax = 1
+	cfg.AdmissionTimeout = time.Second
+	testlib.WithWhisper(t, cfg, func(t *testing.T, w *bucky.Bucky) {
+		const want = "stream option panic"
+		func() {
+			defer func() {
+				if got := recover(); got != want {
+					t.Fatalf("panic: got %v, want %q", got, want)
+				}
+			}()
+			w.NewStream(t.Context(), func(*model.StreamConfig) { panic(want) })
+		}()
+
+		if got := w.ActiveStreams(); got != 0 {
+			t.Fatalf("ActiveStreams after panic: got %d, want 0", got)
+		}
+		s, err := w.NewStream(t.Context())
+		if err != nil {
+			t.Fatalf("NewStream after panic: %v", err)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // Test_StreamUnloadDrain confirms an open stream blocks Unload exactly
 // like an in-flight Transcribe: Unload must wait until the stream is
 // closed before returning. This test owns its own handle (rather than

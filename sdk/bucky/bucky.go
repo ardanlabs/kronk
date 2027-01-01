@@ -18,6 +18,9 @@ const Version = kronk.Version
 // permit within the configured admission timeout.
 var ErrAdmissionTimeout = kronk.ErrAdmissionTimeout
 
+// ErrModelUnavailable indicates that the handle is unloading or has been unloaded.
+var ErrModelUnavailable = kronk.ErrModelUnavailable
+
 // =============================================================================
 
 // Bucky provides a concurrently safe API for using whisper.cpp. Each Bucky
@@ -95,8 +98,9 @@ func (b *Bucky) SystemInfo() map[string]string {
 	return model.SystemInfo()
 }
 
-// Unload will close down the loaded model. You should call this only
-// when you are completely done using Bucky.
+// Unload rejects new requests with ErrModelUnavailable, waits for active
+// requests to finish and releases the model. If the wait times out or is
+// canceled, the handle accepts requests again.
 func (b *Bucky) Unload(ctx context.Context) error {
 	if _, exists := ctx.Deadline(); !exists {
 		var cancel context.CancelFunc
@@ -106,29 +110,25 @@ func (b *Bucky) Unload(ctx context.Context) error {
 
 	// -------------------------------------------------------------------------
 
-	err := func() error {
-		b.shutdown.Lock()
-		defer b.shutdown.Unlock()
+	b.shutdown.Lock()
+	if b.shutdownFlag {
+		b.shutdown.Unlock()
+		return fmt.Errorf("unload: already unloaded or unloading")
+	}
+	b.shutdownFlag = true
+	b.shutdown.Unlock()
 
-		if b.shutdownFlag {
-			return fmt.Errorf("unload: already unloaded")
+	for b.activeStreams.Load() > 0 {
+		select {
+		case <-ctx.Done():
+			active := b.activeStreams.Load()
+			b.shutdown.Lock()
+			b.shutdownFlag = false
+			b.shutdown.Unlock()
+			return fmt.Errorf("unload: cannot unload, too many active-streams[%d]: %w", active, ctx.Err())
+
+		case <-time.After(100 * time.Millisecond):
 		}
-
-		for b.activeStreams.Load() > 0 {
-			select {
-			case <-ctx.Done():
-				return fmt.Errorf("unload: cannot unload, too many active-streams[%d]: %w", b.activeStreams.Load(), ctx.Err())
-
-			case <-time.After(100 * time.Millisecond):
-			}
-		}
-
-		b.shutdownFlag = true
-		return nil
-	}()
-
-	if err != nil {
-		return err
 	}
 
 	// -------------------------------------------------------------------------

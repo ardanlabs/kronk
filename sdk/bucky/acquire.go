@@ -14,7 +14,7 @@ func (b *Bucky) acquireModel(ctx context.Context) (*model.Model, error) {
 		defer b.shutdown.Unlock()
 
 		if b.shutdownFlag {
-			return fmt.Errorf("acquire-model: whisper has been unloaded")
+			return fmt.Errorf("acquire-model: %w", ErrModelUnavailable)
 		}
 
 		b.activeStreams.Add(1)
