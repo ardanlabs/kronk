@@ -1,6 +1,7 @@
 package model_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ardanlabs/kronk/sdk/kronk/model"
@@ -23,6 +24,26 @@ func TestIMCSlotOnly(t *testing.T) {
 	bench.chat(t, model.D{"messages": model.Messages(model.TextMessage(model.RoleUser, "Hello")), "max_tokens": 1, "imc_ignore": true})
 	if got := bench.chat(t, req).PromptTokensDetails.CachedTokens; got != 0 {
 		t.Errorf("after displacement reused %d tokens, want 0", got)
+	}
+}
+
+func TestIMCSlotOnlyAlternatingConversations(t *testing.T) {
+	bench := newIMCBenchmark(t, false, model.WithIMCRAMCopy(false), model.WithNSeqMax(2), model.WithIMCSessionCapacity(2))
+	system := model.TextMessage(model.RoleSystem, "Answer in one word.")
+	a := model.Messages(system, model.TextMessage(model.RoleUser, strings.Repeat(" river", 256)))
+	b := model.Messages(system, model.TextMessage(model.RoleUser, strings.Repeat(" stone", 256)))
+	req := model.D{"max_tokens": 1, "temperature": 0.0, "enable_thinking": false, "messages": a}
+	bench.chat(t, req)
+	if got := bench.chat(t, req).PromptTokensDetails.CachedTokens; got < 256 {
+		t.Fatalf("repeat with an empty slot reused %d tokens, want the original input", got)
+	}
+	req["messages"] = b
+	bench.chat(t, req)
+	for _, history := range [][]model.D{a, b} {
+		req["messages"] = model.Messages(history, model.TextMessage(model.RoleAssistant, "OK"), model.TextMessage(model.RoleUser, "Again?"))
+		if got := bench.chat(t, req).PromptTokensDetails.CachedTokens; got < 256 {
+			t.Errorf("follow-up reused %d tokens, want the original input", got)
+		}
 	}
 }
 

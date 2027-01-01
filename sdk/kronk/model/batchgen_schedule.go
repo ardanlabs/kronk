@@ -149,6 +149,7 @@ assign:
 func (e *batchEngine) selectIdleSlot(job *chatJob) *slot {
 	var first, empty, continuation, reusable *slot
 	var bestPrefix int
+	slotOnly := !e.model.cfg.IMCRAMCopy()
 	overlap := int(job.imcRestorePosition)
 	for _, s := range e.slots {
 		if !e.slotAvailable(s) {
@@ -163,9 +164,18 @@ func (e *batchEngine) selectIdleSlot(job *chatJob) *slot {
 		if match.position > bestPrefix {
 			reusable, bestPrefix = s, match.position
 		}
+		if slotOnly && match.position >= s.resident.stableTokens && match.position > overlap {
+			continuation, overlap = s, match.position
+		}
 		if job.imcRestorePosition > 0 && s.resident.sessionID == job.imcSessionID && match.commonPrefix > overlap {
 			continuation, overlap = s, match.commonPrefix
 		}
+	}
+
+	// Without a RAM copy, preserve the only copy of a conversation unless
+	// the new prompt matches its entire stable input or every slot is used.
+	if slotOnly && empty != nil {
+		return cmp.Or(continuation, empty)
 	}
 	return cmp.Or(reusable, continuation, empty, first)
 }
