@@ -332,6 +332,13 @@ func (e *batchEngine) consumeVocabEOG(s *slot, consumer VocabEOGConsumer, marker
 
 func (e *batchEngine) processStopPieces(s *slot, pieces []stopPiece) decodedPieceOutcome {
 	for i, piece := range pieces {
+		// Earlier pieces can open a channel. Decide whether the cut prefix
+		// belongs to framing only after those pieces have been classified.
+		if piece.cutSpecial != "" {
+			if sm, ok := s.stateMachine.(*builtinTokenStateMachine); ok && sm.isFramingToken(piece.cutSpecial) {
+				piece.content = ""
+			}
+		}
 		logprobIndex := appendStopPieceLogprobs(s, piece)
 		outcome := e.processDecodedPiece(s, piece, logprobIndex, true)
 		if outcome.parserEOG {

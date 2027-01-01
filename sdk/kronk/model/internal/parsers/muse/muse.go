@@ -10,6 +10,8 @@ import (
 	"github.com/ardanlabs/kronk/sdk/kronk/model/internal/parsers"
 )
 
+const invalidRecipientChars = " \t\r\n<>\""
+
 type parser struct{}
 
 // New recognizes Muse Glimmer by architecture or its recipient and tool protocol.
@@ -58,7 +60,7 @@ func (parser) ToolCallWithSchema(_ context.Context, _ applog.Logger, buf string,
 	for {
 		header, body, ok := strings.Cut(rest, message)
 		name, valid := strings.CutPrefix(header, start+"assistant to=")
-		if !ok || !valid || name == "" || strings.ContainsAny(name, " \t\r\n<>\"") {
+		if !ok || !valid || name == "" || strings.ContainsAny(name, invalidRecipientChars) {
 			return fail("muse: invalid tool recipient")
 		}
 		rest = body

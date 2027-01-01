@@ -3,6 +3,7 @@ package model
 type stopPiece struct {
 	content           string
 	special           bool
+	cutSpecial        string // Original special token when a stop kept only its prefix.
 	logprob           *ContentLogprob
 	utf8Logprobs      []*ContentLogprob
 	provisionalReason bool
@@ -100,6 +101,9 @@ func (g *stopGate) takeBefore(offset int, truncate bool) []stopPiece {
 		case end <= offset:
 			keepAt = i + 1
 		case consumed < offset && truncate:
+			if piece.special {
+				piece.cutSpecial = piece.content
+			}
 			piece.content = piece.content[:offset-consumed]
 			piece.special = false
 			piece.logprob = nil

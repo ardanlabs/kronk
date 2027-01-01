@@ -55,6 +55,53 @@ func TestVocabEOGAfterPendingStop(t *testing.T) {
 	}
 }
 
+func TestMuseStopInsideSeparator(t *testing.T) {
+	p := selectDefaultParser(Fingerprint{Architecture: "muse-glimmer"})
+	e := batchEngine{model: &Model{parser: p, log: noopLog}}
+	for _, tc := range []struct {
+		header  string
+		special bool
+		answer  string
+		tool    string
+	}{
+		{" to=self", true, "", ""},
+		{" to=geo.lookup", true, "", "<|start|>assistant to=geo.lookup"},
+		{" to=self", false, " to=self<|mes", ""},
+		{"literal ", false, "literal <|mes", ""},
+	} {
+		s := slot{
+			stateMachine: p.NewStateMachine(), stopGate: newStopGate([]string{"sage|>"}),
+			job: &chatJob{ctx: t.Context(), ch: make(chan ChatResponse, 4), params: Params{Stream: true}},
+		}
+		for _, piece := range []stopPiece{{content: tc.header}, {content: "<|message|>", special: tc.special}} {
+			accountStopPiece(&s, piece)
+			pieces, matched := s.stopGate.feed(piece)
+			if out := e.processStopPieces(&s, pieces); out.err != nil || out.parserEOG {
+				t.Fatalf("processing %q: %+v", piece.content, out)
+			}
+			if matched {
+				s.stopSource = "request-stop"
+				break
+			}
+		}
+		if s.stopSource != "request-stop" {
+			t.Fatal("request stop did not match")
+		}
+		if err := e.flushSlotOutput(&s, &Usage{}); err != nil {
+			t.Fatal(err)
+		}
+		if s.finalContent.String() != tc.answer || s.finalTooling.String() != tc.tool || s.finalReasoning.Len() != 0 {
+			t.Errorf("%q special=%t: got answer %q, tool %q, reasoning %q, want answer %q, tool %q only", tc.header, tc.special, s.finalContent.String(), s.finalTooling.String(), s.finalReasoning.String(), tc.answer, tc.tool)
+		}
+		if tc.tool != "" {
+			calls := p.ToolCall(t.Context(), nil, s.finalTooling.String())
+			if len(calls) != 1 || calls[0].Status != 2 || calls[0].Raw != tc.tool {
+				t.Errorf("got %+v, want one failed call for %q", calls, tc.tool)
+			}
+		}
+	}
+}
+
 func BenchmarkStopGatePartialPrefix(b *testing.B) {
 	for _, n := range []int{1024, 2048, 4096} {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {

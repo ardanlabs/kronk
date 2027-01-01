@@ -193,3 +193,175 @@ func TestATEM(t *testing.T) {
 		}
 	}
 }
+
+type frameOutput struct {
+	answer, reasoning, tool string
+}
+
+func (want frameOutput) check(t *testing.T, sm *stateMachine, got map[parsers.Channel]string, wire string, split int) {
+	t.Helper()
+	for r := sm.Flush(); r != (parsers.Result{}); r = sm.Flush() {
+		got[r.Channel] += r.Content
+	}
+	if r := sm.Flush(); r != (parsers.Result{}) {
+		t.Fatalf("%q split %d: repeated flush returned %+v", wire, split, r)
+	}
+	if got[parsers.ChannelAnswer] != want.answer || got[parsers.ChannelReasoning] != want.reasoning || got[parsers.ChannelTool] != want.tool {
+		t.Fatalf("%q split %d: got %q, want %+v", wire, split, got, want)
+	}
+	if want.tool != "" {
+		calls := (parser{}).ToolCall(t.Context(), nil, got[parsers.ChannelTool])
+		if len(calls) != 1 || calls[0].Status != 2 || calls[0].Raw != want.tool {
+			t.Fatalf("%q split %d: got %+v, want one failed call with raw %q", wire, split, calls, want.tool)
+		}
+	}
+}
+
+func (want frameOutput) replay(t *testing.T, wire string) {
+	t.Helper()
+	var sm stateMachine
+	for split := range len(wire) + 1 {
+		sm.Reset()
+		got := make(map[parsers.Channel]string)
+		for i, part := range []string{wire[:split], wire[split:]} {
+			r, ended := sm.Classify(part)
+			if ended != (strings.HasSuffix(wire, eot) && (i == 1 || split == len(wire))) {
+				t.Fatalf("%q split %d: unexpected end %t after %q", wire, split, ended, part)
+			}
+			got[r.Channel] += r.Content
+			if ended {
+				break
+			}
+		}
+		want.check(t, &sm, got, wire, split)
+	}
+}
+
+func (want frameOutput) both(t *testing.T, pieces ...string) {
+	t.Helper()
+	wire := strings.Join(pieces, "")
+	want.replay(t, wire)
+	var sm stateMachine
+	got := make(map[parsers.Channel]string)
+	for _, piece := range pieces {
+		if piece == eot {
+			sm.ConsumeVocabEOG(piece)
+			break
+		}
+		r, ended := sm.ClassifyToken(piece, piece == start || piece == message || piece == eom)
+		if ended {
+			t.Fatalf("%q: unexpected native end after %q", wire, piece)
+		}
+		got[r.Channel] += r.Content
+	}
+	want.check(t, &sm, got, wire, -1)
+}
+
+func TestUnchanneledAndPrefixAnswers(t *testing.T) {
+	answers := []string{
+		"a",
+		"as",
+		"assistant",
+		"assistant ",
+		"assistant to",
+		"assistant to=",
+		"t",
+		"to",
+		"to=",
+		" ",
+		"\n",
+		"to=alice, from=bob",
+		" to=alice in the form.",
+		"assistant to=alice\nbob",
+		`to=a"b`,
+		"to=a>b",
+		"to=a<b",
+		"a<|mes",
+		"<|mes",
+		"x <",
+	}
+
+	for _, answer := range answers {
+		for _, end := range []string{"", eom, eot} {
+			frameOutput{answer: answer}.both(t, answer, end)
+		}
+	}
+
+	var sm stateMachine
+	r, _ := sm.Classify("x <")
+	sm.ConsumeVocabEOG(eot)
+	if tail := sm.Flush(); r.Channel != parsers.ChannelAnswer || tail.Channel != parsers.ChannelAnswer || r.Content+tail.Content != "x <" {
+		t.Fatalf("vocabulary end: got %+v and %+v, want answer %q", r, tail, "x <")
+	}
+	if got := sm.Flush(); got != (parsers.Result{}) {
+		t.Fatalf("repeated flush: got %+v, want zero Result", got)
+	}
+	sm.Reset()
+	sm.Classify("assistant to=<|mes")
+	sm.Reset()
+	if got := sm.Flush(); got != (parsers.Result{}) {
+		t.Fatalf("Flush after Reset: got %+v, want zero Result", got)
+	}
+}
+
+func TestTruncatedToolHeader(t *testing.T) {
+	const header = start + "assistant to=geo.lookup"
+	for _, end := range []string{"", eom, eot} {
+		want := frameOutput{tool: header + end}
+		want.both(t, " to=geo.lookup", end)
+		want.both(t, start, "assistant to=geo.lookup", end)
+		frameOutput{tool: header + "<|mes" + end}.replay(t, " to=geo.lookup<|mes"+end)
+	}
+	body := strings.TrimPrefix(lookup, header+message)
+	frameOutput{tool: header + eom + lookup + eot}.both(t, " to=geo.lookup", eom, start, "assistant to=geo.lookup", message, body, eot)
+}
+
+func TestTruncatedProtocolHeadersNotLeaked(t *testing.T) {
+	var empty frameOutput
+	for _, name := range []string{"self", "user", "commentary"} {
+		for _, end := range []string{"", eom, eot} {
+			empty.both(t, " to="+name, end)
+			empty.both(t, "assistant to="+name, end)
+			empty.both(t, start, "assistant to="+name, end)
+			empty.replay(t, " to="+name+"<|mes"+end)
+		}
+	}
+	empty.both(t, start, "assistant")
+	empty.replay(t, start+"<|mes")
+	empty.both(t, eom, "\n", eot)
+	frameOutput{reasoning: "Plan"}.both(t, " to=self", message, "Plan", eom, start, "assistant")
+	frameOutput{reasoning: "Plan"}.both(t, " to=self", message, "Plan", eom, "\n", eot)
+	frameOutput{answer: "Hello"}.both(t, " to=user", message, "Hello", eom, start, "assistant to=self")
+}
+
+func TestHeaderTrailingWhitespace(t *testing.T) {
+	for _, suffix := range []string{" ", " \n"} {
+		frameOutput{reasoning: "Plan"}.both(t, "assistant to=self"+suffix, message, "Plan", eom)
+	}
+
+	var sm stateMachine
+	toolWire := strings.Replace(lookup, "to=geo.lookup<|message|>", "to=geo.lookup \n<|message|>", 1) + eot
+	r, ended := sm.Classify(toolWire)
+	if !ended || r.Channel != parsers.ChannelTool || r.Content != lookup+eot || sm.Flush() != (parsers.Result{}) {
+		t.Fatalf("trailing whitespace: got %+v, ended %t, want one complete tool frame", r, ended)
+	}
+	calls := (parser{}).ToolCall(t.Context(), nil, r.Content)
+	if len(calls) != 1 || calls[0].Status != 0 || calls[0].Function.Name != "geo.lookup" {
+		t.Fatalf("got %+v, want valid geo.lookup call", calls)
+	}
+}
+
+func TestMalformedProtocolRecipientNotLeaked(t *testing.T) {
+	body := strings.TrimPrefix(lookup, start+"assistant to=geo.lookup"+message)
+	for _, name := range []string{"geo lookup", "geo<lookup", `geo"lookup`} {
+		bad := strings.Replace(lookup, "to=geo.lookup", "to="+name, 1)
+		want := frameOutput{tool: bad + eot}
+		want.both(t, start, "assistant to="+name, message, body, eot)
+		want.both(t, " to="+name, message, body, eot)
+	}
+	frameOutput{}.both(t, start, "assistant to=geo lookup")
+	bad := strings.Replace(lookup, "to=geo.lookup", "to=geo lookup", 1)
+	want := frameOutput{reasoning: "Plan", answer: "Checking", tool: bad + eom + lookup + eot}
+	want.both(t, " to=self", message, "Plan", eom, start, "assistant to=user", message, "Checking", eom,
+		start, "assistant to=geo lookup", message, body, eom, start, "assistant to=geo.lookup", message, body, eot)
+}

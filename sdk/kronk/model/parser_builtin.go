@@ -119,6 +119,11 @@ func (sm *builtinTokenStateMachine) ClassifyToken(content string, special bool) 
 	return sm.publicResult(result), eog
 }
 
+func (sm *builtinTokenStateMachine) isFramingToken(token string) bool {
+	framer, ok := sm.tokenState.(parsers.TokenFramer)
+	return ok && framer.IsFramingToken(token)
+}
+
 func (sm *builtinStateMachine) Classify(content string) (Result, bool) {
 	result, eog := sm.state.Classify(content)
 	return sm.publicResult(result), eog
