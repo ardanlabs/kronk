@@ -235,7 +235,7 @@ export default function DocsSDKBucky() {
               <pre className="code-block">
                 <code>func (b *Bucky) Unload(ctx context.Context) error</code>
               </pre>
-              <p className="doc-description">Unload will close down the loaded model. You should call this only when you are completely done using Bucky.</p>
+              <p className="doc-description">Unload rejects new requests with ErrModelUnavailable, waits for active requests to finish and releases the model. If the wait times out or is canceled, the handle accepts requests again.</p>
             </div>
           </div>
 
@@ -276,6 +276,14 @@ export default function DocsSDKBucky() {
                 <code>{`var ErrAdmissionTimeout = kronk.ErrAdmissionTimeout`}</code>
               </pre>
               <p className="doc-description">ErrAdmissionTimeout indicates that a request could not obtain an admission permit within the configured admission timeout.</p>
+            </div>
+
+            <div className="doc-section" id="var-errmodelunavailable">
+              <h4>ErrModelUnavailable</h4>
+              <pre className="code-block">
+                <code>{`var ErrModelUnavailable = kronk.ErrModelUnavailable`}</code>
+              </pre>
+              <p className="doc-description">ErrModelUnavailable indicates that the handle is unloading or has been unloaded.</p>
             </div>
 
             <div className="doc-section" id="var-fmtlogger">
@@ -340,6 +348,7 @@ export default function DocsSDKBucky() {
                 <li><a href="#var-variable">Variable</a></li>
                 <li><a href="#var-discardlogger">DiscardLogger</a></li>
                 <li><a href="#var-erradmissiontimeout">ErrAdmissionTimeout</a></li>
+                <li><a href="#var-errmodelunavailable">ErrModelUnavailable</a></li>
                 <li><a href="#var-fmtlogger">FmtLogger</a></li>
               </ul>
             </div>
