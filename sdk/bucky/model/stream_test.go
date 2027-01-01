@@ -302,6 +302,38 @@ func TestStream_FinalFlushOnClose(t *testing.T) {
 	}
 }
 
+func TestStream_FeedDuringFinalFlush(t *testing.T) {
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	decode := func([]float32, bool, []whisper.Token) (Transcription, []whisper.Token, error) {
+		close(started)
+		<-resume
+		return Transcription{}, nil, nil
+	}
+	cfg := StreamConfig{PartialEveryMs: -1, DisableVAD: true}.withDefaults()
+	s := newStream(cfg, decode, func() {})
+	chunk := tone(20, 0.5)
+	if err := s.Feed(t.Context(), chunk); err != nil {
+		t.Fatal(err)
+	}
+
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+	<-started
+
+	// Once the final decode starts, the worker cannot consume another batch.
+	for range 32 {
+		if err := s.Feed(t.Context(), chunk); err == nil {
+			t.Error("Feed accepted audio during final flush")
+			break
+		}
+	}
+	close(resume)
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // =============================================================================
 // Emission paths
 

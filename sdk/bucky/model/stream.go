@@ -441,6 +441,7 @@ type Stream struct {
 	closeC chan struct{}
 	doneC  chan struct{}
 
+	feedMu    sync.Mutex // Serializes Feed with the worker's final drain.
 	closeOnce sync.Once
 	resetPCM  atomic.Bool // The worker signals a session boundary to the producer.
 
@@ -583,6 +584,15 @@ func (s *Stream) Feed(ctx context.Context, samples []float32) error {
 	select {
 	case <-s.doneC:
 		return fmt.Errorf("feed: %w", ErrStreamStopped)
+	default:
+	}
+
+	s.feedMu.Lock()
+	defer s.feedMu.Unlock()
+
+	select {
+	case <-s.closeC:
+		return fmt.Errorf("feed: stream closed")
 	default:
 	}
 
@@ -797,7 +807,9 @@ func (s *Stream) run() {
 			}
 
 		case <-s.closeC:
+			s.feedMu.Lock()
 			s.drainInput()
+			s.feedMu.Unlock()
 			if err := s.finalFlush(); err != nil {
 				s.emitEvent(Event{Kind: EventError, Err: err})
 			}
