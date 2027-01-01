@@ -52,13 +52,28 @@ pieces:
 			break
 		}
 		input = input[len(before):]
+		// A replay can end with a cut separator followed by an explicit
+		// end marker. Keep the prefix out of the recipient in that case.
+		candidate := input
+		if i := strings.IndexByte(after, '<'); i >= 0 {
+			candidate = input[:i+1]
+		}
 		for _, marker := range []string{start, message, eom, eot} {
 			if strings.HasPrefix(input, marker) {
 				sm.control(marker)
 				input = input[len(marker):]
 				continue pieces
 			}
-			if strings.HasPrefix(marker, input) {
+			if !strings.HasPrefix(marker, candidate) {
+				continue
+			}
+			rest := input[len(candidate):]
+			switch {
+			case strings.HasPrefix(rest, eom), strings.HasPrefix(rest, eot):
+				sm.pending = candidate
+				input = rest
+				continue pieces
+			case strings.HasPrefix(eom, rest), strings.HasPrefix(eot, rest):
 				sm.pending = input
 				return sm.output.Pop(), false
 			}
@@ -77,6 +92,16 @@ func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Res
 		sm.text(content)
 	}
 	return sm.output.Pop(), sm.state == frameEnded
+}
+
+// IsFramingToken identifies native delimiters whose cut prefixes must not
+// become part of a pending recipient when a request stop fires.
+func (sm *stateMachine) IsFramingToken(token string) bool {
+	switch token {
+	case start, message, eom, eot:
+		return sm.channel == parsers.ChannelNone
+	}
+	return false
 }
 
 func (sm *stateMachine) ConsumeVocabEOG(content string) {
@@ -130,15 +155,12 @@ func (sm *stateMachine) control(token string) {
 			sm.text(start + "assistant " + h + message)
 		}
 	case eom, eot:
-		if sm.channel == parsers.ChannelTool {
-			sm.text(token)
-		} else if sm.header.Len() > 0 {
-			sm.drainHeader(token, false)
-		}
+		sm.drain(token)
 		sm.channel = parsers.ChannelNone
-		if token == eot {
+		switch {
+		case token == eot:
 			sm.state = frameEnded
-		} else if sm.state == frameInitial {
+		case sm.state == frameInitial:
 			sm.state = frameProtocol
 		}
 	default:
@@ -147,47 +169,43 @@ func (sm *stateMachine) control(token string) {
 }
 
 func (sm *stateMachine) Flush() parsers.Result {
-	pending := sm.pending
-	sm.pending = ""
-	if sm.header.Len() > 0 {
-		sm.drainHeader(pending, true)
-	} else if pending != "" && (sm.channel != parsers.ChannelNone || sm.state == frameInitial) {
-		sm.text(pending)
-	}
+	sm.drain("")
 	return sm.output.Pop()
 }
 
-func recipient(raw string) (string, bool) {
-	h := strings.TrimSpace(raw)
-	name, ok := strings.CutPrefix(h, "assistant to=")
-	if !ok {
-		name, ok = strings.CutPrefix(h, "to=")
-	}
-	if !ok || name == "" || strings.ContainsAny(name, invalidRecipientChars) {
-		return "", false
-	}
-	return name, true
-}
-
-func (sm *stateMachine) drainHeader(tail string, literalTail bool) {
-	raw := sm.header.String()
-	sm.header.Reset()
-	if name, ok := recipient(raw); ok {
-		switch name {
-		case "self", "user", "commentary":
-			return
-		default:
-			sm.output.Append(parsers.Result{Channel: parsers.ChannelTool, Content: start + "assistant to=" + name + tail})
-			return
+// drain resolves a possible marker prefix in the channel that received it,
+// before an end marker closes the frame. Only tool validation needs the end.
+func (sm *stateMachine) drain(end string) {
+	pending := sm.pending
+	sm.pending = ""
+	if sm.channel != parsers.ChannelNone {
+		sm.text(pending)
+		if sm.channel == parsers.ChannelTool {
+			sm.text(end)
 		}
-	}
-	if sm.state != frameInitial {
 		return
 	}
-	if literalTail {
-		raw += tail
-	}
-	if raw != "" {
-		sm.output.Append(parsers.Result{Channel: parsers.ChannelAnswer, Content: raw})
+
+	raw := sm.header.String()
+	sm.header.Reset()
+	h := strings.TrimPrefix(strings.TrimSpace(raw), "assistant ")
+	name, ok := strings.CutPrefix(h, "to=")
+	switch {
+	case !ok || name == "" || strings.ContainsAny(name, invalidRecipientChars):
+		// Only the first frame can be a grammar answer without a header.
+		if sm.state == frameInitial && (raw != "" || pending != "") {
+			sm.output.Append(parsers.Result{Channel: parsers.ChannelAnswer, Content: raw + pending})
+		}
+	case name == "self" || name == "user" || name == "commentary":
+		return
+	default:
+		// The canonical incomplete frame must fail validation. With tools
+		// disabled, render only the bytes the model supplied as text.
+		sm.output.Append(parsers.Result{
+			Channel:    parsers.ChannelTool,
+			Content:    start + "assistant " + h + pending + end,
+			Literal:    raw + pending,
+			LiteralSet: true,
+		})
 	}
 }

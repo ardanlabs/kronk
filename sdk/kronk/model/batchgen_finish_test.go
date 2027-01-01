@@ -554,16 +554,31 @@ func TestSuppressedToolOutput(t *testing.T) {
 		{"missing closer", Fingerprint{ChatTemplate: `<tool_call>{"name":"echo","arguments":{}}</tool_call>`}, []stopPiece{
 			{content: "<tool_call>", special: true}, {content: `{"name":"echo","arguments":{"s":"<empty-tool-call>"}}`},
 		}, `{"name":"echo","arguments":{"s":"<empty-tool-call>"}}`},
+		{"Muse flush", Fingerprint{Architecture: "muse-glimmer"}, []stopPiece{
+			{content: " to=geo.lookup"},
+		}, " to=geo.lookup"},
+		{"Muse end of message", Fingerprint{Architecture: "muse-glimmer"}, []stopPiece{
+			{content: "<|start|>", special: true}, {content: "assistant to=geo.lookup \n"}, {content: "<|eom|>", special: true},
+		}, "assistant to=geo.lookup \n"},
+		{"Muse vocabulary end", Fingerprint{Architecture: "muse-glimmer"}, []stopPiece{
+			{content: " to=geo.lookup"}, {content: "<|eot|>", special: true},
+		}, " to=geo.lookup"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parser := selectDefaultParser(tc.fp)
 			sm := parser.NewStateMachine().(*builtinTokenStateMachine)
-			sm.state.(parsers.TokenVocabularyStateMachine).SetTokenVocabulary(func(string) bool { return true })
+			if vocab, ok := sm.state.(parsers.TokenVocabularyStateMachine); ok {
+				vocab.SetTokenVocabulary(func(string) bool { return true })
+			}
 			e := batchEngine{model: &Model{parser: parser, log: noopLog}}
 			ch := make(chan ChatResponse, 16)
 			s := slot{stateMachine: sm, job: &chatJob{ctx: t.Context(), ch: ch, d: D{"tool_choice": "none"}, params: Params{Stream: true}}}
 			s.configureTools()
 			for _, piece := range tc.pieces {
+				if piece.special && piece.content == "<|eot|>" {
+					sm.ConsumeVocabEOG(piece.content)
+					continue
+				}
 				if got := e.processDecodedPiece(&s, piece, -1, false); got.err != nil {
 					t.Fatal(got.err)
 				}

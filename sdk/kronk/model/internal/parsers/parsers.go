@@ -61,6 +61,12 @@ type TokenStateMachine interface {
 	ClassifyToken(content string, special bool) (r Result, eog bool)
 }
 
+// TokenFramer identifies framing in the current channel. When a request stop
+// cuts such a token, its prefix is neither payload nor a complete control.
+type TokenFramer interface {
+	IsFramingToken(token string) bool
+}
+
 // TokenVocabularyStateMachine optionally resolves framing markers against the
 // loaded vocabulary before use. The classifier is only needed during setup.
 type TokenVocabularyStateMachine interface {
