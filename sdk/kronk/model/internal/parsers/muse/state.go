@@ -13,12 +13,20 @@ const (
 	eot     = "<|eot|>"
 )
 
+type frameState uint8
+
+const (
+	frameInitial frameState = iota
+	frameProtocol
+	frameEnded
+)
+
 type stateMachine struct {
 	header  strings.Builder
 	channel parsers.Channel
 	pending string
 	output  parsers.ResultQueue
-	ended   bool
+	state   frameState
 }
 
 func (sm *stateMachine) Reset() { *sm = stateMachine{} }
@@ -37,7 +45,7 @@ func (sm *stateMachine) Classify(content string) (parsers.Result, bool) {
 	input := sm.pending + content
 	sm.pending = ""
 pieces:
-	for input != "" && !sm.ended {
+	for input != "" && sm.state != frameEnded {
 		before, after, found := strings.Cut(input, "<")
 		sm.text(before)
 		if !found {
@@ -58,7 +66,7 @@ pieces:
 		sm.text("<")
 		input = after
 	}
-	return sm.output.Pop(), sm.ended
+	return sm.output.Pop(), sm.state == frameEnded
 }
 
 // Native control tokens are distinct from literal marker text in payloads.
@@ -68,7 +76,7 @@ func (sm *stateMachine) ClassifyToken(content string, special bool) (parsers.Res
 	} else {
 		sm.text(content)
 	}
-	return sm.output.Pop(), sm.ended
+	return sm.output.Pop(), sm.state == frameEnded
 }
 
 func (sm *stateMachine) ConsumeVocabEOG(content string) {
@@ -101,6 +109,7 @@ func (sm *stateMachine) control(token string) {
 	case start:
 		sm.header.Reset()
 		sm.channel = parsers.ChannelNone
+		sm.state = frameProtocol
 	case message:
 		// Only a recipient header can open a channel. Keep repeated markers
 		// in the tool body for validation instead of streaming it as text.
@@ -110,6 +119,7 @@ func (sm *stateMachine) control(token string) {
 		}
 		h := strings.TrimSpace(strings.TrimPrefix(sm.header.String(), "assistant"))
 		sm.header.Reset()
+		sm.state = frameProtocol
 		switch h {
 		case "to=self":
 			sm.channel = parsers.ChannelReasoning
@@ -122,16 +132,62 @@ func (sm *stateMachine) control(token string) {
 	case eom, eot:
 		if sm.channel == parsers.ChannelTool {
 			sm.text(token)
+		} else if sm.header.Len() > 0 {
+			sm.drainHeader(token, false)
 		}
 		sm.channel = parsers.ChannelNone
-		sm.ended = token == eot
+		if token == eot {
+			sm.state = frameEnded
+		} else if sm.state == frameInitial {
+			sm.state = frameProtocol
+		}
 	default:
 		sm.text(token)
 	}
 }
 
 func (sm *stateMachine) Flush() parsers.Result {
-	sm.text(sm.pending)
+	pending := sm.pending
 	sm.pending = ""
+	if sm.header.Len() > 0 {
+		sm.drainHeader(pending, true)
+	} else if pending != "" && (sm.channel != parsers.ChannelNone || sm.state == frameInitial) {
+		sm.text(pending)
+	}
 	return sm.output.Pop()
+}
+
+func recipient(raw string) (string, bool) {
+	h := strings.TrimSpace(raw)
+	name, ok := strings.CutPrefix(h, "assistant to=")
+	if !ok {
+		name, ok = strings.CutPrefix(h, "to=")
+	}
+	if !ok || name == "" || strings.ContainsAny(name, invalidRecipientChars) {
+		return "", false
+	}
+	return name, true
+}
+
+func (sm *stateMachine) drainHeader(tail string, literalTail bool) {
+	raw := sm.header.String()
+	sm.header.Reset()
+	if name, ok := recipient(raw); ok {
+		switch name {
+		case "self", "user", "commentary":
+			return
+		default:
+			sm.output.Append(parsers.Result{Channel: parsers.ChannelTool, Content: start + "assistant to=" + name + tail})
+			return
+		}
+	}
+	if sm.state != frameInitial {
+		return
+	}
+	if literalTail {
+		raw += tail
+	}
+	if raw != "" {
+		sm.output.Append(parsers.Result{Channel: parsers.ChannelAnswer, Content: raw})
+	}
 }
