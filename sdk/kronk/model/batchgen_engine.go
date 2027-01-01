@@ -275,12 +275,8 @@ func (e *batchEngine) processBatch(ctx context.Context, buf []byte) {
 	if e.batch.len() == 0 {
 		e.batchAssembling = false
 	} else {
-		started, err := e.decodeBatch(ctx, pending.media)
-		if err != nil {
-			for _, s := range e.slots {
-				e.finishSlot(s, err)
-			}
-			e.batchAssembling = false
+		started, ok := e.decodeBatch(ctx, pending.media)
+		if !ok {
 			return
 		}
 		e.commitBatch(ctx, &pending, started)
@@ -595,7 +591,8 @@ func (e *batchEngine) stageMediaPrefill(p *batchPrefill) {
 	p.isolated, p.mediaIdx, p.media = mediaSlot, mediaIdx, stagedMedia
 }
 
-func (e *batchEngine) decodeBatch(ctx context.Context, stagedMedia *stagedMediaContribution) (time.Time, error) {
+// decodeBatch finishes affected slots on failure. Only commit a successful batch.
+func (e *batchEngine) decodeBatch(ctx context.Context, stagedMedia *stagedMediaContribution) (time.Time, bool) {
 	// Publish the assembled tray before native decode so a slow decode remains
 	// visible to diagnostics clients while it is in progress.
 	e.publishDiagnostics(false)
@@ -620,7 +617,9 @@ func (e *batchEngine) decodeBatch(ctx context.Context, stagedMedia *stagedMediaC
 			}
 		}
 
-		return time.Time{}, fmt.Errorf("process-batch: %d tokens exceeds NBatch limit of %d", e.batch.len(), nBatch)
+		e.failBatch(stagedMedia, false, fmt.Errorf("process-batch: %d tokens exceeds NBatch limit of %d", e.batch.len(), nBatch))
+		e.batchAssembling = false
+		return time.Time{}, false
 	}
 
 	// Lock to prevent concurrent decode with cache population.
@@ -657,9 +656,13 @@ func (e *batchEngine) decodeBatch(ctx context.Context, stagedMedia *stagedMediaC
 
 	if err != nil || ret != 0 {
 		e.logDecodeError(ctx, ret, err)
-		return decodeStarted, decodeError(ret, err)
+		// llama.cpp restores memory on invalid input and KV capacity rejection.
+		// A synchronization error leaves the shared context uncertain.
+		batchOnly := err == nil && (ret == -1 || ret == 1)
+		e.failBatch(stagedMedia, batchOnly, decodeError(ret, err))
+		return decodeStarted, false
 	}
-	return decodeStarted, nil
+	return decodeStarted, true
 }
 
 // clearReleasedRows runs under decodeMu after the original job has ended.

@@ -37,6 +37,38 @@ func TestReleaseCanceledPrefillSlots(t *testing.T) {
 	}
 }
 
+func TestBatchFailureIsolation(t *testing.T) {
+	tracer := noop.NewTracerProvider().Tracer("test")
+	e := batchEngine{model: &Model{log: applog.DiscardLogger}, batch: &extendedBatch{
+		entries:   []extendedBatchEntry{{sequenceID: 1, extraSequenceIDs: []llama.SeqId{3}}},
+		mediaRows: 2,
+	}}
+	e.speculation = speculation.NewDisabled(&e)
+	var streams [4]chan ChatResponse
+	for i := range streams {
+		streams[i] = make(chan ChatResponse, 1)
+		_, span := tracer.Start(t.Context(), "request")
+		e.slots = append(e.slots, &slot{id: i, seqID: llama.SeqId(i), active: true, span: span,
+			job: &chatJob{ctx: t.Context(), ch: streams[i]}})
+	}
+	e.model.activeStreams.Store(4)
+
+	e.failBatch(&stagedMediaContribution{slot: e.slots[2]}, true, decodeError(-1, nil))
+	if !e.slots[0].active || len(streams[0]) != 0 || e.model.activeStreams.Load() != 1 {
+		t.Fatal("batch rejection disturbed the waiting request")
+	}
+	for i, ch := range streams[1:] {
+		if len(ch) != 1 || (<-ch).Choices[0].FinishReason() != FinishReasonError {
+			t.Errorf("slot %d: expected a terminal error for a batch participant", i+1)
+		}
+	}
+
+	e.failBatch(nil, false, decodeError(-2, nil))
+	if len(streams[0]) != 1 || (<-streams[0]).Choices[0].FinishReason() != FinishReasonError {
+		t.Error("fatal decode failure did not terminate the waiting request")
+	}
+}
+
 func TestFillSlotsClearsPendingTail(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()

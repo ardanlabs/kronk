@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/hybridgroup/yzma/pkg/llama"
@@ -16,6 +17,21 @@ func (e *batchEngine) slotCancelError(s *slot) error {
 		return err
 	}
 	return errors.New("engine shutting down")
+}
+
+// failBatch checks ownership only on failure. Direct media rows live in the
+// native batch, so their owner may have no entries in the Go batch.
+func (e *batchEngine) failBatch(media *stagedMediaContribution, batchOnly bool, err error) {
+	for _, s := range e.slots {
+		if !s.active {
+			continue
+		}
+		if !batchOnly || (media != nil && media.slot == s) || slices.ContainsFunc(e.batch.entries, func(row extendedBatchEntry) bool {
+			return row.sequenceID == s.seqID || slices.Contains(row.extraSequenceIDs, s.seqID)
+		}) {
+			e.finishSlot(s, err)
+		}
+	}
 }
 
 // logDecodeError logs detailed KV cache diagnostics when decode fails.
