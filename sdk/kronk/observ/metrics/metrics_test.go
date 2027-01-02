@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -199,6 +200,86 @@ func TestChatGenAIMetrics(t *testing.T) {
 		if metric == nil || metric.GetHistogram().GetSampleCount() != 1 || metric.GetHistogram().GetSampleSum() != tt.want {
 			t.Errorf("duration %q: got %v, want one sample of %v seconds", tt.errorType, metric, tt.want)
 		}
+	}
+}
+
+func TestResmanGaugesStayVisibleDuringPublish(t *testing.T) {
+	usage := ResmanUsage{
+		Devices: []ResmanDeviceUsage{
+			{Name: "resman-test-gpu", Type: "gpu_cuda", TotalBytes: 100, BudgetBytes: 80, UsedBytes: 30},
+		},
+		Reservations: []ResmanReservation{
+			{Key: "resman-test-model", RAMBytes: 10, Per: []ResmanPerDevice{{Name: "resman-test-gpu", Bytes: 30}}},
+		},
+	}
+	PublishResmanUsage(usage)
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				PublishResmanUsage(usage)
+			}
+		}
+	})
+	t.Cleanup(func() {
+		close(stop)
+		wg.Wait()
+		PublishResmanUsage(ResmanUsage{})
+	})
+
+	device := map[string]string{"device": "resman-test-gpu", "type": "gpu_cuda"}
+	tests := []struct {
+		name   string
+		labels map[string]string
+		want   float64
+	}{
+		{name: "resman_device_total_bytes", labels: device, want: 100},
+		{name: "resman_device_budget_bytes", labels: device, want: 80},
+		{name: "resman_device_used_bytes", labels: device, want: 30},
+		{name: "resman_device_free_bytes", labels: device, want: 50},
+		{name: "resman_reservation_bytes", labels: map[string]string{"model_id": "resman-test-model", "kind": "ram", "device": "host"}, want: 10},
+		{name: "resman_reservation_bytes", labels: map[string]string{"model_id": "resman-test-model", "kind": "vram", "device": "resman-test-gpu"}, want: 30},
+	}
+
+	// The published usage never changes, so every scrape must return it in full.
+	for scrape := range 500 {
+		families, err := Gatherer().Gather()
+		if err != nil {
+			t.Fatalf("Gather: unexpected error: %v", err)
+		}
+		for _, tt := range tests {
+			metric := findMetric(families, tt.name, tt.labels)
+			if metric == nil {
+				t.Fatalf("scrape %d: metric %q with labels %v not found", scrape, tt.name, tt.labels)
+			}
+			if got := metric.GetGauge().GetValue(); got != tt.want {
+				t.Fatalf("scrape %d: %s: got %v, want %v", scrape, tt.name, got, tt.want)
+			}
+		}
+	}
+}
+
+func TestResmanGaugesDropRemovedSeries(t *testing.T) {
+	PublishResmanUsage(ResmanUsage{
+		Devices:      []ResmanDeviceUsage{{Name: "resman-gone-gpu", Type: "gpu_cuda", TotalBytes: 100}},
+		Reservations: []ResmanReservation{{Key: "resman-gone-model", RAMBytes: 10}},
+	})
+	PublishResmanUsage(ResmanUsage{})
+
+	families, err := Gatherer().Gather()
+	if err != nil {
+		t.Fatalf("Gather: unexpected error: %v", err)
+	}
+	if findMetric(families, "resman_device_total_bytes", map[string]string{"device": "resman-gone-gpu"}) != nil {
+		t.Error("removed device is still exported")
+	}
+	if findMetric(families, "resman_reservation_bytes", map[string]string{"model_id": "resman-gone-model"}) != nil {
+		t.Error("removed reservation is still exported")
 	}
 }
 

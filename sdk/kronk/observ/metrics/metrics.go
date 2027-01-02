@@ -152,20 +152,16 @@ type promMetrics struct {
 	// -------------------------------------------------------------------------
 	// Resource manager metrics (sdk/pool/resman).
 
-	resmanBudgetPercent     prometheus.Gauge
-	resmanHeadroomBytes     prometheus.Gauge
-	resmanUnifiedMemory     prometheus.Gauge
-	resmanReservations      prometheus.Gauge
-	resmanRAMTotalBytes     prometheus.Gauge
-	resmanRAMBudgetBytes    prometheus.Gauge
-	resmanRAMUsedBytes      prometheus.Gauge
-	resmanRAMFreeBytes      prometheus.Gauge
-	resmanDeviceTotalBytes  *prometheus.GaugeVec   // labels: device, type.
-	resmanDeviceBudgetBytes *prometheus.GaugeVec   // labels: device, type.
-	resmanDeviceUsedBytes   *prometheus.GaugeVec   // labels: device, type.
-	resmanDeviceFreeBytes   *prometheus.GaugeVec   // labels: device, type.
-	resmanReservationBytes  *prometheus.GaugeVec   // labels: model_id, kind=ram|vram, device.
-	resmanRejectionsTotal   *prometheus.CounterVec // labels: reason.
+	resmanBudgetPercent   prometheus.Gauge
+	resmanHeadroomBytes   prometheus.Gauge
+	resmanUnifiedMemory   prometheus.Gauge
+	resmanReservations    prometheus.Gauge
+	resmanRAMTotalBytes   prometheus.Gauge
+	resmanRAMBudgetBytes  prometheus.Gauge
+	resmanRAMUsedBytes    prometheus.Gauge
+	resmanRAMFreeBytes    prometheus.Gauge
+	resmanMemory          *resmanMemoryCollector // per-device and per-reservation gauges.
+	resmanRejectionsTotal *prometheus.CounterVec // labels: reason.
 
 	// -------------------------------------------------------------------------
 	// Request-level metrics (chat completions).
@@ -205,6 +201,8 @@ func init() {
 
 	imcSessions := newIMCSessionsCollector()
 	reg.MustRegister(imcSessions)
+	resmanMemory := newResmanMemoryCollector()
+	reg.MustRegister(resmanMemory)
 
 	m = promMetrics{
 		imcSessions: imcSessions,
@@ -355,26 +353,7 @@ func init() {
 			Name: "resman_ram_free_bytes",
 			Help: "RAM currently available within the budget.",
 		}),
-		resmanDeviceTotalBytes: auto.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "resman_device_total_bytes",
-			Help: "Per-GPU total memory in bytes.",
-		}, []string{"device", "type"}),
-		resmanDeviceBudgetBytes: auto.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "resman_device_budget_bytes",
-			Help: "Per-GPU budget in bytes after BudgetPercent and headroom.",
-		}, []string{"device", "type"}),
-		resmanDeviceUsedBytes: auto.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "resman_device_used_bytes",
-			Help: "Per-GPU bytes currently reserved.",
-		}, []string{"device", "type"}),
-		resmanDeviceFreeBytes: auto.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "resman_device_free_bytes",
-			Help: "Per-GPU bytes currently free within the budget.",
-		}, []string{"device", "type"}),
-		resmanReservationBytes: auto.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "resman_reservation_bytes",
-			Help: "Per-reservation bytes, labeled by model_id, kind=ram|vram, and device.",
-		}, []string{"model_id", "kind", "device"}),
+		resmanMemory: resmanMemory,
 		resmanRejectionsTotal: auto.NewCounterVec(prometheus.CounterOpts{
 			Name: "resman_reserve_rejections_total",
 			Help: "Total reservation rejections by reason (no_capacity|unknown_device|invalid_plan|duplicate_key|no_gpus|other).",
@@ -699,33 +678,7 @@ func PublishResmanUsage(u ResmanUsage) {
 	free := max(u.RAMBudget-u.RAMUsed, 0)
 	m.resmanRAMFreeBytes.Set(float64(free))
 
-	// Reset per-device gauges so devices that disappeared between calls
-	// do not show stale values. Reservations are reset for the same reason.
-	m.resmanDeviceTotalBytes.Reset()
-	m.resmanDeviceBudgetBytes.Reset()
-	m.resmanDeviceUsedBytes.Reset()
-	m.resmanDeviceFreeBytes.Reset()
-	m.resmanReservationBytes.Reset()
-
-	for _, d := range u.Devices {
-		m.resmanDeviceTotalBytes.WithLabelValues(d.Name, d.Type).Set(float64(d.TotalBytes))
-		m.resmanDeviceBudgetBytes.WithLabelValues(d.Name, d.Type).Set(float64(d.BudgetBytes))
-		m.resmanDeviceUsedBytes.WithLabelValues(d.Name, d.Type).Set(float64(d.UsedBytes))
-		dFree := max(d.BudgetBytes-d.UsedBytes, 0)
-		m.resmanDeviceFreeBytes.WithLabelValues(d.Name, d.Type).Set(float64(dFree))
-	}
-
-	for _, r := range u.Reservations {
-		id := normalizeModelID(r.Key)
-		if r.RAMBytes > 0 {
-			m.resmanReservationBytes.WithLabelValues(id, "ram", "host").Set(float64(r.RAMBytes))
-		}
-		for _, p := range r.Per {
-			if p.Bytes > 0 {
-				m.resmanReservationBytes.WithLabelValues(id, "vram", p.Name).Set(float64(p.Bytes))
-			}
-		}
-	}
+	m.resmanMemory.publish(u)
 }
 
 // AddResmanRejection increments the resman rejection counter by reason.
